@@ -313,6 +313,15 @@ export const TaskRecurrenceSchema = z
   .strict()
 export type TaskRecurrence = z.infer<typeof TaskRecurrenceSchema>
 
+export const TaskListParamsSchema = z
+  .object({
+    compact: z.boolean().optional(),
+    selected: z.union([z.string(), z.number()]).optional(),
+    boundOnly: z.boolean().optional()
+  })
+  .strict()
+export type TaskListParams = z.infer<typeof TaskListParamsSchema>
+
 export const TaskCommandSchema = z
   .object({
     action: z.enum([

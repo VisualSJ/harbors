@@ -27,8 +27,8 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
 
 - **拓扑**：浏览器经本机工作台代理连接 Daemon。CLI 管理命令使用本地 Socket，见[系统概览](../architecture/system-overview.md)。
 - **信任边界**：
-  - 本机 Daemon 仅在用户私有目录 `~/.harbor/run/`（`0o700`）发布 `daemon.sock`、`process-host.sock`、`hook.sock` 与 `daemon.token`（`0o600`）。
-  - `harbor start` 通过单次有效（60 秒 TTL）随机路径或系统 6 位数字确认弹窗向同源浏览器签发基于 HMAC-SHA256 派生的浏览器续期密钥；`daemon.token` 仅停留在 CLI 与 Daemon 之间，绝不下发至浏览器。
+  - 本机 Daemon 仅在用户私有目录 `~/.harbor/run/`（`0o700`）发布 `daemon.sock`（`0o600`）、`process-host.sock`、`hook.sock` 与供回环 WebSocket/Sidecar 使用的 `daemon.token`（`0o600`）。本机同 OS UID 的 CLI 与受管会话经目录属主与 `0o700` 非软链信任校验后免 Token 直连 `daemon.sock`。
+  - `harbor start` 通过单次有效（60 秒 TTL）随机路径或系统 6 位数字确认弹窗向同源浏览器签发基于 HMAC-SHA256 派生的浏览器续期密钥，由工作台代理在转发至 Daemon 回环 WebSocket 时核验并置换为 `daemon.token`；`daemon.token` 绝不下发至浏览器。
   - 仅接受严格匹配的 `Host` 与同源 `Origin`；图片、附件与插件请求均受工作台授权保护。
 - **不在信任边界内**：同机其他浏览器标签页中的恶意网站（靠 Host/Origin + 同源隔离阻断）；同机其他 OS 用户（靠 `0o700`/`0o600` 文件系统属主校验阻断）。
 
@@ -66,7 +66,7 @@ Harbors 通过 `pty/`（`process-host`）与 `agent-adapters/` 托管 Claude Cod
 2. **Git Worktree 边界**：Git Worktree 仅提供**代码分支与工作目录层面的工作空间隔离**，**不构成** Linux Namespace/cgroups 容器、macOS Sandbox 或虚拟机级安全沙箱。
 3. **凭据与运行面防护**：
    - Daemon 与 CLI 在向子进程派生环境时不主动注入 `daemon.token` 或节点私钥；但处于同一 OS UID 下的恶意进程理论上仍受宿主 OS 权限模型支配，因此高敏/不可信代码库执行必须由用户结合容器、VM、低权账号或独立远程主机隔离。
-   - **协议层身份绑定（M2.6）**：全部 4 条受管会话创建/恢复路径（结构化 Agent、休眠唤醒重签、外部会话导入、PTY Agent）由纯内存 `ManagedTokenRegistry` 签发高熵会话级令牌 `HARBOR_MANAGED_TOKEN`（`hmt_<base64url>`，≥32B 熵，仅存 SHA-256 哈希，Daemon 重启即全量失效），服务端权威绑定 `managedAgent` / `managedSessionId` / `botId` / `workerOwner` / `delegatedBy` 并忽略客户端伪造 HELLO 字段；受管 CLI 环境严禁回退读取 `daemon.token`。该令牌承担**协议层身份绑定**职责，**不构成**同 OS UID 进程间文件系统隔离（后者仍需后续 OS 沙箱 / 容器 / VM 配合）。
+   - **本机 IPC 免 Token 与受管会话协作式防呆护栏**：同 OS UID 本机进程共享同一系统用户信任边界，本机 `daemon.sock` 依托 `0o700` 私有目录与 `0o600` Socket 文件系统权限隔离（服务端 `ensurePrivateDir` 与客户端 `verifySocketParentTrust` 强制拒绝非 `0o700`、异主或软链目录），免除冗余 CLI/会话 Token（从根源消除外部 CLI 过滤 `*TOKEN*` 环境变量或 Daemon 重启导致本机命令失联，同时 WebSocket/HTTP 与跨机 E2EE 鉴权 100% 保持严格强制）。全部受管会话创建、唤醒与 `process-host` 热重附着（含 Codex `attachExecSession`）仅注入上下文环境 `HARBOR_MANAGED_AGENT=1` 与 `HARBOR_SESSION_ID`；CLI 在 `HELLO` 声明 `managedSessionId` / `managedAgent` 后，服务端一律通过 `sessionService.getSession(conn.managedSessionId)` 查询权威活跃会话记录（核实真实的 `botId`、`createdByBotId`、`createdBySessionId`、`sideOfSessionId`，绝不采信客户端伪造角色），执行防自批（禁 `agent.approve`）、禁改安全设置与信任关系、禁跨 Bot 写记忆、禁叶子 Worker 套娃及任务最小受控操作面等应用层业务防呆护栏。该机制定位为**应用层防误操作与职责隔离**，**不构成**同 OS UID 恶意进程间的强安全边界（后者由宿主容器 / VM / 独立 OS 账号承担）。
    - `resource.read` 等读取接口对凭证文件名模式（如 `credentials`/`secrets`/`private-key`/`auth.json`/`id_rsa`）执行默认拦截，防止通过工作台只读预览意外外泄敏感文件。
 4. **原厂审批**。工具审批由引擎发起，用户在任一可信设备作答。受管进程不能调用平台接口代替本人审批或修改配置。详见[操作边界](permission-matrix.md)。
 

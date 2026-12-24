@@ -4,6 +4,5 @@ export {
   type UnixTransportConnection,
   type UnixTransportHandler,
   type UnixTransportOptions,
-  type UnixTransportServer,
-  type UnixVerifiedToken
+  type UnixTransportServer
 } from './internal/unix-transport.js'

@@ -583,7 +583,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
         if (req.method === RPC_METHOD.HELLO) {
           const hello = HelloParamsSchema.safeParse(req.params)
-          if (!hello.success) {
+          if (!hello.success || !hello.data.token) {
             sendReply({
               id: req.id,
               error: createHarborError('INVALID_ARGUMENT', 'Invalid hello parameters')

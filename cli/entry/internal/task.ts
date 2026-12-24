@@ -45,6 +45,7 @@ const MANAGED_ALLOWED_SUBCOMMANDS = new Set([
   'current',
   'list',
   'get',
+  'create',
   'rename',
   'edit',
   'note',
@@ -53,10 +54,25 @@ const MANAGED_ALLOWED_SUBCOMMANDS = new Set([
 
 const MANAGED_RENAME_ALLOWED_FLAGS = new Set(['title', 'note', 'task-version', 'json', 'home'])
 
+const MANAGED_CREATE_ALLOWED_FLAGS = new Set([
+  'title',
+  'description',
+  'acceptance',
+  'priority',
+  'planned',
+  'due',
+  'tags',
+  'parent',
+  'depends',
+  'bot',
+  'note',
+  'json',
+  'home'
+])
+
 export function isManagedTaskEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(
     env.HARBOR_MANAGED_AGENT === '1' ||
-      env.HARBOR_MANAGED_TOKEN !== undefined ||
       env.HARBOR_SESSION_ID?.trim() ||
       env.HARBOR_BOT_SESSION_ID?.trim() ||
       env.HARBOR_BOT_ID?.trim() ||
@@ -271,12 +287,36 @@ export async function runTask(
   const managed = isManagedTaskEnv()
   if (managed && !MANAGED_ALLOWED_SUBCOMMANDS.has(sub)) {
     return invalid(
-      'Managed sessions can only inspect bound tasks (current/list/get), rename title (rename/edit --title), or add notes (note/comment).'
+      'Managed sessions can only inspect visible tasks (current/list/get), create todo drafts (create), rename title (rename/edit --title), or add notes (note/comment).'
     )
   }
 
   if (sub === 'current' && !managed) {
     return invalid('harbor task current is only available inside a managed session; use harbor task list instead')
+  }
+
+  if (managed && sub === 'create') {
+    if (Boolean(process.env.HARBOR_WORKER_OWNER?.trim()) && !process.env.HARBOR_BOT_ID?.trim()) {
+      return {
+        exitCode: 1,
+        error: createHarborError(
+          'UNAUTHORIZED',
+          '叶子 Worker 会话无权创建任务，请由主会话或工作台创建（Leaf worker sessions cannot create tasks）'
+        )
+      }
+    }
+    if (input.positionals.length > 0) {
+      return invalid('Use harbor task create --title <title> without positional task ID')
+    }
+    const forbiddenFlag = Object.keys(input.flags).find((k) => !MANAGED_CREATE_ALLOWED_FLAGS.has(k))
+    if (forbiddenFlag) {
+      return invalid(
+        `Managed sessions can only create plain todo draft tasks without scheduling, safety overrides, session bindings, or custom source (unsupported flag --${forbiddenFlag})`
+      )
+    }
+    if (!flag('title')?.trim()) {
+      return invalid('Use --title <title> to create a task')
+    }
   }
 
   if (sub === 'rename' || (managed && sub === 'edit')) {
@@ -497,7 +537,7 @@ export async function runTask(
       | { readonly ok: true; readonly task: TaskRecord }
       | { readonly ok: false; readonly result: { exitCode: number; error: ReturnType<typeof createHarborError> } }
     > => {
-      const listed = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+      const listed = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { boundOnly: true })
       if (!listed.ok) return { ok: false, result: { exitCode: 1, error: listed.error } }
       const active = filterTaskList(listed.value, { all: Boolean(input.flags.all) })
       if (active.length === 0) {
@@ -522,7 +562,10 @@ export async function runTask(
     }
 
     if (read) {
-      const result = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+      const boundOnlyRead = managed && (sub === 'current' || (sub === 'get' && !explicitTargetRef))
+      const result = boundOnlyRead
+        ? await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { boundOnly: true })
+        : await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
       if (!result.ok) return { exitCode: 1, error: result.error }
       if (sub === 'current') {
         const active = filterTaskList(result.value, { all: Boolean(input.flags.all) })

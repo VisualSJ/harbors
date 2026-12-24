@@ -374,7 +374,10 @@ export type AuthzSubject =
       readonly kind: 'managed_agent'
       readonly sessionId?: string
       readonly botId?: string
+      readonly workerOwner?: string
       readonly isGenuineBotCaller?: boolean
+      readonly isLeafWorker?: boolean
+      readonly isSideChat?: boolean
       readonly targetSessionCreatedBy?: string
       readonly targetWorkspaceIsMain?: boolean
     }

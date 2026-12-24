@@ -236,12 +236,15 @@ function buildPlatformProtocolSection(
   if (taskPluginEnabled) {
     lines.push(
       '',
-      '### Linked Task Title & Notes',
+      '### Linked Tasks & Draft Task Creation',
       '```sh',
       'harbor task current --json',
+      'harbor task list --json',
+      "harbor task create --title '<title>' [--description '<desc>' --acceptance '<checklist>' --priority 0..3 --planned YYYY-MM-DD --due '<ISO>' --tags a,b --parent '<visibleTaskId>' --depends '<visibleTaskIds>' --bot '<botIdOrRef>'] --json",
       "harbor task rename [id] --title '<newTitle>' --json",
       "harbor task note [id] --note '<summary>' --json",
       '```',
+      '- Never create tasks or subtasks proactively; only call `harbor task create` when the user explicitly asks you in chat to create a task or split subtasks (creates plain `todo` drafts only; scheduling and execution remain user-controlled).',
       '- Never rename a task title proactively; only call `harbor task rename` when the user explicitly asks to rename it in chat.',
       '- Avoid spamming step-by-step progress notes; only call `harbor task note` when the user asks to add a note or when an async/scheduled task finishes with a brief conclusion.'
     )

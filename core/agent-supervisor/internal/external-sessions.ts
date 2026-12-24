@@ -23,13 +23,6 @@ export interface ExternalSessionsDeps {
   readonly attachmentDir?: (sessionId: SessionId) => string
   readonly harborHome?: string
   readonly harborBinDir?: string
-  readonly issueManagedToken?: (ctx: {
-    readonly sessionId: SessionId
-    readonly botId?: string | null
-    readonly workerOwner?: string | null
-    readonly delegatedBy?: string | null
-  }) => string | undefined
-  readonly revokeManagedToken?: (sessionId: SessionId) => void
   readonly sessionService: ISessionService
   readonly agentRegistry: IAgentRegistry
   readonly processHost?: IProcessHostClient
@@ -122,13 +115,6 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
     pendingImports.add(importKey)
     pendingCreations.add(sessionId)
     try {
-      const managedToken = deps.issueManagedToken?.({
-        sessionId,
-        botId: null,
-        workerOwner: null,
-        delegatedBy: null
-      })
-
       const spawned = await adapter.spawnStructured({
         attachmentDir: deps.attachmentDir?.(sessionId),
         sessionId,
@@ -143,20 +129,17 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
           deps.harborHome,
           deps.harborBinDir,
           undefined,
-          undefined,
-          managedToken
+          undefined
         ),
         processHost
       })
 
       if (!spawned.ok) {
-        deps.revokeManagedToken?.(sessionId)
         return spawned
       }
 
       const liveSession = spawned.value
       if (isDisposed()) {
-        deps.revokeManagedToken?.(sessionId)
         await liveSession.stop()
         return err(createHarborError('UNAVAILABLE', 'Supervisor disposed'))
       }

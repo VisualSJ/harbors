@@ -28,13 +28,6 @@ export interface HibernateWakeDeps {
   readonly harborHome: string | undefined
   readonly harborBinDir: string | undefined
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
-  readonly issueManagedToken?: (ctx: {
-    readonly sessionId: SessionId
-    readonly botId?: string | null
-    readonly workerOwner?: string | null
-    readonly delegatedBy?: string | null
-  }) => string | undefined
-  readonly revokeManagedToken?: (sessionId: SessionId) => void
   readonly isDisposed: () => boolean
 }
 
@@ -79,7 +72,6 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
 
     const stopped = await registry.stopHandle(sessionId, handle)
     if (!stopped.ok) return stopped
-    deps.revokeManagedToken?.(sessionId)
     const recorded = eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
       type: 'session.status',
       status: 'dormant',
@@ -166,14 +158,6 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           session.agentKind
         )
 
-      // Issue a fresh managed token on wake/resume (superseding and invalidating any prior token).
-      const managedToken = deps.issueManagedToken?.({
-        sessionId,
-        botId: session.botId,
-        workerOwner: session.createdByBotId,
-        delegatedBy: session.delegatedFrom?.botId ?? null
-      })
-
       const spawned = await adapter.spawnStructured({
         attachmentDir: deps.attachmentDir?.(sessionId),
         sessionId,
@@ -197,13 +181,11 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           harborHome,
           harborBinDir,
           session.createdByBotId,
-          session.delegatedFrom?.botId ?? null,
-          managedToken
+          session.delegatedFrom?.botId ?? null
         )
       })
 
       if (!spawned.ok) {
-        deps.revokeManagedToken?.(sessionId)
         if (!fresh && spawned.error.code === 'NOT_FOUND') {
           eventBridge.recordAndPublishEvent(
             sessionId,
@@ -221,7 +203,6 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
 
       const liveSession = spawned.value
       if (isDisposed() || !sessionService.acceptsRuntimeInput(sessionId)) {
-        deps.revokeManagedToken?.(sessionId)
         await liveSession.stop()
         return err(createHarborError('CONFLICT', 'Resume is no longer current'))
       }

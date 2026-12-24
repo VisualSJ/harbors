@@ -52,13 +52,6 @@ export interface AgentSupervisorOptions {
   readonly harborBinDir?: string
   readonly turnContext?: (sessionId: string, content: string) => string
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
-  readonly issueManagedToken?: (ctx: {
-    readonly sessionId: SessionId
-    readonly botId?: BotId | null
-    readonly workerOwner?: string | null
-    readonly delegatedBy?: string | null
-  }) => string | undefined
-  readonly revokeManagedToken?: (sessionId: SessionId) => void
 }
 
 export interface CreateStructuredAgentInput {
@@ -265,16 +258,12 @@ export function buildSessionEnv(
   harborHome: string | undefined,
   harborBinDir: string | undefined,
   worker?: string | null,
-  delegatedBy?: string | null,
-  managedToken?: string
+  delegatedBy?: string | null
 ): Readonly<Record<string, string>> | undefined {
   const merged: Record<string, string> = {
     ...baseEnv,
     HARBOR_SESSION_ID: sessionId,
     HARBOR_MANAGED_AGENT: '1'
-  }
-  if (managedToken) {
-    merged.HARBOR_MANAGED_TOKEN = managedToken
   }
   if (!botId && worker) merged.HARBOR_WORKER_OWNER = worker
   if (botId) {

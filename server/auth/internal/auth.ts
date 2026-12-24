@@ -338,7 +338,7 @@ export async function loadOrCreateToken(tokenPath: string): Promise<Result<strin
   }
 }
 
-export function verifyBearerToken(expected: string, candidate: string): boolean {
+export function verifyBearerToken(expected: string, candidate: string | undefined): boolean {
   if (typeof expected !== 'string' || typeof candidate !== 'string') {
     return false
   }

@@ -63,7 +63,7 @@ function bridge(browser: WebSocket, target: URL, session: string, token: string)
     const request = RpcRequestSchema.safeParse(json.ok && json.value)
     if (!request.success || request.data.method !== RPC_METHOD.HELLO) return browser.terminate()
     const hello = HelloParamsSchema.safeParse(request.data.params)
-    if (!hello.success || hello.data.clientKind !== 'frontend' || !safeEqual(hello.data.token, session)) {
+    if (!hello.success || hello.data.clientKind !== 'frontend' || !hello.data.token || !safeEqual(hello.data.token, session)) {
       return browser.close(4001, 'Local session expired')
     }
     const message = encodeJsonFrame(frame.kind, { ...request.data, params: { ...hello.data, token } })

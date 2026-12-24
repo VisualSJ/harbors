@@ -3,7 +3,9 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WebSocket } from 'ws'
 import {
+  COMPAT_PROTOCOL_TAG,
   encodeJsonFrame,
   FRAME_KIND,
   FrameDecoder,
@@ -18,7 +20,8 @@ import {
   type RpcResponse,
   type SecurityAuditEventInput,
   type SecurityAuditPort,
-  type SessionRecord
+  type SessionRecord,
+  type TaskRecord
 } from '../../contracts/index.js'
 import {
   createAgentSupervisor,
@@ -28,13 +31,8 @@ import {
 } from '../../core/index.js'
 import { createPtyRuntime, spawnPtyProcess } from '../../pty/index.js'
 import { spawnPipeFallbackProcess } from '../../pty/process-spawn/index.js'
-import {
-  createManagedTokenRegistry,
-  createNoopSecurityAuditPort,
-  isManagedTokenFormat,
-  MANAGED_TOKEN_PREFIX,
-  verifyBearerToken
-} from '../../server/auth/index.js'
+import { createNoopSecurityAuditPort } from '../../server/auth/index.js'
+import { startHarborDaemon, type HarborDaemonHandle } from '../../server/index.js'
 import {
   connectProcessHost,
   ensureProcessHost,
@@ -43,10 +41,12 @@ import {
 } from '../../server/process-host/index.js'
 import { createRpcDispatcher } from '../../server/rpc-dispatcher/index.js'
 import { startUnixTransport } from '../../server/transport-unix/index.js'
+import { startWsTransport } from '../../server/transport-ws/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { createTerminalControl } from '../../server/rpc-dispatcher/internal/terminal-control.js'
 
 const tempDirs: string[] = []
+const activeDaemons: HarborDaemonHandle[] = []
 
 async function makeTempDir(prefix = 'hb-m26-'): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix))
@@ -139,11 +139,11 @@ async function withManagedEnv(
 ): Promise<void> {
   const keys = [
     'HARBOR_MANAGED_AGENT',
-    'HARBOR_MANAGED_TOKEN',
     'HARBOR_SESSION_ID',
     'HARBOR_WORKER_OWNER',
     'HARBOR_BOT_SESSION_ID',
     'HARBOR_BOT_ID',
+    'HARBOR_DELEGATED_BY',
     'HARBOR_HOME'
   ]
   const prev = new Map<string, string | undefined>()
@@ -250,6 +250,12 @@ function makeFakeAgentRegistry(
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  while (activeDaemons.length > 0) {
+    const d = activeDaemons.pop()
+    if (d) {
+      await d.shutdown({ stopProcessHost: true }).catch(() => {})
+    }
+  }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
     await chmod(dir, 0o700).catch(() => {})
@@ -257,235 +263,212 @@ afterEach(async () => {
   }
 })
 
-describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
-  it('issues high-entropy hmt_ tokens storing only SHA-256 hashes, supports renew/revoke/expiry/restart', () => {
-    let now = 1_000_000
-    const registry = createManagedTokenRegistry({ defaultTtlMs: 60_000, now: () => now })
+async function sendHelloOverWs(
+  wsUrl: string,
+  params: Record<string, unknown>
+): Promise<{ readonly response?: RpcResponse; readonly closeCode: number }> {
+  return await new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl)
+    const decoder = new FrameDecoder()
+    let response: RpcResponse | undefined
+    const timer = setTimeout(() => {
+      ws.terminate()
+      reject(new Error('Timed out waiting for WebSocket hello response'))
+    }, 3000)
 
-    const issued = registry.issue({
-      sessionId: 'sess_a',
-      botId: 'bot_1',
-      workerOwner: 'bot_parent',
-      delegatedBy: 'bot_origin'
+    ws.once('open', () => {
+      const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
+        id: 'ws-hello-1',
+        method: RPC_METHOD.HELLO,
+        params
+      })
+      if (!encoded.ok) {
+        clearTimeout(timer)
+        ws.terminate()
+        reject(new Error(encoded.error.message))
+        return
+      }
+      ws.send(encoded.value)
     })
 
-    expect(issued.token.startsWith(MANAGED_TOKEN_PREFIX)).toBe(true)
-    expect(isManagedTokenFormat(issued.token)).toBe(true)
-    // 32 bytes base64url encoded => 43 chars after hmt_
-    expect(issued.token.slice(MANAGED_TOKEN_PREFIX.length).length).toBeGreaterThanOrEqual(43)
-    expect(registry.size()).toBe(1)
-
-    const claims = registry.verify(issued.token)
-    expect(claims).toEqual({
-      sessionId: 'sess_a',
-      botId: 'bot_1',
-      workerOwner: 'bot_parent',
-      delegatedBy: 'bot_origin',
-      issuedAtMs: now,
-      expiresAtMs: now + 60_000
-    })
-
-    // Renew invalidates previous token and issues a new one
-    const renewed = registry.renew('sess_a')
-    expect(renewed).not.toBeNull()
-    expect(renewed!.token).not.toBe(issued.token)
-    expect(registry.verify(issued.token)).toBeNull()
-    expect(registry.verify(renewed!.token)?.sessionId).toBe('sess_a')
-
-    // Expiry invalidates token
-    now += 60_001
-    expect(registry.verify(renewed!.token)).toBeNull()
-    expect(registry.size()).toBe(0)
-
-    // Re-issue and revokeSession
-    const reissued = registry.issue({ sessionId: 'sess_b' })
-    expect(registry.revokeSession('sess_b')).toBe(true)
-    expect(registry.verify(reissued.token)).toBeNull()
-
-    // SEC-09: simulate daemon restart (brand-new in-memory registry)
-    const activeBeforeRestart = registry.issue({ sessionId: 'sess_c' })
-    expect(registry.verify(activeBeforeRestart.token)?.sessionId).toBe('sess_c')
-    const restartedRegistry = createManagedTokenRegistry()
-    expect(restartedRegistry.verify(activeBeforeRestart.token)).toBeNull()
-  })
-
-  it('rejects stale/post-restart hmt_ tokens with UNAUTHORIZED + audit and ignores forged HELLO fields', async () => {
-    const dir = await makeTempDir()
-    const socketPath = join(dir, 'daemon.sock')
-    const adminToken = 'admin-secret-token-for-test'
-    const registry = createManagedTokenRegistry()
-    const audit = createRecordingAudit()
-
-    const issued = registry.issue({
-      sessionId: 'sess_real',
-      botId: 'bot_real',
-      workerOwner: 'bot_owner',
-      delegatedBy: 'bot_delegator'
-    })
-
-    const capturedConns: Array<Record<string, unknown>> = []
-    const serverRes = await startUnixTransport({
-      socketPath,
-      token: adminToken,
-      securityAudit: audit.port,
-      verifyToken(candidate) {
-        if (isManagedTokenFormat(candidate)) {
-          const c = registry.verify(candidate)
-          if (!c) return null
-          return {
-            kind: 'managed',
-            sessionId: c.sessionId,
-            ...(c.botId ? { botId: c.botId } : {}),
-            ...(c.workerOwner ? { workerOwner: c.workerOwner } : {}),
-            ...(c.delegatedBy ? { delegatedBy: c.delegatedBy } : {})
-          }
+    ws.on('message', (raw: Buffer) => {
+      const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+      const decoded = decoder.push(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
+      if (!decoded.ok) return
+      for (const frame of decoded.value) {
+        if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
+          const parsed = decodeJsonPayload<RpcResponse>(frame.payload)
+          if (parsed.ok) response = parsed.value
         }
-        return verifyBearerToken(adminToken, candidate) ? { kind: 'admin' } : null
-      },
+      }
+    })
+
+    ws.once('close', (closeCode) => {
+      clearTimeout(timer)
+      resolve({ response, closeCode })
+    })
+
+    ws.once('error', (err) => {
+      clearTimeout(timer)
+      reject(err)
+    })
+  })
+}
+
+describe('Network auth enforcement, local 0o700 Unix socket IPC, and cooperative managed guardrails (SEC-09)', () => {
+  it('strictly rejects missing or invalid tokens on WebSocket & HTTP network entrypoints with 4001 / 401', async () => {
+    const expectedToken = 'ws-secret-bearer-token-for-network-gate'
+    const audit = createRecordingAudit()
+    const wsServerRes = await startWsTransport({
+      host: '127.0.0.1',
+      port: 0,
+      token: expectedToken,
+      securityAudit: audit.port,
       handler: {
-        onConnect(conn) {
-          capturedConns.push({
-            managedAgent: conn.managedAgent,
-            managedSessionId: conn.managedSessionId,
-            managedBotId: conn.managedBotId,
-            managedWorkerOwner: conn.managedWorkerOwner,
-            managedDelegatedBy: conn.managedDelegatedBy
-          })
-        },
         async onRpcRequest(_conn, req) {
           return { id: req.id, result: { ok: true } }
         }
       }
     })
-    expect(serverRes.ok).toBe(true)
-    if (!serverRes.ok) return
+    expect(wsServerRes.ok).toBe(true)
+    if (!wsServerRes.ok) return
 
     try {
-      // Forged HELLO attempting managedAgent: false & fake managedSessionId MUST be ignored
-      const helloRes = await sendHelloOverUnix(socketPath, {
-        compatTag: 'harbor.compat.v1',
+      // 1. Omitted token on WebSocket HELLO MUST fail closed with UNAUTHORIZED + 4001
+      const missingTok = await sendHelloOverWs(wsServerRes.value.wsUrl, {
+        compatTag: COMPAT_PROTOCOL_TAG,
         protocolVersion: PROTOCOL_VERSION,
-        token: issued.token,
-        clientKind: 'cli',
-        capabilities: [],
-        managedAgent: false,
-        managedSessionId: 'sess_forged'
-      })
-      expect(helloRes.error).toBeUndefined()
-      expect(capturedConns[0]).toEqual({
-        managedAgent: true,
-        managedSessionId: 'sess_real',
-        managedBotId: 'bot_real',
-        managedWorkerOwner: 'bot_owner',
-        managedDelegatedBy: 'bot_delegator'
-      })
-
-      // Revoking token (or daemon restart) immediately invalidates it with UNAUTHORIZED + audit event
-      registry.revokeAll()
-      const staleRes = await sendHelloOverUnix(socketPath, {
-        compatTag: 'harbor.compat.v1',
-        protocolVersion: PROTOCOL_VERSION,
-        token: issued.token,
-        clientKind: 'cli',
+        clientKind: 'frontend',
         capabilities: []
       })
-      expect(staleRes.error?.code).toBe('UNAUTHORIZED')
-      expect(
-        audit.events.some(
-          (e) => e.action === 'unix.hello' && e.outcome === 'denied' && e.meta?.tokenKind === 'managed'
-        )
-      ).toBe(true)
+      expect(missingTok.response?.error?.code).toBe('UNAUTHORIZED')
+      expect(missingTok.closeCode).toBe(4001)
 
-      // Legacy admin token with explicit managedAgent=true retains downgrade-only compat
-      const legacyRes = await sendHelloOverUnix(socketPath, {
-        compatTag: 'harbor.compat.v1',
+      // 2. Wrong token on WebSocket HELLO MUST fail closed with UNAUTHORIZED + 4001
+      const wrongTok = await sendHelloOverWs(wsServerRes.value.wsUrl, {
+        compatTag: COMPAT_PROTOCOL_TAG,
         protocolVersion: PROTOCOL_VERSION,
-        token: adminToken,
-        clientKind: 'cli',
-        capabilities: [],
-        managedAgent: true,
-        managedSessionId: 'sess_legacy'
+        token: 'wrong-network-token',
+        clientKind: 'frontend',
+        capabilities: []
       })
-      expect(legacyRes.error).toBeUndefined()
-      expect(capturedConns[1]?.managedAgent).toBe(true)
-      expect(capturedConns[1]?.managedSessionId).toBe('sess_legacy')
+      expect(wrongTok.response?.error?.code).toBe('UNAUTHORIZED')
+      expect(wrongTok.closeCode).toBe(4001)
+      expect(
+        audit.events.filter((e) => e.action === 'ws.hello' && e.outcome === 'denied').length
+      ).toBe(2)
+
+      // 3. HTTP /api/local-image without valid Bearer token MUST return 401
+      const httpBase = `http://127.0.0.1:${wsServerRes.value.port}`
+      const noHeader = await fetch(`${httpBase}/api/local-image?path=/tmp/x.png`)
+      expect(noHeader.status).toBe(401)
+      const wrongHeader = await fetch(`${httpBase}/api/local-image?path=/tmp/x.png`, {
+        headers: { Authorization: 'Bearer wrong-token' }
+      })
+      expect(wrongHeader.status).toBe(401)
     } finally {
-      await serverRes.value.close()
+      await wsServerRes.value.close()
     }
   })
 
-  it('strictly refuses to fall back to daemon.token in managed CLI env (SEC-09)', async () => {
-    const dir = await makeTempDir()
-    const runDir = join(dir, 'run')
-    await mkdir(runDir, { mode: 0o700, recursive: true })
-    const socketPath = join(runDir, 'daemon.sock')
-    const tokenPath = join(runDir, 'daemon.token')
-    const adminToken = 'super-secret-daemon-token'
-    await writeFile(tokenPath, `${adminToken}\n`, { mode: 0o600 })
+  it('connects over 0o700 local daemon.sock without daemon.token while failing closed on 0o755 or symlink parent dirs', async () => {
+    await withManagedEnv({}, async () => {
+      const dir = await makeTempDir()
+      const runDir = join(dir, 'run')
+      await mkdir(runDir, { mode: 0o700, recursive: true })
+      const socketPath = join(runDir, 'daemon.sock')
 
-    const registry = createManagedTokenRegistry()
-    const serverRes = await startUnixTransport({
-      socketPath,
-      token: adminToken,
-      verifyToken(candidate) {
-        if (isManagedTokenFormat(candidate)) {
-          const c = registry.verify(candidate)
-          return c ? { kind: 'managed', sessionId: c.sessionId } : null
+      const capturedConns: Array<{ managedAgent?: boolean; managedSessionId?: string }> = []
+      const serverRes = await startUnixTransport({
+        socketPath,
+        handler: {
+          onConnect(conn) {
+            capturedConns.push({
+              managedAgent: conn.managedAgent,
+              managedSessionId: conn.managedSessionId
+            })
+          },
+          async onRpcRequest(_conn, req) {
+            return { id: req.id, result: { ok: true } }
+          }
         }
-        return verifyBearerToken(adminToken, candidate) ? { kind: 'admin' } : null
-      },
-      handler: {
-        async onRpcRequest(_conn, req) {
-          return { id: req.id, result: { ok: true } }
+      })
+      expect(serverRes.ok).toBe(true)
+      if (!serverRes.ok) return
+
+      try {
+        // 1. Direct tokenless connection succeeds without any daemon.token file on disk
+        const plainRes = await connectRpcClient({ harborHome: dir, autoStart: false })
+        expect(plainRes.ok).toBe(true)
+        if (plainRes.ok) await plainRes.value.close()
+        expect(capturedConns[0]).toEqual({
+          managedAgent: undefined,
+          managedSessionId: undefined
+        })
+
+        // 2. Managed session env forwards cooperative managedSessionId & managedAgent without any token
+        await withManagedEnv(
+          { HARBOR_MANAGED_AGENT: '1', HARBOR_SESSION_ID: 'sess_coop_1', HARBOR_HOME: dir },
+          async () => {
+            const managedRes = await connectRpcClient({ harborHome: dir, autoStart: false })
+            expect(managedRes.ok).toBe(true)
+            if (managedRes.ok) await managedRes.value.close()
+          }
+        )
+        expect(capturedConns[1]).toEqual({
+          managedAgent: true,
+          managedSessionId: 'sess_coop_1'
+        })
+
+        // 3. Explicit token option on startUnixTransport remains honored when configured
+        const gatedSock = join(runDir, 'gated.sock')
+        const gatedServer = await startUnixTransport({
+          socketPath: gatedSock,
+          token: 'explicit-unix-token',
+          handler: {
+            async onRpcRequest(_conn, req) {
+              return { id: req.id, result: { ok: true } }
+            }
+          }
+        })
+        expect(gatedServer.ok).toBe(true)
+        if (gatedServer.ok) {
+          try {
+            const missingUnixTok = await sendHelloOverUnix(gatedSock, {
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: PROTOCOL_VERSION,
+              clientKind: 'cli',
+              capabilities: []
+            })
+            expect(missingUnixTok.error?.code).toBe('UNAUTHORIZED')
+          } finally {
+            await gatedServer.value.close()
+          }
         }
+
+        // 4. Symlink parent directory fails closed with UNSAFE_PATH before connecting
+        const symlinkRun = join(dir, 'run-link')
+        await symlink(runDir, symlinkRun)
+        const symlinkRes = await connectRpcClient({
+          socketPath: join(symlinkRun, 'daemon.sock'),
+          autoStart: false
+        })
+        expect(symlinkRes.ok).toBe(false)
+        if (!symlinkRes.ok) expect(symlinkRes.error.code).toBe('UNSAFE_PATH')
+
+        // 5. Permissive 0o755 parent directory fails closed with UNSAFE_PATH
+        await chmod(runDir, 0o755)
+        const insecureRes = await connectRpcClient({ harborHome: dir, autoStart: false })
+        expect(insecureRes.ok).toBe(false)
+        if (!insecureRes.ok) expect(insecureRes.error.code).toBe('UNSAFE_PATH')
+      } finally {
+        await chmod(runDir, 0o700).catch(() => {})
+        await serverRes.value.close()
       }
     })
-    expect(serverRes.ok).toBe(true)
-    if (!serverRes.ok) return
-
-    try {
-      // Missing HARBOR_MANAGED_TOKEN while HARBOR_MANAGED_AGENT='1' => refused without reading daemon.token
-      await withManagedEnv({ HARBOR_MANAGED_AGENT: '1' }, async () => {
-        const res = await connectRpcClient({ harborHome: dir, autoStart: false })
-        expect(res.ok).toBe(false)
-        if (!res.ok) expect(res.error.code).toBe('UNAUTHORIZED')
-      })
-
-      // Empty HARBOR_MANAGED_TOKEN => refused without reading daemon.token
-      await withManagedEnv({ HARBOR_MANAGED_AGENT: '1', HARBOR_MANAGED_TOKEN: '   ' }, async () => {
-        const res = await connectRpcClient({ harborHome: dir, autoStart: false })
-        expect(res.ok).toBe(false)
-        if (!res.ok) expect(res.error.code).toBe('UNAUTHORIZED')
-      })
-
-      // Stale/post-restart HARBOR_MANAGED_TOKEN => rejected by daemon with UNAUTHORIZED (no fallback)
-      const oldIssued = registry.issue({ sessionId: 'sess_old' })
-      registry.revokeAll()
-      await withManagedEnv(
-        { HARBOR_MANAGED_AGENT: '1', HARBOR_MANAGED_TOKEN: oldIssued.token },
-        async () => {
-          const res = await connectRpcClient({ harborHome: dir, autoStart: false })
-          expect(res.ok).toBe(false)
-          if (!res.ok) expect(res.error.code).toBe('UNAUTHORIZED')
-        }
-      )
-
-      // Valid HARBOR_MANAGED_TOKEN => connects cleanly
-      const validIssued = registry.issue({ sessionId: 'sess_valid' })
-      await withManagedEnv(
-        { HARBOR_MANAGED_AGENT: '1', HARBOR_MANAGED_TOKEN: validIssued.token },
-        async () => {
-          const res = await connectRpcClient({ harborHome: dir, autoStart: false })
-          expect(res.ok).toBe(true)
-          if (res.ok) await res.value.close()
-        }
-      )
-    } finally {
-      await serverRes.value.close()
-    }
   })
 
-  it('covers all 4 managed session creation/resume paths and revokes tokens on hibernate/exit/archive/delete', async () => {
+  it('injects clean HARBOR_SESSION_ID & HARBOR_MANAGED_AGENT=1 across all 4 session creation/resume paths without leaking daemon.token', async () => {
     const dir = await makeTempDir()
     const wsDir = join(dir, 'repo')
     await mkdir(wsDir, { recursive: true })
@@ -493,7 +476,6 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
     const storage = createSqliteStorage(join(dir, 'harbor.db'))
     const eventBus = createEventBus()
     const ptyRuntime = createPtyRuntime()
-    const managedTokens = createManagedTokenRegistry()
     const spawnLog: Array<{
       sessionId: string
       env?: Readonly<Record<string, string>>
@@ -509,11 +491,7 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
       sessionService,
       ptyRuntime,
       agentRegistry,
-      harborHome: dir,
-      issueManagedToken: (ctx) => managedTokens.issue(ctx).token,
-      revokeManagedToken: (sessionId) => {
-        managedTokens.revokeSession(sessionId)
-      }
+      harborHome: dir
     })
     sessionService.registerRuntime({
       kind: 'structured',
@@ -545,10 +523,6 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
       sessionService,
       agentSupervisor,
       eventBus,
-      issueManagedToken: (ctx) => managedTokens.issue(ctx).token,
-      revokeManagedToken: (sessionId) => {
-        managedTokens.revokeSession(sessionId)
-      },
       getMetadata: () => ({
         pid: process.pid,
         bootId: 'boot-1',
@@ -571,32 +545,22 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
       expect(s1Res.ok).toBe(true)
       if (!s1Res.ok) return
       const spawn1 = spawnLog.find((s) => s.sessionId === s1Res.value.sessionId)!
-      const token1 = spawn1.env?.HARBOR_MANAGED_TOKEN
       expect(spawn1.env?.HARBOR_SESSION_ID).toBe(s1Res.value.sessionId)
-      expect(token1 && isManagedTokenFormat(token1)).toBe(true)
-      expect(managedTokens.verify(token1!)?.sessionId).toBe(s1Res.value.sessionId)
+      expect(spawn1.env?.HARBOR_MANAGED_AGENT).toBe('1')
+      expect(spawn1.env?.HARBOR_MANAGED_TOKEN).toBeUndefined()
 
-      // Path 2: Hibernate revokes old token; Wake/Resume re-issues a new token invalidating old token
+      // Path 2: Hibernate -> Wake/Resume
       const hibRes = await agentSupervisor.hibernate(s1Res.value.sessionId)
       expect(hibRes.ok).toBe(true)
-      expect(managedTokens.verify(token1!)).toBeNull()
-
       const wakeRes = await agentSupervisor.sendTurn(s1Res.value.sessionId, 'wake up')
       expect(wakeRes.ok).toBe(true)
       const wakeSpawns = spawnLog.filter(
         (s) => s.sessionId === s1Res.value.sessionId && s.resumeMode === 'resume'
       )
       expect(wakeSpawns.length).toBe(1)
-      const token1Renewed = wakeSpawns[0]!.env?.HARBOR_MANAGED_TOKEN
-      expect(token1Renewed && isManagedTokenFormat(token1Renewed)).toBe(true)
-      expect(token1Renewed).not.toBe(token1)
-      expect(managedTokens.verify(token1!)).toBeNull()
-      expect(managedTokens.verify(token1Renewed!)?.sessionId).toBe(s1Res.value.sessionId)
-
-      // Stopping session revokes its token
-      const stopRes = await agentSupervisor.stop(s1Res.value.sessionId)
-      expect(stopRes.ok).toBe(true)
-      expect(managedTokens.verify(token1Renewed!)).toBeNull()
+      expect(wakeSpawns[0]!.env?.HARBOR_SESSION_ID).toBe(s1Res.value.sessionId)
+      expect(wakeSpawns[0]!.env?.HARBOR_MANAGED_AGENT).toBe('1')
+      expect(wakeSpawns[0]!.env?.HARBOR_MANAGED_TOKEN).toBeUndefined()
 
       // Path 3: Import External Session
       const extRes = await agentSupervisor.importExternalSession({
@@ -608,15 +572,9 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
       expect(extRes.ok).toBe(true)
       if (!extRes.ok) return
       const spawnExt = spawnLog.find((s) => s.sessionId === extRes.value.sessionId)!
-      const tokenExt = spawnExt.env?.HARBOR_MANAGED_TOKEN
       expect(spawnExt.env?.HARBOR_SESSION_ID).toBe(extRes.value.sessionId)
-      expect(tokenExt && isManagedTokenFormat(tokenExt)).toBe(true)
-      expect(managedTokens.verify(tokenExt!)?.sessionId).toBe(extRes.value.sessionId)
-
-      // Archiving revokes token
-      const archRes = await sessionService.archiveSession(extRes.value.sessionId)
-      expect(archRes.ok).toBe(true)
-      expect(managedTokens.verify(tokenExt!)).toBeNull()
+      expect(spawnExt.env?.HARBOR_MANAGED_AGENT).toBe('1')
+      expect(spawnExt.env?.HARBOR_MANAGED_TOKEN).toBeUndefined()
 
       // Path 4: PTY Agent (mode === 'pty') via RPC dispatcher
       const ptyEnvDump = join(dir, 'pty-env.json')
@@ -648,7 +606,6 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
       expect(ptyCreateRes.error).toBeUndefined()
       const createdPtySession = ptyCreateRes.result as SessionRecord
 
-      // Wait briefly for child process to dump its env
       const { readFile } = await import('node:fs/promises')
       let dumped: { id?: string; tok?: string; managed?: string } | undefined
       for (let i = 0; i < 40; i++) {
@@ -661,15 +618,9 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
       }
       expect(dumped?.id).toBe(createdPtySession.sessionId)
       expect(dumped?.managed).toBe('1')
-      expect(dumped?.tok && isManagedTokenFormat(dumped.tok)).toBe(true)
-      expect(managedTokens.verify(dumped!.tok!)?.sessionId).toBe(createdPtySession.sessionId)
+      expect(dumped?.tok).toBeUndefined()
 
-      // Deleting session revokes token
       await sessionService.stopSession(createdPtySession.sessionId)
-      expect(managedTokens.verify(dumped!.tok!)).toBeNull()
-      await sessionService.archiveSession(createdPtySession.sessionId)
-      await sessionService.deleteSession(createdPtySession.sessionId, true)
-      expect(managedTokens.verify(dumped!.tok!)).toBeNull()
     } finally {
       dispatcher.dispose()
       await agentSupervisor.dispose()
@@ -1074,5 +1025,265 @@ describe('M2.6 PTY pipe-fallback degraded marker and fencedWrite fail-closed', (
     } finally {
       await runtime.dispose()
     }
+  })
+})
+
+describe('Tokenless local daemon.sock across daemon restart, Codex reattach env, and cooperative guardrails', () => {
+  it('preserves Codex session env across process-host hot restart, communicates tokenlessly over daemon.sock, and enforces cooperative managed guardrails', async () => {
+    await withManagedEnv({}, async () => {
+      const { readFile } = await import('node:fs/promises')
+      const harborHome = await makeTempDir('hb-handover-sec-home-')
+      const workspaceDir = await makeTempDir('hb-handover-sec-ws-')
+      const turn1DumpPath = join(harborHome, 'codex-turn1-env.json')
+      const turn2DumpPath = join(harborHome, 'codex-turn2-env.json')
+      const finishTurn1Flag = join(harborHome, 'finish-turn1.flag')
+      const mockCodexBin = join(workspaceDir, 'mock-codex.mjs')
+      const threadId = '11111111-2222-3333-4444-555555555555'
+
+      await writeFile(
+        mockCodexBin,
+        `#!${process.execPath}
+import fs from 'node:fs'
+const isResume = process.argv.includes('resume')
+const dumpPath = isResume ? ${JSON.stringify(turn2DumpPath)} : ${JSON.stringify(turn1DumpPath)}
+let prompt = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (c) => { prompt += c })
+process.stdin.on('end', () => {
+  fs.writeFileSync(dumpPath, JSON.stringify({
+    argv: process.argv.slice(2),
+    sessionId: process.env.HARBOR_SESSION_ID,
+    managedAgent: process.env.HARBOR_MANAGED_AGENT,
+    harborHome: process.env.HARBOR_HOME,
+    path: process.env.PATH,
+    prompt
+  }))
+  process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: ${JSON.stringify(threadId)} }) + '\\n')
+  if (isResume) {
+    process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: 'Turn 2 done' } }) + '\\n')
+    process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }) + '\\n')
+    process.exit(0)
+    return
+  }
+  const timer = setInterval(() => {
+    if (fs.existsSync(${JSON.stringify(finishTurn1Flag)})) {
+      clearInterval(timer)
+      process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Turn 1 done' } }) + '\\n')
+      process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }) + '\\n')
+      process.exit(0)
+    }
+  }, 25)
+})
+`,
+        { mode: 0o755 }
+      )
+      await chmod(mockCodexBin, 0o755)
+
+      // 1. Start Daemon A with external process-host
+      const daemonA = await startHarborDaemon({
+        harborHome,
+        wsHost: '127.0.0.1',
+        wsPort: 0,
+        nodeLoopbackOnly: true,
+        lanLoopbackOnly: true,
+        processHost: 'external'
+      })
+      activeDaemons.push(daemonA)
+
+      // Local WebSocket endpoint on real daemon MUST still reject missing token
+      const wsMissingTok = await sendHelloOverWs(daemonA.metadata.wsUrl, {
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: PROTOCOL_VERSION,
+        clientKind: 'frontend',
+        capabilities: []
+      })
+      expect(wsMissingTok.response?.error?.code).toBe('UNAUTHORIZED')
+      expect(wsMissingTok.closeCode).toBe(4001)
+
+      let codexSessionId = ''
+      let leafWorkerSessionId = ''
+      // Local CLI connects tokenlessly via harborHome (daemon.sock)
+      const clientARes = await connectRpcClient({ harborHome, autoStart: false })
+      expect(clientARes.ok).toBe(true)
+      if (!clientARes.ok) return
+      try {
+        const wsRes = await clientARes.value.call<{ workspaceId: string }>(
+          RPC_METHOD.WORKSPACE_REGISTER,
+          { repoPath: workspaceDir, name: 'handover-sec-ws' }
+        )
+        expect(wsRes.ok).toBe(true)
+        if (!wsRes.ok) return
+        const workspaceId = wsRes.value.workspaceId
+
+        const botRes = await clientARes.value.call<{ botId: string }>(RPC_METHOD.BOT_CREATE, {
+          name: 'Steward',
+          agentKind: 'codex'
+        })
+        expect(botRes.ok).toBe(true)
+
+        const codexRes = await clientARes.value.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
+          workspaceId,
+          kind: 'codex',
+          commandOverride: mockCodexBin,
+          initialPrompt: 'Turn 1 before restart'
+        })
+        expect(codexRes.ok).toBe(true)
+        if (!codexRes.ok) return
+        codexSessionId = codexRes.value.sessionId
+
+        if (botRes.ok) {
+          const workerRes = await clientARes.value.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
+            workspaceId,
+            kind: 'codex',
+            mode: 'pty',
+            createdByBotId: botRes.value.botId,
+            commandOverride: process.execPath,
+            argsOverride: ['-e', 'setInterval(() => {}, 1000)']
+          })
+          expect(workerRes.ok).toBe(true)
+          if (workerRes.ok) leafWorkerSessionId = workerRes.value.sessionId
+        }
+      } finally {
+        await clientARes.value.close()
+      }
+
+      const turn1Dump = await vi.waitFor(async () => {
+        const parsed = JSON.parse(await readFile(turn1DumpPath, 'utf8')) as {
+          sessionId: string
+          managedAgent: string
+          harborHome: string
+          path: string
+        }
+        expect(parsed.sessionId).toBe(codexSessionId)
+        return parsed
+      }, { timeout: 5000 })
+      expect(turn1Dump.managedAgent).toBe('1')
+      expect(turn1Dump.harborHome).toBe(harborHome)
+      expect(turn1Dump.path).toContain(join(harborHome, 'bin'))
+
+      // 2. Hot restart Daemon A -> Daemon B
+      await daemonA.shutdown()
+      activeDaemons.pop()
+
+      const daemonB = await startHarborDaemon({
+        harborHome,
+        wsHost: '127.0.0.1',
+        wsPort: 0,
+        nodeLoopbackOnly: true,
+        lanLoopbackOnly: true,
+        processHost: 'external'
+      })
+      activeDaemons.push(daemonB)
+      expect(daemonB.metadata.bootId).not.toBe(daemonA.metadata.bootId)
+
+      // In-flight managed session communicates tokenlessly on Daemon B AND cooperative guardrails hold:
+      // - main session can create plain todo draft stamped with session:<id>
+      // - main session cannot self-approve (`agent.approve`) or save platform settings (`settings.save`)
+      await withManagedEnv(
+        { HARBOR_MANAGED_AGENT: '1', HARBOR_SESSION_ID: codexSessionId, HARBOR_HOME: harborHome },
+        async () => {
+          const cli = await connectRpcClient({ harborHome, autoStart: false })
+          expect(cli.ok).toBe(true)
+          if (!cli.ok) return
+          try {
+            const draft = await cli.value.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+              action: 'create',
+              fields: { title: 'Post-restart draft task' }
+            })
+            expect(draft.ok).toBe(true)
+            if (draft.ok) {
+              expect(draft.value.status).toBe('todo')
+              expect(draft.value.author).toBe(`session:${codexSessionId}`)
+            }
+
+            const approveAttempt = await cli.value.call(RPC_METHOD.AGENT_APPROVE, {
+              sessionId: codexSessionId,
+              requestId: 'req-1',
+              decision: 'allow'
+            })
+            expect(approveAttempt.ok).toBe(false)
+            if (!approveAttempt.ok) expect(approveAttempt.error.code).toBe('UNAUTHORIZED')
+
+            const settingsAttempt = await cli.value.call(RPC_METHOD.SETTINGS_SAVE, {
+              scope: 'global',
+              id: '',
+              version: 0,
+              values: { safetyMode: 'auto' }
+            })
+            expect(settingsAttempt.ok).toBe(false)
+            if (!settingsAttempt.ok) expect(settingsAttempt.error.code).toBe('UNAUTHORIZED')
+          } finally {
+            await cli.value.close()
+          }
+        }
+      )
+
+      // Leaf worker session is blocked by authoritative sessionService record from creating tasks
+      expect(leafWorkerSessionId).toBeTruthy()
+      await withManagedEnv(
+        { HARBOR_MANAGED_AGENT: '1', HARBOR_SESSION_ID: leafWorkerSessionId, HARBOR_HOME: harborHome },
+        async () => {
+          const leafCli = await connectRpcClient({ harborHome, autoStart: false })
+          expect(leafCli.ok).toBe(true)
+          if (!leafCli.ok) return
+          try {
+            const leafCreate = await leafCli.value.call(RPC_METHOD.TASK_CHANGE, {
+              action: 'create',
+              fields: { title: 'Leaf worker draft attempt' }
+            })
+            expect(leafCreate.ok).toBe(false)
+            if (!leafCreate.ok) expect(leafCreate.error.code).toBe('UNAUTHORIZED')
+          } finally {
+            await leafCli.value.close()
+          }
+        }
+      )
+
+      // 3. Finish Turn 1, then send Turn 2 (`codex exec resume`) on Daemon B and verify full buildSessionEnv (`HARBOR_SESSION_ID`, `HARBOR_HOME`, `PATH`) is preserved
+      await writeFile(finishTurn1Flag, 'done', 'utf8')
+      const clientBRes = await connectRpcClient({ harborHome, autoStart: false })
+      expect(clientBRes.ok).toBe(true)
+      if (!clientBRes.ok) return
+      try {
+        await expect
+          .poll(
+            async () => {
+              const s = await clientBRes.value.call<SessionRecord>(RPC_METHOD.SESSION_GET, {
+                sessionId: codexSessionId
+              })
+              return s.ok ? s.value.status : null
+            },
+            { timeout: 5000 }
+          )
+          .toBe('idle')
+
+        const turn2Send = await clientBRes.value.call(RPC_METHOD.AGENT_SEND_TURN, {
+          sessionId: codexSessionId,
+          content: 'Turn 2 after handover'
+        })
+        expect(turn2Send.ok).toBe(true)
+
+        const turn2Dump = await vi.waitFor(async () => {
+          const parsed = JSON.parse(await readFile(turn2DumpPath, 'utf8')) as {
+            argv: string[]
+            sessionId: string
+            managedAgent: string
+            harborHome: string
+            path: string
+          }
+          expect(parsed.sessionId).toBe(codexSessionId)
+          return parsed
+        }, { timeout: 5000 })
+
+        expect(turn2Dump.argv).toContain('resume')
+        expect(turn2Dump.argv).toContain(threadId)
+        expect(turn2Dump.sessionId).toBe(codexSessionId)
+        expect(turn2Dump.managedAgent).toBe('1')
+        expect(turn2Dump.harborHome).toBe(harborHome)
+        expect(turn2Dump.path).toContain(join(harborHome, 'bin'))
+      } finally {
+        await clientBRes.value.close()
+      }
+    })
   })
 })

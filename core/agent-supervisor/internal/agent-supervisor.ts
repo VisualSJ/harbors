@@ -110,8 +110,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     harborHome,
     harborBinDir,
     beforeSessionSpawn: options.beforeSessionSpawn,
-    issueManagedToken: options.issueManagedToken,
-    revokeManagedToken: options.revokeManagedToken,
     isDisposed
   })
 
@@ -119,8 +117,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     attachmentDir: options.attachmentDir,
     harborHome,
     harborBinDir,
-    issueManagedToken: options.issueManagedToken,
-    revokeManagedToken: options.revokeManagedToken,
     sessionService,
     agentRegistry,
     processHost,
@@ -140,7 +136,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
   const unsubscribeRemoval = eventBus.subscribe((event) => {
     if (event.kind === 'session' && event.payload.type === 'session.removed') {
-      options.revokeManagedToken?.(event.payload.sessionId)
       eventBridge.forgetSession(event.payload.sessionId)
       registry.clearIdleTimer(event.payload.sessionId)
     }
@@ -404,13 +399,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           await options.beforeSessionSpawn(pendingRecord).catch(() => {})
         }
 
-        const managedToken = options.issueManagedToken?.({
-          sessionId,
-          botId: input.botId,
-          workerOwner: input.createdByBotId,
-          delegatedBy: input.delegatedFrom?.botId ?? null
-        })
-
         const spawned = await adapter.spawnStructured({
           attachmentDir: options.attachmentDir?.(sessionId),
           sessionId,
@@ -428,8 +416,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             harborHome,
             harborBinDir,
             input.createdByBotId,
-            input.delegatedFrom?.botId ?? null,
-            managedToken
+            input.delegatedFrom?.botId ?? null
           ),
           commandOverride: input.commandOverride,
           argsOverride: input.argsOverride,
@@ -437,13 +424,11 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         })
 
         if (!spawned.ok) {
-          options.revokeManagedToken?.(sessionId)
           return spawned
         }
 
         const liveSession = spawned.value
         if (disposed) {
-          options.revokeManagedToken?.(sessionId)
           await liveSession.stop()
           return err(createHarborError('UNAVAILABLE', 'Supervisor disposed'))
         }
@@ -803,7 +788,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
       const result = await registry.stopHandle(sessionId, handle)
       if (!result.ok) return result
-      options.revokeManagedToken?.(sessionId)
       const session = sessionService.getSession(sessionId)
       if (!session) return err(createHarborError('NOT_FOUND', 'Session removed during stop'))
       const recorded = eventBridge.recordAndPublishEvent(
@@ -896,11 +880,24 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         })
       }
 
+      const delegatedBy =
+        existing.delegatedFrom?.botId ?? existing.launch?.delegatedFrom?.botId ?? null
+
       const attached = await adapter.attachStructured({
         processHost,
         hostedProcess: info,
         cwd: existing.cwd,
-        workspaceId: existing.workspaceId
+        workspaceId: existing.workspaceId,
+        isBotHome: Boolean(existing.botId),
+        env: buildSessionEnv(
+          existing.sessionId,
+          undefined,
+          existing.botId,
+          harborHome,
+          harborBinDir,
+          existing.createdByBotId,
+          delegatedBy
+        )
       })
       if (!attached.ok) {
         return attached

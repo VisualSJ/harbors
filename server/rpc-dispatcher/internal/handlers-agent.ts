@@ -549,12 +549,6 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           ptyCommand = resolvedKind
         }
         const sessionId = 'sess_' + randomUUID()
-        const managedToken = ctx.deps.issueManagedToken?.({
-          sessionId,
-          botId: null,
-          workerOwner: createdByBotId ?? null,
-          delegatedBy: null
-        })
         const termRes = await sessionService.createTerminalSession({
           sessionId,
           workspaceId,
@@ -569,12 +563,10 @@ export function createAgentHandlers(ctx: DispatcherContext) {
             ...env,
             HARBOR_SESSION_ID: sessionId,
             HARBOR_MANAGED_AGENT: '1',
-            ...(managedToken ? { HARBOR_MANAGED_TOKEN: managedToken } : {}),
             ...(createdByBotId ? { HARBOR_WORKER_OWNER: createdByBotId } : {})
           }
         })
         if (!termRes.ok) {
-          ctx.deps.revokeManagedToken?.(sessionId)
           return rpcErr(id, termRes.error)
         }
         return rpcOk(id, withApprovals(termRes.value.session))

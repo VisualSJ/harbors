@@ -17,7 +17,7 @@ export interface BotInstructionSyncController {
   attachBotService(botService: IBotService): void
   beforeSessionSpawn(session: SessionRecord): Promise<void>
   syncAllExistingBots(): Promise<void>
-  dispose(): void
+  dispose(): Promise<void>
 }
 
 export function createBotInstructionSyncController(
@@ -32,6 +32,7 @@ export function createBotInstructionSyncController(
 
   let botService: IBotService | null = null
   let disposed = false
+  let inFlight: Promise<void> = Promise.resolve()
 
   async function syncSafely(botId: BotId, syncOptions?: SyncBotInstructionsOptions): Promise<void> {
     if (disposed || !botService) return
@@ -43,13 +44,19 @@ export function createBotInstructionSyncController(
     }
   }
 
+  function runTrackedSync(botId: BotId, syncOptions?: SyncBotInstructionsOptions): Promise<void> {
+    const task = syncSafely(botId, syncOptions)
+    inFlight = inFlight.then(() => task)
+    return task
+  }
+
   const unsubscribe = eventBus.subscribe((event) => {
     if (disposed || event.kind !== 'agent' || event.payload.event.type !== 'turn.finished') {
       return
     }
     const session = sessionService.getSession(event.payload.sessionId)
     if (!session?.botId) return
-    void syncSafely(session.botId, { onlyIfModified: true })
+    void runTrackedSync(session.botId, { onlyIfModified: true })
   })
 
   return {
@@ -59,19 +66,21 @@ export function createBotInstructionSyncController(
 
     async beforeSessionSpawn(session: SessionRecord): Promise<void> {
       if (!session.botId) return
-      await syncSafely(session.botId)
+      await runTrackedSync(session.botId)
     },
 
     async syncAllExistingBots(): Promise<void> {
       if (disposed || !botService) return
       const bots = botService.list()
-      await Promise.all(bots.map((bot) => syncSafely(bot.botId)))
+      await Promise.all(bots.map((bot) => runTrackedSync(bot.botId)))
     },
 
-    dispose(): void {
-      if (disposed) return
-      disposed = true
-      unsubscribe()
+    dispose(): Promise<void> {
+      if (!disposed) {
+        disposed = true
+        unsubscribe()
+      }
+      return inFlight
     }
   }
 }

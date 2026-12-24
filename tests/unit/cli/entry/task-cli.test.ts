@@ -31,7 +31,6 @@ const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord =
 describe('CLI personal task list filtering and status formatting', () => {
   const managedEnvKeys = [
     'HARBOR_MANAGED_AGENT',
-    'HARBOR_MANAGED_TOKEN',
     'HARBOR_SESSION_ID',
     'HARBOR_BOT_SESSION_ID',
     'HARBOR_BOT_ID',
@@ -134,13 +133,21 @@ describe('CLI personal task list filtering and status formatting', () => {
     const prevBot = process.env.HARBOR_BOT_ID
     process.env.HARBOR_BOT_ID = 'bot_1'
     try {
-      const fromBotCreate = await runTask({
+      const fromBotStart = await runTask({
+        subcommand: 'start',
+        positionals: ['t1'],
+        flags: {}
+      })
+      expect(fromBotStart.exitCode).toBe(2)
+      expect('error' in fromBotStart ? fromBotStart.error?.message : '').toContain('Managed sessions')
+
+      const fromBotScheduledCreate = await runTask({
         subcommand: 'create',
         positionals: [],
-        flags: { title: 'Should fail' }
+        flags: { title: 'Scheduled', every: 'daily' }
       })
-      expect(fromBotCreate.exitCode).toBe(2)
-      expect('error' in fromBotCreate ? fromBotCreate.error?.message : '').toContain('Managed sessions')
+      expect(fromBotScheduledCreate.exitCode).toBe(2)
+      expect('error' in fromBotScheduledCreate ? fromBotScheduledCreate.error?.message : '').toContain('--every')
 
       const fromBotEditDesc = await runTask({
         subcommand: 'edit',
@@ -152,6 +159,21 @@ describe('CLI personal task list filtering and status formatting', () => {
     } finally {
       if (prevBot === undefined) delete process.env.HARBOR_BOT_ID
       else process.env.HARBOR_BOT_ID = prevBot
+    }
+
+    const prevWorkerOwner = process.env.HARBOR_WORKER_OWNER
+    process.env.HARBOR_WORKER_OWNER = 'bot_1'
+    try {
+      const fromLeafWorkerCreate = await runTask({
+        subcommand: 'create',
+        positionals: [],
+        flags: { title: 'Leaf worker should not create' }
+      })
+      expect(fromLeafWorkerCreate.exitCode).toBe(1)
+      expect('error' in fromLeafWorkerCreate ? fromLeafWorkerCreate.error?.code : '').toBe('UNAUTHORIZED')
+    } finally {
+      if (prevWorkerOwner === undefined) delete process.env.HARBOR_WORKER_OWNER
+      else process.env.HARBOR_WORKER_OWNER = prevWorkerOwner
     }
   })
 
