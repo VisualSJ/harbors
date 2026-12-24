@@ -175,4 +175,73 @@ describe('design-system primitive helpers', () => {
       expect(content, rel).not.toMatch(/\brgba?\(/)
     }
   })
+
+  it('defines 6 dual-theme --host-* identity token groups and allocates collision-free, order-invariant tones by nodeId', async () => {
+    const feRoot = fileURLToPath(new URL('../../../../frontend/', import.meta.url))
+    const tokensCss = readFileSync(path.join(feRoot, 'design-system/internal/tokens.css'), 'utf8')
+    const [darkSection = '', warmSection = ''] = tokensCss.split("[data-theme='warm']")
+
+    for (let slot = 0; slot < 6; slot++) {
+      for (const suffix of ['bg', 'border', 'fg']) {
+        const token = `--host-${slot}-${suffix}`
+        expect(darkSection).toContain(token)
+        expect(warmSection).toContain(token)
+      }
+    }
+
+    const {
+      HOST_TONE_COUNT,
+      HostLabel,
+      allocateHostTones,
+      hashHostTone,
+      resolveHostTone
+    } = await import('../../../../frontend/design-system/index.js')
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+
+    expect(HOST_TONE_COUNT).toBe(6)
+
+    // Deliberately pick 6 distinct 64-hex nodeIds that all collide onto the exact same raw hash slot
+    const targetSlot = hashHostTone('a'.repeat(64))
+    const collidingIds: string[] = []
+    let candidate = 0
+    while (collidingIds.length < 6) {
+      const id = candidate.toString(16).padStart(64, '0')
+      if (hashHostTone(id) === targetSlot) {
+        collidingIds.push(id)
+      }
+      candidate += 1
+    }
+
+    const mapForward = allocateHostTones(collidingIds)
+    const mapReversed = allocateHostTones([...collidingIds].reverse())
+
+    // 1) Zero collisions across all 6 colliding nodeIds
+    const assignedSet = new Set(collidingIds.map((id) => resolveHostTone(id, mapForward)))
+    expect(assignedSet.size).toBe(6)
+
+    // 2) Order-invariant across different device perspectives (Mac vs Mini vs Mobile Hub)
+    for (const id of collidingIds) {
+      expect(resolveHostTone(id, mapForward)).toBe(resolveHostTone(id, mapReversed))
+    }
+
+    // 3) Graceful deterministic fallback when > 6 hosts exist
+    const seventhId = 'f'.repeat(64)
+    const sevenMap = allocateHostTones([...collidingIds, seventhId])
+    expect(resolveHostTone(seventhId, sevenMap)).toBe(hashHostTone(seventhId))
+
+    // 4) HostLabel renders data-host-tone when online and falls back to data-offline="true" when offline
+    const onlinePill = renderToStaticMarkup(
+      createElement(HostLabel, { name: 'Mini', tone: 2, offline: false })
+    )
+    expect(onlinePill).toContain('class="hb-node-label"')
+    expect(onlinePill).toContain('data-host-tone="2"')
+    expect(onlinePill).not.toContain('data-offline')
+
+    const offlinePill = renderToStaticMarkup(
+      createElement(HostLabel, { name: 'Mini', tone: 2, offline: true })
+    )
+    expect(offlinePill).toContain('data-offline="true"')
+    expect(offlinePill).not.toContain('data-host-tone')
+  })
 })

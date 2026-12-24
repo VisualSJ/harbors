@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   buildTaskPromptContext,
   formatTaskPrompt,
@@ -43,6 +43,9 @@ import {
   TaskIcon,
   Tooltip,
   TooltipProvider,
+  allocateHostTones,
+  resolveHostTone,
+  type HostBadgeMeta,
   TrashIcon,
   type DropdownMenuItemSpec,
   useI18n
@@ -167,6 +170,7 @@ export interface Props {
   request?: { id: string; host?: string }
   hosts?: readonly PeerHost[]
   localName?: string
+  localNodeId?: string
   defaultHost?: string
   assignees?: readonly {
     readonly id: string
@@ -200,6 +204,7 @@ export function TaskCenter({
   request,
   hosts = [],
   localName,
+  localNodeId,
   defaultHost: _defaultHost = '',
   assignees = [],
   workspaces = [],
@@ -310,6 +315,31 @@ export function TaskCenter({
 
   const hostName = (id: string) =>
     id ? (hosts.find((h) => h.id === id)?.name ?? l('离线', 'Offline')) : (localName ?? l('本机', 'This computer'))
+  const effectiveLocalHostId = localNodeId || 'local'
+  const hostToneMap = useMemo(
+    () => allocateHostTones([effectiveLocalHostId, ...hosts.map((h) => h.id)]),
+    [effectiveLocalHostId, hosts]
+  )
+  const hostBadge = useCallback(
+    (id: string): HostBadgeMeta => {
+      if (!id) {
+        return {
+          hostId: effectiveLocalHostId,
+          name: localName ?? l('本机', 'This computer'),
+          tone: resolveHostTone(effectiveLocalHostId, hostToneMap),
+          offline: false
+        }
+      }
+      const peer = hosts.find((h) => h.id === id)
+      return {
+        hostId: id,
+        name: peer?.name ?? l('离线', 'Offline'),
+        tone: resolveHostTone(id, hostToneMap),
+        offline: Boolean(!peer || peer.offline)
+      }
+    },
+    [effectiveLocalHostId, localName, hosts, hostToneMap, locale]
+  )
   const hasPeers = hosts.length > 0
   const displayAssignees = useMemo(
     () =>
@@ -2205,6 +2235,7 @@ export function TaskCenter({
                 progress={progress}
                 progressByHost={progressByHost}
                 hostName={hosts.length ? hostName : undefined}
+                hostBadge={hosts.length ? hostBadge : undefined}
                 onSelect={(id, host) => {
                   const row = relations.byKey.get(host + ':' + id)
                   if (row) openTask(row)

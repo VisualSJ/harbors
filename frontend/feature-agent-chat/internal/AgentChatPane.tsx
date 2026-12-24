@@ -765,8 +765,6 @@ function SessionChat({
           </button>
         </div>
 
-        {firstTurn && launchCatalog.loading && <span role="status">{t('chat.loadingModels')}</span>}
-        {firstTurn && launchCatalog.failed && <Banner variant="danger" action={<Button onClick={launchCatalog.reload}>{t('prefs.retry')}</Button>}>{t('chat.modelsFailed')}</Banner>}
         {isStructured ? (
           <ComposerDock
             queue={queue}
@@ -797,6 +795,9 @@ function SessionChat({
             isExited={isExited}
             updatingConfig={updatingConfig}
             configOptions={effectiveConfigOptions}
+            loadingModels={Boolean(firstTurn && launchCatalog.loading)}
+            modelsFailed={Boolean(firstTurn && launchCatalog.failed)}
+            onReloadModels={launchCatalog.reload}
             agentModeLabel={agentModeLabel}
             workspaceName={workspaceName}
             pendingApprovals={pendingApprovals}

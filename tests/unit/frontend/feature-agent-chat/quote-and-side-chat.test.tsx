@@ -17,6 +17,7 @@ import {
 } from '../../../../frontend/feature-agent-chat/internal/quote-helpers.js'
 import { sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 
 const mount = () => createRoot(document.body.appendChild(document.createElement('div')))
@@ -613,4 +614,93 @@ it('offers AGY model, effort, permissions and attachments before the first Bot t
   expect(document.body.textContent).toContain('Turbo')
   expect(document.querySelectorAll('.hb-chat__config-select--model, .hb-chat__config-select--compact').length).toBe(3)
   expect(document.querySelector<HTMLInputElement>('input[type="file"]')?.accept).toContain('image/png')
+})
+
+it('keeps on-demand model loading pill inside .hb-chat__config-bar and failure banner inside .hb-chat__dock-inner (never naked under .hb-chat)', async () => {
+  const session: SessionRecord = {
+    title: 'AGY', cwd: '/repo', cols: 80, rows: 24, createdAtMs: 1, updatedAtMs: 1, agentMode: 'structured',
+    sessionId: 'agy-ondemand', workspaceId: 'w', agentKind: 'antigravity', botId: 'bot',
+    runtimeKind: 'structured', status: 'dormant', capabilities: ['send', 'configure'],
+    attachmentCapabilities: { images: true, files: true },
+    launch: { safetyMode: 'bypass' }
+  }
+  type DiscoveryReply = {
+    ok: true
+    value: {
+      modelOptions: Array<{
+        kind: string
+        input: 'catalog'
+        onDemand: true
+        models: Array<{ name: string; levels: string[] }>
+      }>
+    }
+  }
+  let resolveDiscovery!: (value: DiscoveryReply) => void
+  const callHostSpy = vi
+    .spyOn(sharedProtocolClient, 'callHost')
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDiscovery = resolve as (value: DiscoveryReply) => void
+        })
+    )
+    .mockResolvedValueOnce({
+      ok: true,
+      value: {
+        modelOptions: [
+          {
+            kind: 'antigravity',
+            input: 'catalog',
+            onDemand: true,
+            models: [{ name: 'gemini-4-neon', levels: ['low', 'high'] }]
+          }
+        ]
+      }
+    } as never)
+
+  try {
+    useAgentsStore.setState({ retainHistory: () => () => {}, chatAttachmentsSupported: true })
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <AgentChatPane
+            sessionId={session.sessionId}
+            record={session}
+            modelOptions={[{ kind: 'antigravity', input: 'catalog', onDemand: true, models: [] }]}
+          />
+        </TooltipProvider>
+      )
+    )
+    act(() => document.querySelector('textarea')?.focus())
+
+    // No naked span[role="status"] directly under .hb-chat
+    expect(document.querySelector('.hb-chat > span[role="status"]')).toBeNull()
+    const loadingPill = document.querySelector('.hb-chat__config-bar .hb-chat__config-loading-pill')
+    expect(loadingPill).not.toBeNull()
+    expect(loadingPill?.getAttribute('role')).toBe('status')
+
+    // Simulate failed discovery (empty models) -> danger banner lives inside .hb-chat__dock-inner
+    await act(async () => {
+      resolveDiscovery({
+        ok: true,
+        value: {
+          modelOptions: [{ kind: 'antigravity', input: 'catalog', onDemand: true, models: [] }]
+        }
+      })
+    })
+    expect(document.querySelector('.hb-chat > .hb-banner')).toBeNull()
+    const dockBanner = document.querySelector('.hb-chat__dock-inner .hb-banner--danger')
+    expect(dockBanner).not.toBeNull()
+
+    // Clicking retry inside the dock banner reloads and swaps seamlessly to model Select pill
+    const retryBtn = dockBanner?.querySelector('button')
+    expect(retryBtn).not.toBeNull()
+    await act(async () => {
+      retryBtn?.click()
+    })
+    expect(document.querySelector('.hb-chat__dock-inner .hb-banner--danger')).toBeNull()
+    expect(document.querySelector('.hb-chat__config-select--model')?.textContent).toBeTruthy()
+  } finally {
+    callHostSpy.mockRestore()
+  }
 })

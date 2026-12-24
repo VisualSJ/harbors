@@ -28,20 +28,6 @@
   flex-shrink: 0;
 }
 
-.hb-bot-row__meta .hb-node-label {
-  display: inline-flex;
-  align-items: center;
-  max-width: 112px;
-  padding: 1px 5px;
-  border-radius: var(--radius-xs);
-  font-size: 10px;
-  line-height: 14px;
-  background: var(--accent-soft);
-  border: 1px solid color-mix(in srgb, var(--accent-fg) 22%, transparent);
-  color: var(--text-secondary);
-  flex-shrink: 1;
-}
-
 .hb-bot-row__purpose {
   font-size: 10.5px;
   line-height: 14px;

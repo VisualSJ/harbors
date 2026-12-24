@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { BotRow } from '../../../../frontend/feature-bot/internal/BotRow.js'
 import { BotSidebarSection } from '../../../../frontend/feature-bot/internal/BotSidebarSection.js'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { ProjectTree } from '../../../../frontend/app-shell/internal/ProjectTree.js'
+import { allocateHostTones, resolveHostTone, TooltipProvider } from '../../../../frontend/design-system/index.js'
 
 describe('BotRow and BotSidebarSection two-line identity layout', () => {
   it('frees 100% first-line title width and shows [host + engine] in multi-host mode without legacy session/worker counts', () => {
@@ -103,5 +104,123 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
     expect(html).toContain('>Codex</span>')
     expect(html).toContain('>跨端回归巡检</span>')
     expect(html).not.toMatch(/chats|会话/)
+  })
+
+  it('assigns consistent distinct host tones across BotSidebarSection and ProjectTree for Mac vs Mini and mutes offline hosts', () => {
+    const macNodeId = '1'.repeat(64)
+    const miniNodeId = '2'.repeat(64)
+    const offlineNodeId = '3'.repeat(64)
+    const tones = allocateHostTones([macNodeId, miniNodeId, offlineNodeId])
+    const macTone = resolveHostTone(macNodeId, tones)
+    const miniTone = resolveHostTone(miniNodeId, tones)
+    expect(macTone).not.toBe(miniTone)
+
+    const hostBadge = (resourceId: string) => {
+      if (resourceId.startsWith(`@${miniNodeId}/`)) {
+        return { hostId: miniNodeId, name: 'Mini', tone: miniTone, offline: false }
+      }
+      if (resourceId.startsWith(`@${offlineNodeId}/`)) {
+        return {
+          hostId: offlineNodeId,
+          name: 'Studio',
+          tone: resolveHostTone(offlineNodeId, tones),
+          offline: true
+        }
+      }
+      return { hostId: macNodeId, name: 'Mac', tone: macTone, offline: false }
+    }
+
+    const botsHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <BotSidebarSection
+          bots={[
+            {
+              botId: 'bot-mac',
+              name: 'Mac Bot',
+              purpose: '',
+              agentKind: 'claude',
+              homePath: '/bots/mac',
+              createdAtMs: 1,
+              updatedAtMs: 1
+            },
+            {
+              botId: `@${miniNodeId}/bot-mini`,
+              name: 'Mini Bot',
+              purpose: '',
+              agentKind: 'codex',
+              homePath: '/bots/mini',
+              createdAtMs: 1,
+              updatedAtMs: 1
+            },
+            {
+              botId: `@${offlineNodeId}/bot-off`,
+              name: 'Offline Bot',
+              purpose: '',
+              agentKind: 'antigravity',
+              homePath: '/bots/off',
+              createdAtMs: 1,
+              updatedAtMs: 1
+            }
+          ]}
+          hostBadge={hostBadge}
+          selectedId={null}
+          canCreateBot
+          supportsStructured
+          conversations={() => []}
+          sortRows={(rows) => rows}
+          pinItem={(id) => ({ id: `pin-${id}`, label: 'Pin', onSelect: () => {} })}
+          onAddBot={() => {}}
+          onSelectBot={() => {}}
+          onOpenSettings={() => {}}
+          onNewChat={() => {}}
+          onRemoveBot={() => {}}
+        />
+      </TooltipProvider>
+    )
+
+    const projectsHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <ProjectTree
+          workspaces={[
+            {
+              workspaceId: 'ws-mac',
+              name: 'harbors',
+              path: '/mac/harbors',
+              repoPath: '/mac/harbors',
+              branch: 'main',
+              isMainWorktree: true,
+              createdAtMs: 1
+            },
+            {
+              workspaceId: `@${miniNodeId}/ws-mini`,
+              name: 'harbors',
+              path: '/mini/harbors',
+              repoPath: '/mini/harbors',
+              branch: 'main',
+              isMainWorktree: true,
+              createdAtMs: 1
+            }
+          ]}
+          sessions={[]}
+          selectedId={null}
+          hostBadge={hostBadge}
+          sortRows={(rows) => rows}
+          pinItem={(id) => ({ id: `pin-${id}`, label: 'Pin', onSelect: () => {} })}
+          canCreateAgent
+          canCreateTerminal
+          onTerminal={() => {}}
+          onAgent={() => {}}
+          onAdd={() => {}}
+          onSelect={() => {}}
+          onRemove={() => {}}
+        />
+      </TooltipProvider>
+    )
+
+    expect(botsHtml).toContain(`data-host-tone="${macTone}" title="Mac">Mac</small>`)
+    expect(botsHtml).toContain(`data-host-tone="${miniTone}" title="Mini">Mini</small>`)
+    expect(botsHtml).toContain('data-offline="true" title="Studio">Studio</small>')
+    expect(projectsHtml).toContain(`data-host-tone="${macTone}" title="Mac">Mac</small>`)
+    expect(projectsHtml).toContain(`data-host-tone="${miniTone}" title="Mini">Mini</small>`)
   })
 })

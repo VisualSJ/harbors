@@ -1452,6 +1452,34 @@
   max-width: 156px;
 }
 
+.hb-chat__config-loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 60px;
+  max-width: 210px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  user-select: none;
+}
+
+.hb-chat__config-loading-spinner {
+  width: 11px;
+  height: 11px;
+  border-color: var(--border-default);
+  border-top-color: var(--text-muted);
+  border-right-color: var(--text-muted);
+}
+
 .hb-chat__mode-pill {
   display: inline-flex;
   align-items: center;
@@ -1636,13 +1664,18 @@
   gap: 6px;
 }
 
-.hb-chat__config-sheet .hb-radix-select__trigger {
+.hb-chat__config-sheet .hb-radix-select__trigger,
+.hb-chat__config-sheet .hb-chat__config-loading-pill {
   width: 100%;
   max-width: none;
   justify-content: space-between;
   height: 32px;
   padding: 0 10px;
   font-size: 12px;
+}
+
+.hb-chat__config-sheet .hb-chat__config-loading-pill {
+  justify-content: flex-start;
 }
 
 /* Leave room for the transcript while a soft keyboard or approvals are visible. */

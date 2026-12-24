@@ -3,7 +3,19 @@ import './internal/primitives.css'
 import './internal/materials.css'
 
 export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from './internal/Button.js'
-export { Badge, HostLabel, type BadgeProps, type BadgeVariant } from './internal/Badge.js'
+export {
+  Badge,
+  HOST_TONE_COUNT,
+  HostLabel,
+  allocateHostTones,
+  hashHostTone,
+  resolveHostTone,
+  type BadgeProps,
+  type BadgeVariant,
+  type HostBadgeMeta,
+  type HostLabelProps,
+  type HostTone
+} from './internal/Badge.js'
 export { StatusDot, StatusIcon, type StatusDotProps, type StatusDotTone } from './internal/StatusDot.js'
 export {
   Panel,

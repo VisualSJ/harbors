@@ -87,3 +87,52 @@ it('highlights strictly one result and aligns Enter with ArrowDown/ArrowUp when 
   })
   expect(opened).toEqual(['session-alpha'])
 })
+
+it('filters by hostBadge name and renders per-host colored HostLabel pills in WorkspaceSearch', async () => {
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    el.remove()
+    vi.unstubAllGlobals()
+  })
+
+  await act(async () =>
+    root.render(
+      <WorkspaceSearch
+        pages={[]}
+        hosts={[]}
+        items={[
+          {
+            label: 'RD Bot',
+            context: 'Bot',
+            hostBadge: { hostId: '1'.repeat(64), name: 'Mac', tone: 1, offline: false },
+            open: () => {}
+          },
+          {
+            label: 'RD Bot',
+            context: 'Bot',
+            hostBadge: { hostId: '2'.repeat(64), name: 'Mini', tone: 4, offline: false },
+            open: () => {}
+          }
+        ]}
+        close={() => {}}
+        show={() => {}}
+      />
+    )
+  )
+
+  expect(document.body.querySelectorAll('.hb-search-results .hb-node-label')).toHaveLength(2)
+
+  const input = document.body.querySelector<HTMLInputElement>('.hb-workspace-search input[type=search]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'mini')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  const pills = document.body.querySelectorAll('.hb-search-results .hb-node-label')
+  expect(pills).toHaveLength(1)
+  expect(pills[0]?.getAttribute('data-host-tone')).toBe('4')
+  expect(pills[0]?.textContent).toBe('Mini')
+})

@@ -1032,14 +1032,63 @@
 
 .hb-node-label {
   display: inline-block;
-  max-width: 45%;
+  vertical-align: middle;
+  max-width: 112px;
   min-width: 0;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
-  color: var(--text-secondary);
-  font-size: var(--font-size-meta);
-  font-weight: 400;
+  background: var(--host-0-bg);
+  border: 1px solid var(--host-0-border);
+  color: var(--host-0-fg);
+  flex-shrink: 1;
+}
+
+.hb-node-label[data-host-tone='0'] {
+  background: var(--host-0-bg);
+  border-color: var(--host-0-border);
+  color: var(--host-0-fg);
+}
+
+.hb-node-label[data-host-tone='1'] {
+  background: var(--host-1-bg);
+  border-color: var(--host-1-border);
+  color: var(--host-1-fg);
+}
+
+.hb-node-label[data-host-tone='2'] {
+  background: var(--host-2-bg);
+  border-color: var(--host-2-border);
+  color: var(--host-2-fg);
+}
+
+.hb-node-label[data-host-tone='3'] {
+  background: var(--host-3-bg);
+  border-color: var(--host-3-border);
+  color: var(--host-3-fg);
+}
+
+.hb-node-label[data-host-tone='4'] {
+  background: var(--host-4-bg);
+  border-color: var(--host-4-border);
+  color: var(--host-4-fg);
+}
+
+.hb-node-label[data-host-tone='5'] {
+  background: var(--host-5-bg);
+  border-color: var(--host-5-border);
+  color: var(--host-5-fg);
+}
+
+.hb-node-label[data-offline='true'] {
+  background: var(--bg-subtle);
+  border-color: var(--border-subtle);
+  color: var(--text-muted);
 }
 
 .hb-panel-loading {

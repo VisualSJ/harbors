@@ -146,7 +146,7 @@ const PROJECT_DEFAULT_POOL: readonly ScopeIconKey[] = [
 
 const SCOPE_ICON_SET = new Set<string>(SCOPE_ICON_KEYS)
 
-function hashSeed(seed: string): number {
+export function hashSeed(seed: string): number {
   let hash = 2166136261
   for (let i = 0; i < seed.length; i++) {
     hash ^= seed.charCodeAt(i)

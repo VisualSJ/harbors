@@ -1467,6 +1467,7 @@ button.hb-sidebar__heading:hover { color: var(--text-primary); }
 .hb-search-results { overflow: auto; overscroll-behavior-y: contain; max-height: 52dvh; margin-top: 10px; }
 .hb-search-results button {
   display: flex;
+  align-items: center;
   width: 100%;
   padding: 10px;
   background: transparent;
@@ -1479,7 +1480,8 @@ button.hb-sidebar__heading:hover { color: var(--text-primary); }
 .hb-search-results button[data-selected=true] { background: var(--accent-soft); }
 .hb-search-results button:hover { background: var(--bg-hover); }
 .hb-search-results span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hb-search-results small { margin-left: auto; color: var(--text-secondary); }
+.hb-search-results small:not(.hb-node-label) { margin-left: auto; color: var(--text-secondary); flex-shrink: 0; }
+.hb-search-results .hb-node-label { flex-shrink: 0; }
 .hb-search-status {
   display: flex;
   flex-wrap: wrap;

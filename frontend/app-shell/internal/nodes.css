@@ -163,7 +163,7 @@ div.hb-node-device { cursor: default; }
   align-items: center;
   margin-block: 12px;
 }
-.hb-node-connections small {
+.hb-node-connections small:not(.hb-node-label) {
   flex-basis: 100%;
   margin-left: 16px;
   font-size: 12px;

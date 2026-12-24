@@ -23,6 +23,8 @@ import {
   TerminalIcon,
   useT,
   type DropdownMenuItemSpec,
+  type HostBadgeMeta,
+  type HostTone,
   type ScopeIconKey,
   type TranslatorFn
 } from '../../design-system/index.js'
@@ -41,6 +43,7 @@ interface ProjectTreeProps extends ProjectActions {
   readonly sortRows: (rows: ReactElement[]) => ReactElement[]
   readonly pinItem: (id: string) => DropdownMenuItemSpec
   readonly hostLabel?: (id: string) => string
+  readonly hostBadge?: (id: string) => HostBadgeMeta | undefined
   readonly workspaces: readonly WorkspaceInfo[]
   readonly sessions: readonly SessionRecord[]
   readonly selectedId: string | null
@@ -204,12 +207,16 @@ export function ProjectTree(props: ProjectTreeProps) {
               danger: true,
               onSelect: () => props.onRemove(workspace)
             })
+            const badge = props.hostBadge?.(id)
+            const host = badge?.name ?? props.hostLabel?.(id)
             return (
               <ProjectRow
                 key={id}
                 name={name}
                 icon={workspace.icon}
-                host={props.hostLabel?.(id)}
+                host={host}
+                hostTone={badge?.tone}
+                hostOffline={badge?.offline}
                 active={id === props.selectedId}
                 description={[
                   name,
@@ -241,6 +248,8 @@ export function ProjectRow({
   name,
   icon,
   host,
+  hostTone,
+  hostOffline,
   description,
   active,
   running,
@@ -256,6 +265,8 @@ export function ProjectRow({
   name: string
   icon?: string | null
   host?: string
+  hostTone?: HostTone
+  hostOffline?: boolean
   description?: string
   active?: boolean
   running?: boolean
@@ -328,7 +339,7 @@ export function ProjectRow({
           </span>
           {!!pending && <Badge variant="warning" title={t('sidebar.attention', { count: pending })}>{pending}</Badge>}
           {host && (
-            <HostLabel name={host} title={host} />
+            <HostLabel name={host} title={host} tone={hostTone} offline={hostOffline} />
           )}
         </button>
         <DropdownMenu

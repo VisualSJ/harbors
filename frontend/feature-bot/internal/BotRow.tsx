@@ -12,6 +12,7 @@ import {
   StatusIcon,
   useI18n,
   type DropdownMenuItemSpec,
+  type HostTone,
   type ScopeIconKey
 } from '../../design-system/index.js'
 
@@ -25,6 +26,8 @@ export interface BotRowProps {
   subtitle?: ReactNode
   host?: string
   hostTitle?: string
+  hostTone?: HostTone
+  hostOffline?: boolean
   active: boolean
   disabled?: boolean
   iconPickerOpen?: boolean
@@ -44,6 +47,8 @@ export function BotRow({
   subtitle,
   host,
   hostTitle,
+  hostTone,
+  hostOffline,
   active,
   disabled,
   iconPickerOpen,
@@ -119,7 +124,12 @@ export function BotRow({
             {hasStructuredMeta ? (
               <span className="hb-bot-row__meta">
                 {trimmedHost ? (
-                  <HostLabel name={trimmedHost} title={hostTitle ?? trimmedHost} />
+                  <HostLabel
+                    name={trimmedHost}
+                    title={hostTitle ?? trimmedHost}
+                    tone={hostTone}
+                    offline={hostOffline}
+                  />
                 ) : null}
                 {engineLabel ? <span className="hb-bot-row__chip">{engineLabel}</span> : null}
                 {!trimmedHost && trimmedPurpose ? (

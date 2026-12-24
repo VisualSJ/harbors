@@ -1,10 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { Input, Modal, StatusDot, useT } from '../../design-system/index.js'
+import { HostLabel, Input, Modal, StatusDot, useT, type HostBadgeMeta } from '../../design-system/index.js'
 import type { PagePlugin } from './PluginPage.js'
 
 export interface SearchItem {
   label: string
   context: string
+  hostBadge?: HostBadgeMeta
   priority?: boolean
   open: () => void
 }
@@ -38,7 +39,11 @@ export function WorkspaceSearch({
   const [index, select] = useState(0)
   const resultsRef = useRef<HTMLDivElement>(null)
   const matches = items
-    .filter(item => (item.label + ' ' + item.context).toLowerCase().includes(term))
+    .filter(item =>
+      (item.label + ' ' + item.context + ' ' + (item.hostBadge?.name ?? ''))
+        .toLowerCase()
+        .includes(term)
+    )
     .sort((a, b) => Number(Boolean(b.priority)) - Number(Boolean(a.priority)))
 
   const syncSelectedDom = useCallback((activeIdx: number) => {
@@ -96,7 +101,16 @@ export function WorkspaceSearch({
       {prioritizePages && pageMatchesNode}
       {matches.map((item, i) => <button key={i} data-selected={!prioritizePages && index === i ? true : undefined}
         onClick={() => { close(); item.open() }}>
-        <span>{item.label}</span><small>{item.context}</small>
+        <span>{item.label}</span>
+        <small>{item.context}</small>
+        {item.hostBadge ? (
+          <HostLabel
+            name={item.hostBadge.name}
+            title={item.hostBadge.name}
+            tone={item.hostBadge.tone}
+            offline={item.hostBadge.offline}
+          />
+        ) : null}
       </button>)}
       {!prioritizePages && pageMatchesNode}
     </div>

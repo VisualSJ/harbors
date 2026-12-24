@@ -12,7 +12,19 @@ import { subscribeRemoteSessionEvent, useTerminalsStore } from '../../state-term
 import { useAgentsStore } from '../../state-agents/index.js'
 import { subscribeRemoteBotUpdated } from '../../state-bots/index.js'
 import { subscribeRemoteWorkspaceUpdated } from '../../state-workspaces/index.js'
-import { Badge, Button, StatusDot, StatusIcon, ServerIcon, Popover, useT, type StatusDotTone } from '../../design-system/index.js'
+import {
+  Badge,
+  Button,
+  HostLabel,
+  Popover,
+  ServerIcon,
+  StatusDot,
+  StatusIcon,
+  allocateHostTones,
+  resolveHostTone,
+  useT,
+  type StatusDotTone
+} from '../../design-system/index.js'
 import type { ConnectionSnapshot } from '../../protocol-client/index.js'
 import { connected, connectionLabel, isPeerReadOnly, message } from './Nodes.js'
 import type { PeerHost } from '../../plugin-api/index.js'
@@ -308,6 +320,12 @@ export function NodeStatusMenu({
   const t = useT()
   const [open, setOpen] = useState(false)
   const localConnected = connState === 'connected'
+  const multiPeer = status.peers.length > 0
+  const localHostKey = status.nodeId || 'local'
+  const toneMap = useMemo(
+    () => allocateHostTones([localHostKey, ...status.peers.map((p) => p.nodeId)]),
+    [localHostKey, status.peers]
+  )
   const online = status.peers.filter(connected).length + (localConnected ? 1 : 0)
   const count = t('nodes.onlineCount', { count: online })
   const hasErrorOrDegraded =
@@ -387,11 +405,20 @@ export function NodeStatusMenu({
         <strong>{t('nodes.devices')}</strong>
         <div>
           <StatusDot tone={localTone} pulse={localPulse} />
-          {status.name || t('sidebar.localHost')}
+          {multiPeer ? (
+            <HostLabel
+              name={status.name || t('sidebar.localHost')}
+              tone={resolveHostTone(localHostKey, toneMap)}
+              offline={!localConnected}
+            />
+          ) : (
+            status.name || t('sidebar.localHost')
+          )}
           <span className="hb-node-grant">{localLabel}</span>
         </div>
         {status.peers.map((p) => {
           const peerPending = p.linkState === 'pending_sas' || p.linkState === 'handshaking'
+          const peerOnline = connected(p)
           return (
             <div key={p.nodeId}>
               <StatusDot
@@ -400,13 +427,17 @@ export function NodeStatusMenu({
                     ? 'error'
                     : peerPending
                       ? 'warning'
-                      : connected(p)
+                      : peerOnline
                         ? 'idle'
                         : 'muted'
                 }
                 pulse={peerPending}
               />
-              {peerName(p)}
+              <HostLabel
+                name={peerName(p)}
+                tone={resolveHostTone(p.nodeId, toneMap)}
+                offline={!peerOnline}
+              />
               {isPeerReadOnly(p) && (
                 <Badge variant="neutral" data-testid="peer-readonly-badge">
                   {t('nodes.readonlyBadge')}

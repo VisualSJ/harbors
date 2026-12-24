@@ -20,11 +20,14 @@ import {
   Button, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
   PlusIcon, SettingsIcon,
   TooltipProvider,
+  allocateHostTones,
   claimOverlayFrameForNavigation,
   consumeOverlayPopstate,
   hasActiveOverlays,
+  resolveHostTone,
   useI18n,
   useOverlayHistory,
+  type HostBadgeMeta,
   type I18nKey
 } from '../../design-system/index.js'
 import type { AgentChatPaneProps } from '../../feature-agent-chat/index.js'
@@ -158,8 +161,42 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const network = useNodeCatalog(nodes.status, daemonIdentity, reconnectEpoch)
   const [creationHost,setCreationHost] = useState('')
   const localName = nodes.status?.name || t('sidebar.localHost')
+  const localHostId = nodes.status?.nodeId || currentHubNodeId || 'local'
+  const hostToneMap = useMemo(
+    () =>
+      allocateHostTones([
+        localHostId,
+        ...(nodes.status?.peers.map((p) => p.nodeId) ?? []),
+        ...network.peerHosts.map((h) => h.id)
+      ]),
+    [localHostId, nodes.status?.peers, network.peerHosts]
+  )
   const hostLabel = (id:string) => resourceHost(id)
     ? network.peerHosts.find(h=>h.id===resourceHost(id))?.name ?? '远程 · 离线' : localName
+  const hostBadge = useCallback(
+    (id?: string | null): HostBadgeMeta => {
+      const remoteId =
+        resourceHost(id) ||
+        (id && /^[a-f0-9]{64}$/i.test(id) && id !== localHostId ? id : '')
+      if (!remoteId) {
+        return {
+          hostId: localHostId,
+          name: localName,
+          tone: resolveHostTone(localHostId, hostToneMap),
+          offline: conn.state !== 'connected'
+        }
+      }
+      const peer = network.peerHosts.find((h) => h.id === remoteId)
+      const offline = Boolean(peer?.offline || !network.hosts.some((h) => h.id === remoteId))
+      return {
+        hostId: remoteId,
+        name: peer?.name ?? '远程 · 离线',
+        tone: resolveHostTone(remoteId, hostToneMap),
+        offline
+      }
+    },
+    [localHostId, localName, hostToneMap, conn.state, network.peerHosts, network.hosts]
+  )
   const isHostOffline = useCallback((id?: string | null) => {
     const h = resourceHost(id)
     return Boolean(h && !network.hosts.some(peer => peer.id === h))
@@ -176,6 +213,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [conn.state, nodes.status, network.hosts])
   const hasConfiguredPeers = network.peerHosts.length > 0
   const resourceLabel = hasConfiguredPeers ? hostLabel : undefined
+  const resourceHostBadge = hasConfiguredPeers ? hostBadge : undefined
   const [syncFailed, setSyncFailed] = useState(false)
   const cancelPendingSessionRef = useRef<
     (matchSessionId?: string, notifyReason?: OpenSessionUnavailableReason) => void
@@ -2039,6 +2077,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     <botPlugin.Sidebar
       bots={bots}
       hostLabel={resourceLabel}
+      hostBadge={resourceHostBadge}
       {...botOrder}
       selectedId={activePage ? null : activeBotId}
       canCreateBot={Boolean(connectionKey) && localConnected}
@@ -2068,6 +2107,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     <ProjectTree
       workspaces={workspaces}
       hostLabel={resourceLabel}
+      hostBadge={resourceHostBadge}
       sessions={projectSessions}
       selectedId={!activePage && activeBotId === null ? activeWorkspaceId : null}
       canCreateTerminal={Boolean(connectionKey) && localConnected && tools.supports('pty')}
@@ -2203,7 +2243,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     <div className="hb-page-frame__body">
                       {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
                         onAttentionChange={setPageAttention}
-                        plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} hosts={network.peerHosts} defaultHost={nodes.preferred} active={activePage === plugin}
+                        plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} localNodeId={localHostId} hosts={network.peerHosts} defaultHost={nodes.preferred} active={activePage === plugin}
                         assignees={taskAssignees}
                         workspaces={taskWorkspaces}
                         sessions={taskSessions}
@@ -2270,13 +2310,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             })),
             ...bots.filter(() => tools.activePlugins.includes(botPlugin)).map(bot => ({
               label: bot.name,
-              context: ['Bot', hostLabel(bot.botId), searchOfflineSuffix(bot.botId)].filter(Boolean).join(' · '),
+              context: ['Bot', !hasConfiguredPeers ? hostLabel(bot.botId) : undefined, searchOfflineSuffix(bot.botId)].filter(Boolean).join(' · '),
+              hostBadge: resourceHostBadge?.(bot.botId),
               priority: !activePage && activeBotId === bot.botId,
               open: () => handleSelectBot(bot.botId)
             })),
             ...workspaces.filter(ws => ws.workspaceId !== BOT_INTERNAL_WORKSPACE_ID).map(ws => ({
               label: ws.name,
-              context: [t('sidebar.projects'), hostLabel(ws.workspaceId), searchOfflineSuffix(ws.workspaceId)].filter(Boolean).join(' · '),
+              context: [t('sidebar.projects'), !hasConfiguredPeers ? hostLabel(ws.workspaceId) : undefined, searchOfflineSuffix(ws.workspaceId)].filter(Boolean).join(' · '),
+              hostBadge: resourceHostBadge?.(ws.workspaceId),
               priority: !activePage && !activeBotId && activeWorkspaceId === ws.workspaceId,
               open: () => { handleSelectWorkspace(ws.workspaceId); if (!desktop) setCollapsed(true) }
             })),
@@ -2294,7 +2336,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 label: session.title || session.sessionId,
                 context: [session.createdByBotId || session.delegatedFrom ? 'Worker' : sessionPurpose(session) === 'terminal' ? t('nav.terminal') : t('tools.sessions'),
                   ownerBot?.name ?? workspacesById.get(session.workspaceId)?.name,
-                  hostLabel(session.sessionId), searchOfflineSuffix(session.sessionId)].filter(Boolean).join(' · '),
+                  !hasConfiguredPeers ? hostLabel(session.sessionId) : undefined, searchOfflineSuffix(session.sessionId)].filter(Boolean).join(' · '),
+                hostBadge: resourceHostBadge?.(session.sessionId),
                 priority: inCurrentScope,
                 open: () => {
                   if (window.innerWidth <= 960) setSessionsOpen(false)

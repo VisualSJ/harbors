@@ -12,6 +12,7 @@ import {
   TrashIcon,
   useI18n,
   type DropdownMenuItemSpec,
+  type HostBadgeMeta,
   type ScopeIconKey
 } from '../../design-system/index.js'
 import { sessionAttentionCount } from '../../agent-ui/index.js'
@@ -22,6 +23,7 @@ export interface BotSidebarSectionProps {
   readonly sortRows: (rows: ReactElement[]) => ReactElement[]
   readonly pinItem: (id: string) => DropdownMenuItemSpec
   readonly hostLabel?: (id: string) => string
+  readonly hostBadge?: (id: string) => HostBadgeMeta | undefined
   readonly bots: readonly BotRecord[]
   readonly selectedId: string | null
   readonly managedCountByBot?: ReadonlyMap<string, number>
@@ -38,6 +40,7 @@ export interface BotSidebarSectionProps {
 
 export function BotSidebarSection({
   hostLabel,
+  hostBadge,
   bots,
   selectedId,
   canCreateBot,
@@ -84,7 +87,8 @@ export function BotSidebarSection({
               const botChats = conversations(bot.botId)
               const status = botConversationStatus(botChats)
               const pending = botChats.reduce((n, s) => n + sessionAttentionCount(s), 0)
-              const resolvedHost = hostLabel?.(bot.botId)
+              const badge = hostBadge?.(bot.botId)
+              const resolvedHost = badge?.name ?? hostLabel?.(bot.botId)
 
               const items: DropdownMenuItemSpec[] = [
                 {
@@ -135,6 +139,8 @@ export function BotSidebarSection({
                   onSelect={() => onSelectBot(bot.botId)}
                   host={resolvedHost}
                   hostTitle={resolvedHost}
+                  hostTone={badge?.tone}
+                  hostOffline={badge?.offline}
                   items={items}
                   pending={pending}
                 />

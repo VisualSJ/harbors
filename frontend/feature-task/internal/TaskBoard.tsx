@@ -19,7 +19,8 @@ import {
   StatusDot,
   TaskIcon,
   Tooltip,
-  useI18n
+  useI18n,
+  type HostBadgeMeta
 } from '../../design-system/index.js'
 import { PlannedDatePopover } from './TaskDatePopover.js'
 import { localDay, taskKey, taskTree, type taskRelations } from './task-planning.js'
@@ -102,6 +103,7 @@ export interface TaskBoardProps {
   progress: Map<string, { done: number; total: number }>
   progressByHost?: Map<string, TaskBoardProps['progress']>
   hostName?: (id: string) => string
+  hostBadge?: (id: string) => HostBadgeMeta
   botName?: (botId: string) => string | undefined
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   resolveMirror?: (row: BoardTask) => TaskSessionMirror | undefined
@@ -134,6 +136,7 @@ export function TaskBoard({
   progress,
   progressByHost,
   hostName,
+  hostBadge,
   botName,
   sessionsById,
   resolveMirror,
@@ -343,7 +346,21 @@ export function TaskBoard({
                             {checklist.done}/{checklist.total}
                           </span>
                         )}
-                        {hostName && <HostLabel name={hostName(t.host ?? '')} />}
+                        {hostBadge ? (
+                          (() => {
+                            const hb = hostBadge(t.host ?? '')
+                            return (
+                              <HostLabel
+                                name={hb.name}
+                                title={hb.name}
+                                tone={hb.tone}
+                                offline={hb.offline}
+                              />
+                            )
+                          })()
+                        ) : hostName ? (
+                          <HostLabel name={hostName(t.host ?? '')} />
+                        ) : null}
                       </span>
                       {(hint || (t.missedScheduleAtMs !== undefined && !isClosed) || (board && summary?.preview)) && (
                         <small className="task-next" title={hint?.text ?? summary?.preview}>

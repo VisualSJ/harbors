@@ -111,19 +111,104 @@ function localizeConfigChoiceDesc(
 
 function ComposerConfigBar({
   options,
+  loadingModels = false,
   disabled,
   updating,
   onChange,
   onSelectOpenChange
 }: {
   readonly options: readonly AgentConfigOption[]
+  readonly loadingModels?: boolean
   readonly disabled: boolean
   readonly updating: boolean
   readonly onChange: (configId: string, value: string) => void
   readonly onSelectOpenChange?: (configId: string, open: boolean) => void
 }) {
   const t = useT()
-  if (options.length === 0) return null
+  const showLoadingModelPill =
+    loadingModels && !options.some((option) => resolveConfigCategory(option) === 'model')
+  if (options.length === 0 && !showLoadingModelPill) return null
+
+  const itemsNodes = options.map((option) => {
+    const cat = resolveConfigCategory(option)
+    const categoryLabel = localizeConfigCategoryLabel(option, t)
+    const activeChoice = option.options.find((c) => c.value === option.currentValue)
+    const activeLabel = activeChoice
+      ? localizeConfigChoiceLabel(option, activeChoice, t)
+      : undefined
+    const activeDesc = localizeConfigChoiceDesc(option, activeChoice, t)
+    const tooltip = activeDesc ? `${categoryLabel}: ${activeDesc}` : categoryLabel
+
+    const isBypassSafety =
+      cat === 'mode' && normalizePermissionTier(option.currentValue) === 'bypass'
+    const isFastThought = cat === 'thought_level' && option.currentValue === 'low'
+
+    const tone: SelectTone = isBypassSafety ? 'warning' : isFastThought ? 'accent' : 'neutral'
+
+    const items: readonly SelectOptionItem[] = option.options.map((choice) => ({
+      value: choice.value,
+      label: localizeConfigChoiceLabel(option, choice, t),
+      description: localizeConfigChoiceDesc(option, choice, t),
+      ...(choice.disabled ? { disabled: true } : {})
+    }))
+
+    const leadingIcon =
+      cat === 'agent' ? (
+        <BotIcon size={12} strokeWidth={1.75} />
+      ) : cat === 'model' ? (
+        <CpuIcon size={12} strokeWidth={1.75} />
+      ) : cat === 'thought_level' ? (
+        <ZapIcon size={12} strokeWidth={1.75} />
+      ) : cat === 'mode' ? (
+        <LucideShieldIcon size={12} strokeWidth={1.75} />
+      ) : (
+        <SlidersIcon size={12} strokeWidth={1.75} />
+      )
+
+    return (
+      <Select
+        key={option.id}
+        variant="pill"
+        tone={tone}
+        side="top"
+        align="start"
+        ariaLabel={categoryLabel}
+        placeholder={activeLabel}
+        title={tooltip}
+        leadingIcon={leadingIcon}
+        value={option.currentValue}
+        options={items}
+        disabled={disabled || updating}
+        className={
+          cat === 'model' ? 'hb-chat__config-select--model' : 'hb-chat__config-select--compact'
+        }
+        onValueChange={(nextValue) => onChange(option.id, nextValue)}
+        onOpenChange={(open) => onSelectOpenChange?.(option.id, open)}
+      />
+    )
+  })
+
+  if (showLoadingModelPill) {
+    const agentIndex = options.findIndex((option) => resolveConfigCategory(option) === 'agent')
+    const insertIndex = agentIndex >= 0 ? agentIndex + 1 : 0
+    itemsNodes.splice(
+      insertIndex,
+      0,
+      <span
+        key="__loading-models__"
+        role="status"
+        aria-live="polite"
+        title={t('chat.loadingModels')}
+        className="hb-chat__config-loading-pill"
+      >
+        <span
+          className="hb-chat-workblock__spinner hb-chat__config-loading-spinner"
+          aria-hidden="true"
+        />
+        <span className="hb-radix-select__value">{t('chat.loadingModels')}</span>
+      </span>
+    )
+  }
 
   return (
     <div
@@ -131,60 +216,7 @@ function ComposerConfigBar({
       role="group"
       aria-label={t('chat.configToolbarAria')}
     >
-      {options.map((option) => {
-        const cat = resolveConfigCategory(option)
-        const categoryLabel = localizeConfigCategoryLabel(option, t)
-        const activeChoice = option.options.find((c) => c.value === option.currentValue)
-        const activeDesc = localizeConfigChoiceDesc(option, activeChoice, t)
-        const tooltip = activeDesc ? `${categoryLabel}: ${activeDesc}` : categoryLabel
-
-        const isBypassSafety =
-          cat === 'mode' && normalizePermissionTier(option.currentValue) === 'bypass'
-        const isFastThought = cat === 'thought_level' && option.currentValue === 'low'
-
-        const tone: SelectTone = isBypassSafety ? 'warning' : isFastThought ? 'accent' : 'neutral'
-
-        const items: readonly SelectOptionItem[] = option.options.map((choice) => ({
-          value: choice.value,
-          label: localizeConfigChoiceLabel(option, choice, t),
-          description: localizeConfigChoiceDesc(option, choice, t),
-          ...(choice.disabled ? { disabled: true } : {})
-        }))
-
-        const leadingIcon =
-          cat === 'agent' ? (
-            <BotIcon size={12} strokeWidth={1.75} />
-          ) : cat === 'model' ? (
-            <CpuIcon size={12} strokeWidth={1.75} />
-          ) : cat === 'thought_level' ? (
-            <ZapIcon size={12} strokeWidth={1.75} />
-          ) : cat === 'mode' ? (
-            <LucideShieldIcon size={12} strokeWidth={1.75} />
-          ) : (
-            <SlidersIcon size={12} strokeWidth={1.75} />
-          )
-
-        return (
-          <Select
-            key={option.id}
-            variant="pill"
-            tone={tone}
-            side="top"
-            align="start"
-            ariaLabel={categoryLabel}
-            title={tooltip}
-            leadingIcon={leadingIcon}
-            value={option.currentValue}
-            options={items}
-            disabled={disabled || updating}
-            className={
-              cat === 'model' ? 'hb-chat__config-select--model' : 'hb-chat__config-select--compact'
-            }
-            onValueChange={(nextValue) => onChange(option.id, nextValue)}
-            onOpenChange={(open) => onSelectOpenChange?.(option.id, open)}
-          />
-        )
-      })}
+      {itemsNodes}
     </div>
   )
 }
@@ -239,6 +271,9 @@ export interface ComposerDockProps {
   readonly isExited: boolean
   readonly updatingConfig: boolean
   readonly configOptions: readonly AgentConfigOption[]
+  readonly loadingModels?: boolean
+  readonly modelsFailed?: boolean
+  readonly onReloadModels?: () => void
   readonly agentModeLabel: string
   readonly workspaceName?: string
   readonly pendingApprovals: readonly AgentApprovalModel[]
@@ -294,6 +329,9 @@ export function ComposerDock({
   isExited,
   updatingConfig,
   configOptions,
+  loadingModels = false,
+  modelsFailed = false,
+  onReloadModels,
   agentModeLabel,
   workspaceName,
   pendingApprovals,
@@ -602,7 +640,8 @@ export function ComposerDock({
 
   const trimmedModeLabel = agentModeLabel.trim()
   const trimmedWorkspaceName = workspaceName?.trim() ?? ''
-  const hasInteractiveConfig = configOptions.length > 0 || Boolean(onResetConfig)
+  const hasInteractiveConfig =
+    configOptions.length > 0 || loadingModels || Boolean(onResetConfig)
   const hasConfigTrigger =
     hasInteractiveConfig || trimmedModeLabel.length > 0 || trimmedWorkspaceName.length > 0
 
@@ -890,6 +929,21 @@ export function ComposerDock({
           onDecision={onApprove}
         />
 
+        {modelsFailed ? (
+          <Banner
+            variant="danger"
+            action={
+              onReloadModels ? (
+                <Button size="sm" variant="ghost" onClick={onReloadModels}>
+                  {t('prefs.retry')}
+                </Button>
+              ) : undefined
+            }
+          >
+            {t('chat.modelsFailed')}
+          </Banner>
+        ) : null}
+
         {sessionError ? (
           <Banner
             variant="danger"
@@ -1161,9 +1215,10 @@ export function ComposerDock({
                   </button>
                 </>
               )}
-              {inlineConfig && configOptions.length > 0 ? (
+              {inlineConfig && (configOptions.length > 0 || loadingModels) ? (
                 <ComposerConfigBar
                   options={configOptions}
+                  loadingModels={loadingModels}
                   disabled={!canConfigure}
                   updating={updatingConfig}
                   onChange={handleConfigChange}
@@ -1199,9 +1254,10 @@ export function ComposerDock({
                           </span>
                         ) : null}
                       </div>
-                      {configOptions.length > 0 ? (
+                      {configOptions.length > 0 || loadingModels ? (
                         <ComposerConfigBar
                           options={configOptions}
+                          loadingModels={loadingModels}
                           disabled={!canConfigure}
                           updating={updatingConfig}
                           onChange={handleConfigChange}

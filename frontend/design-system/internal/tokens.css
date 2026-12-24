@@ -179,6 +179,31 @@
   --mascot-child-halo: rgba(117, 184, 255, 0.28);
   --mascot-child-bubble-bg: rgba(34, 48, 72, 0.76);
   --mascot-child-bubble-border: rgba(137, 194, 255, 0.38);
+
+  /* 6-slot categorical host identity palette (Harbor Dark — avoids alarm red & warning amber) */
+  --host-0-bg: rgba(99, 132, 255, 0.15);
+  --host-0-border: rgba(122, 154, 255, 0.34);
+  --host-0-fg: #a5bfff;
+
+  --host-1-bg: rgba(45, 212, 191, 0.14);
+  --host-1-border: rgba(45, 212, 191, 0.32);
+  --host-1-fg: #6ee7d8;
+
+  --host-2-bg: rgba(167, 139, 250, 0.15);
+  --host-2-border: rgba(167, 139, 250, 0.34);
+  --host-2-fg: #cabaff;
+
+  --host-3-bg: rgba(56, 189, 248, 0.14);
+  --host-3-border: rgba(56, 189, 248, 0.32);
+  --host-3-fg: #8ad8ff;
+
+  --host-4-bg: rgba(232, 121, 249, 0.14);
+  --host-4-border: rgba(232, 121, 249, 0.32);
+  --host-4-fg: #f0abfc;
+
+  --host-5-bg: rgba(163, 190, 108, 0.15);
+  --host-5-border: rgba(163, 190, 108, 0.34);
+  --host-5-fg: #c5dc93;
 }
 
 [data-theme='warm'] {
@@ -334,6 +359,31 @@
   --mascot-child-halo: rgba(0, 103, 220, 0.2);
   --mascot-child-bubble-bg: rgba(234, 243, 255, 0.92);
   --mascot-child-bubble-border: rgba(0, 92, 191, 0.32);
+
+  /* 6-slot categorical host identity palette (Harbor Warm / Pearl) */
+  --host-0-bg: rgba(59, 91, 219, 0.11);
+  --host-0-border: rgba(59, 91, 219, 0.28);
+  --host-0-fg: #2b47b8;
+
+  --host-1-bg: rgba(13, 138, 126, 0.11);
+  --host-1-border: rgba(13, 138, 126, 0.28);
+  --host-1-fg: #0b665d;
+
+  --host-2-bg: rgba(116, 76, 214, 0.11);
+  --host-2-border: rgba(116, 76, 214, 0.28);
+  --host-2-fg: #5b35b5;
+
+  --host-3-bg: rgba(14, 116, 168, 0.11);
+  --host-3-border: rgba(14, 116, 168, 0.28);
+  --host-3-fg: #0b5a85;
+
+  --host-4-bg: rgba(162, 59, 156, 0.11);
+  --host-4-border: rgba(162, 59, 156, 0.28);
+  --host-4-fg: #84287f;
+
+  --host-5-bg: rgba(92, 118, 34, 0.12);
+  --host-5-border: rgba(92, 118, 34, 0.3);
+  --host-5-fg: #465c14;
 }
 
 *,

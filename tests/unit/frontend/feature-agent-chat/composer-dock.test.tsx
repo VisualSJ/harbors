@@ -316,4 +316,86 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     expect(configBarRule).toContain('flex-wrap: nowrap;')
     expect(css).toMatch(/\.hb-chat__config-bar\s+\.hb-radix-select__trigger\s*\{[^}]*min-width:\s*60px/)
   })
+
+  it('renders loadingModels status pill in the model slot inside .hb-chat__config-bar and modelsFailed banner inside .hb-chat__dock-inner', () => {
+    const botLoadingHtml = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          inlineConfig: true,
+          draft: 'hi',
+          loadingModels: true,
+          configOptions: [
+            {
+              id: 'mode',
+              type: 'select',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'bypass',
+              options: [{ value: 'bypass', name: 'Turbo' }]
+            }
+          ]
+        })}
+      />
+    )
+    const configBarIdx = botLoadingHtml.indexOf('class="hb-chat__config-bar"')
+    const loadingPillIdx = botLoadingHtml.indexOf('hb-chat__config-loading-pill')
+    const turboPillIdx = botLoadingHtml.indexOf('hb-radix-select__trigger--warning', configBarIdx)
+    expect(configBarIdx).toBeGreaterThan(-1)
+    expect(loadingPillIdx).toBeGreaterThan(configBarIdx)
+    expect(turboPillIdx).toBeGreaterThan(loadingPillIdx)
+    expect(botLoadingHtml).toContain('role="status"')
+    expect(botLoadingHtml).toContain('aria-live="polite"')
+
+    // In project chats with an agent selector, loading pill sits between agent and mode pills
+    const projectLoadingHtml = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          inlineConfig: true,
+          draft: 'hi',
+          loadingModels: true,
+          configOptions: [
+            {
+              id: 'agent',
+              type: 'select',
+              name: 'Agent',
+              category: 'other',
+              currentValue: 'antigravity',
+              options: [{ value: 'antigravity', name: 'Antigravity' }]
+            },
+            {
+              id: 'mode',
+              type: 'select',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'bypass',
+              options: [{ value: 'bypass', name: 'Turbo' }]
+            }
+          ]
+        })}
+      />
+    )
+    const projBarIdx = projectLoadingHtml.indexOf('class="hb-chat__config-bar"')
+    const agyIdx = projectLoadingHtml.indexOf('hb-radix-select__trigger--pill', projBarIdx)
+    const projLoadingIdx = projectLoadingHtml.indexOf('hb-chat__config-loading-pill', projBarIdx)
+    const projTurboIdx = projectLoadingHtml.indexOf('hb-radix-select__trigger--warning', projBarIdx)
+    expect(agyIdx).toBeGreaterThan(-1)
+    expect(projLoadingIdx).toBeGreaterThan(agyIdx)
+    expect(projTurboIdx).toBeGreaterThan(projLoadingIdx)
+
+    // Failure banner renders inside centered .hb-chat__dock-inner with retry button
+    const failedHtml = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          inlineConfig: true,
+          modelsFailed: true,
+          onReloadModels: vi.fn(),
+          configOptions: []
+        })}
+      />
+    )
+    const dockInnerIdx = failedHtml.indexOf('class="hb-chat__dock-inner"')
+    const bannerIdx = failedHtml.indexOf('hb-banner--danger')
+    expect(dockInnerIdx).toBeGreaterThan(-1)
+    expect(bannerIdx).toBeGreaterThan(dockInnerIdx)
+  })
 })

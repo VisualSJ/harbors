@@ -40,6 +40,7 @@ interface PageProps {
   request?: { id: string; host?: string }
   hosts?: readonly PeerHost[]
   localName?: string
+  localNodeId?: string
   defaultHost?: string
   assignees?: readonly PageAssigneeOption[]
   workspaces?: readonly PageWorkspaceOption[]
