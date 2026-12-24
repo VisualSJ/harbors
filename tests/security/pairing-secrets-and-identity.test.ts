@@ -49,7 +49,7 @@ import { loadOrCreateNodeIdentity } from '../../server/nodes/internal/identity.j
 import { createNodes } from '../../server/nodes/internal/nodes.js'
 import { createPeerHandshakeManager, type PendingSasApproval } from '../../server/nodes/internal/peer-e2ee.js'
 import { readNodeSecrets, writeNodeSecrets } from '../../server/nodes/internal/secrets.js'
-import { createDeviceRegistry } from '../../server/auth/internal/devices.js'
+import { createDefaultAuthzPort, createDeviceRegistry } from '../../server/auth/index.js'
 import {
   getOrCreateBrowserDeviceSigner,
   resetHubClientMemoryForTests
@@ -373,6 +373,7 @@ describe('M4 Pairing security, canonicalHubKey, and E2EE v2 transcript', () => {
     const mgr = createBrowserE2eeManager({
       identity: id,
       devices,
+      authz: createDefaultAuthzPort(),
       bridge: {
         bootId: 'boot-1',
         onConnect: () => {},

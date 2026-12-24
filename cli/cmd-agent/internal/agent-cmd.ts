@@ -44,6 +44,7 @@ export interface AgentCommandInput {
   readonly json: boolean
   readonly harborHome?: string
   readonly stdout?: (line: string) => void
+  readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
 }
 
 export interface AgentCommandResult {

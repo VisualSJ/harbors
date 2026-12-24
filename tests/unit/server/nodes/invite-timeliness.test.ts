@@ -34,7 +34,7 @@ import {
   type NodeInviteResult
 } from '@harbor/contracts'
 import { createHubServer } from '../../../../hub/index.js'
-import { createDeviceRegistry } from '../../../../server/auth/index.js'
+import { createDefaultAuthzPort, createDeviceRegistry } from '../../../../server/auth/index.js'
 import { createNodes, type RemoteBrowserDispatcherBridge } from '../../../../server/nodes/index.js'
 import { createBrowserE2eeManager } from '../../../../server/nodes/internal/browser-e2ee.js'
 import { createPeerHandshakeManager } from '../../../../server/nodes/internal/peer-e2ee.js'
@@ -118,6 +118,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       loopbackOnly: true,
       lanLoopbackOnly: true,
       devices,
+      authz: createDefaultAuthzPort(),
       getBrowserBridge: () => stubBridge(),
       execute: async () => ({}),
       changed: () => {},
@@ -336,6 +337,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       identity: hostIdentity,
       devices,
       bridge: stubBridge(),
+      authz: createDefaultAuthzPort(),
       getLocalName: () => 'Host',
       getHubName: (id) => id,
       now: () => clock,
@@ -636,6 +638,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       identity: hostIdentity,
       devices,
       bridge: stubBridge(),
+      authz: createDefaultAuthzPort(),
       getLocalName: () => 'Host',
       getHubName: (id) => id,
       now: () => clock,

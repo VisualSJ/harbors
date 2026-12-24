@@ -289,7 +289,7 @@ function getOrCreateLocalNodeId(db: DatabaseSync, preferredNodeId?: string): str
   return generated
 }
 
-const SCALAR_FIELDS = [
+export const SCALAR_KEYS = [
   'title',
   'description',
   'acceptance',
@@ -402,7 +402,7 @@ function migrateLegacyTasksIfNeeded(db: DatabaseSync, preferredNodeId?: string) 
       writeTask.run(uid, row.id, JSON.stringify(doc))
       const baseMs = doc.created || Date.now()
       let counter = 0
-      for (const field of SCALAR_FIELDS) {
+      for (const field of SCALAR_KEYS) {
         const val = doc[field]
         if (val === undefined) continue
         const hlc = formatHlc(baseMs, counter++, localNodeId)

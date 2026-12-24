@@ -26,20 +26,16 @@ import {
   MAX_HUB_FRAME_BYTES, fitsRelayFrame, requiredRpcCapability,
   negotiateProtocol,
   nodeIdFromPublicKey,
-  NON_RPC_AUTHZ_RULES,
   normalizeDeviceCapabilities,
   parseCompatHello,
   randomHex,
-  resolveCompositeSubAction,
   RPC_METHOD,
-  RPC_POLICIES,
   RpcRequestSchema,
   runCompatDown,
   runCompatUp,
   SERVER_CAPABILITIES,
   signE2eeTranscript,
   verifyE2eeTranscript,
-  type AuthzContext,
   type AuthzDecision,
   type AuthzPort,
   type CompatSecurityFloor,
@@ -51,7 +47,6 @@ import {
   type HubAuthorizedDevice,
   type HubEnvelopePayload,
   type ProtocolCompatError,
-  type RpcMethod,
   type RpcRequest,
   type RpcResponse,
   type SecurityAuditPort,
@@ -163,7 +158,7 @@ export interface BrowserE2eeManagerDeps {
   readonly identity: NodeIdentity
   readonly devices: HubDeviceStorePort
   readonly bridge: RemoteBrowserDispatcherBridge
-  readonly authz?: AuthzPort
+  readonly authz: AuthzPort
   readonly securityAudit?: SecurityAuditPort
   readonly getLocalName: () => string
   readonly getHubName: (hubId: string) => string
@@ -278,77 +273,6 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     }
   }
 
-  function fallbackFailClosedAuthz(ctx: AuthzContext): AuthzDecision {
-    const { action, params, subject } = ctx
-    const baseRule = Object.hasOwn(NON_RPC_AUTHZ_RULES, action)
-      ? NON_RPC_AUTHZ_RULES[action as keyof typeof NON_RPC_AUTHZ_RULES]
-      : Object.hasOwn(RPC_POLICIES, action)
-        ? RPC_POLICIES[action as RpcMethod].authzRule
-        : undefined
-    if (!baseRule) {
-      return { allowed: false, code: 'POLICY_MISSING', reason: `No policy for ${action}` }
-    }
-    const effectiveRule = baseRule.access === 'composite'
-      ? resolveCompositeSubAction(action, params)?.rule
-      : baseRule
-    if (!effectiveRule) {
-      return { allowed: false, code: 'POLICY_MISSING', reason: `Unknown sub-action for ${action}` }
-    }
-    if (action === RPC_METHOD.AGENT_HOOK) return { allowed: false, code: 'LOCAL_ONLY', reason: 'Agent hooks require a local hook connection' }
-    if (subject.kind === 'remote_device' && subject.fullTrust === true && effectiveRule.access !== 'sync_tasks') {
-      return { allowed: true, code: 'ALLOWED', reason: 'Confirmed personal device' }
-    }
-    if (effectiveRule.access === 'local_only') {
-      return { allowed: false, code: 'LOCAL_ONLY', reason: 'Local access required', requiredCapability: 'local_only' }
-    }
-    if (effectiveRule.access === 'sync_tasks') {
-      return { allowed: false, code: 'PEER_DENIED', reason: 'Peer-only action', requiredCapability: 'syncTasks' }
-    }
-    if (subject.kind !== 'remote_device') {
-      return { allowed: false, code: 'POLICY_MISSING', reason: 'Unsupported subject' }
-    }
-    if (effectiveRule.requestsBypass) {
-      return { allowed: false, code: 'BYPASS_DENIED', reason: 'Remote devices cannot enable bypass', requiredCapability: 'bypass' }
-    }
-    // Fail-closed fallback when AuthzPort is not injected (unit tests).
-    const caps = normalizeDeviceCapabilities(subject.capabilities)
-    if (effectiveRule.allOfCapabilities?.length) {
-      const missing = effectiveRule.allOfCapabilities.find((cap) => !caps[cap])
-      if (missing) {
-        return {
-          allowed: false,
-          code: missing === 'multiHost' ? 'MULTI_HOST_DENIED' : 'CAPABILITY_DENIED',
-          reason: `Missing required capability: ${missing}`,
-          requiredCapability: missing
-        }
-      }
-      return { allowed: true, code: 'ALLOWED', reason: 'Authorized' }
-    }
-    if (effectiveRule.anyOfCapabilities?.length) {
-      if (effectiveRule.anyOfCapabilities.some((cap) => caps[cap])) {
-        return { allowed: true, code: 'ALLOWED', reason: 'Authorized' }
-      }
-      return {
-        allowed: false,
-        code: 'CAPABILITY_DENIED',
-        reason: `Requires one of capabilities: ${effectiveRule.anyOfCapabilities.join(', ')}`,
-        requiredCapability: effectiveRule.capability ?? effectiveRule.anyOfCapabilities[0]
-      }
-    }
-    if (effectiveRule.capability) {
-      if (caps[effectiveRule.capability]) {
-        return { allowed: true, code: 'ALLOWED', reason: 'Authorized' }
-      }
-      return {
-        allowed: false,
-        code: effectiveRule.capability === 'multiHost' ? 'MULTI_HOST_DENIED' : 'CAPABILITY_DENIED',
-        reason: `Missing required capability: ${effectiveRule.capability}`,
-        requiredCapability: effectiveRule.capability
-      }
-    }
-    return { allowed: false, code: 'POLICY_MISSING', reason: `Incomplete capability rule for ${action}` }
-  }
-
   function resolveLiveDeviceCapabilities(
     deviceId: string,
     fallbackMultiHost: boolean
@@ -367,7 +291,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     action: string,
     params?: Record<string, unknown>
   ): AuthzDecision {
-    const ctx: AuthzContext = {
+    return deps.authz.authorize({
       subject: {
         kind: 'remote_device',
         deviceId: session.deviceId,
@@ -376,8 +300,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       },
       action,
       params
-    }
-    return deps.authz ? deps.authz.authorize(ctx) : fallbackFailClosedAuthz(ctx)
+    })
   }
 
   function openAuthorizedSession(

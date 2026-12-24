@@ -48,6 +48,7 @@ import {
   zonedDayString
 } from './recurrence.js'
 import {
+  SCALAR_KEYS,
   createTaskRepository,
   normalizeSessionIds,
   type StoredSetElement,
@@ -110,34 +111,7 @@ function localDay(date = new Date()) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 }
 
-const SCALAR_KEYS = [
-  'title',
-  'description',
-  'acceptance',
-  'priority',
-  'parent',
-  'planned',
-  'due',
-  'source',
-  'assigneeBotId',
-  'status',
-  'archived',
-  'launchError',
-  'sourceRuleId',
-  'missedScheduleAtMs',
-  'launchSafetyMode',
-  'nativeLaunchMode',
-  'launchSessionId',
-  'dispatchRequestedAtMs',
-  'activeCycleRunId',
-  'activeLaunchId',
-  'pendingLaunchOverride',
-  'lastCompletedCycle',
-  'schedule',
-  'created',
-  'author',
-  'version'
-] as const
+type ScalarKey = (typeof SCALAR_KEYS)[number]
 
 const NULLABLE_DELETE_SCALARS = new Set<ScalarKey>([
   'launchError',
@@ -153,8 +127,6 @@ const NULLABLE_DELETE_SCALARS = new Set<ScalarKey>([
   'pendingLaunchOverride',
   'lastCompletedCycle'
 ])
-
-type ScalarKey = (typeof SCALAR_KEYS)[number]
 
 function qualifyRefForExport(ref: string | null | undefined, originNodeId: string): string | null | undefined {
   if (!ref) return ref

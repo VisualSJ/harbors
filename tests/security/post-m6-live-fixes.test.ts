@@ -10,6 +10,7 @@ import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { createHubServer } from '../../hub/index.js'
 import { createNodes, validatePairWebBaseUrl } from '../../server/nodes/internal/nodes.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../server/index.js'
+import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
 
 const tempDirs: string[] = []
 const closeables: Array<() => Promise<unknown> | unknown> = []
@@ -219,7 +220,8 @@ describe('Fix 2: custom plugin trust CLI & non-silent daemon rejection', () => {
       harborHome,
       wsHost: '127.0.0.1',
       wsPort: 0,
-      processHost: 'inline'
+      processHost: 'inline',
+      pluginImportModule: nativeEsmImport
     })
     daemons.push(daemon)
 

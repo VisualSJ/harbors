@@ -78,6 +78,7 @@ export interface StartHarborDaemonOptions {
   readonly lanTlsCertPath?: string
   readonly lanTlsKeyPath?: string
   readonly processHost?: 'external' | 'inline'
+  readonly pluginImportModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
 }
 
 export interface HarborRuntimePaths {
@@ -293,6 +294,7 @@ export async function startHarborDaemon(
     registry: agentRegistry,
     agentsDir: paths.agentsConfigDir,
     linksFilePath: join(paths.configDir, 'agent-links.json'),
+    importModule: options.pluginImportModule,
     onLog(level, pluginId, message) {
       const safeId = sanitizeLogArg(pluginId)
       const safeMsg = sanitizeLogArg(message)

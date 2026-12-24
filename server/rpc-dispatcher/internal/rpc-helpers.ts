@@ -180,6 +180,38 @@ export function rpcErr(id: string, error: HarborError): RpcResponse {
   return { id, error }
 }
 
+export function rpcUnavailable(id: string, message: string): RpcResponse {
+  return rpcErr(id, createHarborError('UNAVAILABLE', message))
+}
+
+export function withRequiredDep<T>(
+  getDep: () => T | undefined,
+  unavailableMessage: string,
+  handler: (dep: T, call: RpcCallContext) => RpcResponse | Promise<RpcResponse>
+): RpcMethodHandler {
+  return (call) => {
+    const dep = getDep()
+    if (!dep) return rpcUnavailable(call.id, unavailableMessage)
+    return handler(dep, call)
+  }
+}
+
+export async function rpcTry<T>(
+  id: string,
+  code: HarborError['code'],
+  fallbackMessage: string,
+  fn: () => T | Promise<T>
+): Promise<RpcResponse> {
+  try {
+    return rpcOk(id, await fn())
+  } catch (error) {
+    return rpcErr(
+      id,
+      createHarborError(code, error instanceof Error ? error.message : fallbackMessage)
+    )
+  }
+}
+
 export function fromResult<T>(
   id: string,
   res: Result<T>,

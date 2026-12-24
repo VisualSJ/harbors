@@ -6,6 +6,7 @@ import {
   auditSubjectForConn,
   rpcErr,
   rpcOk,
+  withRequiredDep,
   type DispatcherContext,
   type RpcMethodTable
 } from './rpc-helpers.js'
@@ -14,23 +15,28 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
   const { defaults, botService, agentSupervisor, eventBus, securityAudit } = deps
   const options = async (kind?: string) => await deps.modelOptions?.(kind) ?? []
   return {
-    [RPC_METHOD.SETTINGS_READ]: async ({ id, params }) => {
-      if (!defaults) return rpcErr(id, createHarborError('UNAVAILABLE', 'Settings unavailable'))
-      const discover = (params as { discoverModels?: string } | undefined)?.discoverModels
-      const modelOptions = await options()
-      if (discover) {
-        const index = modelOptions.findIndex(item => item.kind === discover && item.onDemand && item.input === 'catalog')
-        if (index >= 0 && !modelOptions[index]!.models.length) {
-          const found = (await options(discover)).find(item => item.kind === discover)
-          if (found) modelOptions[index] = found
+    [RPC_METHOD.SETTINGS_READ]: withRequiredDep(
+      () => defaults,
+      'Settings unavailable',
+      async (store, { id, params }) => {
+        const discover = (params as { discoverModels?: string } | undefined)?.discoverModels
+        const modelOptions = await options()
+        if (discover) {
+          const index = modelOptions.findIndex(item => item.kind === discover && item.onDemand && item.input === 'catalog')
+          if (index >= 0 && !modelOptions[index]!.models.length) {
+            const found = (await options(discover)).find(item => item.kind === discover)
+            if (found) modelOptions[index] = found
+          }
         }
+        const codex = modelOptions.find(option => option.kind === 'codex')?.models ?? []
+        return rpcOk(id, { codex, modelOptions, rows: store.list() })
       }
-      const codex = modelOptions.find(option => option.kind === 'codex')?.models ?? []
-      return rpcOk(id, { codex, modelOptions, rows: defaults.list() })
-    },
-    [RPC_METHOD.SETTINGS_SAVE]: async ({ id, params, conn }) => {
-      if (!defaults) return rpcErr(id, createHarborError('UNAVAILABLE', 'Settings unavailable'))
-      const row = params as unknown as DefaultsRow // validated by guardRequests
+    ),
+    [RPC_METHOD.SETTINGS_SAVE]: withRequiredDep(
+      () => defaults,
+      'Settings unavailable',
+      async (store, { id, params, conn }) => {
+        const row = params as unknown as DefaultsRow // validated by guardRequests
       const { agent, modelAgent, model, effort } = row.values
       const invalid = () => rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Unsupported agent or model selection'))
       if (agent && !(await agentSupervisor.catalog()).some(a => a.kind === agent && a.supportsStructured)) return invalid()
@@ -89,7 +95,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', '该引擎未声明支持此启动模式，请在运行时选择'))
         }
       }
-      const prevRow = defaults.list().find(r => r.scope === normalizedRow.scope && r.id === normalizedRow.id)
+      const prevRow = store.list().find(r => r.scope === normalizedRow.scope && r.id === normalizedRow.id)
       const prevRoots = prevRow?.values.resourceRoots ?? []
       const nextRoots = normalizedRow.values.resourceRoots ?? []
       const resourceRootsChanged =
@@ -123,7 +129,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
         const denied = recheckAuthorization(conn, RPC_METHOD.SETTINGS_SAVE, params, deps)
         if (denied) return rpcErr(id, denied)
       }
-      if (!defaults.save(normalizedRow)) return rpcErr(id, createHarborError('CONFLICT', 'Settings changed on another device'))
+      if (!store.save(normalizedRow)) return rpcErr(id, createHarborError('CONFLICT', 'Settings changed on another device'))
       if (targetBot && targetBot.safetyMode !== normalizedRow.values.safetyMode) {
         await botService?.update({
           botId: targetBot.botId,
@@ -151,6 +157,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
       }
       eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
       return rpcOk(id, { ...normalizedRow, version: normalizedRow.version + 1 })
-    }
+      }
+    )
   }
 }

@@ -18,6 +18,7 @@ import {
 } from '../../contracts/index.js'
 import { createHubServer } from '../../hub/index.js'
 import { startHarborDaemon } from '../../server/index.js'
+import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
 import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 async function bootDaemon(harborHome: string, name: string) {
@@ -32,7 +33,8 @@ async function bootDaemon(harborHome: string, name: string) {
     wsHost: '127.0.0.1',
     wsPort: 0,
     nodeLoopbackOnly: true,
-    lanLoopbackOnly: true
+    lanLoopbackOnly: true,
+    pluginImportModule: nativeEsmImport
   })
   const clientRes = await connectRpcClient({ harborHome, autoStart: false })
   if (!clientRes.ok) throw new Error(clientRes.error.message)

@@ -25,8 +25,10 @@ import {
   attachmentText,
   readAttachments,
   asRecord,
+  createBoundedOutputCollector,
   createBufferedEventEmitter,
   createLineParser,
+  formatExitSuffix,
   normalizeStatusTransition,
   spawnPipeProcess,
   wrapHostedPipeProcess,
@@ -134,16 +136,6 @@ function writeJsonLine(proc: ManagedPipeProcess, payload: unknown): Promise<Resu
   return proc.write(`${JSON.stringify(payload)}\n`)
 }
 
-function formatExitSuffix(code: number | null, signal: string | null): string {
-  if (code !== null) {
-    return `code ${code}`
-  }
-  if (signal !== null) {
-    return `signal ${signal}`
-  }
-  return 'unknown exit'
-}
-
 interface StartupProbeResult {
   readonly exited: boolean
   readonly exitCode: number | null
@@ -156,8 +148,7 @@ async function waitForStartupReadiness(
   proc: ManagedPipeProcess,
   fallbackTimeoutMs: number
 ): Promise<Result<StartupProbeResult>> {
-  let startupStderrBytes = 0
-  const startupStderrChunks: string[] = []
+  const startupStderr = createBoundedOutputCollector(MAX_STARTUP_STDERR_BYTES)
   const bufferedStdout: PipeDataChunk[] = []
   let sawStdout = false
   let closed = proc.isExited()
@@ -181,12 +172,7 @@ async function waitForStartupReadiness(
     }
   })
   const unsubStderr = proc.onStderr((chunk) => {
-    if (startupStderrBytes < MAX_STARTUP_STDERR_BYTES) {
-      const remaining = MAX_STARTUP_STDERR_BYTES - startupStderrBytes
-      const slice = chunk.data.byteLength > remaining ? chunk.data.subarray(0, remaining) : chunk.data
-      startupStderrBytes += slice.byteLength
-      startupStderrChunks.push(Buffer.from(slice).toString('utf8'))
-    }
+    startupStderr.push(chunk.data)
   })
   const unsubClose = proc.onClose((code, signal) => {
     if (exitDrainTimer !== null) {
@@ -251,7 +237,7 @@ async function waitForStartupReadiness(
     exitCode,
     exitSignal,
     bufferedStdout,
-    bufferedStderr: startupStderrChunks.join('').trim()
+    bufferedStderr: startupStderr.toTrimmedString()
   })
 }
 

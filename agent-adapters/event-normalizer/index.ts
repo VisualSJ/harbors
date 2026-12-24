@@ -11,6 +11,8 @@ export {
   extractSuggestedPrompt
 } from './internal/normalizer.js'
 export {
+  createBoundedOutputCollector,
+  formatExitSuffix,
   spawnPipeProcess,
   wrapHostedPipeProcess,
   type ManagedPipeProcess,

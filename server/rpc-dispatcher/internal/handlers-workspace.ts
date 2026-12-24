@@ -9,6 +9,7 @@ import {
   fromResult,
   rpcErr,
   rpcOk,
+  rpcTry,
   type DispatcherContext,
   type RpcMethodTable
 } from './rpc-helpers.js'
@@ -51,18 +52,12 @@ export function createWorkspaceHandlers(ctx: DispatcherContext): RpcMethodTable 
           targetDir = ws.path
         }
       }
-      try {
-        const entries = await searchWorkspaceFiles(targetDir, {
+      return rpcTry(id, 'UNAVAILABLE', 'Workspace file search failed', async () => ({
+        entries: await searchWorkspaceFiles(targetDir, {
           query,
           ...(limit !== undefined ? { limit } : {})
         })
-        return rpcOk(id, { entries })
-      } catch (error) {
-        return rpcErr(
-          id,
-          createHarborError('UNAVAILABLE', error instanceof Error ? error.message : 'Workspace file search failed')
-        )
-      }
+      }))
     },
 
     [RPC_METHOD.WORKSPACE_LIST]: ({ id }) => rpcOk(id, workspaceService.list()),

@@ -8,6 +8,7 @@ import { connectRpcClient } from '../../../../cli/rpc-client/index.js'
 import { DEFAULT_DEVICE_CAPABILITIES, RPC_METHOD, type AgentPluginsResult } from '../../../../contracts/index.js'
 import { createRpcDispatcher } from '../../../../server/rpc-dispatcher/index.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../../../server/index.js'
+import { nativeEsmImport } from '../../agent-adapters/plugin-loader/native-esm-import.js'
 
 const tempDirs: string[] = []
 const daemons: HarborDaemonHandle[] = []
@@ -104,7 +105,8 @@ describe('P-013 harbor agent CLI toolchain & agent.plugins RPC authorization', (
       harborHome,
       wsHost: '127.0.0.1',
       wsPort: 0,
-      processHost: 'inline'
+      processHost: 'inline',
+      pluginImportModule: nativeEsmImport
     })
     daemons.push(daemon)
 

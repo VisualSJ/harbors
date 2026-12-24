@@ -1215,7 +1215,7 @@ export function createNodes(options: CreateNodesOptions) {
   function getBrowserE2ee(): ReturnType<typeof createBrowserE2eeManager> | undefined {
     if (browserE2ee) return browserE2ee
     const bridge = options.getBrowserBridge?.()
-    if (!options.devices || !bridge) return undefined
+    if (!options.devices || !bridge || !options.authz) return undefined
     browserE2ee = createBrowserE2eeManager({
       identity: ensureIdentity(),
       devices: options.devices,

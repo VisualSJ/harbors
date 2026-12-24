@@ -174,6 +174,7 @@ export interface AgentPluginManagerOptions {
   readonly trustedPluginsPath?: string
   readonly hostApiVersion?: string
   readonly harborVersion?: string
+  readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
   readonly onLog?: (level: 'info' | 'warn' | 'error', pluginId: string, message: string) => void
 }
 
@@ -225,6 +226,7 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       harborVersion,
       reloadGen,
       drivers: DEFAULT_DRIVERS,
+      importModule: options.importModule,
       onLog: options.onLog
     })
 
@@ -354,6 +356,7 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
         harborVersion,
         reloadGen: reloadGen + 1,
         drivers: DEFAULT_DRIVERS,
+        importModule: options.importModule,
         onLog: options.onLog
       })
       if (!validated.ok) {

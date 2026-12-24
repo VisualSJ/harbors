@@ -28,6 +28,7 @@ import {
 import { createHubServer } from '../../hub/server/index.js'
 import { createHubConnector } from '../../server/nodes/internal/hub-connector.js'
 import { createPeerHandshakeManager } from '../../server/nodes/internal/peer-e2ee.js'
+import { createDefaultAuthzPort } from '../../server/auth/index.js'
 import { createBrowserE2eeManager } from '../../server/nodes/internal/browser-e2ee.js'
 import { startWsTransport } from '../../server/transport-ws/index.js'
 import { startUnixTransport } from '../../server/transport-unix/index.js'
@@ -502,6 +503,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
         onPtyFencedWrite: () => {},
         onPtyFlow: () => {}
       },
+      authz: createDefaultAuthzPort(),
       getLocalName: () => 'Host',
       getHubName: () => 'Hub',
       verifyAndBindInvite: () => false,
@@ -564,6 +566,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
         onPtyFencedWrite: () => {},
         onPtyFlow: () => {}
       },
+      authz: createDefaultAuthzPort(),
       getLocalName: () => 'V2Host',
       getHubName: () => 'Hub',
       verifyAndBindInvite: () => false,

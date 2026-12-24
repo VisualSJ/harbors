@@ -26,6 +26,7 @@ import {
   createReleaseManager,
   type PluginSecurityAlert
 } from '../../server/plugin-runtime/index.js'
+import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
 
 const tempDirs: string[] = []
 
@@ -479,7 +480,8 @@ describe('M6: Release signing, SRI, plugin security, adapter trust gate & matrix
       subcommand: 'validate',
       positionals: [customDir],
       flags: { 'exec-probe': true },
-      json: true
+      json: true,
+      importModule: nativeEsmImport
     })
     expect(probeVal.exitCode).toBe(0)
     expect(existsSync(folderCanary)).toBe(true)

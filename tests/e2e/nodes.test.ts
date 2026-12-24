@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { startHarborDaemon } from '../../server/index.js'
+import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload, hostKey, onHostId } from '../../contracts/index.js'
 import type { NodeSnapshot, NodeStatus, NodeProgress, BotRecord, TaskRecord } from '../../contracts/index.js'
@@ -17,7 +18,8 @@ async function boot(harborHome: string) {
     harborHome,
     wsHost: '127.0.0.1',
     wsPort: 0,
-    nodeLoopbackOnly: true
+    nodeLoopbackOnly: true,
+    pluginImportModule: nativeEsmImport
   })
   const client = await connectRpcClient({ harborHome, autoStart: false })
   if (!client.ok) throw Error(client.error.message)

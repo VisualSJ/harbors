@@ -23,8 +23,10 @@ import {
   buildAcpPrompt,
   asRecord,
   asString,
+  createBoundedOutputCollector,
   createBufferedEventEmitter,
   createLineParser,
+  formatExitSuffix,
   normalizeAcpConfigOptions,
   normalizeStatusTransition,
   spawnPipeProcess,
@@ -42,16 +44,6 @@ import {
 
 const MAX_STARTUP_STDERR_BYTES = 4096
 const INITIALIZE_TIMEOUT_MS = 8000
-
-function formatExitSuffix(code: number | null, signal: string | null): string {
-  if (code !== null) {
-    return `code ${code}`
-  }
-  if (signal !== null) {
-    return `signal ${signal}`
-  }
-  return 'unknown exit'
-}
 
 const ACP_MANIFEST: AgentAdapterManifest = {
   kind: 'acp',
@@ -86,9 +78,8 @@ function buildAcpSession(
   const replyOnly = options?.replyOnly === true
   const custom = asRecord(reattach?.meta.custom)
   let startupPhase = options?.skipStartupHandshake !== true
-  let startupStderrBytes = 0
-  const startupStderrChunks: string[] = []
-  const getStartupStderr = (): string => startupStderrChunks.join('').trim()
+  const startupStderr = createBoundedOutputCollector(MAX_STARTUP_STDERR_BYTES)
+  const getStartupStderr = (): string => startupStderr.toTrimmedString()
 
   let exited = proc.isExited()
 
@@ -195,12 +186,7 @@ function buildAcpSession(
 
   proc.onStderr((chunk) => {
     if (startupPhase) {
-      if (startupStderrBytes < MAX_STARTUP_STDERR_BYTES) {
-        const remaining = MAX_STARTUP_STDERR_BYTES - startupStderrBytes
-        const slice = chunk.data.byteLength > remaining ? chunk.data.subarray(0, remaining) : chunk.data
-        startupStderrBytes += slice.byteLength
-        startupStderrChunks.push(Buffer.from(slice).toString('utf8'))
-      }
+      startupStderr.push(chunk.data)
       return
     }
     const text = Buffer.from(chunk.data).toString('utf8').trim()

@@ -416,3 +416,39 @@ export async function spawnPipeProcess(
     }
   })
 }
+
+export function formatExitSuffix(code: number | null, signal: string | null): string {
+  if (code !== null) {
+    return `code ${code}`
+  }
+  if (signal !== null) {
+    return `signal ${signal}`
+  }
+  return 'unknown exit'
+}
+
+export interface BoundedOutputCollector {
+  push(chunk: Uint8Array): void
+  toString(): string
+  toTrimmedString(): string
+}
+
+export function createBoundedOutputCollector(maxBytes: number): BoundedOutputCollector {
+  let totalBytes = 0
+  const chunks: Buffer[] = []
+  return {
+    push(chunk: Uint8Array): void {
+      if (totalBytes >= maxBytes || chunk.byteLength === 0) return
+      const remaining = maxBytes - totalBytes
+      const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk
+      totalBytes += slice.byteLength
+      chunks.push(Buffer.isBuffer(slice) ? slice : Buffer.from(slice))
+    },
+    toString(): string {
+      return chunks.length === 0 ? '' : Buffer.concat(chunks).toString('utf8')
+    },
+    toTrimmedString(): string {
+      return (chunks.length === 0 ? '' : Buffer.concat(chunks).toString('utf8')).trim()
+    }
+  }
+}

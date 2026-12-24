@@ -14,7 +14,6 @@ import {
   unlink,
   writeFile
 } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -46,6 +45,7 @@ export interface PluginCommandInput {
   readonly flags: Readonly<Record<string, string | boolean>>
   readonly json: boolean
   readonly harborHome?: string
+  readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
 }
 
 export interface PluginCommandResult {
@@ -164,7 +164,10 @@ function createCliHostContext(pluginDir: string): AdapterHostContext {
 async function validateFolderLocally(
   targetDir: string,
   pluginSource: AgentPluginSource = 'managed',
-  options?: { readonly execProbe?: boolean }
+  options?: {
+    readonly execProbe?: boolean
+    readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
+  }
 ): Promise<
   | {
       readonly ok: true
@@ -405,18 +408,9 @@ async function validateFolderLocally(
     if (options?.execProbe === true) {
       try {
         const moduleUrl = `${pathToFileURL(entryReal).href}?mtime=${entryMtime}&validate=${Date.now()}`
-        let importer: (url: string) => Promise<Record<string, unknown>>
-        if (!process.env.VITEST) {
-          importer = (u: string) => import(u) as Promise<Record<string, unknown>>
-        } else {
-          const req = createRequire(import.meta.url)
-          const Mod = req('node:module') as {
-            new (id: string): { _compile(code: string, filename: string): void; exports: unknown }
-          }
-          const helper = new Mod('harbor-cli-esm-loader.cjs')
-          helper._compile('module.exports = (u) => import(u)', path.join(process.cwd(), 'harbor-cli-esm-loader.cjs'))
-          importer = helper.exports as (url: string) => Promise<Record<string, unknown>>
-        }
+        const importer =
+          options.importModule ??
+          ((u: string) => import(u) as Promise<Record<string, unknown>>)
         const mod = await importer(moduleUrl)
         const def = mod.default
         const createFn =
@@ -951,7 +945,10 @@ export async function runAgentPluginSubcommand(
   if (sub === 'validate') {
     const targetDir = input.positionals[0] ?? stringFlag(input.flags, 'dir', 'path') ?? '.'
     const execProbe = Boolean(input.flags['exec-probe'])
-    const validated = await validateFolderLocally(targetDir, 'managed', { execProbe })
+    const validated = await validateFolderLocally(targetDir, 'managed', {
+      execProbe,
+      importModule: input.importModule
+    })
     if (!validated.ok) {
       return {
         exitCode: 1,

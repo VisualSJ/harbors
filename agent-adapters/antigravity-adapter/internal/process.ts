@@ -42,16 +42,6 @@ export function buildEnhancedEnv(
   return merged
 }
 
-export function formatExitSuffix(code: number | null, signal: string | null): string {
-  if (code !== null) {
-    return `code ${code}`
-  }
-  if (signal !== null) {
-    return `signal ${signal}`
-  }
-  return 'unknown exit'
-}
-
 export async function spawnAntigravityProcess(options: {
   readonly sessionId: SessionId
   readonly command: string
