@@ -9,6 +9,7 @@ import {
   SessionPicker,
   pickerGroups
 } from '../../../../frontend/app-shell/internal/SessionPicker.js'
+import { ProjectSessionRow } from '../../../../frontend/app-shell/internal/ProjectSessionRow.js'
 import { TurnView } from '../../../../frontend/feature-agent-chat/internal/TurnView.js'
 import { BotHeaderActions } from '../../../../frontend/feature-bot/internal/BotManagedPopover.js'
 import { TooltipProvider } from '../../../../frontend/design-system/index.js'
@@ -97,17 +98,17 @@ it('removes manual Start Worker UI from AppShell, AgentLauncher, and BotHeaderAc
   expect(document.body.textContent).not.toContain('启动 Worker')
 })
 
-it('folds completed Workers under each Bot parent with 5/+8 stepped pagination while keeping active Workers visible', () => {
+it('keeps Bot SessionPicker strictly limited to clean main sessions (no nested Worker tree) while summarizing active child Workers on the parent row', () => {
   const nowMs = 10_000_000_000
   const chats = [{ sessionId: 'parent-1', title: 'Main Bot Chat', updatedAtMs: nowMs - 1000 }]
-  const completedWorkers = Array.from({ length: 14 }, (_, idx) => ({
+  const completedWorkers = Array.from({ length: 6 }, (_, idx) => ({
     sessionId: `done-${idx + 1}`,
     title: `Done Worker #${String(idx + 1).padStart(2, '0')}`,
     createdBySessionId: 'parent-1',
     createdByBotId: 'bot-1',
     status: 'dormant',
     dispatchStatus: 'completed',
-    updatedAtMs: nowMs - (14 - idx) * 1000
+    updatedAtMs: nowMs - (6 - idx) * 1000
   }))
   const activeWorker = {
     sessionId: 'run-1',
@@ -118,6 +119,15 @@ it('folds completed Workers under each Bot parent with 5/+8 stepped pagination w
     dispatchStatus: 'running',
     updatedAtMs: nowMs - 500
   }
+  const approvalWorker = {
+    sessionId: 'wait-1',
+    title: 'Approval Worker',
+    createdBySessionId: 'parent-1',
+    createdByBotId: 'bot-1',
+    status: 'waiting_approval',
+    pendingApprovalCount: 1,
+    updatedAtMs: nowMs - 200
+  }
 
   act(() =>
     root.render(
@@ -125,45 +135,90 @@ it('folds completed Workers under each Bot parent with 5/+8 stepped pagination w
         bot
         nowMs={nowMs}
         chats={chats}
-        workers={[activeWorker, ...completedWorkers]}
+        workers={[approvalWorker, activeWorker, ...completedWorkers]}
         render={(row) => <span key={row.sessionId}>{row.title}</span>}
       />
     )
   )
 
-  const childrenBox = document.querySelector('.hb-worker-children')!
-  expect(childrenBox.textContent).toContain('Active Worker')
-  expect(childrenBox.textContent).not.toContain('Done Worker #14')
-
-  const toggle = document.querySelector<HTMLButtonElement>('.hb-worker-completed-toggle')!
-  expect(toggle).not.toBeNull()
-  expect(toggle.getAttribute('aria-expanded')).toBe('false')
-  expect(toggle.textContent).toContain('14')
-
-  // First click expands most recent 5 (#14..#10)
-  act(() => toggle.click())
-  expect(toggle.getAttribute('aria-expanded')).toBe('true')
-  expect(document.body.textContent).toContain('Done Worker #14')
-  expect(document.body.textContent).toContain('Done Worker #10')
-  expect(document.body.textContent).not.toContain('Done Worker #09')
-
-  // First "Show more" expands by +8 -> 13 visible (#14..#02), 1 remaining
-  const moreBtn1 = document.querySelector<HTMLButtonElement>('.hb-worker-completed-more')!
-  expect(moreBtn1.textContent).toContain('9')
-  act(() => moreBtn1.click())
-  expect(document.body.textContent).toContain('Done Worker #02')
+  expect(document.body.textContent).toContain('Main Bot Chat')
+  expect(document.querySelector('.hb-worker-children')).toBeNull()
+  expect(document.querySelector('.hb-worker-completed-toggle')).toBeNull()
+  expect(document.body.textContent).not.toContain('Active Worker')
+  expect(document.body.textContent).not.toContain('Approval Worker')
   expect(document.body.textContent).not.toContain('Done Worker #01')
 
-  // Second "Show more" shows all 14 and turns into "Collapse"
-  const moreBtn2 = document.querySelector<HTMLButtonElement>('.hb-worker-completed-more')!
-  expect(moreBtn2.textContent).toContain('1')
-  act(() => moreBtn2.click())
-  expect(document.body.textContent).toContain('Done Worker #01')
+  // Parent session row displays active child Worker summary subtitle
+  const parentRecord: SessionRecord = {
+    sessionId: 'parent-1',
+    workspaceId: '__harbor_bots__',
+    botId: 'bot-1',
+    cwd: '/tmp',
+    title: 'Harbors 优化讨论',
+    agentMode: 'structured',
+    agentKind: 'antigravity',
+    status: 'idle',
+    execution: {
+      status: 'waiting_approval',
+      sessionId: 'wait-1',
+      pendingApprovalCount: 1,
+      pendingWork: true,
+      needsVerification: false,
+      failedWork: false,
+      reason: 'worker'
+    },
+    cols: 80,
+    rows: 24,
+    createdAtMs: nowMs - 5000,
+    updatedAtMs: nowMs - 1000
+  }
+  const childRecords: SessionRecord[] = [
+    {
+      ...parentRecord,
+      sessionId: 'wait-1',
+      botId: null,
+      workspaceId: 'ws-1',
+      title: 'Approval Worker',
+      status: 'waiting_approval',
+      pendingApprovalCount: 1,
+      execution: undefined,
+      createdByBotId: 'bot-1',
+      createdBySessionId: 'parent-1'
+    },
+    {
+      ...parentRecord,
+      sessionId: 'run-1',
+      botId: null,
+      workspaceId: 'ws-1',
+      title: 'Running Worker',
+      status: 'running',
+      pendingApprovalCount: 0,
+      execution: undefined,
+      createdByBotId: 'bot-1',
+      createdBySessionId: 'parent-1'
+    }
+  ]
 
-  // Collapse hides completed list again
-  const collapseBtn = document.querySelector<HTMLButtonElement>('.hb-worker-completed-more')!
-  act(() => collapseBtn.click())
-  expect(document.body.textContent).not.toContain('Done Worker #14')
+  act(() =>
+    root.render(
+      <TooltipProvider>
+        <ProjectSessionRow
+          session={parentRecord}
+          active
+          available
+          nowMs={nowMs}
+          sessionsById={new Map([[parentRecord.sessionId, parentRecord]])}
+          botsById={new Map()}
+          childWorkers={childRecords}
+          onSelect={() => {}}
+          onInspect={() => {}}
+        />
+      </TooltipProvider>
+    )
+  )
+  const sub = document.querySelector('.hb-sidebar__item-sub--warning')
+  expect(sub).not.toBeNull()
+  expect(sub!.textContent).toMatch(/1 approval · 1 Worker running|1 待授权 · 1 Worker 运行中/)
 })
 
 it('folds completed Workers under Completed delegations in project scope and keeps viewed history in place without jumping', () => {

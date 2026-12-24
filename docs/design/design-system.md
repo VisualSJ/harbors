@@ -4,7 +4,7 @@
 
 ## 主题与实现边界
 
-界面支持 Graphite 暗色（`dark`，默认）和 Pearl 浅色（`warm`）。`warm` 是保留的主题标识。设置中心切换主题，浏览器保存 `harbor.theme`。[启动页](../../frontend/index.html)在首次绘制前读取偏好，[主题模块](../../frontend/design-system/internal/theme.ts)负责应用与通知订阅者。
+界面支持 Graphite 暗色（`dark`，默认）和 Pearl 浅色（`warm`）。`warm` 是保留的主题标识（在 `tokens.css`、`<meta name="color-scheme">` 与根样式上统一声明 `color-scheme: light only`，防止移动端浏览器在系统深色模式下通过 Auto Dark 强行反色压黑）。设置中心切换主题，浏览器保存 `harbor.theme`。[启动页](../../frontend/index.html)与首屏内联脚本 [theme-init.js](../../frontend/public/theme-init.js) 在首次绘制前同步写入 `data-theme`、`color-scheme` 与首屏 `<meta name="theme-color">` 兜底色（`#19191c` / `#eceef2`），[主题模块](../../frontend/design-system/internal/theme.ts)负责运行时读取 `--bg-app` 校准顶栏状态色并通知订阅者。
 
 业务模块使用[设计系统公开入口](../../frontend/design-system/index.ts)与语义变量。禁止在业务样式、组件或图标中硬编码色值。精确色值、字号和时长以 [tokens.css](../../frontend/design-system/internal/tokens.css) 为准。材质和降级见 [materials.css](../../frontend/design-system/internal/materials.css)，通用控件样式见 [primitives.css](../../frontend/design-system/internal/primitives.css)。
 
@@ -22,19 +22,20 @@
 | 代码补丁片段 | `--diff-add-*`、`--diff-del-*`、`--diff-hunk-*` | 工具卡片代码编辑补丁的行底、行号槽与文本语义，同时保留 `+` / `-` 增删符号 |
 | 对话 | `--chat-*` | 用户输入、代码、工具摘要和审批各有层级，不在页面另设调色板 |
 
-### 状态与数量
+### 状态与数量（4 色 × 闪/静正交规范）
 
-[会话状态映射](../../frontend/agent-ui/internal/status.ts)把运行状态转换为图标色调和文字。以下是现行映射。色调数量不代表业务状态数量。
+全局所有状态小圆点严格遵循 **「4 色（绿 / 黄 / 红 / 灰）× 闪/静」** 正交语义规范（不混入天蓝或紫罗兰色点）：**颜色仅表达状态性质**（绿 = 正常健康，黄 = 需人工关注或挂起等待，红 = 错误异常，灰 = 休眠/退出/离线），**闪烁（`pulse`）仅表达动态进行中或挂起急等响应**。[会话状态映射](../../frontend/agent-ui/internal/status.ts)把运行状态统一转换为圆点色调、脉动与文字：
 
-| 会话展示状态 | 色调 | 视觉辅助 |
+| 会话展示状态 | 色调与动静 | 视觉表现与辅助说明 |
 | --- | --- | --- |
-| 空闲（含后台无感休眠可续聊） | `idle` | 列表按需低调标识；**主工作区顶栏会话标题前不展示常亮绿点，更不放置模仿按钮尺寸的静态聊天气泡/终端线框大图标** |
-| 运行中 | `running` | 可脉动，保留推理或工具执行状态说明 |
-| 待处理（等待工具授权） | `warning` | 可脉动，配待处理计数或原生工具审批入口 |
-| 错误 | `error` | 附错误原因与重试或恢复入口 |
-| 已结束（只读） | `muted` | 用于已退出纯终端或不可恢复会话，历史仍可读但不表现为可直接输入 |
+| 运行中（`running`） | `running` + `pulse`（**绿 · 闪**） | 提示推理、命令或后台子 Worker 正在健康运转（小机器人运行态同步使用健康绿系） |
+| 在线空闲（`idle`） | `idle`（**绿 · 静**） | 列表与浮层低调标示活跃就绪；**主对话与旁路顶栏会话标题前不展示常态绿点或灰点** |
+| 后台休眠（`dormant`） | `muted`（**灰 · 静**） | 后台无感休眠但发消息即自动唤醒续聊；文案仍显“空闲”，圆点降为安静灰点以消除侧栏满屏常亮绿点噪音 |
+| 待处理（`waiting_approval` / `waiting_input`） | `warning` + `pulse`（**黄 · 闪**） | 挂起等待工具授权或人工回复，配待处理计数或审批入口 |
+| 错误（`error`） | `error`（**红 · 静**） | 附错误原因与重试或恢复入口 |
+| 已结束（`exited`） | `muted`（**灰 · 静**） | 用于已退出纯终端或不可恢复只读历史会话 |
 
-设备在线、远端主机离线（安静 `muted` 灰点）和终端写入权各自使用对应事实。普通总数使用弱化数字，需用户授权的请求使用可辨识提示。只有收到确认结果后才使用成功语义。
+第一栏项目行与最左收起窄轨仅在需要关注（黄·闪）、正在运行（绿·闪）或存在未归档错误（红·静）时显示角标，空闲/休眠不加角标；网络连接与多机节点圆点遵循同一正交规则：已连接在线 `idle`（绿·静）、首次连接/鉴权中 `running` + `pulse`（绿·闪）、断线重连或对端握手/待核验 SAS `warning` + `pulse`（黄·闪）、目标主机离线 `warning`（黄·静）、鉴权失败/吊销/异常 `error`（红·静）、未连接或远端对等主机离线 `muted`（灰·静）。普通总数使用弱化数字，需用户授权的请求使用可辨识提示；只有收到确认结果后才使用成功语义。
 
 ## 排版、间距与动效
 

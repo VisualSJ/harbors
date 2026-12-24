@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import {
   isFilteredTuiCommand,
   normalizePermissionTier,
@@ -64,6 +65,65 @@ export interface KeyLikeEvent {
     readonly isComposing?: boolean
     readonly keyCode?: number
   }
+}
+
+export const TOUCH_COMPOSER_MEDIA_QUERY = '(pointer: coarse), (max-width: 760px)'
+
+export interface MatchMediaWindowLike {
+  readonly matchMedia?: (query: string) =>
+    | {
+        readonly matches: boolean
+        readonly addEventListener?: (type: 'change', listener: () => void) => void
+        readonly removeEventListener?: (type: 'change', listener: () => void) => void
+        readonly addListener?: (listener: () => void) => void
+        readonly removeListener?: (listener: () => void) => void
+      }
+    | undefined
+}
+
+export function isTouchComposerEnvironment(win?: MatchMediaWindowLike | null): boolean {
+  const target = win === undefined ? (typeof window !== 'undefined' ? window : null) : win
+  if (!target || typeof target.matchMedia !== 'function') return false
+  try {
+    return Boolean(target.matchMedia(TOUCH_COMPOSER_MEDIA_QUERY)?.matches)
+  } catch {
+    return false
+  }
+}
+
+export function useTouchComposerMode(): boolean {
+  const [touchMode, setTouchMode] = useState<boolean>(() => isTouchComposerEnvironment())
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      setTouchMode(false)
+      return
+    }
+    let mql: ReturnType<NonNullable<MatchMediaWindowLike['matchMedia']>>
+    try {
+      mql = window.matchMedia(TOUCH_COMPOSER_MEDIA_QUERY)
+    } catch {
+      setTouchMode(false)
+      return
+    }
+    if (!mql) {
+      setTouchMode(false)
+      return
+    }
+    const sync = () => setTouchMode(Boolean(mql?.matches))
+    sync()
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', sync)
+      return () => mql?.removeEventListener?.('change', sync)
+    }
+    if (typeof mql.addListener === 'function') {
+      mql.addListener(sync)
+      return () => mql?.removeListener?.(sync)
+    }
+    return
+  }, [])
+
+  return touchMode
 }
 
 export function isImeComposing(event: KeyLikeEvent): boolean {

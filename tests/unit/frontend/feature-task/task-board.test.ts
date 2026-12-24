@@ -292,6 +292,42 @@ it('excludes tasks with linked sessions from inbox while retaining preselected b
     { sessionsById, locale: 'zh' }
   )
   expect(errSummary).toMatchObject({ count: 2, label: '派发异常 · 2 个会话', heat: 'danger' })
+
+  // 4-color × pulse/static alignment: waiting_input -> warning + pulse, dormant -> muted static
+  const fourColorMap = new Map([
+    ...sessionsById,
+    [
+      's-input',
+      {
+        id: 's-input',
+        host: '',
+        title: 'Need clarification',
+        scopeName: 'Steward',
+        kind: 'bot' as const,
+        updatedAtMs: 320,
+        mirror: { state: 'waiting_input' as const }
+      }
+    ],
+    [
+      's-dormant',
+      {
+        id: 's-dormant',
+        host: '',
+        title: 'Hibernated chat',
+        scopeName: 'Steward',
+        kind: 'bot' as const,
+        updatedAtMs: 120,
+        mirror: { state: 'idle' as const },
+        dormant: true
+      }
+    ]
+  ])
+  const fourColorResolved = resolveLinkedSessions(
+    task(16, { sessionIds: ['s-dormant', 's-input'] }),
+    { sessionsById: fourColorMap, locale: 'zh' }
+  )
+  expect(fourColorResolved[0]).toMatchObject({ id: 's-input', tone: 'warning', pulse: true })
+  expect(fourColorResolved[1]).toMatchObject({ id: 's-dormant', tone: 'muted', pulse: false })
 })
 
 it('propagates pending targets through hidden descendants once, even with a cyclic parent chain', () => {

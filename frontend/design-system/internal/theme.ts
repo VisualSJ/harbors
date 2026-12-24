@@ -35,10 +35,36 @@ function writeStoredTheme(theme: HarborTheme): void {
   }
 }
 
-export function syncThemeColorMeta(): string {
+const THEME_COLOR_FALLBACKS: Readonly<Record<HarborTheme, string>> = {
+  dark: '#19191c',
+  warm: '#eceef2'
+}
+
+export function themeColorSchemeValue(theme: HarborTheme): 'light only' | 'dark' {
+  return theme === 'warm' ? 'light only' : 'dark'
+}
+
+function syncColorSchemeMeta(scheme: 'light only' | 'dark'): void {
+  if (typeof document === 'undefined') return
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+  if (!meta) {
+    meta = document.createElement('meta')
+    meta.name = 'color-scheme'
+    document.head?.appendChild(meta)
+  }
+  meta.content = scheme
+}
+
+export function syncThemeColorMeta(fallbackTheme?: HarborTheme): string {
   if (typeof document === 'undefined' || typeof window === 'undefined') return ''
-  const color = window.getComputedStyle(document.documentElement).getPropertyValue('--bg-app').trim()
-  if (!color) return ''
+  const root = document.documentElement
+  const computed = window.getComputedStyle(root).getPropertyValue('--bg-app').trim()
+  const resolvedTheme: HarborTheme = fallbackTheme
+    ? fallbackTheme
+    : isHarborTheme(root.dataset.theme)
+      ? root.dataset.theme
+      : currentTheme
+  const color = computed || THEME_COLOR_FALLBACKS[resolvedTheme]
   let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
   if (!meta) {
     meta = document.createElement('meta')
@@ -52,11 +78,17 @@ export function syncThemeColorMeta(): string {
 function applyThemeToDocument(theme: HarborTheme): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement
+  const scheme = themeColorSchemeValue(theme)
   root.dataset.theme = theme
-  root.style.colorScheme = theme === 'warm' ? 'light' : 'dark'
-  if (!syncThemeColorMeta() && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+  root.style.colorScheme = scheme
+  syncColorSchemeMeta(scheme)
+  const hasComputedBg =
+    typeof window !== 'undefined' &&
+    window.getComputedStyle(root).getPropertyValue('--bg-app').trim().length > 0
+  syncThemeColorMeta(theme)
+  if (!hasComputedBg && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
     window.requestAnimationFrame(() => {
-      syncThemeColorMeta()
+      syncThemeColorMeta(currentTheme)
     })
   }
 }

@@ -317,9 +317,11 @@ export function ShellBanners({
   const connDotTone =
     conn.state === 'error' || conn.state === 'revoked' || conn.state === 'auth_failed'
       ? 'error'
-      : conn.state === 'unknown'
-        ? 'muted'
-        : 'warning'
+      : conn.state === 'connecting' || conn.state === 'authenticating'
+        ? 'running'
+        : conn.state === 'unknown' || conn.state === 'disconnected'
+          ? 'muted'
+          : 'warning'
   const connPulse = conn.state === 'connecting' || conn.state === 'authenticating' || conn.state === 'reconnecting'
 
   return (

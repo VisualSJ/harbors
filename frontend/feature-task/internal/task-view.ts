@@ -160,6 +160,7 @@ export interface TaskLinkedSessionOption {
   readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
   readonly updatedAtMs: number
   readonly mirror: TaskSessionMirror
+  readonly dormant?: boolean
 }
 
 export type SessionPillHeat = 'danger' | 'warning' | 'warm' | 'running' | 'cool'
@@ -253,10 +254,13 @@ export function resolveLinkedSessions(
     )
     const isLiveTerminal = !isClosed && kind === 'terminal' && (mirror.state === 'running' || mirror.state === 'idle')
 
+    const isDormant = Boolean(
+      (mirror.state as string) === 'dormant' || (mirror.state === 'idle' && meta?.dormant)
+    )
     let attentionRank = 4
     let heat: SessionPillHeat = 'cool'
     let tone: ResolvedLinkedSession['tone'] =
-      isClosed || mirror.state === 'exited' || isRemoteOffline ? 'muted' : 'idle'
+      isClosed || mirror.state === 'exited' || isRemoteOffline || isDormant ? 'muted' : 'idle'
     let pulse = false
     let stateText = isRemoteOffline
       ? locale === 'zh'
@@ -289,7 +293,8 @@ export function resolveLinkedSessions(
     } else if (!isRemoteOffline && mirror.state === 'waiting_input') {
       attentionRank = 2
       heat = 'warm'
-      tone = 'waiting'
+      tone = 'warning'
+      pulse = true
     } else if (!isRemoteOffline && mirror.state === 'running' && !isLiveTerminal) {
       attentionRank = 3
       heat = 'running'

@@ -114,7 +114,8 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     expect(html).not.toContain('hb-chat__primary-btn--send')
   })
 
-  it('submits on plain Enter, allows newline on Shift+Enter, and ignores IME composition Enter', () => {
+  it('submits on plain Enter in desktop mode, requires Cmd/Ctrl+Enter in touch mode, allows newline on Shift+Enter, and ignores IME composition Enter', () => {
+    // Desktop mode (default)
     expect(
       shouldSubmitComposerKey({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false } })
     ).toBe(true)
@@ -127,6 +128,61 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     expect(
       shouldSubmitComposerKey({ key: 'a', shiftKey: false, nativeEvent: { isComposing: false } })
     ).toBe(false)
+
+    // Touch mode: plain Enter inserts native newline (false); Cmd/Ctrl+Enter submits (true)
+    expect(
+      shouldSubmitComposerKey(
+        { key: 'Enter', shiftKey: false, metaKey: false, ctrlKey: false, nativeEvent: { isComposing: false } },
+        { touchMode: true }
+      )
+    ).toBe(false)
+    expect(
+      shouldSubmitComposerKey(
+        { key: 'Enter', shiftKey: false, metaKey: true, nativeEvent: { isComposing: false } },
+        { touchMode: true }
+      )
+    ).toBe(true)
+    expect(
+      shouldSubmitComposerKey(
+        { key: 'Enter', shiftKey: false, ctrlKey: true, nativeEvent: { isComposing: false } },
+        { touchMode: true }
+      )
+    ).toBe(true)
+    expect(
+      shouldSubmitComposerKey(
+        { key: 'Enter', shiftKey: true, metaKey: true, nativeEvent: { isComposing: false } },
+        { touchMode: true }
+      )
+    ).toBe(false)
+    expect(
+      shouldSubmitComposerKey(
+        { key: 'Enter', shiftKey: false, metaKey: true, nativeEvent: { isComposing: true } },
+        { touchMode: true }
+      )
+    ).toBe(false)
+  })
+
+  it('renders composerPerch inside .hb-chat__composer-wrap--with-perch only in main chat (never in minimalSideChat)', () => {
+    const mainHtml = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          composerPerch: <button className="test-mascot-perch">3</button>
+        })}
+      />
+    )
+    expect(mainHtml).toContain('hb-chat__composer-wrap--with-perch')
+    expect(mainHtml).toContain('test-mascot-perch')
+
+    const sideHtml = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          minimalSideChat: true,
+          composerPerch: <button className="test-mascot-perch">3</button>
+        })}
+      />
+    )
+    expect(sideHtml).not.toContain('hb-chat__composer-wrap--with-perch')
+    expect(sideHtml).not.toContain('test-mascot-perch')
   })
 
   it('renders engine-native mode labels and a visual hint for bypass', () => {

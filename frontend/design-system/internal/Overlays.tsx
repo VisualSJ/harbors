@@ -77,6 +77,7 @@ export interface PopoverProps {
   readonly onOpenChange?: (open: boolean) => void
   readonly align?: 'start' | 'center' | 'end'
   readonly side?: 'top' | 'right' | 'bottom' | 'left'
+  readonly sideOffset?: number
   readonly className?: string
   readonly tooltip?: ReactNode
   readonly tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
@@ -89,6 +90,7 @@ export function Popover({
   onOpenChange,
   align = 'start',
   side = 'bottom',
+  sideOffset = 6,
   className = '',
   tooltip,
   tooltipSide = 'top',
@@ -116,8 +118,8 @@ export function Popover({
           className={`hb-popover__content${className ? ` ${className}` : ''}`}
           align={align}
           side={side}
-          sideOffset={6}
-          collisionPadding={10}
+          sideOffset={sideOffset}
+          collisionPadding={12}
         >
           {children}
         </RadixPopover.Content>

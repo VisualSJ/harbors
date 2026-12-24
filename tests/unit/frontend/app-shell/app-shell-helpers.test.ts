@@ -3,6 +3,8 @@ import type { AgentCatalogEntry, SessionRecord } from '@harbor/contracts'
 import { describe, expect, it } from 'vitest'
 import {
   canLaunchAgentSelection,
+  computeTotalAttentionCount,
+  deriveBotRailStatus,
   formatRelativeTime,
   formatSessionSubtitle,
   groupSessions,
@@ -168,5 +170,108 @@ describe('Bot sidebar status', () => {
       expect(botConversationStatus(chats.reverse())).toBe(expected)
     })
     expect(botConversationStatus([{ status: 'running', pendingApprovalCount: 1 }])).toBe('waiting_approval')
+    expect(
+      deriveBotRailStatus([
+        {
+          sessionId: 'chat-input',
+          workspaceId: '__harbor_bots__',
+          botId: 'bot-1',
+          cwd: '/tmp',
+          title: 'Needs Reply',
+          agentMode: 'structured',
+          agentKind: 'codex',
+          status: 'waiting_input',
+          cols: 80,
+          rows: 24,
+          createdAtMs: 1,
+          updatedAtMs: 2
+        }
+      ])
+    ).toEqual({ pending: true, running: false })
+  })
+
+  it('deduplicates parent execution.pendingApprovalCount against child Worker pendingApprovalCount (fixes LeftSidebarToggle double-count bug)', () => {
+    const base: SessionRecord = {
+      sessionId: 'parent-1',
+      workspaceId: '__harbor_bots__',
+      botId: 'bot-1',
+      cwd: '/tmp',
+      title: 'Parent Chat',
+      agentMode: 'structured',
+      agentKind: 'antigravity',
+      status: 'idle',
+      pendingApprovalCount: 0,
+      execution: {
+        status: 'waiting_approval',
+        sessionId: 'worker-1',
+        pendingApprovalCount: 1,
+        pendingWork: true,
+        needsVerification: false,
+        failedWork: false,
+        reason: 'worker'
+      },
+      cols: 80,
+      rows: 24,
+      createdAtMs: 1,
+      updatedAtMs: 2
+    }
+    const childWorker: SessionRecord = {
+      ...base,
+      sessionId: 'worker-1',
+      workspaceId: 'ws-1',
+      botId: null,
+      title: 'Child Worker',
+      status: 'waiting_approval',
+      pendingApprovalCount: 1,
+      execution: {
+        status: 'waiting_approval',
+        sessionId: 'worker-1',
+        pendingApprovalCount: 1,
+        pendingWork: false,
+        needsVerification: false,
+        failedWork: false
+      },
+      createdByBotId: 'bot-1',
+      createdBySessionId: 'parent-1'
+    }
+
+    // Must be 1, NOT 2!
+    expect(computeTotalAttentionCount([base, childWorker])).toBe(1)
+    // If child session is not loaded yet, parent aggregated execution count (1) is still preserved
+    expect(computeTotalAttentionCount([base])).toBe(1)
+    // Archived sessions do not count
+    expect(
+      computeTotalAttentionCount([{ ...childWorker, management: 'archived' }])
+    ).toBe(0)
+  })
+
+  it('lights up ScopeRail Bot running dot when parent chat is idle locally but execution.status is running (fixes ScopeRail running dot bug)', () => {
+    const parentWaitingOnRunningWorker: SessionRecord = {
+      sessionId: 'parent-run',
+      workspaceId: '__harbor_bots__',
+      botId: 'bot-1',
+      cwd: '/tmp',
+      title: 'Parent Chat',
+      agentMode: 'structured',
+      agentKind: 'antigravity',
+      status: 'idle',
+      execution: {
+        status: 'running',
+        sessionId: 'worker-run',
+        pendingApprovalCount: 0,
+        pendingWork: true,
+        needsVerification: false,
+        failedWork: false,
+        reason: 'worker'
+      },
+      cols: 80,
+      rows: 24,
+      createdAtMs: 1,
+      updatedAtMs: 2
+    }
+    expect(deriveBotRailStatus([parentWaitingOnRunningWorker])).toEqual({
+      pending: false,
+      running: true
+    })
   })
 })

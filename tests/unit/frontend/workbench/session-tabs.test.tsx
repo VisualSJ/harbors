@@ -75,3 +75,29 @@ it('keeps background instances mounted while rendering only the focused single-s
   expect(html).toContain('Mounted unselected')
   expect(panelIds(layout)).toEqual(['unselected', 'active'])
 })
+
+it('renders explicit headerLeading return-to-parent pill inside .hb-dock-header when focused on a child Worker', () => {
+  const layout = place(emptyLayout(), 'worker-1')
+  const html = renderToStaticMarkup(
+    <LayoutSurface
+      layout={layout}
+      onChange={() => {}}
+      tabLeading={<button>Toggle nav</button>}
+      headerLeading={(id) =>
+        id === 'worker-1' ? (
+          <button type="button" className="hb-back-parent-pill" title="返回主会话：优化讨论">
+            ← 主会话
+          </button>
+        ) : null
+      }
+      title={() => '前端滚动锁定与换行'}
+      renderPanel={() => null}
+    />
+  )
+  const headerIdx = html.indexOf('class="hb-dock-header"')
+  const pillIdx = html.indexOf('class="hb-back-parent-pill"')
+  const titleIdx = html.indexOf('>前端滚动锁定与换行</span>')
+  expect(headerIdx).toBeGreaterThan(-1)
+  expect(pillIdx).toBeGreaterThan(headerIdx)
+  expect(titleIdx).toBeGreaterThan(pillIdx)
+})

@@ -16,6 +16,7 @@ interface LayoutSurfaceProps {
   readonly scope?: (id: string) => string | undefined
   readonly statusDot?: (id: string) => ResourceStatusDot | undefined
   readonly tabLeading?: ReactNode
+  readonly headerLeading?: (id: string) => ReactNode
   readonly menuItems?: (id: string) => readonly DropdownMenuItemSpec[]
   readonly actions?: (id: string) => ReactNode
   readonly title: (id: string) => string
@@ -29,6 +30,7 @@ export function LayoutSurface({
   subtitle,
   statusDot,
   tabLeading,
+  headerLeading,
   menuItems,
   actions,
   renderPanel
@@ -62,6 +64,7 @@ export function LayoutSurface({
           className="hb-dock-header"
           title={fullTitle?.(active) ?? name}
         >
+          {headerLeading?.(active)}
           {showStatusDot && dot ? (
             <StatusDot tone={dot.tone} pulse={dot.pulse} />
           ) : null}

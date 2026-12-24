@@ -2,18 +2,35 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { SessionRecord } from '@harbor/contracts'
 import { groupWorkers } from '../../agent-ui/index.js'
 import { Disclosure, useT } from '../../design-system/index.js'
-import { delegationOrigin, groupSessions } from './app-shell-helpers.js'
+import {
+  delegationOrigin,
+  groupSessions,
+  isBotOutboundOrChildWorker
+} from './app-shell-helpers.js'
 
 export function sessionsForPicker(
   sessions: readonly SessionRecord[],
   scope: { botId: string } | { workspaceId: string },
   localNodeId?: string
 ) {
-  const rows = sessions.filter((s) =>
-    !s.sideOfSessionId &&
-    ('botId' in scope
-      ? s.botId === scope.botId || delegationOrigin(s, localNodeId)?.parentBotId === scope.botId
-      : !s.botId && s.workspaceId === scope.workspaceId)
+  if ('botId' in scope) {
+    const mainRows = sessions.filter(
+      (s) =>
+        !s.sideOfSessionId &&
+        s.botId === scope.botId &&
+        !isBotOutboundOrChildWorker(s, scope.botId, localNodeId)
+    )
+    const chats: SessionRecord[] = []
+    const archived: SessionRecord[] = []
+    for (const row of mainRows) {
+      if (row.management === 'archived') archived.push(row)
+      else chats.push(row)
+    }
+    return { chats, workers: [] as SessionRecord[], archived }
+  }
+
+  const rows = sessions.filter(
+    (s) => !s.sideOfSessionId && !s.botId && s.workspaceId === scope.workspaceId
   )
   const { agent, terminal, archived } = groupSessions(
     rows.filter((s) => (!s.createdByBotId && !s.delegatedFrom) || s.management === 'archived')
@@ -24,10 +41,9 @@ export function sessionsForPicker(
 }
 
 export const OLDER_IDLE_MS = 24 * 60 * 60 * 1000
-const COMPLETED_INITIAL_LIMIT = 5
-const COMPLETED_PAGE_STEP = 8
 
 type PickerRow = {
+  botId?: string | null
   createdBySessionId?: string | null
   createdByBotId?: string | null
   delegatedFrom?: SessionRecord['delegatedFrom']
@@ -73,6 +89,7 @@ export interface PickerGroupOptions {
   readonly activeId?: string
   readonly nowMs?: number
   readonly activeParentIds?: ReadonlySet<string>
+  readonly bot?: boolean
 }
 
 export function pickerGroups<T extends PickerRow>(
@@ -84,6 +101,7 @@ export function pickerGroups<T extends PickerRow>(
 ) {
   const nowMs = options?.nowMs ?? Date.now()
   const activeParentIds = options?.activeParentIds
+  const isBotScope = Boolean(options?.bot)
   const pinnedSet = new Set(pinnedOrder ?? [])
   const groups = {
     'tools.waiting': [] as T[],
@@ -95,14 +113,21 @@ export function pickerGroups<T extends PickerRow>(
   }
   const assigned = new Set(archived.map((row) => row.sessionId))
   const workerIds = new Set(workers.map((row) => row.sessionId))
-  for (const row of [...chats, ...workers]) {
+  const candidateRows = isBotScope ? chats : [...chats, ...workers]
+
+  for (const row of candidateRows) {
     if (assigned.has(row.sessionId)) continue
     assigned.add(row.sessionId)
+    if (isBotScope && workerIds.has(row.sessionId)) {
+      continue
+    }
     const state = row.execution?.status ?? row.status ?? ''
-    const isWorker = Boolean(row.createdByBotId || row.delegatedFrom || workerIds.has(row.sessionId))
+    const isWorker =
+      !isBotScope &&
+      Boolean(row.createdByBotId || row.delegatedFrom || workerIds.has(row.sessionId))
     if (needsAttention(row)) {
       groups['tools.waiting'].push(row)
-    } else if (isTerminalRow(row)) {
+    } else if (!isBotScope && isTerminalRow(row)) {
       const exited = state === 'exited' || row.status === 'exited'
       const keepTerminal =
         !exited &&
@@ -182,7 +207,6 @@ export function SessionPicker<T extends PickerRow>({
 }) {
   const t = useT()
   const [expanded, setExpanded] = useState(memory?.expanded ?? {})
-  const [completedLimits, setCompletedLimits] = useState<Record<string, number>>({})
   const list = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (list.current) list.current.scrollTop = memory?.scroll ?? 0
@@ -192,7 +216,7 @@ export function SessionPicker<T extends PickerRow>({
     setExpanded(next)
     if (memory) memory.expanded = next
   }
-  const workerIds = new Set(workers.map((row) => row.sessionId))
+
   const activeParentIds = new Set<string>()
   if (bot) {
     for (const row of workers) {
@@ -201,133 +225,20 @@ export function SessionPicker<T extends PickerRow>({
       if (parent) activeParentIds.add(parent)
     }
   }
-  const groups = pickerGroups(
-    chats,
-    workers,
-    archived,
-    pinnedIds,
-    { activeId, nowMs, activeParentIds }
-  )
-  const nestedActive = new Map<string, T[]>()
-  const nestedCompleted = new Map<string, T[]>()
-  if (bot) {
-    const parents = new Set(
-      groups
-        .filter(
-          (group) =>
-            group.key === 'tools.waiting' ||
-            group.key === 'tools.sessions' ||
-            group.key === 'tools.older'
-        )
-        .flatMap((group) =>
-          group.rows.filter((row) => !workerIds.has(row.sessionId)).map((row) => row.sessionId)
-        )
-    )
-    for (const group of groups) {
-      if (group.key === 'tools.waiting' || group.key === 'session.archived') continue
-      group.rows = group.rows.filter((row) => {
-        const parent = delegationOrigin(row, localNodeId)?.parentSessionId ?? row.createdBySessionId
-        if (!parent || !workerIds.has(row.sessionId) || !parents.has(parent)) return true
-        const bucket = group.key === 'tools.completedDelegations' ? nestedCompleted : nestedActive
-        const children = bucket.get(parent) ?? []
-        children.push(row)
-        bucket.set(parent, children)
-        return false
-      })
-    }
+
+  const groups = pickerGroups(chats, workers, archived, pinnedIds, {
+    activeId,
+    nowMs,
+    activeParentIds,
+    bot
+  })
+
+  function renderFlatRow(row: T) {
+    return <div key={row.sessionId}>{render(row)}</div>
   }
-  function renderItemWithChildren(row: T) {
-    const activeChildren = nestedActive.get(row.sessionId) ?? []
-    const completedChildren = nestedCompleted.get(row.sessionId) ?? []
-    const doneKey = 'done:' + row.sessionId
-    const hasActiveCompleted = Boolean(activeId && completedChildren.some((c) => c.sessionId === activeId))
-    const doneExpanded = expanded[doneKey] ?? hasActiveCompleted
-    const limit = completedLimits[row.sessionId] ?? COMPLETED_INITIAL_LIMIT
-    const visibleCompleted = doneExpanded ? completedChildren.slice(0, limit) : []
-    const remaining = completedChildren.length - visibleCompleted.length
-    return (
-      <div key={row.sessionId}>
-        {render(row)}
-        {(activeChildren.length > 0 || completedChildren.length > 0) && (
-          <div className="hb-worker-children">
-            {activeChildren.map((child) => (
-              <div key={child.sessionId}>{render(child)}</div>
-            ))}
-            {completedChildren.length > 0 && (
-              <>
-                <div className="hb-worker-completed-header">
-                  <button
-                    type="button"
-                    className="hb-worker-completed-toggle"
-                    aria-expanded={doneExpanded}
-                    onClick={() => {
-                      const nextOpen = !doneExpanded
-                      setExpandedKey(doneKey, nextOpen)
-                      if (!nextOpen) {
-                        setCompletedLimits((prev) => {
-                          if (!(row.sessionId in prev)) return prev
-                          const copy = { ...prev }
-                          delete copy[row.sessionId]
-                          return copy
-                        })
-                      }
-                    }}
-                  >
-                    {completedChildren.length === 1
-                      ? t('bot.completedDelegationOne')
-                      : t('bot.completedDelegations', { count: completedChildren.length })}
-                  </button>
-                </div>
-                {doneExpanded && (
-                  <div className="hb-worker-completed-list">
-                    {visibleCompleted.map((child) => (
-                      <div key={child.sessionId}>{render(child)}</div>
-                    ))}
-                    {remaining > 0 ? (
-                      <button
-                        type="button"
-                        className="hb-worker-completed-more"
-                        onClick={() =>
-                          setCompletedLimits((prev) => ({
-                            ...prev,
-                            [row.sessionId]: limit + COMPLETED_PAGE_STEP
-                          }))
-                        }
-                      >
-                        {t('tools.showMore', { count: remaining })}
-                      </button>
-                    ) : completedChildren.length > COMPLETED_INITIAL_LIMIT ? (
-                      <button
-                        type="button"
-                        className="hb-worker-completed-more"
-                        onClick={() => {
-                          setExpandedKey(doneKey, false)
-                          setCompletedLimits((prev) => {
-                            const copy = { ...prev }
-                            delete copy[row.sessionId]
-                            return copy
-                          })
-                        }}
-                      >
-                        {t('tools.collapseList')}
-                      </button>
-                    ) : null}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-      </div>
-    )
-  }
+
   function disclosure(key: string, title: string, rows: T[], initial: boolean) {
-    const current = rows.some(
-      (row) =>
-        row.sessionId === activeId ||
-        (nestedActive.get(row.sessionId)?.some((c) => c.sessionId === activeId) ?? false) ||
-        (nestedCompleted.get(row.sessionId)?.some((c) => c.sessionId === activeId) ?? false)
-    )
+    const current = rows.some((row) => row.sessionId === activeId)
     const headerAction =
       key === 'tools.older' || key === 'tools.completedDelegations'
         ? groupAction?.(rows, 'archive')
@@ -342,10 +253,11 @@ export function SessionPicker<T extends PickerRow>({
         open={expanded[key] ?? (initial || current)}
         onOpenChange={(open) => setExpandedKey(key, open)}
       >
-        {rows.map(renderItemWithChildren)}
+        {rows.map(renderFlatRow)}
       </Disclosure>
     )
   }
+
   return (
     <div className="hb-session-picker">
       <div
@@ -357,7 +269,7 @@ export function SessionPicker<T extends PickerRow>({
       >
         {groups.map(({ key, rows }) => {
           if (!rows.length) return null
-          if (bot && key === 'nav.terminal') return null
+          if (bot && (key === 'nav.terminal' || key === 'tools.completedDelegations')) return null
           if (
             key === 'tools.older' ||
             key === 'tools.completedDelegations' ||
@@ -371,7 +283,7 @@ export function SessionPicker<T extends PickerRow>({
                 {t(key)}
                 <span>{rows.length}</span>
               </div>
-              {rows.map(renderItemWithChildren)}
+              {rows.map(renderFlatRow)}
             </section>
           )
         })}

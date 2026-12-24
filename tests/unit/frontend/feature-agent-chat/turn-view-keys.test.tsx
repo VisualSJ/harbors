@@ -37,14 +37,22 @@ describe('TurnView message role separation', () => {
 describe('turn activity timeline', () => {
   const turn = { turnId: 'turn', startedAtMs: 0, status: 'completed' as const, finishedAtMs: 2500 }
   const tool = {
-    toolCallId: 'one', toolName: 'File ../../../repo/bench/edit/test.py',
-    input: {}, startedAtMs: 500, finishedAtMs: 1500, status: 'completed' as const
+    toolCallId: 'one',
+    toolName: 'File ../../../repo/bench/edit/test.py',
+    input: {},
+    startedAtMs: 500,
+    finishedAtMs: 1500,
+    status: 'completed' as const
   }
   const thought = {
-    messageId: 'a', role: 'thinking' as const, text: 'abc', startedAtMs: 0, updatedAtMs: 0
+    messageId: 'a',
+    role: 'thinking' as const,
+    text: 'abc',
+    startedAtMs: 0,
+    updatedAtMs: 0
   }
 
-  it('collapses completed multi-entry workblocks into a single Worked-for summary and expands ordered timeline on click', () => {
+  it('keeps multi-step workblocks in a zero-collapse preview window and expands full timeline on click', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const host = document.createElement('div')
     const root = createRoot(host)
@@ -63,7 +71,13 @@ describe('turn activity timeline', () => {
               ],
               tools: [
                 { ...tool, startSeq: 3 },
-                { ...tool, startSeq: 5, toolCallId: 'two', toolName: 'shell', input: { cmd: 'echo check' } }
+                {
+                  ...tool,
+                  startSeq: 5,
+                  toolCallId: 'two',
+                  toolName: 'shell',
+                  input: { cmd: 'echo check' }
+                }
               ]
             }}
           />
@@ -71,25 +85,33 @@ describe('turn activity timeline', () => {
       })
       const triggers = host.querySelectorAll<HTMLButtonElement>('.hb-chat-workblock__trigger')
       expect(triggers).toHaveLength(2)
-      expect(triggers[0]?.textContent).toMatch(/Worked for 1\.5s · 1 step|用时 1\.5 秒 · 1 个步骤/)
-      expect(triggers[1]?.textContent).toMatch(/Worked for 2\.0s · 1 step|用时 2\.0 秒 · 1 个步骤/)
-      expect(host.querySelector('.hb-chat-workblock__body')).toBeNull()
+      expect(triggers[0]?.textContent).toMatch(/Worked for 1\.5s · 2 steps|用时 1\.5 秒 · 2 个步骤/)
+      expect(triggers[1]?.textContent).toMatch(/Worked for 2\.0s · 2 steps|用时 2\.0 秒 · 2 个步骤/)
 
-      // Expand both workblocks to verify exact sequence order and merged thinking duration
+      const viewports = host.querySelectorAll('.hb-chat-workblock__viewport')
+      expect(viewports).toHaveLength(2)
+      expect(viewports[0]?.getAttribute('data-rows')).toBe('2')
+      expect(viewports[1]?.getAttribute('data-rows')).toBe('2')
+
+      // Verify exact sequence order, merged thinking duration, and path verb detection
+      expect(host.innerHTML).toMatch(
+        /Thought for 0\.5s.*Used.*…\/edit\/test\.py.*progress.*Ran.*echo check.*Thought for 1\.0s/s
+      )
+      expect(host.innerHTML).not.toContain('Edited')
+
       act(() => {
         triggers[0]!.click()
         triggers[1]!.click()
       })
-      expect(host.innerHTML).toMatch(/Thought for 0\.5s.*Used.*…\/edit\/test\.py.*progress.*Ran.*echo check.*Thought for 1\.0s/s)
-      expect(host.innerHTML).not.toContain('Edited')
-      expect(host.innerHTML).not.toContain('2 steps')
+      expect(triggers[0]?.getAttribute('aria-expanded')).toBe('true')
+      expect(triggers[1]?.getAttribute('aria-expanded')).toBe('true')
     } finally {
       act(() => root.unmount())
       vi.unstubAllGlobals()
     }
   })
 
-  it('folds earlier completed groups while running so only the latest active group stays expanded, and replaces unknown tool names', () => {
+  it('caps running >3-step workblocks to the latest 3 rows with top fade mask, keeps 3 rows on completion, and replaces unknown tool names', () => {
     const runningHtml = renderToStaticMarkup(
       <TurnView
         active
@@ -132,11 +154,15 @@ describe('turn activity timeline', () => {
         }}
       />
     )
-    expect(runningHtml).toMatch(/Completed 2 earlier steps|已完成前 2 个步骤/)
-    expect(runningHtml).not.toContain('python3 broken.py')
+    expect(runningHtml).toMatch(/Running · 5 steps|正在执行 · 5 个步骤/)
+    expect(runningHtml).toContain('hb-chat-workblock__viewport--faded')
+    expect(runningHtml).not.toContain('plan 1')
+    expect(runningHtml).not.toContain('Subagent check')
+    expect(runningHtml).toContain('python3 broken.py')
+    expect(runningHtml).toContain('plan 2')
     expect(runningHtml).toContain('final.ts')
 
-    // Once completed with an assistant reply, even self-healed failed intermediate steps collapse cleanly and unknown tool uses fallback
+    // Once completed with an assistant reply, keeps 3-row preview without auto-expanding error stack and uses fallback for unknown tool
     const finishedHtml = renderToStaticMarkup(
       <TurnView
         active={false}
@@ -163,6 +189,7 @@ describe('turn activity timeline', () => {
               toolCallId: 'f1',
               toolName: 'bash',
               input: { cmd: 'exit 1' },
+              outputSummary: 'Traceback: huge error stack',
               startedAtMs: 10_000,
               finishedAtMs: 21_000,
               status: 'failed',
@@ -172,29 +199,46 @@ describe('turn activity timeline', () => {
         }}
       />
     )
-    expect(finishedHtml).toMatch(/Worked for 21s · 2 steps|用时 21 秒 · 2 个步骤/)
-    expect(finishedHtml).not.toContain('exit 1')
+    expect(finishedHtml).toMatch(/Worked for 21s · 3 steps|用时 21 秒 · 3 个步骤/)
+    expect(finishedHtml).toContain('hb-chat-tool__trigger--failed')
+    expect(finishedHtml).not.toContain('Traceback: huge error stack')
     expect(finishedHtml).not.toContain('unknown')
   })
 
-  it('uses structured kinds, wall time and initially collapses completed groups', () => {
-    const html = renderToStaticMarkup(<TurnView active={false} turn={{
-      ...turn, messages: [], tools: [
-        { ...tool, toolKind: 'read' },
-        { ...tool, toolKind: 'execute', toolName: 'find .', toolCallId: 'two' }
-      ]
-    }} />)
-    expect(html).toContain('2 steps · 1.0s')
-    expect(html).toContain('1 read, 1 command')
+  it('flattens consecutive tools into a single borderless workblock without nested ToolActivityRun summary', () => {
+    const html = renderToStaticMarkup(
+      <TurnView
+        active={false}
+        turn={{
+          ...turn,
+          messages: [],
+          tools: [
+            { ...tool, toolKind: 'read' },
+            { ...tool, toolKind: 'execute', toolName: 'find .', toolCallId: 'two' }
+          ]
+        }}
+      />
+    )
+    expect(html).toMatch(/Worked for 1\.0s · 2 steps|用时 1\.0 秒 · 2 个步骤/)
+    expect(html).toContain('Read')
+    expect(html).toContain('find .')
+    expect(html).not.toContain('hb-chat-activity__summary')
     expect(html).not.toContain('hb-chat-activity__list')
   })
 
   it('reactivates thinking after tools and distinguishes interruption from failure', () => {
-    const html = renderToStaticMarkup(<TurnView active turn={{
-      ...turn, status: 'running', finishedAtMs: undefined,
-      messages: [{ ...thought, startedAtMs: 1800 }],
-      tools: [{ ...tool, status: 'interrupted' }]
-    }} />)
+    const html = renderToStaticMarkup(
+      <TurnView
+        active
+        turn={{
+          ...turn,
+          status: 'running',
+          finishedAtMs: undefined,
+          messages: [{ ...thought, startedAtMs: 1800 }],
+          tools: [{ ...tool, status: 'interrupted' }]
+        }}
+      />
+    )
     expect(html).toMatch(/Interrupted.*hb-chat-reasoning__label--active/s)
   })
 })

@@ -117,6 +117,45 @@
   flex-shrink: 0;
 }
 
+.hb-back-parent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-fg);
+  font-family: inherit;
+  font-size: var(--font-size-meta);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui);
+}
+
+.hb-back-parent-pill:hover {
+  background: color-mix(in srgb, var(--accent-fg) 22%, transparent);
+  border-color: var(--accent-fg);
+}
+
+.hb-back-parent-pill:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-back-parent-pill {
+    transition: none;
+  }
+}
+
 @media (any-pointer: coarse) {
   .hb-dock { --bar-height: 44px; }
 }

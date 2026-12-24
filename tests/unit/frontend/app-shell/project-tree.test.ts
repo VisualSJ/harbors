@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { t, TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { pickerGroups, sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { ProjectSessionRow } from '../../../../frontend/app-shell/internal/ProjectSessionRow.js'
-import { ProjectTree, projectMenu, projectSessionsByWorkspace } from '../../../../frontend/app-shell/internal/ProjectTree.js'
+import { ProjectRow, ProjectTree, projectMenu, projectSessionsByWorkspace } from '../../../../frontend/app-shell/internal/ProjectTree.js'
 
 const alpha: WorkspaceInfo = {
   workspaceId: 'a', path: '/a', repoPath: '/a', name: 'Alpha', branch: 'main',
@@ -66,6 +66,8 @@ describe('project session tree', () => {
     expect(groups.get('a')).toEqual({
       running: false,
       pending: 2,
+      attention: true,
+      error: false,
       exited: ['shell-a', 'bot-child']
     })
     expect(groups.get('b')?.exited).toEqual(['shell-b'])
@@ -124,16 +126,17 @@ describe('project session tree', () => {
     expect(html).not.toContain('hb-disclosure')
   })
 
-  it('limits the picker to the selected project or Bot and includes archived sessions once', () => {
+  it('limits the picker to the selected project or Bot (excluding outbound Workers from Bot picker) and includes archived sessions once', () => {
     const main = { ...shell, sessionId: 'main', workspaceId: 'internal', botId: 'bot' }
     const chat = { ...main, sessionId: 'chat' }
+    const archivedBotChat = { ...main, sessionId: 'archived-bot', management: 'archived' as const }
     const worker = { ...shell, sessionId: 'worker', createdByBotId: 'bot', createdBySessionId: 'chat' }
     const other = { ...worker, sessionId: 'other', workspaceId: 'b', createdBySessionId: 'main' }
     const archived = { ...worker, sessionId: 'archived', management: 'archived' as const }
     const peer = { ...worker, sessionId: 'mini/worker', createdByBotId: 'mini/bot', workspaceId: 'mini/a' }
-    const rows = [chat, shell, worker, other, main, archived, peer]
+    const rows = [chat, shell, worker, other, main, archivedBotChat, archived, peer]
     expect(sessionsForPicker(rows, { botId: 'bot' })).toEqual({
-      chats: [chat, main], workers: [worker, other], archived: [archived]
+      chats: [chat, main], workers: [], archived: [archivedBotChat]
     })
     expect(sessionsForPicker(rows, alpha)).toEqual({
       chats: [shell], workers: [worker], archived: [archived]
@@ -170,10 +173,41 @@ describe('project session tree', () => {
     expect(onPtyAgent).toHaveBeenCalledWith('a', tuiPlugin)
   })
 
-  it('renders dormant conversations identically to idle and shows passive detected CLI hints on terminal rows', () => {
-    expect(agentStatusIndicator('dormant')).toEqual(agentStatusIndicator('idle'))
+  it('enforces 4-color × pulse/static status indicators (dormant muted static, waiting_input warning pulse) and shows passive detected CLI hints on terminal rows', () => {
+    expect(agentStatusIndicator('running')).toEqual({ tone: 'running', pulse: true })
+    expect(agentStatusIndicator('idle')).toEqual({ tone: 'idle', pulse: false })
+    expect(agentStatusIndicator('dormant')).toEqual({ tone: 'muted', pulse: false })
+    expect(agentStatusIndicator('waiting_approval')).toEqual({ tone: 'warning', pulse: true })
+    expect(agentStatusIndicator('waiting_input')).toEqual({ tone: 'warning', pulse: true })
+    expect(agentStatusIndicator('error')).toEqual({ tone: 'error', pulse: false })
+    expect(agentStatusIndicator('exited')).toEqual({ tone: 'muted', pulse: false })
     expect(agentStatusLabel('dormant', t)).toBe('Idle')
     expect(agentStatusLabel('exited', t)).toBe('Ended (read-only)')
+
+    const stats = projectSessionsByWorkspace([
+      { ...shell, workspaceId: 'ws-input', sessionId: 's-in', status: 'waiting_input' },
+      { ...shell, workspaceId: 'ws-err', sessionId: 's-err', status: 'error' },
+      { ...shell, workspaceId: 'ws-dormant', sessionId: 's-dorm', status: 'dormant' }
+    ])
+    expect(stats.get('ws-input')).toMatchObject({ attention: true, running: false, error: false })
+    expect(stats.get('ws-err')).toMatchObject({ attention: false, running: false, error: true })
+    expect(stats.get('ws-dormant')).toMatchObject({ attention: false, running: false, error: false })
+
+    const renderProjectDot = (props: { attention?: boolean; running?: boolean; error?: boolean }) =>
+      renderToStaticMarkup(
+        createElement(TooltipProvider, {
+          children: createElement(ProjectRow, {
+            name: 'Demo',
+            items: [],
+            ...props
+          })
+        })
+      )
+    expect(renderProjectDot({ attention: true })).toContain('hb-status-dot--warning hb-status-dot--pulse')
+    expect(renderProjectDot({ running: true })).toContain('hb-status-dot--running hb-status-dot--pulse')
+    expect(renderProjectDot({ error: true })).toContain('hb-status-dot--error')
+    expect(renderProjectDot({ error: true })).not.toContain('hb-status-dot--pulse')
+    expect(renderProjectDot({})).not.toContain('hb-status-dot ')
 
     const detectedTerminal: SessionRecord = {
       ...shell,

@@ -22,6 +22,7 @@ interface Context {
   readonly onOpenView?: () => void
   readonly tabActions?: (resource: Resource) => ReactNode
   readonly tabLeading?: ReactNode
+  readonly tabHeaderLeading?: (resource: Resource) => ReactNode
   readonly tabSubtitle?: (resource: Resource) => string | undefined
   readonly tabMenuItems?: (resource: Resource) => readonly DropdownMenuItemSpec[]
   readonly tabScope?: string
@@ -103,6 +104,10 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       onChange={host.change}
       onClose={id => host.closeTab(id)}
       tabLeading={context.tabLeading}
+      headerLeading={id => {
+        const resource = views.get(id)?.resource
+        return resource && context.tabHeaderLeading?.(resource)
+      }}
       scope={id => views.get(id)?.resource?.tabScope}
       statusDot={id => views.get(id)?.resource?.statusDot}
       subtitle={id => {

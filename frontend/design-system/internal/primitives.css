@@ -11,6 +11,8 @@
   background: var(--backdrop-scrim);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+  touch-action: none;
+  overscroll-behavior: none;
   animation: hb-fade-in var(--motion-normal) var(--ease-ui);
 }
 .hb-modal-backdrop[data-state='closed'] {
@@ -107,6 +109,7 @@
   flex-direction: column;
   gap: 14px;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   flex: 1;
   min-height: 0;
 }
@@ -761,10 +764,12 @@
   flex-direction: column;
   gap: 1px;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .hb-popover__content {
   padding: 10px;
+  max-height: min(var(--radix-popover-content-available-height, 75dvh), 480px);
 }
 
 .hb-radix-select__item,
@@ -978,7 +983,7 @@
 }
 
 @media (max-height: 440px) {
-  .hb-modal { overflow-y: auto; }
+  .hb-modal { overflow-y: auto; overscroll-behavior-y: contain; }
   .hb-modal__body { flex: none; overflow: visible; }
 }
 

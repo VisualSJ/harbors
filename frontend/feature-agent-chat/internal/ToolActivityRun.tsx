@@ -1,10 +1,18 @@
 import { useState } from 'react'
 import { useT, type TranslatorFn } from '../../design-system/index.js'
 import type { AgentToolCallModel } from '../../state-agents/index.js'
+import { formatLiveWholeSeconds, useLiveElapsedMs } from './live-elapsed.js'
 
 export interface ToolActivityRunProps {
   readonly tools: readonly AgentToolCallModel[]
   readonly autoExpandFailed?: boolean
+}
+
+export interface ToolStepRowProps {
+  readonly tool: AgentToolCallModel
+  readonly inWorkBlock?: boolean
+  readonly open?: boolean
+  readonly onToggle?: () => void
 }
 
 type ToolCategory = 'command' | 'read' | 'edit' | 'search' | 'generic'
@@ -89,23 +97,41 @@ function describeToolCall(tool: AgentToolCallModel, t: TranslatorFn): ToolDescri
   const fileTitle = !unknownName ? /^File\s+(.+)$/i.exec(rawToolName)?.[1] : undefined
   const path = pickString(input, ['path', 'file_path', 'filePath', 'target', 'filename']) ?? fileTitle
   const target = path ? compactPath(path, pickString(input, ['cwd', 'workdir'])) : displayToolName
-  if (/^(bash|bash\.exec|shell|shell_command|run_?command|exec|execute|exec_command|command_execution|terminal)$/.test(name) ||
-      (!tool.toolKind && cmd)) {
+  if (
+    /^(bash|bash\.exec|shell|shell_command|run_?command|exec|execute|exec_command|command_execution|terminal)$/.test(
+      name
+    ) ||
+    (!tool.toolKind && cmd)
+  ) {
     const commandText = cmd ?? (typeof tool.input === 'string' ? tool.input.trim() : undefined)
     return {
-      category: 'command', verb: t('tool.verbRan'),
-      target: commandText ? compactLine(commandText) : displayToolName, commandText
+      category: 'command',
+      verb: t('tool.verbRan'),
+      target: commandText ? compactLine(commandText) : displayToolName,
+      commandText
     }
   }
   if (/^(read|read_?file|fs\.read|view_file)$/.test(name)) {
     return { category: 'read', verb: t('tool.verbRead'), target }
   }
-  if (/^(write|write_?file|edit|multi_?edit|edit_?file|replace|replace_in_file|patch|apply_patch|file_change)$/.test(name)) {
-    return { category: 'edit', verb: name.startsWith('write') ? t('tool.verbWrote') : t('tool.verbEdited'), target }
+  if (
+    /^(write|write_?file|edit|multi_?edit|edit_?file|replace|replace_in_file|patch|apply_patch|file_change)$/.test(
+      name
+    )
+  ) {
+    return {
+      category: 'edit',
+      verb: name.startsWith('write') ? t('tool.verbWrote') : t('tool.verbEdited'),
+      target
+    }
   }
   if (/^(grep|search|web_?search|glob|find|search_files)$/.test(name)) {
     const query = pickString(input, ['pattern', 'query', 'glob', 'q', 'regex', 'path'])
-    return { category: 'search', verb: t('tool.verbSearched'), target: query ? compactLine(query) : displayToolName }
+    return {
+      category: 'search',
+      verb: t('tool.verbSearched'),
+      target: query ? compactLine(query) : displayToolName
+    }
   }
   if (fileTitle) return { category: 'generic', verb: t('tool.verbUsed'), target: 'File ' + target }
 
@@ -197,7 +223,8 @@ function computeTotalDurationMs(tools: readonly AgentToolCallModel[]): number | 
   for (const tool of tools) {
     if (tool.status === 'running') return undefined
     first = Math.min(first, tool.startedAtMs)
-    const end = tool.finishedAtMs ??
+    const end =
+      tool.finishedAtMs ??
       (tool.durationMs === undefined ? undefined : tool.startedAtMs + tool.durationMs)
     if (end === undefined) return undefined
     last = Math.max(last, end)
@@ -318,7 +345,7 @@ function CategoryIcon({ category }: { readonly category: ToolCategory }) {
   }
 }
 
-function StatusGlyph({ status }: { readonly status: AgentToolCallModel['status'] }) {
+export function StatusGlyph({ status }: { readonly status: AgentToolCallModel['status'] }) {
   const t = useT()
   if (status === 'interrupted') return <span>{t('tool.statusInterrupted')}</span>
   if (status === 'running') {
@@ -360,29 +387,55 @@ function StatusGlyph({ status }: { readonly status: AgentToolCallModel['status']
   )
 }
 
-function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
+export function ToolStepRow({
+  tool,
+  inWorkBlock = false,
+  open: controlledOpen,
+  onToggle
+}: ToolStepRowProps) {
   const t = useT()
-  const [open, setOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const isRunning = tool.status === 'running'
+  const liveElapsedMs = useLiveElapsedMs(isRunning, tool.startedAtMs)
+
+  const open = controlledOpen ?? uncontrolledOpen
+  const handleToggle = () => {
+    if (onToggle) {
+      onToggle()
+      return
+    }
+    setUncontrolledOpen((prev) => !prev)
+  }
+
   const descriptor = describeToolCall(tool, t)
-  const durationLabel = formatDuration(
+  const settledDurationMs =
     tool.durationMs ??
-      (tool.finishedAtMs !== undefined ? Math.max(0, tool.finishedAtMs - tool.startedAtMs) : undefined)
-  )
+    (tool.finishedAtMs !== undefined
+      ? Math.max(0, tool.finishedAtMs - tool.startedAtMs)
+      : !isRunning && liveElapsedMs > 0
+        ? liveElapsedMs
+        : undefined)
+  const durationLabel = formatDuration(settledDurationMs)
+  const runningLabel =
+    liveElapsedMs >= 1000
+      ? t('tool.runningDuration', { duration: formatLiveWholeSeconds(liveElapsedMs) })
+      : t('tool.runningEllipsis')
   const inputLabel = descriptor.commandText ? t('tool.inputCommand') : t('tool.inputLabel')
-  const title = tool.toolName === descriptor.target
-    ? descriptor.target
-    : [tool.toolName, descriptor.target].join(' · ')
+  const title =
+    isUnknownToolIdentifier(tool.toolName) || tool.toolName === descriptor.target
+      ? descriptor.target
+      : [tool.toolName, descriptor.target].join(' · ')
   const inputText = descriptor.commandText ?? formatInputPayload(tool.input)
 
   return (
-    <div className="hb-chat-tool">
+    <div className={`hb-chat-tool${inWorkBlock ? ' hb-chat-tool--in-workblock' : ''}`}>
       <button
         type="button"
         className={`hb-chat-row hb-chat-tool__trigger${open ? ' hb-chat-row--open' : ''}${
           tool.status === 'failed' ? ' hb-chat-tool__trigger--failed' : ''
         }`}
         aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={handleToggle}
       >
         <ChevronIcon open={open} />
         <CategoryIcon category={descriptor.category} />
@@ -391,8 +444,8 @@ function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
           {descriptor.target}
         </span>
         <span className="hb-chat-tool__meta hb-tabular">
-          {tool.status === 'running' ? (
-            <span className="hb-chat-tool__running-text">{t('tool.runningEllipsis')}</span>
+          {isRunning ? (
+            <span className="hb-chat-tool__running-text">{runningLabel}</span>
           ) : durationLabel ? (
             <span className="hb-chat-tool__duration">{durationLabel}</span>
           ) : null}
@@ -402,7 +455,9 @@ function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
 
       {open ? (
         <div className="hb-chat-tool__details">
-          {!isUnknownToolIdentifier(tool.toolName) && tool.toolName !== descriptor.target && !descriptor.commandText ? (
+          {!isUnknownToolIdentifier(tool.toolName) &&
+          tool.toolName !== descriptor.target &&
+          !descriptor.commandText ? (
             <pre className="hb-chat-tool__pre">{tool.toolName}</pre>
           ) : null}
           {inputText ? (
@@ -435,7 +490,7 @@ export function ToolActivityRun({ tools, autoExpandFailed = true }: ToolActivity
   if (tools.length === 1) {
     return (
       <div className="hb-chat-activity">
-        <ToolRow tool={tools[0]!} />
+        <ToolStepRow tool={tools[0]!} />
       </div>
     )
   }
@@ -474,7 +529,7 @@ export function ToolActivityRun({ tools, autoExpandFailed = true }: ToolActivity
       {expanded ? (
         <div className="hb-chat-activity__list">
           {tools.map((tool) => (
-            <ToolRow key={tool.toolCallId} tool={tool} />
+            <ToolStepRow key={tool.toolCallId} tool={tool} />
           ))}
         </div>
       ) : null}

@@ -28,6 +28,27 @@ export interface QuotaMenuProps {
   readonly compact?: boolean
 }
 
+export const QUOTA_RING_RADIUS = 15
+export const QUOTA_RING_CIRCUMFERENCE = Number((2 * Math.PI * QUOTA_RING_RADIUS).toFixed(2))
+
+export function computeQuotaRingMetrics(remainingPercent: number | undefined): {
+  readonly clampedPercent: number
+  readonly circumference: number
+  readonly dashOffset: number
+} {
+  const raw =
+    remainingPercent !== undefined && Number.isFinite(remainingPercent) ? remainingPercent : 0
+  const clampedPercent = Math.min(100, Math.max(0, raw))
+  const dashOffset = Number(
+    (QUOTA_RING_CIRCUMFERENCE * (1 - clampedPercent / 100)).toFixed(2)
+  )
+  return {
+    clampedPercent,
+    circumference: QUOTA_RING_CIRCUMFERENCE,
+    dashOffset
+  }
+}
+
 export function computeQuotaAlertTone(
   quotasByHost: Readonly<Record<string, HostQuotaState>>,
   preferredHost?: string
@@ -125,6 +146,124 @@ export function groupQuotaWindows(
   return groups
 }
 
+function QuotaRingGauge({
+  win,
+  nowMs,
+  locale,
+  t
+}: {
+  readonly win: AgentQuotaWindow
+  readonly nowMs: number
+  readonly locale: HarborLocale
+  readonly t: TranslatorFn
+}) {
+  const hasPercent = win.remainingPercent !== undefined && Number.isFinite(win.remainingPercent)
+  const stateLabel =
+    win.state === 'exhausted'
+      ? t('quota.statusExhausted')
+      : win.state === 'warning'
+        ? t('quota.statusWarning')
+        : t('quota.statusOk')
+  const syntheticPercent =
+    win.state === 'exhausted' ? 0 : win.state === 'warning' ? 25 : 100
+  const metrics = computeQuotaRingMetrics(hasPercent ? win.remainingPercent : syntheticPercent)
+  const centerText = hasPercent
+    ? `${formatQuotaPercent(metrics.clampedPercent)}%`
+    : win.state === 'exhausted'
+      ? '✕'
+      : win.state === 'warning'
+        ? '!'
+        : '✓'
+  const valueDescription = hasPercent
+    ? t('quota.remaining', { percent: formatQuotaPercent(metrics.clampedPercent) })
+    : stateLabel
+  const resetLabel = formatResetLabel(win.resetsAtMs, nowMs, locale, t)
+  const exactReset =
+    win.resetsAtMs !== undefined && Number.isFinite(win.resetsAtMs)
+      ? new Date(win.resetsAtMs).toLocaleString()
+      : undefined
+  const ariaParts = [win.label, valueDescription, resetLabel, win.detail].filter(Boolean)
+  const titleParts = [win.label, valueDescription, resetLabel, win.detail, exactReset].filter(
+    Boolean
+  )
+
+  return (
+    <div
+      className="hb-quota__ring hb-quota__window"
+      data-state={win.state}
+      data-has-percent={hasPercent ? 'true' : 'false'}
+      role="img"
+      aria-label={ariaParts.join(' · ')}
+      title={titleParts.join(' · ')}
+    >
+      <div className="hb-quota__ring-box">
+        <svg className="hb-quota__ring-svg" viewBox="0 0 36 36" aria-hidden="true">
+          <circle
+            className="hb-quota__ring-track"
+            cx="18"
+            cy="18"
+            r={QUOTA_RING_RADIUS}
+          />
+          <circle
+            className="hb-quota__ring-fill"
+            data-state={win.state}
+            cx="18"
+            cy="18"
+            r={QUOTA_RING_RADIUS}
+            strokeDasharray={metrics.circumference}
+            strokeDashoffset={metrics.dashOffset}
+          />
+        </svg>
+        <span className="hb-quota__ring-value hb-tabular" data-state={win.state}>
+          {centerText}
+        </span>
+      </div>
+      <span className="hb-quota__ring-label" title={win.label}>
+        {win.label}
+      </span>
+    </div>
+  )
+}
+
+function WindowResetSummaryLine({
+  windows,
+  nowMs,
+  locale,
+  t
+}: {
+  readonly windows: readonly AgentQuotaWindow[]
+  readonly nowMs: number
+  readonly locale: HarborLocale
+  readonly t: TranslatorFn
+}) {
+  const entries = windows
+    .map((win) => {
+      const resetLabel = formatResetLabel(win.resetsAtMs, nowMs, locale, t)
+      const exactReset =
+        win.resetsAtMs !== undefined && Number.isFinite(win.resetsAtMs)
+          ? new Date(win.resetsAtMs).toLocaleString()
+          : undefined
+      const body = [resetLabel, win.detail].filter(Boolean).join(' · ')
+      if (!body) return null
+      const text = windows.length > 1 ? `${win.label}: ${body}` : `${win.label}: ${body}`
+      return { id: win.id, text, exactReset }
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+
+  if (entries.length === 0) return null
+
+  return (
+    <div className="hb-quota__meta-line hb-tabular">
+      {entries.map((entry, idx) => (
+        <span key={entry.id} className="hb-quota__reset" title={entry.exactReset ?? entry.text}>
+          {idx > 0 ? ' · ' : ''}
+          {entry.text}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 function QuotaCard({
   snapshot,
   nowMs,
@@ -143,120 +282,170 @@ function QuotaCard({
   readonly onRefresh: () => void
 }) {
   const grouped = useMemo(() => groupQuotaWindows(snapshot.windows), [snapshot.windows])
-  const hasContent = snapshot.windows.length > 0 || (snapshot.credits && snapshot.credits.length > 0)
+  const hasWindows = snapshot.windows.length > 0
+  const hasCredits = Boolean(snapshot.credits && snapshot.credits.length > 0)
+  const hasContent = hasWindows || hasCredits
+  const isSingleUngrouped = hasWindows && grouped.length === 1 && !grouped[0]!.group
+  const displayName = snapshot.displayName ?? snapshot.agentKind
 
-  return (
-    <section className="hb-quota__card" data-agent-kind={snapshot.agentKind}>
-      <header className="hb-quota__card-head">
-        <div className="hb-quota__card-title">
-          <strong>{snapshot.displayName ?? snapshot.agentKind}</strong>
-          {snapshot.planLabel ? <Badge variant="neutral">{snapshot.planLabel}</Badge> : null}
-          {snapshot.stale ? <Badge variant="warning">{t('quota.stale')}</Badge> : null}
-        </div>
-        {snapshot.supportsActiveRefresh ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="hb-quota__icon-btn"
-            disabled={disabled || refreshing}
-            aria-label={`${t('quota.refresh')} ${snapshot.displayName ?? snapshot.agentKind}`}
-            title={t('quota.refresh')}
-            onClick={onRefresh}
-          >
-            <RefreshIcon
-              size={13}
-              className={refreshing ? 'hb-quota__spin' : undefined}
-              aria-hidden
-            />
-          </Button>
-        ) : null}
-      </header>
+  const creditSegments = (snapshot.credits ?? []).map((credit) => {
+    const val = credit.unlimited ? t('quota.unlimited') : (credit.balanceText ?? '—')
+    return `${credit.label} ${val}`
+  })
+  const updatedSegments =
+    snapshot.status === 'available'
+      ? [
+          formatUpdatedLabel(snapshot.updatedAtMs, nowMs, locale, t),
+          ...(snapshot.source === 'passive' ? [t('quota.sourcePassive')] : [])
+        ]
+      : []
 
-      {hasContent ? (
-        <div className="hb-quota__groups">
-          {grouped.map((entry, idx) => (
-            <div key={entry.group ?? `ungrouped-${idx}`} className="hb-quota__group">
-              {entry.group ? <div className="hb-quota__group-name">{entry.group}</div> : null}
-              {entry.windows.map((win) => {
-                const resetLabel = formatResetLabel(win.resetsAtMs, nowMs, locale, t)
-                const exactReset =
-                  win.resetsAtMs !== undefined ? new Date(win.resetsAtMs).toLocaleString() : undefined
-                const badgeVariant =
-                  win.state === 'exhausted'
-                    ? 'danger'
-                    : win.state === 'warning'
-                      ? 'warning'
-                      : 'success'
-                const stateLabel =
-                  win.state === 'exhausted'
-                    ? t('quota.statusExhausted')
-                    : win.state === 'warning'
-                      ? t('quota.statusWarning')
-                      : t('quota.statusOk')
-                return (
-                  <div key={win.id} className="hb-quota__window" data-state={win.state}>
-                    <div className="hb-quota__window-row">
-                      <span className="hb-quota__window-label">{win.label}</span>
-                      <span className="hb-quota__window-meta hb-tabular">
-                        {win.remainingPercent !== undefined ? (
-                          <span className="hb-quota__percent" data-state={win.state}>
-                            {t('quota.remaining', {
-                              percent: formatQuotaPercent(win.remainingPercent)
-                            })}
-                          </span>
-                        ) : (
-                          <Badge variant={badgeVariant}>{stateLabel}</Badge>
-                        )}
-                      </span>
-                    </div>
-                    {win.remainingPercent !== undefined ? (
-                      <div className="hb-quota__bar" aria-hidden="true">
-                        <div
-                          className="hb-quota__bar-fill"
-                          data-state={win.state}
-                          style={{ width: `${Math.min(100, Math.max(0, win.remainingPercent))}%` }}
-                        />
-                      </div>
-                    ) : null}
-                    {resetLabel || win.detail ? (
-                      <div className="hb-quota__subrow">
-                        {resetLabel ? (
-                          <span className="hb-quota__reset" title={exactReset}>
-                            {resetLabel}
-                          </span>
-                        ) : null}
-                        {win.detail ? <span className="hb-quota__detail">{win.detail}</span> : null}
-                      </div>
-                    ) : null}
-                  </div>
-                )
-              })}
-            </div>
-          ))}
-          {snapshot.credits && snapshot.credits.length > 0 ? (
-            <div className="hb-quota__credits">
-              {snapshot.credits.map((credit, idx) => (
-                <div key={`${credit.label}-${idx}`} className="hb-quota__credit-row hb-tabular">
-                  <span>{credit.label}</span>
-                  <strong>{credit.unlimited ? t('quota.unlimited') : credit.balanceText ?? '—'}</strong>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : (
+  const refreshBtn = snapshot.supportsActiveRefresh ? (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="hb-quota__icon-btn hb-quota__icon-btn--inline"
+      disabled={disabled || refreshing}
+      aria-label={`${t('quota.refresh')} ${displayName}`}
+      title={t('quota.refresh')}
+      onClick={onRefresh}
+    >
+      <RefreshIcon
+        size={12}
+        className={refreshing ? 'hb-quota__spin' : undefined}
+        aria-hidden
+      />
+    </Button>
+  ) : null
+
+  const titleBadges = (
+    <>
+      <strong className="hb-quota__name" title={displayName}>
+        {displayName}
+      </strong>
+      {snapshot.planLabel ? <Badge variant="neutral">{snapshot.planLabel}</Badge> : null}
+      {snapshot.stale ? <Badge variant="warning">{t('quota.stale')}</Badge> : null}
+    </>
+  )
+
+  // Case C: No quota windows & no credits (awaiting_turn / unauthenticated / unsupported)
+  if (!hasContent) {
+    return (
+      <section
+        className="hb-quota__card hb-quota__card--empty"
+        data-agent-kind={snapshot.agentKind}
+      >
+        <header className="hb-quota__card-head">
+          <div className="hb-quota__card-title">{titleBadges}</div>
+          {refreshBtn}
+        </header>
         <p className="hb-quota__empty-card" title={snapshot.reason}>
           {statusFallbackText(snapshot.status, t)}
         </p>
-      )}
+      </section>
+    )
+  }
 
-      {snapshot.status === 'available' ? (
-        <footer className="hb-quota__card-foot">
-          <span>{formatUpdatedLabel(snapshot.updatedAtMs, nowMs, locale, t)}</span>
-          {snapshot.source === 'passive' ? (
-            <span>· {t('quota.sourcePassive')}</span>
-          ) : null}
-        </footer>
+  // Case A: Single ungrouped Agent (e.g. Codex / Claude 5h + 7d) -> 1 compact horizontal row
+  if (isSingleUngrouped) {
+    const singleGroup = grouped[0]!
+    const microMeta = [...creditSegments, ...updatedSegments].join(' · ')
+    return (
+      <section
+        className="hb-quota__card hb-quota__card--single"
+        data-agent-kind={snapshot.agentKind}
+      >
+        <div className="hb-quota__row">
+          <div className="hb-quota__info">
+            <div className="hb-quota__card-title">
+              {titleBadges}
+              {refreshBtn}
+            </div>
+            <WindowResetSummaryLine
+              windows={singleGroup.windows}
+              nowMs={nowMs}
+              locale={locale}
+              t={t}
+            />
+            {microMeta ? (
+              <div
+                className="hb-quota__meta-line hb-quota__meta-line--sub hb-tabular"
+                title={microMeta}
+              >
+                {microMeta}
+              </div>
+            ) : null}
+          </div>
+          <div className="hb-quota__rings">
+            {singleGroup.windows.map((win) => (
+              <QuotaRingGauge key={win.id} win={win} nowMs={nowMs} locale={locale} t={t} />
+            ))}
+          </div>
+        </div>
+      </section>
+    )
+  }
+
+  // Case B: Multi-model / named-group Agent (or credits-only snapshot)
+  const headerMeta = updatedSegments.join(' · ')
+  const creditsLine = creditSegments.join(' · ')
+
+  return (
+    <section
+      className="hb-quota__card hb-quota__card--grouped"
+      data-agent-kind={snapshot.agentKind}
+    >
+      <header className="hb-quota__card-head">
+        <div className="hb-quota__card-title">{titleBadges}</div>
+        {headerMeta || refreshBtn ? (
+          <div className="hb-quota__head-trailing">
+            {headerMeta ? (
+              <span className="hb-quota__head-updated hb-tabular" title={headerMeta}>
+                {headerMeta}
+              </span>
+            ) : null}
+            {refreshBtn}
+          </div>
+        ) : null}
+      </header>
+
+      {creditsLine ? (
+        <div
+          className="hb-quota__meta-line hb-quota__meta-line--sub hb-tabular"
+          title={creditsLine}
+        >
+          {creditsLine}
+        </div>
+      ) : null}
+
+      {hasWindows ? (
+        <div className="hb-quota__groups">
+          {grouped.map((entry, idx) => (
+            <div key={entry.group ?? `ungrouped-${idx}`} className="hb-quota__group">
+              <div className="hb-quota__divider" aria-hidden="true" />
+              <div className="hb-quota__row">
+                <div className="hb-quota__info">
+                  {entry.group ? (
+                    <div className="hb-quota__group-name" title={entry.group}>
+                      {entry.group}
+                    </div>
+                  ) : null}
+                  <WindowResetSummaryLine
+                    windows={entry.windows}
+                    nowMs={nowMs}
+                    locale={locale}
+                    t={t}
+                  />
+                </div>
+                <div className="hb-quota__rings">
+                  {entry.windows.map((win) => (
+                    <QuotaRingGauge key={win.id} win={win} nowMs={nowMs} locale={locale} t={t} />
+                  ))}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       ) : null}
     </section>
   )

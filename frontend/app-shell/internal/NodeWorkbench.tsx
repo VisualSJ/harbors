@@ -321,34 +321,46 @@ export function NodeStatusMenu({
   const localTone: StatusDotTone =
     connState === 'connected'
       ? 'idle'
-      : connState === 'connecting' || connState === 'authenticating' || connState === 'reconnecting'
-        ? 'warning'
-        : connState === 'error' || connState === 'revoked' || connState === 'auth_failed'
-          ? 'error'
-          : 'muted'
+      : connState === 'connecting' || connState === 'authenticating'
+        ? 'running'
+        : connState === 'reconnecting' || connState === 'host_offline'
+          ? 'warning'
+          : connState === 'error' || connState === 'revoked' || connState === 'auth_failed'
+            ? 'error'
+            : 'muted'
+  const localPulse =
+    connState === 'connecting' || connState === 'authenticating' || connState === 'reconnecting'
+  const hasPeerPending = status.peers.some(
+    (p) => p.linkState === 'pending_sas' || p.linkState === 'handshaking'
+  )
   const triggerTone: StatusDotTone = hasErrorOrDegraded
     ? 'error'
     : !localConnected
       ? localTone
-      : status.linkState === 'unknown'
-        ? 'muted'
-        : 'idle'
+      : hasPeerPending
+        ? 'warning'
+        : status.linkState === 'unknown'
+          ? 'muted'
+          : 'idle'
+  const triggerPulse = !hasErrorOrDegraded && (!localConnected ? localPulse : hasPeerPending)
   const localLabel =
     connState === 'connected'
       ? t('conn.connected')
-      : connState === 'host_offline'
-        ? t('conn.hostOffline')
-        : connState === 'revoked'
-          ? t('conn.revoked')
-          : connState === 'auth_failed'
-            ? t('conn.authFailed')
-            : connState === 'reconnecting'
-              ? t('conn.reconnecting')
-              : connState === 'error'
-                ? t('conn.error')
-                : connState === 'unknown'
-                  ? t('conn.unknown')
-                  : t('conn.disconnected')
+      : connState === 'connecting' || connState === 'authenticating'
+        ? t('conn.connecting')
+        : connState === 'host_offline'
+          ? t('conn.hostOffline')
+          : connState === 'revoked'
+            ? t('conn.revoked')
+            : connState === 'auth_failed'
+              ? t('conn.authFailed')
+              : connState === 'reconnecting'
+                ? t('conn.reconnecting')
+                : connState === 'error'
+                  ? t('conn.error')
+                  : connState === 'unknown'
+                    ? t('conn.unknown')
+                    : t('conn.disconnected')
   return (
     <Popover
       open={open}
@@ -364,7 +376,7 @@ export function NodeStatusMenu({
           aria-label={t('nodes.devices') + ' · ' + count}
           title={t('nodes.devices') + ' · ' + count}
         >
-          <StatusIcon tone={triggerTone} pulse={connState === 'connecting' || connState === 'reconnecting'}>
+          <StatusIcon tone={triggerTone} pulse={triggerPulse}>
             <ServerIcon size={compact ? 17 : 15} aria-hidden />
           </StatusIcon>
           {!compact && <span>{count}</span>}
@@ -374,33 +386,37 @@ export function NodeStatusMenu({
       <div className="hb-node-connections">
         <strong>{t('nodes.devices')}</strong>
         <div>
-          <StatusDot tone={localTone} />
+          <StatusDot tone={localTone} pulse={localPulse} />
           {status.name || t('sidebar.localHost')}
           <span className="hb-node-grant">{localLabel}</span>
         </div>
-        {status.peers.map((p) => (
-          <div key={p.nodeId}>
-            <StatusDot
-              tone={
-                p.linkState === 'auth_failed'
-                  ? 'error'
-                  : p.linkState === 'pending_sas' || p.linkState === 'handshaking'
-                    ? 'warning'
-                    : connected(p)
-                      ? 'idle'
-                      : 'muted'
-              }
-            />
-            {peerName(p)}
-            {isPeerReadOnly(p) && (
-              <Badge variant="neutral" data-testid="peer-readonly-badge">
-                {t('nodes.readonlyBadge')}
-              </Badge>
-            )}
-            <span className="hb-node-grant">{connectionLabel(p, t)}</span>
-            {connected(p) && <small>{catalogSummary(items[p.nodeId], t) ?? t('nodes.loading')}</small>}
-          </div>
-        ))}
+        {status.peers.map((p) => {
+          const peerPending = p.linkState === 'pending_sas' || p.linkState === 'handshaking'
+          return (
+            <div key={p.nodeId}>
+              <StatusDot
+                tone={
+                  p.linkState === 'auth_failed'
+                    ? 'error'
+                    : peerPending
+                      ? 'warning'
+                      : connected(p)
+                        ? 'idle'
+                        : 'muted'
+                }
+                pulse={peerPending}
+              />
+              {peerName(p)}
+              {isPeerReadOnly(p) && (
+                <Badge variant="neutral" data-testid="peer-readonly-badge">
+                  {t('nodes.readonlyBadge')}
+                </Badge>
+              )}
+              <span className="hb-node-grant">{connectionLabel(p, t)}</span>
+              {connected(p) && <small>{catalogSummary(items[p.nodeId], t) ?? t('nodes.loading')}</small>}
+            </div>
+          )
+        })}
         <div className="hb-node-connections__actions">
           <Button
             size="sm"

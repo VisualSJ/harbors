@@ -15,7 +15,7 @@
 .hb-dev__bar > input { flex: 1; min-width: 130px; }
 .hb-dev__bar > .hb-badge { margin-left: auto; }
 .hb-dev__grid { flex: 1; display: grid; grid-template-columns: 55% 45%; min-height: 0; }
-.hb-dev__list, .hb-dev__chain, .hb-dev__runtime { overflow: auto; min-width: 0; }
+.hb-dev__list, .hb-dev__chain, .hb-dev__runtime { overflow: auto; overscroll-behavior-y: contain; min-width: 0; }
 .hb-dev__list > p, .hb-dev__chain, .hb-dev__runtime { padding: 14px; }
 .hb-dev__chain { border-left: 1px solid var(--border-default); background: var(--bg-subtle); }
 .hb-dev__row {
