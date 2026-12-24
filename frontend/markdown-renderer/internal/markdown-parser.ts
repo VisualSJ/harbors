@@ -1,4 +1,9 @@
-import { bareResource, inlineDestination } from '@harbor/contracts'
+import {
+  bareResource,
+  inlineDestination,
+  isProjectRelativeResourcePath,
+  parseResourceRef
+} from '@harbor/contracts'
 export type MarkdownInline =
   | { readonly type: 'text'; readonly value: string }
   | { readonly type: 'code'; readonly value: string }
@@ -49,7 +54,7 @@ export function extractExternalImageDomain(href: string): string {
 }
 
 export function isAutoRenderableImageSrc(src: string): boolean {
-  const trimmed = src.trim()
+  const trimmed = parseResourceRef(src).path
   if (!trimmed || trimmed.startsWith('//') || EXTERNAL_HTTP_URL_RE.test(trimmed)) {
     return false
   }
@@ -58,12 +63,12 @@ export function isAutoRenderableImageSrc(src: string): boolean {
   if (SAFE_LOCAL_IMAGE_ENDPOINT_RE.test(trimmed)) return true
   if (/^file:\/\/\//i.test(trimmed)) return true
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true
-  if (relativePath.test(trimmed) && isImageHref(trimmed)) return true
+  if ((relativePath.test(trimmed) || isProjectRelativeResourcePath(trimmed)) && isImageHref(trimmed)) return true
   return false
 }
 
 export function isImageHref(href: string): boolean {
-  const trimmed = href.trim()
+  const trimmed = parseResourceRef(href).path
   if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
     return true
   }
@@ -74,7 +79,7 @@ export function isImageHref(href: string): boolean {
 }
 
 export function extractLocalFilePath(href: string): string | null {
-  const trimmed = href.trim()
+  const trimmed = parseResourceRef(href).path
   if (SAFE_LOCAL_IMAGE_ENDPOINT_RE.test(trimmed)) {
     return null
   }
@@ -83,7 +88,7 @@ export function extractLocalFilePath(href: string): string | null {
     if (/^localhost\//i.test(raw)) {
       raw = raw.slice('localhost'.length)
     }
-    const clean = raw.split(/[?#]/, 1)[0] ?? ''
+    const clean = parseResourceRef(raw.split(/[?#]/, 1)[0] ?? '').path
     if (!clean.startsWith('/')) return null
     try {
       return decodeURIComponent(clean)
@@ -92,15 +97,15 @@ export function extractLocalFilePath(href: string): string | null {
     }
   }
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
-    const clean = trimmed.split(/[?#]/, 1)[0] ?? ''
+    const clean = parseResourceRef(trimmed.split(/[?#]/, 1)[0] ?? '').path
     try {
       return decodeURIComponent(clean)
     } catch {
       return clean
     }
   }
-  if (relativePath.test(trimmed)) {
-    const clean = trimmed.split(/[?#]/)[0]!
+  if (relativePath.test(trimmed) || isProjectRelativeResourcePath(trimmed)) {
+    const clean = parseResourceRef(trimmed.split(/[?#]/)[0]!).path
     try { return decodeURIComponent(clean) } catch { return clean }
   }
   return null
@@ -313,7 +318,13 @@ export function parseInlineMarkdown(input: string): readonly MarkdownInline[] {
           const closeParen = destination.end
           const rawLabel = input.slice(i + 1, closeBracket)
           const rawHref = destination.value
-          if (rawLabel.length > 0 && (SAFE_LINK_RE.test(rawHref) || relativePath.test(rawHref))) {
+          const baseHref = parseResourceRef(rawHref).path
+          if (
+            rawLabel.length > 0 &&
+            (SAFE_LINK_RE.test(baseHref) ||
+              relativePath.test(baseHref) ||
+              isProjectRelativeResourcePath(baseHref))
+          ) {
             nodes.push({
               type: 'link',
               label: bareResource(rawLabel, 0) === rawLabel

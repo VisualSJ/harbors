@@ -105,11 +105,16 @@ it('blocks failed uploads, retries, preserves the draft across tabs and releases
   expect(submit().disabled).toBe(true)
 })
 
-it('renders an attachment-only bubble, enlarges the fetched image and downloads a file on demand', async () => {
+it('renders an attachment-only bubble, enlarges the fetched image and previews/downloads a file in unified lightbox', async () => {
   let filename = ''
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
     filename = this.download
   })
+  load.mockImplementation(async (_sid, id) =>
+    id === 'doc'
+      ? { ok: true, value: { blob: new Blob(['# Review Note'], { type: 'text/markdown' }), contentType: 'text/markdown', filename: 'review.md' } }
+      : { ok: true, value: { blob: new Blob(['img'], { type: image.mimeType }), contentType: image.mimeType } }
+  )
   await act(async () => root.render(<TurnView sessionId="s" active={false} turn={{
     turnId: 't', messages: [], tools: [], status: 'completed', startedAtMs: 1, attachments: [image, file]
   }} />))
@@ -118,9 +123,21 @@ it('renders an attachment-only bubble, enlarges the fetched image and downloads 
   expect(load).toHaveBeenCalledWith('s', 'pic', expect.any(AbortSignal))
   await act(async () => find('.hb-chat__thumbnail').click())
   expect(find('.hb-chat__preview').getAttribute('src')).toBe('blob:preview')
+  expect(document.querySelector('.hb-modal--xl')).not.toBeNull()
   await act(async () => find('[aria-label="Close"]').click())
-  await act(async () => find('button.hb-chat__chip').click())
+
+  // Clicking file attachment chip opens unified lightbox instead of blindly downloading
+  await act(async () => {
+    find('button.hb-chat__chip').click()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
   expect(load).toHaveBeenCalledWith('s', 'doc', expect.any(AbortSignal))
+  expect(click).not.toHaveBeenCalled()
+  expect(document.querySelector('.hb-modal--xl')?.textContent).toContain('Review Note')
+  const downloadAnchor = document.querySelector<HTMLAnchorElement>('a[download="review.md"]')!
+  expect(downloadAnchor).not.toBeNull()
+  act(() => downloadAnchor.click())
   expect(click).toHaveBeenCalledOnce()
   expect(filename).toBe('review.md')
   await act(async () => root.render(null))
@@ -169,7 +186,11 @@ it('retains the filename when a history attachment is missing', async () => {
   await act(async () => root.render(<TurnView sessionId="s" active={false} turn={{
     turnId: 't', messages: [], tools: [], status: 'completed', startedAtMs: 1, attachments: [image, file]
   }} />))
-  await act(async () => find('button.hb-chat__chip').click())
+  await act(async () => {
+    find('button.hb-chat__chip').click()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
   expect(find('.hb-chat__user-bubble').textContent).toContain('shot.png · Attachment unavailable')
   expect(find('.hb-chat__user-bubble').textContent).toContain('review.md · Attachment unavailable')
 })
@@ -238,13 +259,16 @@ it('opens large image preview modal from pending DraftChip without affecting tex
   expect(previewBtn.getAttribute('title')).toBe('Enlarge image')
   expect(document.querySelector('.hb-chat__preview')).toBeNull()
 
-  // Clicking preview area opens Modal with full preview image
-  await act(async () => previewBtn.click())
+  // Clicking preview area opens unified xl Modal with full preview image
+  await act(async () => {
+    previewBtn.click()
+    await Promise.resolve()
+  })
   const previewImg = document.querySelector<HTMLImageElement>('.hb-chat__preview')!
   expect(previewImg).not.toBeNull()
   expect(previewImg.getAttribute('src')).toBe('blob:preview')
   expect(previewImg.getAttribute('alt')).toBe('shot.png')
-  expect(document.querySelector('.hb-modal--lg')?.textContent).toContain('shot.png')
+  expect(document.querySelector('.hb-modal--xl')?.textContent).toContain('shot.png')
 
   // Closing preview modal via Escape keeps draft text and pending attachment intact
   await act(async () => {
@@ -254,12 +278,22 @@ it('opens large image preview modal from pending DraftChip without affecting tex
   expect(input().value).toBe('Keep my draft')
   expect(find('.hb-chat__chip-preview')).not.toBeNull()
 
-  // Non-image file chip does NOT render image preview button, and remove button stays independent
+  // Non-image file chip ALSO renders preview button opening unified lightbox, and remove button stays independent
   upload.mockResolvedValueOnce({ ok: true, value: file })
-  await transfer('change', new File(['# doc'], file.name, { type: file.mimeType }))
+  await transfer('change', new File(['# doc Heading'], file.name, { type: file.mimeType }))
   const chips = [...document.querySelectorAll('.hb-chat__chip')]
   expect(chips).toHaveLength(2)
-  expect(chips[1]!.querySelector('.hb-chat__chip-preview')).toBeNull()
+  const filePreviewBtn = chips[1]!.querySelector<HTMLButtonElement>('.hb-chat__chip-preview')!
+  expect(filePreviewBtn).not.toBeNull()
+  await act(async () => {
+    filePreviewBtn.click()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(document.querySelector('.hb-modal--xl')?.textContent).toContain('doc Heading')
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
 
   await act(async () => {
     chips[0]!.querySelector<HTMLButtonElement>('[aria-label="Remove"]')!.click()

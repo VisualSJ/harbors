@@ -451,6 +451,22 @@
   color: var(--chat-fg-faint);
 }
 
+.hb-chat-tool__target-link {
+  color: var(--accent-fg);
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  text-underline-offset: 2px;
+}
+
+.hb-chat-tool__target-link:hover {
+  text-decoration: underline;
+}
+
+.hb-chat-tool__target-link:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
 .hb-chat-tool__meta {
   margin-left: auto;
   display: inline-flex;

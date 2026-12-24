@@ -1,8 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  CloseIcon, DownloadIcon, FileTextIcon, Modal, RotateCcwIcon, useOverlayHistory, useT
+  CloseIcon,
+  EyeIcon,
+  FileTextIcon,
+  RotateCcwIcon,
+  useI18n,
+  useT
 } from '../../design-system/index.js'
-import { CHAT_ATTACHMENT_LIMITS, useAgentsStore, type ChatAttachmentMeta, type DraftAttachment } from '../../state-agents/index.js'
+import {
+  UnifiedPreviewProvider,
+  usePreviewController
+} from '../../markdown-renderer/index.js'
+import {
+  CHAT_ATTACHMENT_LIMITS,
+  useAgentsStore,
+  type ChatAttachmentMeta,
+  type DraftAttachment
+} from '../../state-agents/index.js'
 import { sizeLabel } from './attachments.js'
 
 function useBlobUrl(blob?: Blob) {
@@ -18,112 +32,138 @@ function useBlobUrl(blob?: Blob) {
 
 function uploadError(status?: number) {
   switch (status) {
-    case 400: return 'chat.uploadInvalid'
+    case 400:
+      return 'chat.uploadInvalid'
     case 401:
-    case 403: return 'chat.uploadAuth'
-    case 404: return 'chat.uploadSession'
-    case 413: return 'chat.uploadLarge'
-    case 429: return 'chat.uploadBusy'
-    default: return status && status >= 500 ? 'chat.uploadServer' : 'chat.uploadFailed'
+    case 403:
+      return 'chat.uploadAuth'
+    case 404:
+      return 'chat.uploadSession'
+    case 413:
+      return 'chat.uploadLarge'
+    case 429:
+      return 'chat.uploadBusy'
+    default:
+      return status && status >= 500 ? 'chat.uploadServer' : 'chat.uploadFailed'
   }
 }
 
-export function DraftChip({ item, onRemove, onRetry }: {
-  item: DraftAttachment
-  onRemove: () => void
-  onRetry?: () => void
+function DraftChipInner({
+  item,
+  onRemove,
+  onRetry
+}: {
+  readonly item: DraftAttachment
+  readonly onRemove: () => void
+  readonly onRetry?: () => void
 }) {
   const t = useT()
-  const [open, setOpen] = useState(false)
-  useOverlayHistory(open, () => {
-    setOpen(false)
-    return true
-  })
-  const pathOnly = item.meta?.kind === 'file' &&
+  const { locale } = useI18n()
+  const preview = usePreviewController()
+  const pathOnly =
+    item.meta?.kind === 'file' &&
     (item.meta.mimeType === 'application/pdf' || item.meta.size > CHAT_ATTACHMENT_LIMITS.inlineText)
   const url = useBlobUrl(item.image ? item.file : undefined)
-  useEffect(() => {
-    if (!url && open) setOpen(false)
-  }, [url, open])
+  const previewTitle = item.image
+    ? t('chat.previewImage')
+    : locale === 'zh'
+      ? '预览附件'
+      : 'Preview attachment'
+
   const info = (
     <>
       {url ? <img alt={item.file.name} src={url} /> : <FileTextIcon size={18} />}
       <span>
         <strong title={item.file.name}>{item.file.name}</strong>
-        {item.status === 'ready' ? sizeLabel(item.file.size)
+        {item.status === 'ready'
+          ? sizeLabel(item.file.size)
           : t(item.status === 'error' ? uploadError(item.httpStatus) : 'chat.uploading')}
         {pathOnly && ' · ' + t('chat.attachmentPath')}
       </span>
     </>
   )
+
   return (
-    <>
-      <div className="hb-chat__chip" data-status={item.status}>
-        {url ? (
-          <button
-            type="button"
-            className="hb-chat__chip-preview"
-            title={t('chat.previewImage')}
-            onClick={() => setOpen(true)}
-          >
-            {info}
-          </button>
-        ) : (
-          info
-        )}
-        {item.status === 'error' && onRetry && (
-          <button type="button" aria-label={t('chat.retryUpload')} onClick={onRetry}>
-            <RotateCcwIcon size={16} />
-          </button>
-        )}
-        <button type="button" aria-label={t('common.remove')} onClick={onRemove}>
-          <CloseIcon size={16} />
+    <div className="hb-chat__chip" data-status={item.status}>
+      <button
+        type="button"
+        className="hb-chat__chip-preview"
+        title={previewTitle}
+        onClick={() => {
+          preview?.openPreview({
+            source: 'attachment',
+            name: item.file.name,
+            mimeType: item.file.type || item.meta?.mimeType || '',
+            size: item.file.size,
+            blob: item.file
+          })
+        }}
+      >
+        {info}
+      </button>
+      {item.status === 'error' && onRetry && (
+        <button type="button" aria-label={t('chat.retryUpload')} onClick={onRetry}>
+          <RotateCcwIcon size={16} />
         </button>
-      </div>
-      {url && (
-        <Modal size="lg" title={item.file.name} open={open} onClose={() => setOpen(false)}>
-          <img className="hb-chat__preview" src={url} alt={item.file.name} />
-        </Modal>
       )}
-    </>
+      <button type="button" aria-label={t('common.remove')} onClick={onRemove}>
+        <CloseIcon size={16} />
+      </button>
+    </div>
   )
 }
 
-export function TurnAttachment({ sessionId, item }: { sessionId: string; item: ChatAttachmentMeta }) {
+export function DraftChip(props: {
+  readonly item: DraftAttachment
+  readonly onRemove: () => void
+  readonly onRetry?: () => void
+}) {
+  return (
+    <UnifiedPreviewProvider>
+      <DraftChipInner {...props} />
+    </UnifiedPreviewProvider>
+  )
+}
+
+function TurnAttachmentInner({
+  sessionId,
+  item
+}: {
+  readonly sessionId: string
+  readonly item: ChatAttachmentMeta
+}) {
   const t = useT()
-  const load = useAgentsStore(s => s.loadAttachmentBlob)
+  const { locale } = useI18n()
+  const preview = usePreviewController()
+  const load = useAgentsStore((s) => s.loadAttachmentBlob)
   const thumbnail = useRef<HTMLButtonElement>(null)
   const [visible, setVisible] = useState(false)
   const [blob, setBlob] = useState<Blob>()
   const [failed, setFailed] = useState(false)
-  const [open, setOpen] = useState(false)
-  useOverlayHistory(open, () => {
-    setOpen(false)
-    return true
-  })
-  const [downloading, setDownloading] = useState(false)
-  const downloadRequest = useRef<AbortController | null>(null)
   const url = useBlobUrl(blob)
 
   useEffect(() => {
-    if (item.kind === 'file') return () => downloadRequest.current?.abort()
+    if (item.kind === 'file') return
     if (!thumbnail.current) return
     if (typeof IntersectionObserver === 'undefined') return setVisible(true)
-    const observer = new IntersectionObserver(entries => {
-      for (const entry of entries) setVisible(entry.isIntersecting)
-    }, { rootMargin: '160px' })
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) setVisible(entry.isIntersecting)
+      },
+      { rootMargin: '160px' }
+    )
     observer.observe(thumbnail.current)
     return () => observer.disconnect()
   }, [item.id, item.kind])
 
-  const loadImage = item.kind === 'image' && (visible || open) && !failed
+  const loadImage = item.kind === 'image' && visible && !failed
   useEffect(() => {
     if (!loadImage) {
       setBlob(undefined)
       return
     }
     const controller = new AbortController()
-    void load(sessionId, item.id, controller.signal).then(result => {
+    void load(sessionId, item.id, controller.signal).then((result) => {
       if (controller.signal.aborted) return
       if (result.ok) setBlob(result.value.blob)
       else setFailed(true)
@@ -131,49 +171,92 @@ export function TurnAttachment({ sessionId, item }: { sessionId: string; item: C
     return () => controller.abort()
   }, [sessionId, item.id, loadImage, load])
 
-  async function download() {
-    const controller = new AbortController()
-    downloadRequest.current = controller
-    setDownloading(true)
-    const result = await load(sessionId, item.id, controller.signal)
-    if (controller.signal.aborted) return
-    setDownloading(false)
-    if (!result.ok) return setFailed(true)
+  const openUnifiedLightbox = () => {
     setFailed(false)
-    const link = document.createElement('a')
-    const href = URL.createObjectURL(result.value.blob)
-    link.href = href
-    link.download = result.value.filename || item.name
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(href), 1000)
+    preview?.openPreview({
+      source: 'attachment',
+      name: item.name,
+      mimeType: item.mimeType,
+      size: item.size,
+      ...(blob ? { blob } : {}),
+      loadBlob: async (signal) => {
+        const result = await load(sessionId, item.id, signal)
+        if (!result.ok) {
+          if (!signal.aborted) setFailed(true)
+          throw Error(result.error.message || t('chat.attachmentUnavailable'))
+        }
+        if (!signal.aborted) setFailed(false)
+        return {
+          blob: result.value.blob,
+          filename: result.value.filename || item.name
+        }
+      }
+    })
   }
 
-  const retry = <>{item.name} · {t('chat.attachmentUnavailable')} · {t('workbench.retry')}</>
+  const retry = (
+    <>
+      {item.name} · {t('chat.attachmentUnavailable')} · {t('workbench.retry')}
+    </>
+  )
+
   if (item.kind === 'file') {
+    const fileTitle = failed
+      ? t('workbench.retry')
+      : locale === 'zh'
+        ? '预览或下载文件'
+        : 'Preview or download file'
     return (
-      <button type="button" className="hb-chat__chip" title={t('chat.downloadFile')}
-        disabled={downloading} onClick={download}>
-        {failed ? retry : <>
-          <FileTextIcon size={18} />
-          <span><strong title={item.name}>{item.name}</strong>{sizeLabel(item.size)}</span>
-          <DownloadIcon size={16} />
-        </>}
+      <button
+        type="button"
+        className="hb-chat__chip"
+        title={fileTitle}
+        onClick={openUnifiedLightbox}
+      >
+        {failed ? (
+          retry
+        ) : (
+          <>
+            <FileTextIcon size={18} />
+            <span>
+              <strong title={item.name}>{item.name}</strong>
+              {sizeLabel(item.size)}
+            </span>
+            <EyeIcon size={15} />
+          </>
+        )}
       </button>
     )
   }
-  const ready = !!url
+
+  const ready = Boolean(url)
   return (
-    <>
-      <button type="button" ref={thumbnail} className={failed ? 'hb-chat__missing' : 'hb-chat__thumbnail'}
-        disabled={!failed && !ready} title={t(failed ? 'workbench.retry' : 'chat.previewImage')}
-        onClick={() => failed ? setFailed(false) : setOpen(true)}>
-        {failed ? retry : ready
-          ? <img src={url} alt={item.name} onError={() => setFailed(true)} />
-          : t('chat.loadingImage')}
-      </button>
-      <Modal size="lg" title={item.name} open={open} onClose={() => setOpen(false)}>
-        <img className="hb-chat__preview" src={url} alt={item.name} />
-      </Modal>
-    </>
+    <button
+      type="button"
+      ref={thumbnail}
+      className={failed ? 'hb-chat__missing' : 'hb-chat__thumbnail'}
+      disabled={!failed && !ready}
+      title={t(failed ? 'workbench.retry' : 'chat.previewImage')}
+      onClick={() => (failed ? setFailed(false) : openUnifiedLightbox())}
+    >
+      {failed ? (
+        retry
+      ) : ready ? (
+        <img src={url} alt={item.name} onError={() => setFailed(true)} />
+      ) : (
+        t('chat.loadingImage')
+      )}
+    </button>
+  )
+}
+
+export function TurnAttachment(props: {
+  readonly sessionId: string
+  readonly item: ChatAttachmentMeta
+}) {
+  return (
+    <UnifiedPreviewProvider>
+      <TurnAttachmentInner {...props} />
+    </UnifiedPreviewProvider>
   )
 }

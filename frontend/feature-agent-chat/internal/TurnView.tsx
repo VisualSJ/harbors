@@ -13,7 +13,12 @@ import {
   type HarborLocale
 } from '../../design-system/index.js'
 import type { AgentMessageModel, AgentToolCallModel, AgentTurnModel } from '../../state-agents/index.js'
-import { MarkdownContent, MessageText } from '../../markdown-renderer/index.js'
+import {
+  MarkdownContent,
+  MessageText,
+  ResourceContext,
+  UnifiedPreviewProvider
+} from '../../markdown-renderer/index.js'
 import { useResources } from '../../state-resources/index.js'
 import { TurnAttachment } from './AttachmentView.js'
 import { ReasoningDisclosure } from './ReasoningDisclosure.js'
@@ -463,6 +468,8 @@ export function TurnView({
   const userExcerpt = parsedPrompt?.body ? extractMessageExcerpt(parsedPrompt.body) : null
 
   return (
+    <UnifiedPreviewProvider>
+    <ResourceContext.Provider value={sessionId ? resources : undefined}>
     <article data-history-row data-turn-id={turn.turnId} className="hb-chat__turn">
       {turn.workerNotice &&
         (onOpenWorker ? (
@@ -509,7 +516,7 @@ export function TurnView({
             ) : null}
             {parsedPrompt && parsedPrompt.body ? (
               <div className="hb-chat__user-body">
-                <MessageText text={parsedPrompt.body} />
+                <MessageText text={parsedPrompt.body} resources={sessionId ? resources : undefined} />
               </div>
             ) : null}
             {turn.attachments?.length ? (
@@ -717,5 +724,7 @@ export function TurnView({
         />
       ) : null}
     </article>
+    </ResourceContext.Provider>
+    </UnifiedPreviewProvider>
   )
 }

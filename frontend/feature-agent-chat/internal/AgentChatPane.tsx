@@ -38,6 +38,7 @@ import {
   useTextDraft,
   type ChatAttachmentRef
 } from '../../state-agents/index.js'
+import { UnifiedPreviewProvider } from '../../markdown-renderer/index.js'
 import {
   ArrowDownIcon,
   hasTurnSubstantiveProgress,
@@ -558,6 +559,7 @@ function SessionChat({
   const effectiveConfigOptions = firstTurn ? preLaunchOptions : liveConfigOptions
 
   return (
+    <UnifiedPreviewProvider active={visible}>
     <Panel
       className="hb-chat-panel"
       title={
@@ -893,5 +895,6 @@ function SessionChat({
       ) : null}
       </div>
     </Panel>
+    </UnifiedPreviewProvider>
   )
 }

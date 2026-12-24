@@ -451,3 +451,132 @@ it('returns video mime types and kind="video" for supported video formats (.mp4,
     expect(chunk.kind).toBe('video')
   }
 })
+
+it('supports metaOnly zero-byte probing, PDF and audio MIME types, line-number suffixes, and prefix-less project paths', async () => {
+  const { cwd, set, reader } = fixture()
+  mkdirSync(join(cwd, 'src'), { recursive: true })
+  writeFileSync(join(cwd, 'src', 'app.ts'), 'export const answer = 42\n')
+  writeFileSync(join(cwd, 'manual.pdf'), '%PDF-1.7 sample')
+  writeFileSync(join(cwd, 'note.mp3'), 'id3-audio')
+  writeFileSync(join(cwd, 'archive.zip'), Buffer.alloc(4096, 7))
+
+  set('Inspect `src/app.ts:1` and [pdf](./manual.pdf#L2) and `./note.mp3` plus [zip](./archive.zip)')
+
+  // metaOnly returns empty data while reporting accurate size, revision, mime, and kind
+  const zipMeta = await reader.load({
+    sessionId: 's',
+    turnId: 't',
+    path: './archive.zip',
+    offset: 0,
+    metaOnly: true
+  })
+  expect(zipMeta).toMatchObject({
+    data: '',
+    size: 4096,
+    mime: 'application/octet-stream',
+    name: 'archive.zip',
+    kind: 'binary'
+  })
+  expect(zipMeta.revision).toBeTruthy()
+
+  const pdfChunk = await reader.load({
+    sessionId: 's',
+    turnId: 't',
+    path: './manual.pdf#L2',
+    offset: 0
+  })
+  expect(pdfChunk.mime).toBe('application/pdf')
+  expect(pdfChunk.kind).toBe('pdf')
+
+  const audioChunk = await reader.load({
+    sessionId: 's',
+    turnId: 't',
+    path: './note.mp3',
+    offset: 0
+  })
+  expect(audioChunk.mime).toBe('audio/mpeg')
+  expect(audioChunk.kind).toBe('audio')
+
+  const tsChunk = await reader.load({
+    sessionId: 's',
+    turnId: 't',
+    path: 'src/app.ts:1:5',
+    offset: 0
+  })
+  expect(tsChunk.kind).toBe('text')
+  expect(Buffer.from(tsChunk.data, 'base64').toString()).toBe('export const answer = 42\n')
+  expect(await reader.localFile({ sessionId: 's', turnId: 't', path: 'src/app.ts:1', offset: 0 }, 'reveal')).toBe(
+    join(cwd, 'src', 'app.ts')
+  )
+})
+
+it('authorizes user prompt @mentions/paths and file tool call paths for the same turn while still blocking sensitive or unreferenced files', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hb-res-turn-refs-'))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const cwd = join(root, 'repo')
+  mkdirSync(join(cwd, 'src'), { recursive: true })
+  writeFileSync(join(cwd, 'src', 'from-user.ts'), 'const u = 1')
+  writeFileSync(join(cwd, 'src', 'from-tool.ts'), 'const tool = 2')
+  writeFileSync(join(cwd, 'src', 'unmentioned.ts'), 'const nope = 3')
+  writeFileSync(join(cwd, 'secrets.json'), '{"key":"nope"}')
+  writeFileSync(join(cwd, '.env'), 'SECRET=nope')
+
+  const reader = createResources({
+    dir: join(root, 'data'),
+    roots: () => [cwd],
+    session: (id) => (id === 's' ? ({ cwd } as SessionRecord) : undefined),
+    history: () => [
+      {
+        sessionId: 's',
+        event: {
+          type: 'turn.started',
+          turnId: 't1',
+          userPrompt: 'Check @src/from-user.ts:1 and @secrets.json please'
+        }
+      } as AgentEventEnvelope,
+      {
+        sessionId: 's',
+        event: {
+          type: 'tool.started',
+          turnId: 't1',
+          toolCallId: 'tc1',
+          toolName: 'read_file',
+          input: { Path: join(cwd, 'src', 'from-tool.ts'), StartLine: 1, EndLine: 5 }
+        }
+      } as AgentEventEnvelope,
+      {
+        sessionId: 's',
+        event: {
+          type: 'tool.started',
+          turnId: 't1',
+          toolCallId: 'tc2',
+          toolName: 'read_file',
+          input: { Path: join(cwd, '.env') }
+        }
+      } as AgentEventEnvelope
+    ]
+  })
+
+  expect(
+    Buffer.from(
+      (await reader.load({ sessionId: 's', turnId: 't1', path: 'src/from-user.ts', offset: 0 })).data,
+      'base64'
+    ).toString()
+  ).toBe('const u = 1')
+  expect(
+    Buffer.from(
+      (await reader.load({ sessionId: 's', turnId: 't1', path: join(cwd, 'src', 'from-tool.ts'), offset: 0 })).data,
+      'base64'
+    ).toString()
+  ).toBe('const tool = 2')
+
+  await expect(
+    reader.load({ sessionId: 's', turnId: 't1', path: 'src/unmentioned.ts', offset: 0 })
+  ).rejects.toMatchObject({ resourceCode: 'UNREFERENCED' })
+  await expect(
+    reader.load({ sessionId: 's', turnId: 't1', path: 'secrets.json', offset: 0 })
+  ).rejects.toMatchObject({ resourceCode: 'SENSITIVE_FILE' })
+  await expect(
+    reader.load({ sessionId: 's', turnId: 't1', path: join(cwd, '.env'), offset: 0 })
+  ).rejects.toMatchObject({ resourceCode: 'SENSITIVE_FILE' })
+})
