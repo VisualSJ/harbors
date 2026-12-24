@@ -244,6 +244,27 @@ export function TaskCenter({
   const [draftTitlePreview, setDraftTitlePreview] = useState('')
   const [subtaskDraft, setSubtaskDraft] = useState('')
   const [addingSubtask, setAddingSubtask] = useState(false)
+  const subtaskDraftRef = useRef('')
+  const subtaskSubmittingRef = useRef(false)
+  const subtaskClosingRef = useRef(false)
+  const subtaskBlurredDuringSubmitRef = useRef(false)
+  function updateSubtaskDraft(value: string) {
+    subtaskDraftRef.current = value
+    setSubtaskDraft(value)
+  }
+  function openSubtaskInline() {
+    subtaskClosingRef.current = false
+    subtaskBlurredDuringSubmitRef.current = false
+    sectionOpenedAtRef.current = performance.now()
+    setAddingSubtask(true)
+    queueMicrotask(() => subtaskInputRef.current?.focus())
+  }
+  function closeSubtaskInline(clearDraft = false) {
+    subtaskClosingRef.current = true
+    subtaskBlurredDuringSubmitRef.current = false
+    if (clearDraft) updateSubtaskDraft('')
+    setAddingSubtask(false)
+  }
   const [inlineComment, setInlineComment] = useState('')
   const [addingNote, setAddingNote] = useState(false)
 
@@ -555,6 +576,8 @@ export function TaskCenter({
   const selected = !isCreateCanvas
     ? explicitSelected ?? orderedOpenRoots[0] ?? closedRoots[0] ?? archivedRoots[0]
     : undefined
+  const selectedKeyRef = useRef<string | null>(null)
+  selectedKeyRef.current = selected ? taskKey(selected) : null
 
   const effectiveSelection: PageSelection | undefined =
     isCreateCanvas || layout === 'board'
@@ -669,15 +692,13 @@ export function TaskCenter({
   }, [request, allRows, active, loaded])
 
   useEffect(() => {
-    setSubtaskDraft('')
+    updateSubtaskDraft('')
     const targetKey = selected ? taskKey(selected) : null
     if (targetKey && pendingAddSubtaskKeyRef.current === targetKey) {
       pendingAddSubtaskKeyRef.current = null
-      sectionOpenedAtRef.current = performance.now()
-      setAddingSubtask(true)
-      queueMicrotask(() => subtaskInputRef.current?.focus())
+      openSubtaskInline()
     } else {
-      setAddingSubtask(false)
+      closeSubtaskInline()
     }
     const savedComment = selected ? (notes.current.get((selected.host ?? '') + ':' + selected.id) ?? '') : ''
     setInlineComment(savedComment)
@@ -982,21 +1003,41 @@ export function TaskCenter({
     }
   }
 
-  async function handleAddSubtaskInline(parentTask: HostedTask) {
-    const clean = subtaskDraft.trim()
-    if (!clean) return
-    const created = await mutateTaskRecord(parentTask.host ?? '', {
-      action: 'create',
-      fields: {
-        title: clean,
-        parent: parentTask.id,
-        planned: null,
-        priority: 2
+  async function handleAddSubtaskInline(
+    parentTask: HostedTask,
+    mode: 'keep-open' | 'collapse' = 'keep-open'
+  ) {
+    if (subtaskSubmittingRef.current || subtaskClosingRef.current) return
+    const clean = subtaskDraftRef.current.trim()
+    if (!clean) {
+      closeSubtaskInline(true)
+      return
+    }
+    const parentHost = parentTask.host ?? ''
+    const parentId = parentTask.id
+    const parentKey = taskKey(parentTask)
+    subtaskSubmittingRef.current = true
+    subtaskBlurredDuringSubmitRef.current = false
+    try {
+      const created = await mutateTaskRecord(parentHost, {
+        action: 'create',
+        fields: {
+          title: clean,
+          parent: parentId,
+          planned: null,
+          priority: 2
+        }
+      })
+      if (!created || !mounted.current) return
+      if (selectedKeyRef.current !== parentKey || subtaskClosingRef.current) return
+      updateSubtaskDraft('')
+      if (mode === 'collapse' || subtaskBlurredDuringSubmitRef.current) {
+        closeSubtaskInline()
+      } else {
+        queueMicrotask(() => subtaskInputRef.current?.focus())
       }
-    })
-    if (created && mounted.current) {
-      setSubtaskDraft('')
-      queueMicrotask(() => subtaskInputRef.current?.focus())
+    } finally {
+      subtaskSubmittingRef.current = false
     }
   }
 
@@ -1622,11 +1663,7 @@ export function TaskCenter({
             const targetDep = rowRows.find((r) => r.id === depId)
             if (targetDep) openTask(targetDep)
           }}
-          onStartAddSubtask={() => {
-            sectionOpenedAtRef.current = performance.now()
-            setAddingSubtask(true)
-            queueMicrotask(() => subtaskInputRef.current?.focus())
-          }}
+          onStartAddSubtask={openSubtaskInline}
           onStartAddNote={() => {
             sectionOpenedAtRef.current = performance.now()
             setAddingNote(true)
@@ -1684,11 +1721,7 @@ export function TaskCenter({
                     className="task-session-list__add"
                     aria-label={l('添加子任务', 'Add subtask')}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      sectionOpenedAtRef.current = performance.now()
-                      setAddingSubtask(true)
-                      queueMicrotask(() => subtaskInputRef.current?.focus())
-                    }}
+                    onClick={openSubtaskInline}
                   >
                     <PlusIcon size={12} aria-hidden />
                     <span>{l('添加', 'Add')}</span>
@@ -1758,11 +1791,11 @@ export function TaskCenter({
                   className="task-subtask-add task-subtask-add--active"
                   onSubmit={(e) => {
                     e.preventDefault()
-                    if (!subtaskDraft.trim()) {
-                      setAddingSubtask(false)
+                    if (!subtaskDraftRef.current.trim()) {
+                      closeSubtaskInline(true)
                       return
                     }
-                    void handleAddSubtaskInline(row)
+                    void handleAddSubtaskInline(row, 'keep-open')
                   }}
                 >
                   <span className="task-checkbox task-checkbox--draft" aria-hidden />
@@ -1772,31 +1805,43 @@ export function TaskCenter({
                     placeholder={l('输入子任务标题，回车连建（Esc 收起）…', 'Subtask title, Enter to add (Esc to close)…')}
                     maxLength={160}
                     value={subtaskDraft}
-                    onChange={(e) => setSubtaskDraft(e.target.value)}
+                    onFocus={() => {
+                      subtaskBlurredDuringSubmitRef.current = false
+                    }}
+                    onChange={(e) => updateSubtaskDraft(e.target.value)}
                     onBlur={() => {
-                      if (!subtaskDraft.trim()) {
+                      if (subtaskClosingRef.current) return
+                      if (subtaskSubmittingRef.current) {
+                        subtaskBlurredDuringSubmitRef.current = true
+                        return
+                      }
+                      if (!subtaskDraftRef.current.trim()) {
                         if (performance.now() - sectionOpenedAtRef.current < 150) {
                           queueMicrotask(() => subtaskInputRef.current?.focus())
                           return
                         }
-                        setAddingSubtask(false)
+                        closeSubtaskInline(true)
+                        return
                       }
+                      void handleAddSubtaskInline(row, 'collapse')
                     }}
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing) return
                       if (e.key === 'Escape') {
                         e.preventDefault()
                         e.stopPropagation()
-                        setSubtaskDraft('')
-                        setAddingSubtask(false)
+                        closeSubtaskInline(true)
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        if (!subtaskDraftRef.current.trim()) {
+                          closeSubtaskInline(true)
+                          return
+                        }
+                        void handleAddSubtaskInline(row, 'keep-open')
                       }
                     }}
                   />
-                  {subtaskDraft.trim() && (
-                    <Button size="sm" variant="secondary" type="submit" disabled={pendingKeys.has(':create')}>
-                      {l('添加', 'Add')}
-                    </Button>
-                  )}
                 </form>
               )}
             </div>
@@ -2193,9 +2238,7 @@ export function TaskCenter({
                 onAddSubtask={(row) => {
                   const rowKey = taskKey(row)
                   if (selected && taskKey(selected) === rowKey) {
-                    sectionOpenedAtRef.current = performance.now()
-                    setAddingSubtask(true)
-                    queueMicrotask(() => subtaskInputRef.current?.focus())
+                    openSubtaskInline()
                   } else {
                     pendingAddSubtaskKeyRef.current = rowKey
                   }

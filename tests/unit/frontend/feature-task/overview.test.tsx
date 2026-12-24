@@ -163,7 +163,11 @@ it('operates on the single local roaming ledger without polling remote compute n
   // Unscheduled `:local-8` appears immediately in unified left tree AND auto-selects in right detail pane without switching categories!
   const editorTitle = el.querySelector<HTMLTextAreaElement>('[data-task-expanded=":local-8"] .task-inline-card__title')!
   expect(editorTitle.value).toBe('Roaming Task')
-  expect(el.querySelector('.task-tree__session')?.textContent).toMatch(/Mini（离线）|Mini \(offline\)/)
+  const treeSession = el.querySelector<HTMLButtonElement>('.task-tree__session')!
+  expect(treeSession.querySelector('.task-tree__session-state')).toBeNull()
+  expect(treeSession.textContent).not.toMatch(/Mini（离线）|Mini \(offline\)/)
+  expect(treeSession.getAttribute('title')).toMatch(/Mini（离线）|Mini \(offline\)/)
+  expect(treeSession.querySelector('.hb-status-dot')?.getAttribute('title')).toMatch(/Mini（离线）|Mini \(offline\)/)
   expect(el.querySelector('.task-editor')?.textContent).toMatch(/Mini（离线）|Mini \(offline\)/)
 
   // Pressing Enter on title saves title and moves focus to notes WITHOUT kicking user out of the detail editor
@@ -515,4 +519,204 @@ it('shows descendant pending sessions in parent detail and left tree without add
   expect(refreshedDetail.querySelectorAll('.task-session-item__unlink')).toHaveLength(1)
   expect(refreshedDetail.querySelector('.task-session-list')?.textContent).not.toContain('Review')
   expect(calls.mock.calls.every(([, method]) => method === 'task.list')).toBe(true)
+})
+
+it('supports buttonless inline subtask Enter chaining, non-empty blur auto-insert, and Escape cancel without race duplication', async () => {
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    el.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  let seq = 100
+  const ledger: any[] = [
+    {
+      id: 'root-1',
+      version: 1,
+      status: 'todo',
+      title: 'Parent Feature',
+      description: '',
+      acceptance: '',
+      priority: 2,
+      tags: [],
+      parent: null,
+      depends: [],
+      planned: localDay(),
+      due: null,
+      source: '',
+      archived: false,
+      created: 1000,
+      author: 'user',
+      history: [{ time: 1000, action: 'create', note: '', author: 'user' }]
+    }
+  ]
+
+  const conn = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(conn)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(conn)
+    return () => {}
+  })
+
+  const createCalls: any[] = []
+  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, args: any) => {
+    if (method === 'task.list') {
+      return { ok: true, value: structuredClone(ledger) }
+    }
+    if (method === 'task.change' && args.action === 'create') {
+      createCalls.push(args)
+      seq += 1
+      const created = {
+        id: `sub-${seq}`,
+        version: 1,
+        status: 'todo',
+        title: args.fields.title,
+        description: '',
+        acceptance: '',
+        priority: args.fields.priority ?? 2,
+        tags: [],
+        parent: args.fields.parent ?? null,
+        depends: [],
+        planned: args.fields.planned ?? null,
+        due: null,
+        source: '',
+        archived: false,
+        created: seq,
+        author: 'user',
+        history: [{ time: seq, action: 'create', note: '', author: 'user' }]
+      }
+      ledger.push(created)
+      return { ok: true, value: structuredClone(created) }
+    }
+    return { ok: false, error: { code: 'UNAVAILABLE', message: 'Unexpected call' } }
+  })
+
+  await act(async () => root.render(<TaskCenter active />))
+
+  const setInputValue = (input: HTMLInputElement, val: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, val)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  // 1. Open inline subtask input from progressive bar
+  const openSubBtn = [...el.querySelectorAll<HTMLButtonElement>('.task-progressive-btn')].find((b) =>
+    /子任务|Subtask/.test(b.textContent ?? '')
+  )!
+  await act(async () => openSubBtn.click())
+
+  let subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  expect(subInput).not.toBeNull()
+  expect(document.activeElement).toBe(subInput)
+
+  // Typing characters never renders a trailing "添加 / Add" button inside .task-subtask-add
+  await act(async () => setInputValue(subInput, '  First subtask  '))
+  expect(el.querySelector('.task-subtask-add button')).toBeNull()
+
+  // IME composition Enter must NOT submit
+  await act(async () => {
+    subInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }))
+  })
+  expect(createCalls).toHaveLength(0)
+  expect(subInput.value).toBe('  First subtask  ')
+
+  // 2. Non-composing Enter creates subtask immediately, clears draft, and keeps input focused for chaining
+  await act(async () => {
+    subInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(createCalls).toHaveLength(1)
+  expect(createCalls[0]).toMatchObject({
+    action: 'create',
+    fields: { title: 'First subtask', parent: 'root-1' }
+  })
+  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  expect(subInput).not.toBeNull()
+  expect(subInput.value).toBe('')
+  expect(document.activeElement).toBe(subInput)
+
+  // Chain a second subtask via Enter, plus simulate blur while create RPC is in-flight -> zero duplicate creation!
+  let resolveRpc: (() => void) | null = null
+  vi.mocked(client.callHost).mockImplementationOnce(async (_host, _method, args: any) => {
+    createCalls.push(args)
+    await new Promise<void>((r) => {
+      resolveRpc = r
+    })
+    seq += 1
+    const created = {
+      ...ledger[0],
+      id: `sub-${seq}`,
+      title: args.fields.title,
+      parent: args.fields.parent,
+      planned: null,
+      created: seq
+    }
+    ledger.push(created)
+    return { ok: true, value: structuredClone(created) }
+  })
+
+  await act(async () => {
+    setInputValue(subInput, 'Second subtask')
+  })
+  await act(async () => {
+    subInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    // Blur fires before async create resolves
+    subInput.blur()
+    subInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  })
+  expect(createCalls).toHaveLength(2)
+  await act(async () => {
+    resolveRpc?.()
+  })
+  // Still strictly 2 create calls (no duplicate from blur during Enter) and collapsed cleanly since user blurred away
+  expect(createCalls).toHaveLength(2)
+  expect(el.querySelector('.task-subtask-add--active')).toBeNull()
+
+  // 3. Re-open via section header "+ 添加", press Enter on empty input -> collapses without creating
+  const sectionAddBtn = el.querySelector<HTMLButtonElement>(
+    '.task-subtasks-section .task-session-list__add'
+  )!
+  await act(async () => sectionAddBtn.click())
+  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  expect(subInput).not.toBeNull()
+  await act(async () => {
+    subInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(createCalls).toHaveLength(2)
+  expect(el.querySelector('.task-subtask-add--active')).toBeNull()
+
+  // 4. Re-open, type non-empty text, and blur -> auto-creates subtask and collapses row
+  await act(async () => sectionAddBtn.click())
+  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  await act(async () => {
+    setInputValue(subInput, 'Blur-created subtask')
+  })
+  await act(async () => {
+    subInput.blur()
+    subInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  })
+  expect(createCalls).toHaveLength(3)
+  expect(createCalls[2]).toMatchObject({
+    action: 'create',
+    fields: { title: 'Blur-created subtask', parent: 'root-1' }
+  })
+  expect(el.querySelector('.task-subtask-add--active')).toBeNull()
+
+  // 5. Re-open, type non-empty draft, press Escape -> clears draft and collapses WITHOUT triggering blur creation
+  await act(async () => sectionAddBtn.click())
+  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  await act(async () => {
+    setInputValue(subInput, 'Discarded via Escape')
+  })
+  await act(async () => {
+    subInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    subInput.blur()
+    subInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  })
+  expect(createCalls).toHaveLength(3)
+  expect(el.querySelector('.task-subtask-add--active')).toBeNull()
+  expect(el.querySelector('.task-subtasks-section')?.textContent).not.toContain('Discarded via Escape')
+  expect(el.querySelectorAll('.task-subtask-row')).toHaveLength(3)
 })

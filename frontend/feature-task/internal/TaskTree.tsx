@@ -335,9 +335,6 @@ export function TaskTree({
             {sessionKindIcon(item.kind)}
           </StatusIcon>
           <span className="task-tree__session-title">{displayLabel}</span>
-          <small className="task-tree__session-state" data-heat={item.heat}>
-            {item.stateText}
-          </small>
         </button>
       )
     })

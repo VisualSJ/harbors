@@ -7,7 +7,8 @@ import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { TaskBoard } from '../../../../frontend/feature-task/internal/TaskBoard.js'
 import { TaskDetail } from '../../../../frontend/feature-task/internal/TaskDetail.js'
 import { TaskInlineEditCard } from '../../../../frontend/feature-task/internal/TaskInlineCard.js'
-import { sortOpenRootTasks } from '../../../../frontend/feature-task/internal/TaskTree.js'
+import { TaskLinkedSessionsList } from '../../../../frontend/feature-task/internal/TaskSessionLinks.js'
+import { TaskTree, sortOpenRootTasks } from '../../../../frontend/feature-task/internal/TaskTree.js'
 import { taskRelations } from '../../../../frontend/feature-task/internal/task-planning.js'
 import { descendantAttention, type TaskLinkedSessionOption } from '../../../../frontend/feature-task/internal/task-view.js'
 
@@ -579,5 +580,115 @@ describe('Session-authored task notes and rename audit rendering', () => {
     expect(inlineHtml).toContain('已完成根因分析')
     expect(inlineHtml).toContain('来自已解绑会话的备注')
     expect(inlineHtml).toContain('task-author-pill')
+  })
+})
+
+describe('TaskTree linked session compact display & detail state color alignment', () => {
+  it('omits right-side status text in TaskTree session rows while keeping StatusIcon and full hover title, and aligns detail session state colors', () => {
+    const sessions: TaskLinkedSessionOption[] = [
+      {
+        id: 'sess-run',
+        host: '',
+        title: 'Build pipeline',
+        scopeName: 'Steward',
+        kind: 'bot',
+        updatedAtMs: 400,
+        mirror: { state: 'running' }
+      },
+      {
+        id: 'sess-input',
+        host: '',
+        title: 'Clarify schema',
+        scopeName: 'harbors-api',
+        kind: 'project',
+        updatedAtMs: 300,
+        mirror: { state: 'waiting_input' }
+      },
+      {
+        id: 'sess-err',
+        host: '',
+        title: 'Broken runner',
+        scopeName: 'Steward',
+        kind: 'bot',
+        updatedAtMs: 200,
+        mirror: { state: 'error' }
+      }
+    ]
+    const sessionsById = new Map(sessions.map((s) => [s.id, s]))
+    const activeTask = makeTask('tree-1', {
+      status: 'in_progress',
+      title: 'Ship release',
+      sessionIds: ['sess-run', 'sess-input', 'sess-err']
+    })
+    const relations = taskRelations([activeTask])
+    const attention = descendantAttention(relations.byKey, { sessionsById, locale: 'zh' })
+
+    const treeHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskTree
+          allRows={[activeTask]}
+          inProgressRoots={[activeTask]}
+          upcomingRoots={[]}
+          todoRoots={[]}
+          closedRoots={[]}
+          archivedRoots={[]}
+          today="2026-12-24"
+          searching={false}
+          relations={relations}
+          progress={new Map()}
+          attention={attention}
+          emptyText="Empty"
+          sessionsById={sessionsById}
+          canChange={() => true}
+          onOpen={vi.fn()}
+          onComplete={vi.fn()}
+          onReopen={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+
+    expect(treeHtml).not.toContain('task-tree__session-state')
+    expect(treeHtml.match(/class="task-tree__session"/g)).toHaveLength(3)
+    // StatusIcon dot and full hover title remain intact on TaskTree session buttons
+    expect(treeHtml).toContain('hb-status-dot--running hb-status-dot--pulse')
+    expect(treeHtml).toContain('hb-status-dot--warning hb-status-dot--pulse')
+    expect(treeHtml).toContain('hb-status-dot--error')
+    expect(treeHtml).toMatch(/title="Steward · Build pipeline · (运行中|Running)"/)
+    expect(treeHtml).toMatch(/title="harbors-api · Clarify schema · (待回复|Waiting input)"/)
+    expect(treeHtml).toMatch(/title="Steward · Broken runner · (对话异常|Chat error)"/)
+    // Session button titles only render session names, not inline status words
+    const sessionButtons = treeHtml.split('class="task-tree__session"').slice(1)
+    for (const chunk of sessionButtons) {
+      const inner = '<button' + chunk.slice(0, chunk.indexOf('</button>'))
+      const textOnly = inner.replace(/<[^>]+>/g, '')
+      expect(textOnly).not.toMatch(/运行中|Running|待回复|Waiting input|对话异常|Chat error/)
+    }
+
+    // Pending-new session placeholder in TaskLinkedSessionsList does not falsely mark data-heat="running"
+    const pendingHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskLinkedSessionsList
+          items={[]}
+          sessions={[]}
+          linkedIds={[]}
+          pendingNewSession={{ kind: 'bot', label: 'Repo Steward', onClear: vi.fn() }}
+          editable={true}
+        />
+      </TooltipProvider>
+    )
+    expect(pendingHtml).toContain('data-pending-new="true"')
+    expect(pendingHtml).not.toContain('data-heat="running"')
+
+    // Verify CSS semantic color alignment in tasks.css
+    const css = readFileSync(
+      resolve(process.cwd(), 'frontend/feature-task/internal/tasks.css'),
+      'utf8'
+    )
+    expect(css).not.toContain('.task-tree__session-state')
+    expect(css).toMatch(/\.task-session-item__state\[data-heat=['"]running['"]\]\s*\{\s*color:\s*var\(--success-fg\);/)
+    expect(css).toMatch(
+      /\.task-session-item__state\[data-heat=['"]warm['"]\],\s*\.task-session-item__state\[data-heat=['"]warning['"]\]\s*\{\s*color:\s*var\(--warning-fg\);/
+    )
+    expect(css).toMatch(/\.task-session-item__state\[data-heat=['"]danger['"]\]\s*\{\s*color:\s*var\(--danger-fg\);/)
   })
 })

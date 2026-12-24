@@ -1124,10 +1124,15 @@ button.task-bot-pill[data-heat='danger']:hover {
   color: var(--text-muted);
 }
 
-.task-session-item__state[data-heat='running'] {
-  color: var(--info-fg);
+.task-session-item[data-pending-new='true'] .task-session-item__state {
+  color: var(--text-secondary);
 }
 
+.task-session-item__state[data-heat='running'] {
+  color: var(--success-fg);
+}
+
+.task-session-item__state[data-heat='warm'],
 .task-session-item__state[data-heat='warning'] {
   color: var(--warning-fg);
 }
@@ -3107,28 +3112,6 @@ button.task-bot-pill[data-heat='danger']:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.task-tree__session-state {
-  flex: none;
-  margin-inline-start: auto;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.task-tree__session-state[data-heat='warning'] {
-  color: var(--warning-fg);
-  font-weight: 600;
-}
-
-.task-tree__session-state[data-heat='danger'] {
-  color: var(--danger-fg);
-  font-weight: 600;
-}
-
-.task-tree__session-state[data-heat='warm'],
-.task-tree__session-state[data-heat='running'] {
-  color: var(--accent-fg);
 }
 
 .task-tree [role='alert'] {

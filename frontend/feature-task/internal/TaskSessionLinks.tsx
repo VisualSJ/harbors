@@ -401,7 +401,7 @@ export function TaskLinkedSessionsList({
                 <span className="task-session-item__top">
                   <span className="task-session-item__kind">{kindIcon(pendingNewSession.kind)}</span>
                   <span className="task-session-item__name">{pendingNewSession.label}</span>
-                  <span className="task-session-item__state" data-heat="running">
+                  <span className="task-session-item__state">
                     {pendingNewSession.kind === 'terminal'
                       ? l('创建后新建终端', 'Will open terminal')
                       : l('创建后新建对话并预填', 'Will open chat & pre-fill')}
