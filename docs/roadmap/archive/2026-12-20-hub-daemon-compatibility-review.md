@@ -2,7 +2,7 @@
 
 审核日期 2026-12-20 · 分支 `docs/two-package-protocol-compat` · 基准提交 `f7cf8eb6`（含审核时未提交的实现与测试）
 
-设计依据为 [ADR-0020 双发布包与永久链式协议兼容机制](../../adr/ADR-0020-two-package-protocol-compatibility.md)。本文记录该工作区的阶段性结果。
+设计依据为 [ADR-0020 双发布包与永久链式协议兼容机制](../../adr/ADR-0020-two-package-protocol-compatibility.md)。本文记录该工作区的阶段性结果。审核时有未提交改动，无法用合入版本精确还原当时的行号。下文源码链接仅用于定位相关文件，历史结论不代表当前实现。
 
 ## 结论
 
@@ -30,7 +30,7 @@
 
 ### P0-1　新后端缺少生产转换链，已复现超时
 
-[节点装配入口](../../../server/nodes/internal/nodes.ts#L652) 没有传入正式转换器注册表。[浏览器会话管理器](../../../server/nodes/internal/browser-e2ee.ts#L200) 将缺省值设为空数组，直到[处理第一条 RPC](../../../server/nodes/internal/browser-e2ee.ts#L314) 才调用升代函数。[转换链](../../../contracts/compat/internal/chain.ts#L88) 找不到相邻步骤时抛出异常。
+[节点装配入口](../../../server/nodes/internal/nodes.ts) 没有传入正式转换器注册表。[浏览器会话管理器](../../../server/nodes/internal/browser-e2ee.ts) 将缺省值设为空数组，直到[处理第一条 RPC](../../../server/nodes/internal/browser-e2ee.ts) 才调用升代函数。[转换链](../../../contracts/compat/internal/chain.ts) 找不到相邻步骤时抛出异常。
 
 ```text
 Error: Missing adjacent compat step 1 -> 2
@@ -43,7 +43,7 @@ Error: Missing adjacent compat step 1 -> 2
 
 ### P0-2　云端先升级时，尚未证明新前端能读写旧消息
 
-[浏览器连接](../../../frontend/protocol-client/internal/hub-e2ee.ts#L821) 已协商版本，但前端业务收发路径未发现相邻转换链调用。现有[跨代 Peer 测试](../../../tests/e2e/protocol-compat.test.ts#L410) 手工注入转换器，不能验证真实前端或生产装配。
+[浏览器连接](../../../frontend/protocol-client/internal/hub-e2ee.ts) 已协商版本，但前端业务收发路径未发现相邻转换链调用。现有[跨代 Peer 测试](../../../tests/e2e/protocol-compat.test.ts) 手工注入转换器，不能验证真实前端或生产装配。
 
 建议在前端请求、响应和事件边界执行转换。Hub 只处理自己的控制信封。使用一次实际字段改名验证高版本发出旧格式、接收旧数据后恢复当前模型，并验证旧端编辑不会覆盖新增字段。
 
@@ -51,9 +51,9 @@ Error: Missing adjacent compat step 1 -> 2
 
 | 发现 | 影响与建议 |
 | --- | --- |
-| [协商版本](../../../contracts/compat/internal/negotiation.ts#L14) 与 [RPC 版本](../../../contracts/wire/internal/rpc-schema.ts#L4) 分别定义为 1 | 当前值一致，以后可能漏改。保留唯一常量来源，让其他入口引用它。 |
-| [浏览器握手](../../../frontend/protocol-client/internal/hub-e2ee.ts#L846) 读取了中继能力，但该处未使用 | 明确每种业务能力依赖的中继能力。仅对有依赖的功能检查中继承载条件，并验证旧 Hub 不支持时的反馈。 |
-| [同源部署检查](../../../frontend/protocol-client/internal/client.ts#L119) 在 Hub 模式返回 false | 不能用远端 Daemon 的构建号提示刷新。应单独比较网页和提供网页的 Hub，验证发布时注入构建标识、刷新后恢复且不会循环提示。 |
+| [协商版本](../../../contracts/compat/internal/negotiation.ts) 与 [RPC 版本](../../../contracts/wire/internal/rpc-schema.ts) 分别定义为 1 | 当前值一致，以后可能漏改。保留唯一常量来源，让其他入口引用它。 |
+| [浏览器握手](../../../frontend/protocol-client/internal/hub-e2ee.ts) 读取了中继能力，但该处未使用 | 明确每种业务能力依赖的中继能力。仅对有依赖的功能检查中继承载条件，并验证旧 Hub 不支持时的反馈。 |
+| [同源部署检查](../../../frontend/protocol-client/internal/client.ts) 在 Hub 模式返回 false | 不能用远端 Daemon 的构建号提示刷新。应单独比较网页和提供网页的 Hub，验证发布时注入构建标识、刷新后恢复且不会循环提示。 |
 
 ## 如何复核
 

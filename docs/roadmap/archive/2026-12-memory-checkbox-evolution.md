@@ -19,7 +19,7 @@
 
 ## 2. 产品与交互路径
 
-- **用户路径**：设置中心 →「Bot 主题记忆」（[MemoryPage.tsx](../../../frontend/feature-settings/internal/MemoryPage.tsx)）默认展示「清单」视图（可一键切至「源码」视图）→ 查看带「待确认」标识的 `- [ ]` 候选条目 → 点击复选框一键勾选生效（带 `replaces:<anchor>` 的条目在同一次 CAS 保存中自动移除对应旧行并刷新规则文件），或点击「来源会话」关闭设置弹窗直达对应会话/Worker，或点击 `✕` 忽略移除并记入反例防止复推。
+- **用户路径**：设置中心 →「Bot 主题记忆」（[MemoryPage.tsx](../../../frontend/feature-bot/internal/MemoryPage.tsx)）默认展示「清单」视图（可一键切至「源码」视图）→ 查看带「待确认」标识的 `- [ ]` 候选条目 → 点击复选框一键勾选生效（带 `replaces:<anchor>` 的条目在同一次 CAS 保存中自动移除对应旧行并刷新规则文件），或点击「来源会话」关闭设置弹窗直达对应会话/Worker，或点击 `✕` 忽略移除并记入反例防止复推。
 - **异常与保护**：未保存源码草稿时锁定文件切换与手动扫描；若连续提取失败 3 次，自动熔断暂停并在页面内展示弱告警条与「恢复并扫描」按钮。
 
 ---
@@ -34,7 +34,7 @@
 - **L2 核心层**：
   - [instruction-builder.ts](../../../core/bot/internal/instruction-builder.ts)：截断前调用 `filterActiveMemoryMarkdown`，未勾选 `- [ ]` 不注入且不占 150 行 / 6144 字预算，并剥离行尾 `<!-- ev:... -->` 元数据注释。
   - [core/evolution/](../../../core/evolution/index.ts)：独立可选业务插件（参照 `core/task` 与 `ADR-0017` 隔离），全局单串行队列、0 Token 信号筛选与去噪、24h 签名冷却、30 天 dismissed 反例、3 次失败熔断、180s 临时空目录 `replyOnly` 提取、硬校验证据引用与危险内容拦截、CAS 写入与 10 条未勾选项上限。
-- **L3/L4 装配与前端**：由 [bootstrap.ts](../../../server/bootstrap/internal/bootstrap.ts) 组合根注入并受 `bot` 插件开关控制；[MemoryPage.tsx](../../../frontend/feature-settings/internal/MemoryPage.tsx) 全量使用设计系统语义 Token 零硬编码色值。
+- **L3/L4 装配与前端**：由 [bootstrap.ts](../../../server/bootstrap/internal/bootstrap.ts) 组合根注入并受 `bot` 插件开关控制；[MemoryPage.tsx](../../../frontend/feature-bot/internal/MemoryPage.tsx) 全量使用设计系统语义 Token 零硬编码色值。
 
 ---
 

@@ -10,6 +10,7 @@
 | :--- | :---: | :--- | :---: | :--- |
 | `docs/design/` | 终态 | 产品目标、用户路径与界面规则 | 随交互变化 | 说明用户操作后看到什么、如何返回、如何验证；存量 UI 歧义单列于 [open-questions.md](../../design/open-questions.md) |
 | `docs/architecture/` | 终态 | 当前系统**权威架构与模块边界** | 中低 | 说明运行机制与静态依赖边界，新增或拆分模块时在同一 PR 更新 |
+| `docs/security/` | 终态 | 信任边界、权限矩阵、威胁与安全验证 | 随鉴权和权限变化 | 在这里定义谁能做什么，协议页维护字段与错误，设计页说明用户反馈；修改鉴权模型时关联 ADR |
 | `docs/protocol/` | 终态 | 跨层与跨端**纯通信与持久化契约** | 中 | 与 `contracts/` 及服务端管理接口严格一致，不含面向终端用户的长篇操作教程 |
 | `docs/guides/usage/` | 终态 | 面向使用者与环境维护者的**操作与运维手册** | 中 | 面向具体使用与运维动作，命令与步骤可直接照做 |
 | `docs/guides/contributing/` | 终态 | 面向开发者与 Agent 的**研发 SOP 与扩展规范** | 中 | 开发流程、测试策略、新增模块/插件清单及文档规范 |
@@ -88,5 +89,5 @@
 在每个里程碑结束或文档整理提交前检查：
 - [ ] 从 [README.md](../../../README.md) 与 [docs/README.md](../../README.md) 经各子目录 `README.md` 可到达全部文档，无孤儿文件，所有相对链接和图片路径 0 断链；
 - [ ] [docs/architecture/module-boundaries.md](../../architecture/module-boundaries.md) 与源码目录及 `.dependency-cruiser.cjs` 完全一致；
-- [ ] `docs/protocol/` 中的事件、管理动作与帧定义与 `contracts/` 及服务端实现一致；
+- [ ] `docs/protocol/` 中的事件、管理动作与帧定义与 `contracts/` 及服务端实现一致。对照 `RPC_METHOD`、`ServerEvent`、`AgentEvent` 检查新增名称，再抽查参数、权限、返回值和失败路径；
 - [ ] 所有已被推翻的 ADR 已更新状态并指向替代 ADR；所有已完结的 `specs/` 方案已回填终态文档并移入 `docs/roadmap/archive/`。
