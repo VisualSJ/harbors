@@ -27,6 +27,8 @@ interface Watch {
 // stopped between committing turn.finished and processing the notification.
 export function createWorkerNotifications(options: Options) {
   const db = new DatabaseSync(options.path)
+  if (options.path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;')
+  db.exec('PRAGMA busy_timeout = 5000;')
   db.exec('CREATE TABLE IF NOT EXISTS worker_notifications(worker TEXT PRIMARY KEY, data TEXT NOT NULL)')
   const write = db.prepare('INSERT OR REPLACE INTO worker_notifications VALUES(?,?)')
   const erase = db.prepare('DELETE FROM worker_notifications WHERE worker=?')

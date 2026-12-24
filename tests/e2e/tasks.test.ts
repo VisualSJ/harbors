@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { runCli } from '../../cli/entry/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { startHarborDaemon } from '../../server/index.js'
+import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
 import {
   RPC_METHOD,
   type AgentEventEnvelope,
@@ -78,7 +79,12 @@ it('manages the personal task kanban lifecycle through real CLI, daemon and pers
 
 it('activates personal recurring tasks in-place via the daemon scheduler without Bot involvement', async () => {
   const harborHome = await mkdtemp(join(tmpdir(), 'hb-recur-'))
-  const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
+  const daemon = await startHarborDaemon({
+    harborHome,
+    wsPort: 0,
+    wsHost: '127.0.0.1',
+    pluginImportModule: nativeEsmImport
+  })
   try {
     const client = await connectRpcClient({ harborHome, autoStart: false })
     if (!client.ok) throw Error(client.error.message)
@@ -135,7 +141,12 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
       " if (userPrompt.includes('slow-fixture')) {setTimeout(()=>{emit({type:'turn.finished',turnId,outcome:'completed'});emit({type:'session.status',status:'idle'})},200);return {ok:true}}\n emit({type:'message.delta'"
     )
   await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', delayed)
-  const daemon = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0 })
+  const daemon = await startHarborDaemon({
+    harborHome,
+    wsHost: '127.0.0.1',
+    wsPort: 0,
+    pluginImportModule: nativeEsmImport
+  })
   try {
     const client = await connectRpcClient({ harborHome, autoStart: false })
     if (!client.ok) throw Error(client.error.message)
@@ -319,7 +330,12 @@ export default {
 `
   )
 
-  const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
+  const daemon = await startHarborDaemon({
+    harborHome,
+    wsPort: 0,
+    wsHost: '127.0.0.1',
+    pluginImportModule: nativeEsmImport
+  })
   try {
     const clientRes = await connectRpcClient({ harborHome, autoStart: false })
     if (!clientRes.ok) throw Error(clientRes.error.message)
@@ -558,7 +574,12 @@ it('links and unlinks multiple existing project and Bot sessions as one-way book
   await mkdir(dir, { recursive: true })
   await mkdir(project)
   await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', plugin)
-  const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
+  const daemon = await startHarborDaemon({
+    harborHome,
+    wsPort: 0,
+    wsHost: '127.0.0.1',
+    pluginImportModule: nativeEsmImport
+  })
   async function taskCli(...args: string[]) {
     let line = ''
     const code = await runCli(['task', ...args, '--home', harborHome, '--json'], {

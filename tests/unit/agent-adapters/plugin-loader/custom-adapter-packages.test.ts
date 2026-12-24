@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -14,7 +14,7 @@ import {
   sanitizePluginAgentEvent,
   writeTrustedPluginsFileAtomic
 } from '../../../../agent-adapters/plugin-loader/index.js'
-import { readFile } from 'node:fs/promises'
+import { nativeEsmImport } from './native-esm-import.js'
 
 const tempDirs: string[] = []
 
@@ -109,7 +109,8 @@ export function createAdapter(ctx) {
       registry,
       agentsDir: root,
       linksFilePath: path.join(root, 'agent-links.json'),
-      trustedPluginsPath
+      trustedPluginsPath,
+      importModule: nativeEsmImport
     })
 
     const snap = await manager.snapshot(true)
@@ -424,7 +425,8 @@ export function createAdapter(ctx) {
       registry,
       agentsDir,
       linksFilePath: linksFile,
-      trustedPluginsPath
+      trustedPluginsPath,
+      importModule: nativeEsmImport
     })
 
     const initialCatalog = await registry.catalog()

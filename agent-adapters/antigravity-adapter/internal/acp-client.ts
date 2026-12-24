@@ -5,14 +5,21 @@ import {
   type Result,
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
-import { acpPromptCapabilities, asRecord, asString, createLineParser } from '../../event-normalizer/index.js'
+import {
+  acpPromptCapabilities,
+  asRecord,
+  asString,
+  createBoundedOutputCollector,
+  createLineParser,
+  formatExitSuffix
+} from '../../event-normalizer/index.js'
 import {
   encodeAntigravityJsonRpcError,
   encodeAntigravityJsonRpcRequest,
   type JsonRpcId
 } from './parser.js'
 import { tokenRefreshNetworkFailure } from './auth-failure.js'
-import { formatExitSuffix, type ManagedAntigravityProcess } from './process.js'
+import type { ManagedAntigravityProcess } from './process.js'
 
 const MAX_STARTUP_STDERR_BYTES = 4096
 const INITIALIZE_TIMEOUT_MS = 8000
@@ -57,9 +64,8 @@ export function createAcpRpcTransport(
   const { exitPromise } = proc
 
   let startupPhase = options?.startInRuntimePhase !== true
-  let startupStderrBytes = 0
-  const startupStderrChunks: string[] = []
-  const getStartupStderr = (): string => startupStderrChunks.join('').trim()
+  const startupStderr = createBoundedOutputCollector(MAX_STARTUP_STDERR_BYTES)
+  const getStartupStderr = (): string => startupStderr.toTrimmedString()
 
   let runtimeCallbacks: AcpRuntimeCallbacks | null = null
   const earlyRuntimeMessages: unknown[] = []
@@ -144,17 +150,11 @@ export function createAcpRpcTransport(
   })
 
   proc.onStderr((chunk) => {
-    const textRaw = Buffer.from(chunk.data).toString('utf8')
     if (startupPhase) {
-      if (startupStderrBytes < MAX_STARTUP_STDERR_BYTES) {
-        const remaining = MAX_STARTUP_STDERR_BYTES - startupStderrBytes
-        const slice = chunk.data.length > remaining ? chunk.data.subarray(0, remaining) : chunk.data
-        startupStderrBytes += slice.length
-        startupStderrChunks.push(Buffer.from(slice).toString('utf8'))
-      }
+      startupStderr.push(chunk.data)
       return
     }
-    const text = textRaw.trim()
+    const text = Buffer.from(chunk.data).toString('utf8').trim()
     if (text.length > 0) {
       runtimeCallbacks?.onStderr(text)
     }

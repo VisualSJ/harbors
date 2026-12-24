@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { isRecurringSchedule, type TaskRecord, type TaskSessionMirror, type TaskStatus } from '@harbor/contracts'
 import {
   Button,
@@ -564,40 +564,6 @@ export function TaskBoard({
           </section>
         )
       })}
-    </div>
-  )
-}
-
-export function TaskRow({
-  task,
-  onSelect,
-  children,
-  owner
-}: {
-  task: BoardTask
-  onSelect: TaskBoardProps['onSelect']
-  children?: ReactNode
-  owner?: ReactNode
-}) {
-  return (
-    <div className="task-row" data-status={task.status}>
-      <button
-        type="button"
-        className="task-card"
-        data-task-id={(task.host ?? '') + ':' + task.id}
-        onClick={() => onSelect(task.id, task.host ?? '')}
-      >
-        <span className="task-copy">
-          <span className="task-row__headline">
-            <b className="task-row__title" title={task.title}>
-              {task.title}
-            </b>
-            {owner && <span className="task-tag-pill">{owner}</span>}
-          </span>
-          {children}
-        </span>
-        <TaskStatusBadge task={task} />
-      </button>
     </div>
   )
 }

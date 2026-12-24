@@ -1061,33 +1061,6 @@
   font-size: var(--chat-text-2xs);
 }
 
-.hb-chat__meta-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 24px;
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--chat-fg-faint);
-  border-radius: var(--radius-pill);
-  padding: 0 9px;
-  font-family: inherit;
-  font-size: var(--chat-text-2xs);
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background var(--motion-fast) var(--ease-ui),
-    color var(--motion-fast) var(--ease-ui),
-    border-color var(--motion-fast) var(--ease-ui);
-}
-
-.hb-chat__meta-pill:hover {
-  background: var(--chat-row-hover);
-  border-color: var(--border-default);
-  color: var(--chat-fg-strong);
-}
-
 .hb-chat__usage {
   font-family: var(--font-mono);
   font-size: var(--chat-text-2xs);

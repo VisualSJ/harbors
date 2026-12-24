@@ -182,7 +182,3 @@ export function classifyApprovalRisk(input: {
 
   return 'unknown'
 }
-
-export function isHighOrUnknownApprovalRisk(level?: ApprovalRiskLevel | string | null): boolean {
-  return level !== 'low' && level !== 'medium'
-}

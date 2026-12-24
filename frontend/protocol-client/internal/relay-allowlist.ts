@@ -55,10 +55,6 @@ export class RelayBlockedError extends Error {
   }
 }
 
-export function isRelayBlockedError(value: unknown): value is RelayBlockedError {
-  return value instanceof RelayBlockedError
-}
-
 declare global {
   interface Window {
     __HARBOR_STANDALONE_RELAY__?: boolean
@@ -381,10 +377,6 @@ export function assertRelayAuthorized(
   }
 
   return { ok: true, relay: norm.relay }
-}
-
-export function isRelayAuthorized(rawUrl: string, options?: RelayValidationOptions): boolean {
-  return assertRelayAuthorized(rawUrl, options).ok
 }
 
 export function resetRelayAllowlistForTests(): void {

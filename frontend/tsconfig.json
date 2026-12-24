@@ -13,5 +13,5 @@
     { "path": "../contracts" }
   ],
   "include": ["./**/*.ts", "./**/*.tsx"],
-  "exclude": ["./dist", "./dist-types", "./node_modules", "./**/__tests__/**", "./vite.config.ts"]
+  "exclude": ["./dist", "./dist-types", "./node_modules", "./vite.config.ts"]
 }

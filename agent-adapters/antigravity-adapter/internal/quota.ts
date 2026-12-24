@@ -11,6 +11,7 @@ import {
   asRecord,
   asString,
   clampPercent,
+  createBoundedOutputCollector,
   deriveQuotaWindowState,
   normalizeUnixTimestampMs,
   probeExecutablePath
@@ -202,10 +203,8 @@ export async function queryAntigravityQuota(
 
   return new Promise<Result<AgentQuotaSnapshot>>((resolve) => {
     let settled = false
-    let stdoutBytes = 0
-    let stderrBytes = 0
-    const stdoutChunks: Buffer[] = []
-    const stderrChunks: Buffer[] = []
+    const stdout = createBoundedOutputCollector(MAX_OUTPUT_BYTES)
+    const stderr = createBoundedOutputCollector(8192)
 
     const child = spawn(resolved, ['usage', '--json'], {
       env,
@@ -262,21 +261,11 @@ export async function queryAntigravityQuota(
     timer.unref()
 
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdoutBytes < MAX_OUTPUT_BYTES) {
-        const remaining = MAX_OUTPUT_BYTES - stdoutBytes
-        const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk
-        stdoutBytes += slice.byteLength
-        stdoutChunks.push(slice)
-      }
+      stdout.push(chunk)
     })
 
     child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderrBytes < 8192) {
-        const remaining = 8192 - stderrBytes
-        const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk
-        stderrBytes += slice.byteLength
-        stderrChunks.push(slice)
-      }
+      stderr.push(chunk)
     })
 
     child.on('error', (spawnErr) => {
@@ -292,8 +281,8 @@ export async function queryAntigravityQuota(
     })
 
     child.on('close', (code) => {
-      const stdoutText = Buffer.concat(stdoutChunks).toString('utf8')
-      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim()
+      const stdoutText = stdout.toString()
+      const stderrText = stderr.toTrimmedString()
       if (code !== 0 && stdoutText.trim().length === 0) {
         const combined = stderrText || `agy usage exited with code ${code ?? 'unknown'}`
         finish({

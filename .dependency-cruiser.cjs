@@ -418,7 +418,7 @@ module.exports = {
       path: 'node_modules'
     },
     exclude: {
-      path: '(^|/)dist(-types)?(/|$)|__tests__'
+      path: '(^|/)dist(-types)?(/|$)'
     },
     tsPreCompilationDeps: true,
     tsConfig: {

@@ -157,8 +157,6 @@ export const AgentPluginManifestJsonSchema = z
   })
   .passthrough()
 
-export type AgentPluginManifestJson = z.infer<typeof AgentPluginManifestJsonSchema>
-
 export const AgentPluginsParamsSchema = z
   .object({
     action: z.enum(['list', 'reload', 'installLink', 'uninstall']).optional(),

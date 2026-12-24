@@ -8,7 +8,7 @@
 
 1. **先讨论方案**：先阅读相关代码与文档，给出清晰的改动范围、边界和验证计划，与用户对齐确认后再动手实现（纯只读调研无需切分支）。
 2. **从 `upstream/main` 切分支（并行时用独立 worktree）**：每次 `git fetch upstream` 后基于最新 `upstream/main` 切出功能分支（如 `feat/<topic>`、`fix/<topic>`、`docs/<topic>`、`chore/<topic>`）。多任务并行、跨模块大改动或主工作区有未提交改动/正在运行服务时，使用 `git worktree add` 切出独立 worktree；单线小修或已处于该任务分支时无需重复嵌套 worktree。**不在本地 `main` 上直接开发提交**。
-3. **验证与提交**：开发期间按目标执行 `pnpm build:hub` 或 `pnpm build:full` 及相关测试；提 PR 前统一跑通 `pnpm check`（已包含全量构建、`check:tests`、`check:arch`、`check:compat`、`test`、`test:zero-egress`、`test:security`）。
+3. **验证与提交**：开发期间按目标执行 `pnpm build:hub` 或 `pnpm build:full` 及相关测试；提 PR 前统一跑通 `pnpm check`（已包含全量构建、`check:tests`、`check:arch`、`check:compat`、`check:frontend-async`、`test`、`test:zero-egress`、`test:security`）。
 4. **推个人 fork 并向 `upstream/main` 提 PR**：将分支推送到个人仓库 `origin/<branch>`，向组织仓库 `upstream`（`itharbors/harbors`）的 `main` 提交 PR。PR 合并后清理临时 worktree 与分支；本地 `main` 仅用于同步 `upstream/main`。
 
 提交 commit 和创建或修改 PR 时，标题统一使用 `type(scope): 摘要` 或 `type: 摘要`，例如 `fix(nodes): 修复重连后工作台误报未授权`。类型、破坏性变更标记和本地校验命令见[开发流程](docs/guides/contributing/development-workflow.md#标题规范)。

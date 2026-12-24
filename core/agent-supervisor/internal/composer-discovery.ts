@@ -1,6 +1,6 @@
 import { open, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, extname, join, posix } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import {
   sanitizeComposerCommands,
   type AgentComposerCommand,
@@ -318,5 +318,3 @@ export function createComposerCommandCache(userHomeDir?: string) {
     }
   }
 }
-
-export { posix as posixPath }

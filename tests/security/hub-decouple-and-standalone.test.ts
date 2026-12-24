@@ -52,6 +52,7 @@ import {
   runHubCli,
   type HubServerHandle
 } from '../../hub/index.js'
+import { createDefaultAuthzPort } from '../../server/auth/index.js'
 import { createNodes } from '../../server/nodes/internal/nodes.js'
 import type {
   BrowserVirtualConnection,
@@ -531,6 +532,7 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
       loopbackOnly: true,
       lanLoopbackOnly: true,
       devices,
+      authz: createDefaultAuthzPort(),
       getBrowserBridge: () => bridge,
       execute: async () => ({}),
       changed: () => {},

@@ -52,7 +52,6 @@ export const CompatErrorCodeSchema = z.enum([
   'CAPABILITY_PATH_UNSUPPORTED',
   'FRAME_LIMIT_EXCEEDED'
 ])
-export type CompatErrorCode = z.infer<typeof CompatErrorCodeSchema>
 
 /**
  * Structured compatibility error payload.

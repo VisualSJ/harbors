@@ -1,5 +1,3 @@
 export {
-  runWorkspaceCommand,
-  type WorkspaceCommandInput,
-  type WorkspaceCommandResult
+  runWorkspaceCommand
 } from './internal/workspace-cmd.js'

@@ -1,13 +1,10 @@
 export {
-  createCodexAdapter,
-  type CodexAdapterOptions,
-  type CodexDiscoveryLimits
+  createCodexAdapter
 } from './internal/adapter.js'
 export {
   createCodexParserState,
-  parseCodexJsonLine,
-  type CodexParserState
+  parseCodexJsonLine
 } from './internal/parser.js'
 export { codexConfig } from './internal/config.js'
-export { MACOS_CODEX_FALLBACK_PATH, resolveCodexBinary } from './internal/binary.js'
+export { resolveCodexBinary } from './internal/binary.js'
 export { parseCodexRateLimitsResult, queryCodexQuota } from './internal/quota.js'

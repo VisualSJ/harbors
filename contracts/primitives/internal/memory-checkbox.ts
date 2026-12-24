@@ -142,10 +142,6 @@ export function computeMemoryLineAnchor(line: string, lineNumber?: number): stri
   return hash
 }
 
-export function stripMemoryMetaComments(line: string): string {
-  return parseTrailingMetaComments(line).cleaned
-}
-
 export function parseMemoryEntries(markdown: string): readonly MemoryEntry[] {
   const normalized = markdown.replace(/\r\n/g, '\n')
   if (!normalized) return []

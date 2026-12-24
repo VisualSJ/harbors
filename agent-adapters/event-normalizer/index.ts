@@ -1,4 +1,4 @@
-export { createLineParser, type LineParser } from './internal/line-parser.js'
+export { createLineParser } from './internal/line-parser.js'
 export {
   normalizeStatusTransition,
   createBufferedEventEmitter,
@@ -8,15 +8,15 @@ export {
   summarizeOutput,
   normalizeAcpConfigOptions,
   normalizeAcpAvailableCommands,
-  extractSuggestedPrompt,
-  type BufferedEventEmitter
+  extractSuggestedPrompt
 } from './internal/normalizer.js'
 export {
+  createBoundedOutputCollector,
+  formatExitSuffix,
   spawnPipeProcess,
   wrapHostedPipeProcess,
   type ManagedPipeProcess,
-  type PipeDataChunk,
-  type SpawnPipeProcessOptions
+  type PipeDataChunk
 } from './internal/pipe-process.js'
 export * from './internal/attachments.js'
 export {

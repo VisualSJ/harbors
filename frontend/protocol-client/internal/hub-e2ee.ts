@@ -63,9 +63,6 @@ let lastHubBuildMismatch = false
 export function getLastHubBuildMismatch(): boolean {
   return lastHubBuildMismatch
 }
-export function setLastHubBuildMismatchForTests(value: boolean): void {
-  lastHubBuildMismatch = value
-}
 
 export function isSameOriginHubWs(hubWsUrl: string): boolean {
   if (typeof location === 'undefined' || !location.host) return false
@@ -859,10 +856,6 @@ export function requestHubHostPicker(): void {
   notifyHubTargetsChanged()
 }
 
-export function isHubHostPickerRequested(): boolean {
-  return hostPickerRequested
-}
-
 export function cancelActiveHubPairing(): void {
   clearConsumedPairTicket()
   dropLiveHubSockets()
@@ -919,15 +912,6 @@ export function removeStoredHubTarget(nodeId: string): void {
   } else if (!getSelectedHubTargetId()) {
     hostPickerRequested = true
   }
-  notifyHubTargetsChanged()
-}
-
-export function clearStoredHubTarget(): void {
-  persistStoredHubTargets([])
-  transientHostNames.clear()
-  writeSelectedHubTargetId(null)
-  hostPickerRequested = false
-  dropLiveHubSockets()
   notifyHubTargetsChanged()
 }
 

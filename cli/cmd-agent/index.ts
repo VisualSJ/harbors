@@ -1,5 +1,3 @@
 export {
-  runAgentCommand,
-  type AgentCommandInput,
-  type AgentCommandResult
+  runAgentCommand
 } from './internal/agent-cmd.js'

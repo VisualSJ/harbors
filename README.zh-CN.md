@@ -213,13 +213,15 @@ harbors/
 ### 本地开发与质量门禁
 
 ```bash
-pnpm check              # 一键运行完整质量门禁（构建 -> 测试类型检查 -> depcruise -> Vitest -> 零外连 -> 安全门禁）
-pnpm build              # 全量构建后端、CLI 与前端（自动注入 SHA-384 SRI）
-pnpm check:arch         # dependency-cruiser 8 层单向 DAG 边界检查
-pnpm test:zero-egress  # 静态产物扫描 + 三层零外连自动化门禁 (SEC-01)
-pnpm test:security      # 安全测试防漏跑门禁 (SEC-12，0 skipped)
-pnpm test               # 运行单元测试与 E2E 测试 (Vitest)
-pnpm test:main          # 主流程覆盖率与 60 秒耗时门禁
+pnpm check                 # 一键运行完整质量门禁（build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security）
+pnpm build                 # 全量构建后端、CLI 与前端（自动注入 SHA-384 SRI）
+pnpm check:arch            # dependency-cruiser 8 层单向 DAG 边界检查
+pnpm check:compat          # 版本号对齐、兼容链连续性与 V1 冻结样本检查
+pnpm check:frontend-async  # 前端异步闭包与会话导航约束静态检查
+pnpm test:zero-egress      # 静态产物扫描 + 三层零外连自动化门禁 (SEC-01)
+pnpm test:security         # 安全测试防漏跑门禁 (SEC-12，0 skipped)
+pnpm test                  # 运行单元测试与 E2E 测试 (Vitest)
+pnpm test:main             # 主流程覆盖率与 60 秒耗时门禁
 ```
 
 提交代码前请阅读 [AGENTS.md](./AGENTS.md) 与 [标准开发流程](./docs/guides/contributing/development-workflow.md)。

@@ -5,7 +5,8 @@ import {
   MAX_SESSION_TITLE_LENGTH,
   RPC_METHOD,
   type AgentKind,
-  type BotRecord
+  type BotRecord,
+  type RpcResponse
 } from '@harbor/contracts'
 import { endpoint, recheckAuthorization } from './requests.js'
 import {
@@ -15,13 +16,20 @@ import {
   fromResult,
   rpcErr,
   rpcOk,
+  withRequiredDep,
   type DispatcherContext,
+  type RpcCallContext,
+  type RpcMethodHandler,
   type RpcMethodTable
 } from './rpc-helpers.js'
 
 export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
   const { botService } = ctx.deps
   const { withApprovals } = ctx
+  const withBotService = (
+    handler: (service: NonNullable<typeof botService>, call: RpcCallContext) => RpcResponse | Promise<RpcResponse>,
+    unavailableMessage = 'Bot service is not configured'
+  ): RpcMethodHandler => withRequiredDep(() => botService, unavailableMessage, handler)
 
   return {
     [RPC_METHOD.BOT_LIST]: ({ id }) => {
@@ -31,12 +39,9 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
       return rpcOk(id, botService.list())
     },
 
-    [RPC_METHOD.BOT_CREATE_SESSION]: async ({ id, params }) => {
+    [RPC_METHOD.BOT_CREATE_SESSION]: withBotService(async (service, { id, params }) => {
       const botId = asNonEmptyString(params.botId)
       const title = asOptionalString(params.title)?.trim()
-      if (!botService) {
-        return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service unavailable'))
-      }
       if (!botId) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'botId is required'))
       }
@@ -75,13 +80,10 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
             safetyMode: 'plan' as const
           }
         : undefined
-      return fromResult(id, await botService.createSession(botId, title, options), withApprovals)
-    },
+      return fromResult(id, await service.createSession(botId, title, options), withApprovals)
+    }, 'Bot service unavailable'),
 
-    [RPC_METHOD.BOT_CREATE]: async ({ id, params }) => {
-      if (!botService) {
-        return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service is not configured'))
-      }
+    [RPC_METHOD.BOT_CREATE]: withBotService(async (service, { id, params }) => {
       const name = asNonEmptyString(params.name)
       const agentKind = (asNonEmptyString(params.agentKind) ??
         asNonEmptyString(params.kind)) as AgentKind | undefined
@@ -94,7 +96,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
       if (iconRaw !== undefined && iconRaw !== null && !isScopeIconKey(iconRaw)) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot icon'))
       }
-      const res = await botService.create({
+      const res = await service.create({
         name,
         purpose,
         agentKind,
@@ -102,12 +104,9 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         ...(iconRaw !== undefined ? { icon: iconRaw } : {})
       })
       return fromResult(id, res)
-    },
+    }),
 
-    [RPC_METHOD.BOT_UPDATE]: async ({ id, params, conn }) => {
-      if (!botService) {
-        return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service is not configured'))
-      }
+    [RPC_METHOD.BOT_UPDATE]: withBotService(async (service, { id, params, conn }) => {
       const botId = asNonEmptyString(params.botId)
       const name = asNonEmptyString(params.name)
       const purpose = asOptionalString(params.purpose)
@@ -128,7 +127,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         isPermissionTier(safetyMode)
       if (!validBotSafety)
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot safety mode'))
-      const existing = botService.get(botId)
+      const existing = service.get(botId)
       if (safetyMode === 'bypass') {
         if (endpoint(conn) === 'device' && !conn.fullTrust) {
           return rpcErr(id, createHarborError('UNAUTHORIZED', 'Remote devices cannot enable bypass mode'))
@@ -147,7 +146,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         const denied = recheckAuthorization(conn, RPC_METHOD.BOT_UPDATE, params, ctx.deps)
         if (denied) return rpcErr(id, denied)
       }
-      const res = await botService.update({
+      const res = await service.update({
         botId,
         name,
         purpose,
@@ -166,36 +165,27 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         })
       }
       return fromResult(id, res)
-    },
+    }),
 
-    [RPC_METHOD.BOT_REMOVE]: async ({ id, params }) => {
-      if (!botService) {
-        return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service is not configured'))
-      }
+    [RPC_METHOD.BOT_REMOVE]: withBotService(async (service, { id, params }) => {
       const botId = asNonEmptyString(params.botId)
       if (!botId) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'botId is required'))
       }
-      const res = await botService.remove(botId)
+      const res = await service.remove(botId)
       return fromResult(id, res, () => ({ botId, removed: true }))
-    },
+    }),
 
-    [RPC_METHOD.BOT_GET_MEMORY]: async ({ id, params }) => {
-      if (!botService) {
-        return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service is not configured'))
-      }
+    [RPC_METHOD.BOT_GET_MEMORY]: withBotService(async (service, { id, params }) => {
       const botId = asNonEmptyString(params.botId)
       if (!botId) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'botId is required'))
       }
-      const res = await botService.getMemory(botId)
+      const res = await service.getMemory(botId)
       return fromResult(id, res)
-    },
+    }),
 
-    [RPC_METHOD.BOT_SET_MEMORY]: async ({ id, params }) => {
-      if (!botService) {
-        return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service is not configured'))
-      }
+    [RPC_METHOD.BOT_SET_MEMORY]: withBotService(async (service, { id, params }) => {
       const botId = asNonEmptyString(params.botId)
       if (!botId) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'botId is required'))
@@ -220,7 +210,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
           createHarborError('INVALID_ARGUMENT', 'expectedMemoryHash must be a non-empty string')
         )
       }
-      const res = await botService.setMemory({
+      const res = await service.setMemory({
         botId,
         soulMarkdown,
         memoryMarkdown,
@@ -228,6 +218,6 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         expectedMemoryHash
       })
       return fromResult(id, res)
-    }
+    })
   }
 }

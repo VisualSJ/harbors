@@ -9,6 +9,7 @@ import {
   probeExecutableOnPath,
   writeTrustedPluginsFileAtomic
 } from '../../../../agent-adapters/plugin-loader/index.js'
+import { nativeEsmImport } from './native-esm-import.js'
 
 const tempDirs: string[] = []
 
@@ -83,7 +84,10 @@ export default {
     const registry = createAgentRegistry()
     expect(registry.listKinds().slice(0, 2)).toEqual(['antigravity', 'codex'])
 
-    const result = await loadAgentPluginsIntoRegistry(registry, dir, { trustedPluginsPath })
+    const result = await loadAgentPluginsIntoRegistry(registry, dir, {
+      trustedPluginsPath,
+      importModule: nativeEsmImport
+    })
 
     expect(result.loaded).toHaveLength(1)
     expect(result.loaded[0]?.kind).toBe('custom-echo')
@@ -155,7 +159,14 @@ it('loads model capabilities from external adapters and isolates broken catalogs
   const registry = createAgentRegistry()
   const codex = registry.getAdapter('codex')!
   registry.register({ ...codex, listModels: async () => { throw Error('offline') } })
-  expect((await loadAgentPluginsIntoRegistry(registry, dir, { trustedPluginsPath })).errors).toEqual([])
+  expect(
+    (
+      await loadAgentPluginsIntoRegistry(registry, dir, {
+        trustedPluginsPath,
+        importModule: nativeEsmImport
+      })
+    ).errors
+  ).toEqual([])
   const options = await readModelOptions(registry)
   expect(options.find(o => o.kind === 'example')).toEqual({
     kind: 'example', input: 'catalog', models: [{ name: 'model.v2', levels: ['low'] }]

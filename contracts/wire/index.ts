@@ -40,15 +40,11 @@ export {
   DaemonAutostartParamsSchema,
   RPC_METHOD,
   type ClientCapability,
-  type ServerCapability,
-  type NodeCapability,
-  type HubCapability,
   type HelloParams,
   type HelloResult,
   type RpcRequest,
   type RpcResponse,
   type RpcMethod,
-  type BotSetMemoryParams,
   type DaemonAutostartParams,
   type DaemonAutostartResult,
   type DaemonPidMetadata
@@ -58,19 +54,8 @@ export {
 } from './internal/diagnostics.js'
 export {
   WS_CLOSE_CODES,
-  type WsCloseCode,
   type WsCloseCodeName
 } from './internal/ws-close-codes.js'
-export {
-  HUB_LINK_STATES,
-  PEER_LINK_STATES,
-  CLIENT_CONNECTION_STATES,
-  AUTOSTART_STATES,
-  type HubLinkState,
-  type PeerLinkState,
-  type ClientConnectionState,
-  type AutostartState
-} from '../events/index.js'
 export {
   RPC_POLICIES,
   validateRpcParams,
@@ -124,7 +109,6 @@ export {
   type FourLayerCapabilitiesInput,
   type NonRpcAuthzAction,
   type PeerEffectiveGrant,
-  type PeerGrantLevel,
   type ResolvedCompositeSubAction
 } from './internal/authz.js'
 export { normalizeAllowedOrigin, parseAllowedOrigins } from './internal/origins.js'

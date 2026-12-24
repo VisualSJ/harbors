@@ -19,8 +19,6 @@ export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number]
 
 export const SERVER_CAPABILITIES = CLIENT_CAPABILITIES
 
-export type ServerCapability = (typeof SERVER_CAPABILITIES)[number]
-
 export const NODE_CAPABILITIES = [
   WORKBENCH_MANAGEMENT,
   'workbench',
@@ -29,15 +27,11 @@ export const NODE_CAPABILITIES = [
   'task-sync'
 ] as const
 
-export type NodeCapability = (typeof NODE_CAPABILITIES)[number]
-
 export const HUB_CAPABILITIES = [
   'e2ee-relay',
   'directory-query',
   'policy-sync'
 ] as const
-
-export type HubCapability = (typeof HUB_CAPABILITIES)[number]
 
 export const HelloParamsSchema = CompatHelloSchema.extend({
   compatTag: z.string().min(1).max(64).optional(),
@@ -214,8 +208,6 @@ export const BotSetMemoryParamsSchema = z.object({
   expectedSoulHash: z.string().trim().min(1).optional(),
   expectedMemoryHash: z.string().trim().min(1).optional()
 })
-
-export type BotSetMemoryParams = z.infer<typeof BotSetMemoryParamsSchema>
 
 export const DaemonAutostartParamsSchema = z
   .object({

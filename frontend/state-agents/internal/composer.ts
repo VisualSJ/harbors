@@ -171,10 +171,6 @@ export function acknowledgeSentDraft(id: string, fallbackContent: string) {
   } catch {}
 }
 
-export function seedTextDraft(id: string, value: string) {
-  setSessionTaskPrefill(id, value)
-}
-
 export function removeTextDraft(id: string) {
   if (!id) return
   inFlightDrafts.delete(id)

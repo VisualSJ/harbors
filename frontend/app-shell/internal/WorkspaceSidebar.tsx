@@ -1,12 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { Button, CloseIcon, ColumnResize, TaskListIcon, useT } from '../../design-system/index.js'
-
-export function SessionToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
-  const t = useT()
-  const title = t(open ? 'tools.collapse' : 'tools.expand')
-  return <Button size="sm" variant="ghost" aria-label={title} title={title} aria-expanded={open}
-    aria-controls="hb-workspace-sidebar" onClick={toggle}><TaskListIcon size={16} aria-hidden /></Button>
-}
+import { Button, CloseIcon, ColumnResize, useT } from '../../design-system/index.js'
 
 export function WorkspaceSidebar({
   open,

@@ -12,6 +12,7 @@ import {
   asRecord,
   asString,
   clampPercent,
+  createBoundedOutputCollector,
   createLineParser,
   deriveQuotaWindowState,
   formatWindowDurationLabel,
@@ -227,8 +228,7 @@ export async function queryCodexQuota(
 
   return new Promise<Result<AgentQuotaSnapshot>>((resolve) => {
     let settled = false
-    let stderrBytes = 0
-    const stderrChunks: Buffer[] = []
+    const stderr = createBoundedOutputCollector(8192)
     let readRequested = false
 
     const child = spawn(resolved, ['app-server'], {
@@ -349,12 +349,7 @@ export async function queryCodexQuota(
     })
 
     child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderrBytes < 8192) {
-        const remaining = 8192 - stderrBytes
-        const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk
-        stderrBytes += slice.byteLength
-        stderrChunks.push(slice)
-      }
+      stderr.push(chunk)
     })
 
     child.on('error', (spawnErr) => {
@@ -372,7 +367,7 @@ export async function queryCodexQuota(
     child.on('close', (code) => {
       lineParser.flush()
       if (settled) return
-      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim()
+      const stderrText = stderr.toTrimmedString()
       const reason = stderrText || `Codex app-server exited with code ${code ?? 'unknown'}`
       finish({
         agentKind: 'codex',

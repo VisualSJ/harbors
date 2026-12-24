@@ -23,7 +23,7 @@
 
 1. **会话即视图（Session-as-View）**：
    - 移除顶栏 4 态视图切换器及会话头部的跨视图跳转按钮；主工作区根据当前选中项直接渲染：Bot → Bot 对话与记忆面板；结构化会话 → `AgentChatPane`；终端会话 → `TerminalPane`。
-   - `frontend/feature-diff/` 模块物理保留在仓库中暂不挂载，便于后续演进按需恢复。
+   - `frontend/feature-diff/` 模块物理保留在仓库中暂不挂载，便于后续演进按需恢复（历史注记：`frontend/feature-diff/` 目录已在后续代码清理中移除）。
 2. **多 Bot 模型与文件目录契约**：
    - SQLite 新增 `bots` 表，`sessions` 表平滑迁移新增 `bot_id`（标识所属 Bot，见修订后的 ADR-0012）与 `created_by_bot_id`（标识由某 Bot 开启的项目子会话）。
    - 每个 Bot 对应 `~/.harbor/bots/<botId>/`，包含 `SOUL.md`、`MEMORY.md`、`memory/` 以及自动同步的编排规则说明文件（`AGENTS.md`、`GEMINI.md`、`CLAUDE.md`）。

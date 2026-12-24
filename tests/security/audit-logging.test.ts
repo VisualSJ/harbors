@@ -29,6 +29,7 @@ import {
 } from '@harbor/contracts'
 import { buildEvidencePacket } from '../../core/evolution/internal/evidence.js'
 import {
+  createDefaultAuthzPort,
   createDeviceRegistry,
   createSecurityAuditLogger,
   SECURITY_AUDIT_FILENAME,
@@ -324,6 +325,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
         identity: { nodeId: hostNodeId, publicKey: hostKeys.publicKey, secretKey: hostKeys.secretKey },
         devices,
         bridge,
+        authz: createDefaultAuthzPort(),
         securityAudit: audit,
         getLocalName: () => 'Host',
         getHubName: () => 'LAN',

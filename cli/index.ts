@@ -6,12 +6,7 @@ import { runCli } from './entry/index.js'
 export {
   runCli,
   parseArgv,
-  resolveCommandRoute,
-  type CommandGroup,
-  type ParsedArgv,
-  type CommandRoute,
-  type CliCommandResult,
-  type CliRunOptions
+  resolveCommandRoute
 } from './entry/index.js'
 
 function isDirectCliInvocation(): boolean {

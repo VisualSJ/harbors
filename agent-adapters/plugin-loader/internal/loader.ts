@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import { access, chmod, lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -27,6 +26,7 @@ import {
 import {
   createAdapterHostContext,
   createJsonlLineReader,
+  isRecord,
   sanitizePluginAgentEvent,
   wrapCustomPluginAdapter
 } from './host-context.js'
@@ -71,6 +71,7 @@ export interface LoadAgentPluginsOptions {
   readonly harborVersion?: string
   readonly reloadGen?: number
   readonly drivers?: AgentPluginDriverFactories
+  readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
   readonly onLog?: (level: 'info' | 'warn' | 'error', pluginId: string, message: string) => void
 }
 
@@ -213,10 +214,6 @@ export async function writeTrustedPluginsFileAtomic(
     await unlink(tempPath).catch(() => {})
     throw cause
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -574,27 +571,13 @@ function createFallbackDriverAdapter(manifest: AgentAdapterManifest): IAgentAdap
   }
 }
 
-let vitestNativeImport: ((url: string) => Promise<Record<string, unknown>>) | undefined
-
-function getDynamicEsmImporter(): (url: string) => Promise<Record<string, unknown>> {
-  if (!process.env.VITEST) {
-    return (url: string) => import(url) as Promise<Record<string, unknown>>
-  }
-  if (!vitestNativeImport) {
-    const req = createRequire(import.meta.url)
-    const Mod = req('node:module') as {
-      new (id: string): { _compile(code: string, filename: string): void; exports: unknown }
-    }
-    const helper = new Mod('harbor-esm-loader.cjs')
-    helper._compile('module.exports = (u) => import(u)', path.join(process.cwd(), 'harbor-esm-loader.cjs'))
-    vitestNativeImport = helper.exports as (url: string) => Promise<Record<string, unknown>>
-  }
-  return vitestNativeImport
-}
+const defaultImportModule = (moduleUrl: string): Promise<Record<string, unknown>> =>
+  import(moduleUrl) as Promise<Record<string, unknown>>
 
 async function importPluginFile(
   filePath: string,
-  reloadGen = 0
+  reloadGen = 0,
+  importModule: (moduleUrl: string) => Promise<Record<string, unknown>> = defaultImportModule
 ): Promise<Record<string, unknown>> {
   let mtimeQuery = 0
   try {
@@ -605,7 +588,7 @@ async function importPluginFile(
   }
   const baseHref = pathToFileURL(filePath).href
   const moduleUrl = `${baseHref}?mtime=${mtimeQuery}&gen=${reloadGen}`
-  return getDynamicEsmImporter()(moduleUrl)
+  return importModule(moduleUrl)
 }
 
 function summarizeStack(cause: unknown): string | undefined {
@@ -627,6 +610,7 @@ export async function validateAgentPluginFolder(
     readonly requireTrust?: boolean
     readonly reloadGen?: number
     readonly drivers?: AgentPluginDriverFactories
+    readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
     readonly onLog?: (level: 'info' | 'warn' | 'error', pluginId: string, message: string) => void
   }
 ): Promise<ValidatePluginFolderResult> {
@@ -637,74 +621,56 @@ export async function validateAgentPluginFolder(
   const harborVersion = options?.harborVersion ?? HARBOR_VERSION
   const manifestPath = path.join(resolvedDir, 'adapter.json')
 
+  let diagnosticMeta: Partial<AgentPluginDiagnostic> = {}
+  const reject = (
+    reason: AgentPluginDiagnostic['reason'],
+    message: string,
+    extra?: Partial<AgentPluginDiagnostic>
+  ): ValidatePluginFolderResult => ({
+    ok: false,
+    diagnostic: {
+      ...diagnosticMeta,
+      pluginDir: resolvedDir,
+      pluginSource,
+      reason,
+      message,
+      ...extra
+    }
+  })
+
   let rawManifestText: string
   try {
     const dirSafetyErr = await assertSafePluginDirectoryAndManifest(resolvedDir, manifestPath)
     if (dirSafetyErr) {
       options?.onLog?.('error', path.basename(resolvedDir), dirSafetyErr)
-      return {
-        ok: false,
-        diagnostic: {
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'invalid_manifest',
-          message: dirSafetyErr
-        }
-      }
+      return reject('invalid_manifest', dirSafetyErr)
     }
     const info = await stat(manifestPath)
     if (!info.isFile()) {
-      return {
-        ok: false,
-        diagnostic: {
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'invalid_manifest',
-          message: '未加载：清单配置无效（adapter.json 不是普通文件）'
-        }
-      }
+      return reject('invalid_manifest', '未加载：清单配置无效（adapter.json 不是普通文件）')
     }
     if (info.size > MAX_MANIFEST_BYTES) {
-      return {
-        ok: false,
-        diagnostic: {
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'invalid_manifest',
-          message: '未加载：清单配置无效（adapter.json 体积超出 256 KiB 上限）'
-        }
-      }
+      return reject('invalid_manifest', '未加载：清单配置无效（adapter.json 体积超出 256 KiB 上限）')
     }
     rawManifestText = await readFile(manifestPath, 'utf8')
   } catch (cause) {
     const code = (cause as NodeJS.ErrnoException | undefined)?.code
-    return {
-      ok: false,
-      diagnostic: {
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message:
-          code === 'ENOENT'
-            ? '未加载：清单配置无效（缺少 adapter.json 清单文件）'
-            : `未加载：清单配置无效（无法读取 adapter.json：${cause instanceof Error ? cause.message : String(cause)}）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      code === 'ENOENT'
+        ? '未加载：清单配置无效（缺少 adapter.json 清单文件）'
+        : `未加载：清单配置无效（无法读取 adapter.json：${cause instanceof Error ? cause.message : String(cause)}）`
+    )
   }
 
   let rawJson: unknown
   try {
     rawJson = JSON.parse(rawManifestText)
   } catch (cause) {
-    return {
-      ok: false,
-      diagnostic: {
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（adapter.json JSON 语法错误：${cause instanceof Error ? cause.message : String(cause)}）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（adapter.json JSON 语法错误：${cause instanceof Error ? cause.message : String(cause)}）`
+    )
   }
 
   const rawRec = isRecord(rawJson) ? rawJson : undefined
@@ -720,73 +686,46 @@ export async function validateAgentPluginFolder(
       : {}),
     ...(optionalTrimmed(rawRec?.upgradeHint) ? { upgradeHint: optionalTrimmed(rawRec?.upgradeHint)! } : {})
   }
+  diagnosticMeta = hintBase
 
   const parsedManifest = AgentPluginManifestJsonSchema.safeParse(rawJson)
   if (!parsedManifest.success) {
     const issue = parsedManifest.error.issues[0]
     const fieldPath = issue?.path.length ? `${issue.path.join('.')}: ` : ''
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（${fieldPath}${issue?.message ?? 'schema 校验失败'}）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（${fieldPath}${issue?.message ?? 'schema 校验失败'}）`
+    )
   }
 
   const m = parsedManifest.data
+  diagnosticMeta = {
+    ...hintBase,
+    id: m.id,
+    displayName: m.displayName,
+    version: m.version,
+    adapterApiVersion: m.adapterApiVersion
+  }
+
   if (isBuiltinAgentKind(m.id)) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（id "${m.id}" 与内置核心引擎冲突，禁止覆盖内置适配器）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（id "${m.id}" 与内置核心引擎冲突，禁止覆盖内置适配器）`
+    )
   }
 
   if (!CUSTOM_ADAPTER_ID_REGEX.test(m.id)) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（id "${m.id}" 须匹配 /^[a-z0-9][a-z0-9-_]{1,47}$/）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（id "${m.id}" 须匹配 /^[a-z0-9][a-z0-9-_]{1,47}$/）`
+    )
   }
 
   if (options?.seenIds?.has(m.id)) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（id "${m.id}" 与已加载的同名适配器冲突）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（id "${m.id}" 与已加载的同名适配器冲突）`
+    )
   }
 
   // Static pre-import bidirectional version compatibility check (zero JS execution on mismatch)
@@ -798,20 +737,7 @@ export async function validateAgentPluginFolder(
     harborVersion
   })
   if (!compat.compatible) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: compat.reason,
-        message: compat.message
-      }
-    }
+    return reject(compat.reason, compat.message)
   }
 
   const driver: AgentPluginDriver = m.driver ?? 'custom'
@@ -820,20 +746,10 @@ export async function validateAgentPluginFolder(
   const supportsPty = driver === 'pty' ? true : m.supportsPty ?? true
 
   if (!supportsStructured && !supportsPty) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: '未加载：清单配置无效（supportsStructured 与 supportsPty 不能同时为 false）'
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      '未加载：清单配置无效（supportsStructured 与 supportsPty 不能同时为 false）'
+    )
   }
 
   const manifest: AgentAdapterManifest = {
@@ -896,40 +812,20 @@ export async function validateAgentPluginFolder(
   // driver === 'custom': verify entry containment strictly inside pluginDir BEFORE import()
   const entryRel = m.entry ?? './index.mjs'
   if (!/\.(?:mjs|js|cjs)$/i.test(entryRel)) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（entry "${entryRel}" 须为 .mjs 或 .js 模块文件）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（entry "${entryRel}" 须为 .mjs 或 .js 模块文件）`
+    )
   }
 
   let pluginRealDir: string
   try {
     pluginRealDir = await realpath(resolvedDir)
   } catch (cause) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（无法解析插件目录路径：${cause instanceof Error ? cause.message : String(cause)}）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（无法解析插件目录路径：${cause instanceof Error ? cause.message : String(cause)}）`
+    )
   }
 
   const candidateEntry = path.resolve(pluginRealDir, entryRel)
@@ -937,74 +833,31 @@ export async function validateAgentPluginFolder(
     ? pluginRealDir
     : pluginRealDir + path.sep
   if (!candidateEntry.startsWith(containmentPrefix)) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（entry "${entryRel}" 越出插件目录边界，禁止 .. 路径穿越）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（entry "${entryRel}" 越出插件目录边界，禁止 .. 路径穿越）`
+    )
   }
 
   let entryRealPath: string
   try {
     const entryInfo = await stat(candidateEntry)
     if (!entryInfo.isFile()) {
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          displayName: m.displayName,
-          version: m.version,
-          adapterApiVersion: m.adapterApiVersion,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'invalid_manifest',
-          message: `未加载：清单配置无效（入口文件 "${entryRel}" 不是普通文件）`
-        }
-      }
+      return reject(
+        'invalid_manifest',
+        `未加载：清单配置无效（入口文件 "${entryRel}" 不是普通文件）`
+      )
     }
     entryRealPath = await realpath(candidateEntry)
   } catch {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（入口文件 "${entryRel}" 不存在）`
-      }
-    }
+    return reject('invalid_manifest', `未加载：清单配置无效（入口文件 "${entryRel}" 不存在）`)
   }
 
   if (!entryRealPath.startsWith(containmentPrefix)) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：清单配置无效（入口文件 "${entryRel}" 软链接指向插件目录外部，已被安全拦截）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：清单配置无效（入口文件 "${entryRel}" 软链接指向插件目录外部，已被安全拦截）`
+    )
   }
 
   if (options?.executeEntry === false) {
@@ -1021,55 +874,19 @@ export async function validateAgentPluginFolder(
   try {
     entryLst = await lstat(candidateEntry)
     if (entryLst.isSymbolicLink()) {
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          displayName: m.displayName,
-          version: m.version,
-          adapterApiVersion: m.adapterApiVersion,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'invalid_manifest',
-          message: `未加载：入口文件 "${entryRel}" 禁止为软链接`
-        }
-      }
+      return reject('invalid_manifest', `未加载：入口文件 "${entryRel}" 禁止为软链接`)
     }
     const entryPermErr = checkPosixOwnerAndWriteBits(candidateEntry, entryLst, `入口文件 "${entryRel}" `)
     if (entryPermErr) {
       options?.onLog?.('error', m.id, entryPermErr)
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          displayName: m.displayName,
-          version: m.version,
-          adapterApiVersion: m.adapterApiVersion,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'invalid_manifest',
-          message: entryPermErr
-        }
-      }
+      return reject('invalid_manifest', entryPermErr)
     }
     entryBytes = await readFile(entryRealPath)
   } catch (cause) {
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'invalid_manifest',
-        message: `未加载：无法读取入口文件 "${entryRel}"（${cause instanceof Error ? cause.message : String(cause)}）`
-      }
-    }
+    return reject(
+      'invalid_manifest',
+      `未加载：无法读取入口文件 "${entryRel}"（${cause instanceof Error ? cause.message : String(cause)}）`
+    )
   }
 
   if (options?.requireTrust !== false) {
@@ -1080,20 +897,7 @@ export async function validateAgentPluginFolder(
       const loadedTrust = await readTrustedPluginsFile(options.trustedPluginsPath)
       if (!loadedTrust.ok) {
         options?.onLog?.('error', m.id, loadedTrust.error)
-        return {
-          ok: false,
-          diagnostic: {
-            ...hintBase,
-            id: m.id,
-            displayName: m.displayName,
-            version: m.version,
-            adapterApiVersion: m.adapterApiVersion,
-            pluginDir: resolvedDir,
-            pluginSource,
-            reason: 'load_error',
-            message: `未加载：信任登记表校验失败（${loadedTrust.error}）`
-          }
-        }
+        return reject('load_error', `未加载：信任登记表校验失败（${loadedTrust.error}）`)
       }
       trustedMap = loadedTrust.plugins
     }
@@ -1103,20 +907,7 @@ export async function validateAgentPluginFolder(
     if (!trustEntry) {
       const msg = `未加载：custom 适配器 "${m.id}" 未在 trusted-plugins.json 中显式授权信任（digest=${contentDigest}），已阻断 import()`
       options?.onLog?.('warn', m.id, msg)
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          displayName: m.displayName,
-          version: m.version,
-          adapterApiVersion: m.adapterApiVersion,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'load_error',
-          message: msg
-        }
-      }
+      return reject('load_error', msg)
     }
     const digestMatches =
       trustEntry.sha256 === contentDigest ||
@@ -1126,25 +917,12 @@ export async function validateAgentPluginFolder(
       const msg = `未加载：custom 适配器 "${m.id}" 内容哈希已变更（可能被篡改），拒绝加载！expected=${trustEntry.sha256}, actual=${contentDigest}`
       console.error(`[SECURITY ALERT][agent-plugin] ${msg}`)
       options?.onLog?.('error', m.id, msg)
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          displayName: m.displayName,
-          version: m.version,
-          adapterApiVersion: m.adapterApiVersion,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'load_error',
-          message: msg
-        }
-      }
+      return reject('load_error', msg)
     }
   }
 
   try {
-    const mod = await importPluginFile(entryRealPath, options?.reloadGen ?? 0)
+    const mod = await importPluginFile(entryRealPath, options?.reloadGen ?? 0, options?.importModule)
     const defaultExport = mod.default
     const createFn =
       typeof mod.createAdapter === 'function'
@@ -1158,20 +936,7 @@ export async function validateAgentPluginFolder(
               : null
 
     if (!createFn) {
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          displayName: m.displayName,
-          version: m.version,
-          adapterApiVersion: m.adapterApiVersion,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'load_error',
-          message: `未加载：入口模块 "${entryRel}" 未导出 createAdapter(ctx) 函数`
-        }
-      }
+      return reject('load_error', `未加载：入口模块 "${entryRel}" 未导出 createAdapter(ctx) 函数`)
     }
 
     const hostCtx = createAdapterHostContext({
@@ -1188,20 +953,10 @@ export async function validateAgentPluginFolder(
       !isRecord(rawAdapter) ||
       (supportsStructured && typeof rawAdapter.spawnStructured !== 'function')
     ) {
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          displayName: m.displayName,
-          version: m.version,
-          adapterApiVersion: m.adapterApiVersion,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'load_error',
-          message: `未加载：createAdapter(ctx) 必须返回包含 spawnStructured(options) 的适配器对象`
-        }
-      }
+      return reject(
+        'load_error',
+        `未加载：createAdapter(ctx) 必须返回包含 spawnStructured(options) 的适配器对象`
+      )
     }
 
     const wrapped = wrapCustomPluginAdapter(manifest, rawAdapter)
@@ -1212,21 +967,9 @@ export async function validateAgentPluginFolder(
     }
   } catch (cause) {
     const errMessage = cause instanceof Error ? cause.message : String(cause)
-    return {
-      ok: false,
-      diagnostic: {
-        ...hintBase,
-        id: m.id,
-        displayName: m.displayName,
-        version: m.version,
-        adapterApiVersion: m.adapterApiVersion,
-        pluginDir: resolvedDir,
-        pluginSource,
-        reason: 'load_error',
-        message: `未加载：插件初始化异常（${errMessage}）`,
-        detail: summarizeStack(cause)
-      }
-    }
+    return reject('load_error', `未加载：插件初始化异常（${errMessage}）`, {
+      detail: summarizeStack(cause)
+    })
   }
 }
 
@@ -1334,6 +1077,7 @@ export async function loadAgentPluginsFromDirectory(
       trustedPluginsPath,
       reloadGen,
       drivers: options?.drivers,
+      importModule: options?.importModule,
       onLog: options?.onLog
     })
     if (!validated.ok) {
@@ -1421,7 +1165,7 @@ export async function loadAgentPluginsFromDirectory(
         continue
       }
       options?.onLog?.('warn', stemId, `单文件插件 "${fileName}" 为兼容模式，${migrationHint}`)
-      const mod = await importPluginFile(filePath, reloadGen)
+      const mod = await importPluginFile(filePath, reloadGen, options?.importModule)
       const exported = mod.default ?? mod.plugin
       const validated = validateAgentPlugin(exported, filePath)
       if (!validated.ok) {
@@ -1557,6 +1301,7 @@ export async function loadAgentPluginsFromDirectory(
       trustedPluginsPath,
       reloadGen,
       drivers: options?.drivers,
+      importModule: options?.importModule,
       onLog: options?.onLog
     })
     if (!validated.ok) {

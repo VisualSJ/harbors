@@ -6,5 +6,6 @@ dist-release/
 .DS_Store
 coverage/
 .harbor/
+.pnpm-store/
 __pycache__/
 *.pyc

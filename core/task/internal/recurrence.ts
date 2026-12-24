@@ -1,8 +1,7 @@
 import {
   isRecurringSchedule,
   type TaskRecurrence,
-  type TaskRecurrenceMissedPolicy,
-  type TaskSchedule
+  type TaskRecurrenceMissedPolicy
 } from '@harbor/contracts'
 
 export const ON_TIME_WINDOW_MS = 15 * 60_000
@@ -85,10 +84,6 @@ export function parseTimeOfDay(value?: string): { readonly hour: number; readonl
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(clean)
   if (!match) throw Error('触发时刻格式无效，请使用 HH:mm（例如 09:00）')
   return { hour: Number(match[1]), minute: Number(match[2]) }
-}
-
-export function formatTimeOfDay(hour: number, minute: number): string {
-  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
 }
 
 export function zonedLocalToUtcMs(
@@ -456,8 +451,4 @@ export function computeAfterCompletionAt(doneAtMs: number, recurrence: TaskRecur
   const p = getZonedParts(doneAtMs, tz)
   const nextDate = addCalendarDays(p.year, p.month, p.day, afterDays)
   return zonedLocalToUtcMs(nextDate.year, nextDate.month, nextDate.day, hour, minute, tz)
-}
-
-export function scheduleHasBot(schedule: TaskSchedule | undefined, assigneeBotId?: string | null): boolean {
-  return Boolean(schedule && assigneeBotId)
 }

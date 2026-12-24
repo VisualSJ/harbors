@@ -12,5 +12,5 @@
     { "path": "../hub" }
   ],
   "include": ["./**/*.ts"],
-  "exclude": ["./dist", "./node_modules", "./**/__tests__/**"]
+  "exclude": ["./dist", "./node_modules"]
 }

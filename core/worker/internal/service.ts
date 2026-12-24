@@ -36,6 +36,8 @@ export function createWorkerService(
   hasFollowUp?: (sessionId: string, seq: number, outcome: 'completed' | 'interrupted') => boolean
 ) {
   const db = new DatabaseSync(path)
+  if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;')
+  db.exec('PRAGMA busy_timeout = 5000;')
   db.exec(`CREATE TABLE IF NOT EXISTS worker_dispatches (
     dispatch_id TEXT NOT NULL PRIMARY KEY, worker_session_id TEXT NOT NULL, parent_session_id TEXT NOT NULL,
     bot_id TEXT NOT NULL, previous_dispatch_id TEXT,

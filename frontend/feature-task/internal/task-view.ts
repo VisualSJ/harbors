@@ -633,67 +633,11 @@ export function formatShortDue(dueMs: number, today: string, locale: 'zh' | 'en'
   }
 }
 
-export function formatLocalDatetime(value?: number | null): string {
-  if (!value) return ''
-  return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-}
-
 export function formatMissedTime(ms: number, locale: 'zh' | 'en'): string {
   const d = new Date(ms)
   const hh = String(d.getHours()).padStart(2, '0')
   const mm = String(d.getMinutes()).padStart(2, '0')
   return locale === 'zh' ? `错过 ${hh}:${mm} 预定运行` : `Missed ${hh}:${mm} run`
-}
-
-export function formatRecurrenceSummary(
-  schedule: TaskSchedule | undefined,
-  locale: 'zh' | 'en'
-): string {
-  if (!schedule) return ''
-  const rec = schedule.recurrence
-  if (!rec) {
-    if (schedule.minutes) {
-      return locale === 'zh' ? `每 ${schedule.minutes} 分钟` : `Every ${schedule.minutes} min`
-    }
-    return formatTaskDate(schedule.at, locale)
-  }
-  const time = rec.timeOfDay || '09:00'
-  if (rec.mode === 'after_completion') {
-    const n = rec.afterDays ?? 1
-    return locale === 'zh'
-      ? `完成后隔 ${n} 天 ${time}`
-      : `${n}d after completion at ${time}`
-  }
-  const freq = rec.frequency ?? 'daily'
-  if (freq === 'custom_minutes') {
-    const mins = rec.minutes ?? schedule.minutes ?? 60
-    return locale === 'zh' ? `每 ${mins} 分钟` : `Every ${mins} min`
-  }
-  if (freq === 'weekdays') {
-    return locale === 'zh' ? `每个工作日 ${time}` : `Weekdays ${time}`
-  }
-  if (freq === 'weekly') {
-    const zhNames = ['', '一', '二', '三', '四', '五', '六', '日']
-    const enNames = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-    const days = [...(rec.daysOfWeek ?? [1])].sort((a, b) => a - b)
-    const label =
-      locale === 'zh'
-        ? `每周${days.map((d) => zhNames[d] ?? d).join('、')}`
-        : `Weekly ${days.map((d) => enNames[d] ?? d).join(', ')}`
-    return `${label} ${time}`
-  }
-  if (freq === 'monthly') {
-    const dom = rec.dayOfMonth ?? 1
-    if (dom === 'last') {
-      return locale === 'zh' ? `每月月末 ${time}` : `Last day of month ${time}`
-    }
-    return locale === 'zh' ? `每月 ${dom} 号 ${time}` : `Monthly on day ${dom} at ${time}`
-  }
-  const interval = rec.interval ?? 1
-  if (interval === 1) {
-    return locale === 'zh' ? `每天 ${time}` : `Daily ${time}`
-  }
-  return locale === 'zh' ? `每 ${interval} 天 ${time}` : `Every ${interval} days ${time}`
 }
 
 export function formatScheduleCompactBadge(

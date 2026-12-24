@@ -1,5 +1,4 @@
 export {
   probeForegroundProcess,
-  type ForegroundProbeInput,
-  type PsRunner
+  type ForegroundProbeInput
 } from './internal/probe.js'

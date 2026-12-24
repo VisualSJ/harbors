@@ -171,3 +171,22 @@ export function ShieldIcon() {
     </svg>
   )
 }
+
+export function ChevronIcon({ open }: { readonly open: boolean }) {
+  return (
+    <svg
+      className={`hb-chat-row__chevron${open ? ' hb-chat-row__chevron--open' : ''}`}
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.25 2.75 7.5 6l-3.25 3.25" />
+    </svg>
+  )
+}

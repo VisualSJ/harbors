@@ -43,6 +43,8 @@ import {
   fromResult,
   rpcOk,
   rpcErr,
+  rpcTry,
+  withRequiredDep,
   type ConnectionState,
   type DispatcherContext,
   type RpcDispatcherDeps,
@@ -358,59 +360,57 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     ...createSessionHandlers(ctx),
     ...createTerminalHandlers(ctx),
     ...agents, ...createWorkerHandlers(ctx,agents),
-    [RPC_METHOD.MEMORY]: async ({id,params}) => {
-      if (!deps.manageMemory) return rpcErr(id, createHarborError('UNAVAILABLE', 'Memory unavailable'))
-      try {
-        return rpcOk(id, await deps.manageMemory(params as import('@harbor/contracts').RequestParams<'memory.manage'>))
-      } catch (error) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Memory error'))
+    [RPC_METHOD.MEMORY]: withRequiredDep(
+      () => deps.manageMemory,
+      'Memory unavailable',
+      (manageMemory, { id, params }) =>
+        rpcTry(id, 'INVALID_ARGUMENT', 'Memory error', () =>
+          manageMemory(params as import('@harbor/contracts').RequestParams<'memory.manage'>)
+        )
+    ),
+    [RPC_METHOD.EVOLUTION_STATUS]: withRequiredDep(
+      () => deps.evolution,
+      'Evolution service unavailable',
+      (evolution, { id, params }) => {
+        const bot = asNonEmptyString(params.bot)
+        if (!bot) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot is required'))
+        return rpcTry(id, 'INVALID_ARGUMENT', 'Evolution status error', () =>
+          evolution.getStatus(bot)
+        )
       }
-    },
-    [RPC_METHOD.EVOLUTION_STATUS]: async ({ id, params }) => {
-      if (!deps.evolution) return rpcErr(id, createHarborError('UNAVAILABLE', 'Evolution service unavailable'))
-      const bot = asNonEmptyString(params.bot)
-      if (!bot) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot is required'))
-      try {
-        return rpcOk(id, await deps.evolution.getStatus(bot))
-      } catch (error) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Evolution status error'))
-      }
-    },
-    [RPC_METHOD.EVOLUTION_DISMISS]: async ({ id, params }) => {
-      if (!deps.evolution) return rpcErr(id, createHarborError('UNAVAILABLE', 'Evolution service unavailable'))
-      const bot = asNonEmptyString(params.bot)
-      const text = asNonEmptyString(params.text)
-      if (!bot || !text) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot and text are required'))
-      try {
-        return rpcOk(
-          id,
-          await deps.evolution.dismissCandidate({
+    ),
+    [RPC_METHOD.EVOLUTION_DISMISS]: withRequiredDep(
+      () => deps.evolution,
+      'Evolution service unavailable',
+      (evolution, { id, params }) => {
+        const bot = asNonEmptyString(params.bot)
+        const text = asNonEmptyString(params.text)
+        if (!bot || !text)
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot and text are required'))
+        return rpcTry(id, 'INVALID_ARGUMENT', 'Evolution dismiss error', () =>
+          evolution.dismissCandidate({
             botId: bot,
             text,
             signature: asNonEmptyString(params.signature)
           })
         )
-      } catch (error) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Evolution dismiss error'))
       }
-    },
-    [RPC_METHOD.EVOLUTION_RUN]: async ({ id, params }) => {
-      if (!deps.evolution) return rpcErr(id, createHarborError('UNAVAILABLE', 'Evolution service unavailable'))
-      const bot = asNonEmptyString(params.bot)
-      if (!bot) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot is required'))
-      try {
-        return rpcOk(
-          id,
-          await deps.evolution.runNow({
+    ),
+    [RPC_METHOD.EVOLUTION_RUN]: withRequiredDep(
+      () => deps.evolution,
+      'Evolution service unavailable',
+      (evolution, { id, params }) => {
+        const bot = asNonEmptyString(params.bot)
+        if (!bot) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot is required'))
+        return rpcTry(id, 'INVALID_ARGUMENT', 'Evolution run error', () =>
+          evolution.runNow({
             botId: bot,
             resume: params.resume === true,
             force: params.force === true
           })
         )
-      } catch (error) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Evolution run error'))
       }
-    },
+    ),
     [RPC_METHOD.RESOURCE_READ]: async ({id, params, conn}) => {
       if (!deps.readResource || conn.transport !== 'ws' ||
           (conn.clientKind !== 'frontend' && conn.clientKind !== 'remote'))
@@ -458,159 +458,160 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           !(typeof params.selected === 'number' && params.selected === t.legacyLocalId))
       ))
     },
-    [RPC_METHOD.TASK_CHANGE]: async ({ id, params, conn }) => {
-      if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
-      const parsed = TaskCommandSchema.safeParse(params)
-      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
-      if (conn.managedAgent || conn.managedSessionId) {
-        const callerSession = resolveActiveManagedCallerSession(conn)
-        if (!callerSession) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少有效的活跃会话身份，无权修改任务'))
-        }
-        const verifiedSessionId = callerSession.sessionId
-        const visibleTasks = ctx.deps.tasks
-          .list()
-          .filter((t) => isTaskVisibleToManagedSession(t, verifiedSessionId))
+    [RPC_METHOD.TASK_CHANGE]: withRequiredDep(
+      () => ctx.deps.tasks,
+      'Tasks unavailable',
+      async (tasks, { id, params, conn }) => {
+        const parsed = TaskCommandSchema.safeParse(params)
+        if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
+        if (conn.managedAgent || conn.managedSessionId) {
+          const callerSession = resolveActiveManagedCallerSession(conn)
+          if (!callerSession) {
+            return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少有效的活跃会话身份，无权修改任务'))
+          }
+          const verifiedSessionId = callerSession.sessionId
+          const visibleTasks = tasks
+            .list()
+            .filter((t) => isTaskVisibleToManagedSession(t, verifiedSessionId))
 
-        if (parsed.data.action === 'create') {
-          const ineligible = checkManagedTaskCreateEligibility(conn)
-          if (ineligible) {
-            return rpcErr(id, createHarborError('UNAUTHORIZED', ineligible))
-          }
-          if (!isManagedAllowedTaskCreate(params)) {
-            return rpcErr(
-              id,
-              createHarborError(
-                'UNAUTHORIZED',
-                '受管会话仅允许创建无定时、无权限覆盖、无会话绑定的待办草稿任务'
-              )
-            )
-          }
-          const nextFields = { ...parsed.data.fields }
-          if (nextFields.parent !== undefined && nextFields.parent !== null) {
-            const matchedParent = matchVisibleTaskRef(visibleTasks, nextFields.parent)
-            if (!matchedParent) {
+          if (parsed.data.action === 'create') {
+            const ineligible = checkManagedTaskCreateEligibility(conn)
+            if (ineligible) {
+              return rpcErr(id, createHarborError('UNAUTHORIZED', ineligible))
+            }
+            if (!isManagedAllowedTaskCreate(params)) {
               return rpcErr(
                 id,
-                createHarborError('UNAUTHORIZED', '引用的父任务不存在或不属于当前会话可见范围')
+                createHarborError(
+                  'UNAUTHORIZED',
+                  '受管会话仅允许创建无定时、无权限覆盖、无会话绑定的待办草稿任务'
+                )
               )
             }
-            nextFields.parent = matchedParent.id
-          }
-          if (nextFields.depends !== undefined) {
-            const resolvedDepends: string[] = []
-            for (const depRef of nextFields.depends) {
-              const matchedDep = matchVisibleTaskRef(visibleTasks, depRef)
-              if (!matchedDep) {
+            const nextFields = { ...parsed.data.fields }
+            if (nextFields.parent !== undefined && nextFields.parent !== null) {
+              const matchedParent = matchVisibleTaskRef(visibleTasks, nextFields.parent)
+              if (!matchedParent) {
                 return rpcErr(
                   id,
-                  createHarborError('UNAUTHORIZED', '引用的依赖任务不存在或不属于当前会话可见范围')
+                  createHarborError('UNAUTHORIZED', '引用的父任务不存在或不属于当前会话可见范围')
                 )
               }
-              resolvedDepends.push(matchedDep.id)
+              nextFields.parent = matchedParent.id
             }
-            nextFields.depends = resolvedDepends
+            if (nextFields.depends !== undefined) {
+              const resolvedDepends: string[] = []
+              for (const depRef of nextFields.depends) {
+                const matchedDep = matchVisibleTaskRef(visibleTasks, depRef)
+                if (!matchedDep) {
+                  return rpcErr(
+                    id,
+                    createHarborError('UNAUTHORIZED', '引用的依赖任务不存在或不属于当前会话可见范围')
+                  )
+                }
+                resolvedDepends.push(matchedDep.id)
+              }
+              nextFields.depends = resolvedDepends
+            }
+            return rpcTry(id, 'INVALID_ARGUMENT', '任务创建失败', () => {
+              const created = tasks.command(
+                { ...parsed.data, fields: nextFields },
+                { kind: 'managed_session', sessionId: verifiedSessionId }
+              )
+              ctx.deps.onTasksChanged?.()
+              return projectTask(created, false)
+            })
           }
-          try {
-            const created = ctx.deps.tasks.command(
-              { ...parsed.data, fields: nextFields },
+
+          const allowedOp =
+            parsed.data.action === 'comment' ||
+            isManagedTitleOnlyEdit(params)
+          if (!allowedOp) {
+            return rpcErr(id, createHarborError('UNAUTHORIZED', '受管会话仅允许受控创建待办草稿、修改可见任务标题或添加备注'))
+          }
+          const target = matchVisibleTaskRef(visibleTasks, parsed.data.id)
+          if (!target) {
+            return rpcErr(id, createHarborError('UNAUTHORIZED', '只能修改当前会话可见的任务'))
+          }
+          return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {
+            const updated = tasks.command(
+              { ...parsed.data, id: target.id },
               { kind: 'managed_session', sessionId: verifiedSessionId }
             )
             ctx.deps.onTasksChanged?.()
-            return rpcOk(id, projectTask(created, false))
-          } catch (error) {
-            return rpcErr(
-              id,
-              createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务创建失败')
-            )
-          }
+            return projectTask(updated, false)
+          })
         }
-
-        const allowedOp =
-          parsed.data.action === 'comment' ||
-          isManagedTitleOnlyEdit(params)
-        if (!allowedOp) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '受管会话仅允许受控创建待办草稿、修改可见任务标题或添加备注'))
-        }
-        const target = matchVisibleTaskRef(visibleTasks, parsed.data.id)
-        if (!target) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '只能修改当前会话可见的任务'))
-        }
-        try {
-          const updated = ctx.deps.tasks.command(
-            { ...parsed.data, id: target.id },
-            { kind: 'managed_session', sessionId: verifiedSessionId }
-          )
+        return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {
+          const updated = tasks.command(parsed.data, { kind: 'user' })
           ctx.deps.onTasksChanged?.()
-          return rpcOk(id, projectTask(updated, false))
-        } catch (error) {
-          return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务操作失败'))
-        }
-      }
-      try {
-        const updated = ctx.deps.tasks.command(parsed.data, { kind: 'user' })
-        ctx.deps.onTasksChanged?.()
-        return rpcOk(id, projectTask(updated, false))
-      } catch (error) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务操作失败'))
-      }
-    },
-    [RPC_METHOD.TASK_SYNC_LOG]: ({ id }) => {
-      if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
-      const meta = ctx.deps.getTaskSyncMeta?.()
-      return rpcOk(id, {
-        nodeId: meta?.nodeId || ctx.deps.tasks.getNodeId(),
-        ...(meta?.localName ? { localName: meta.localName } : {}),
-        batches: ctx.deps.tasks.listMergeBatches(),
-        peers: ctx.deps.tasks.listSyncPeers(),
-        clockDrifts: meta?.clockDrifts ?? []
-      })
-    },
-    [RPC_METHOD.TASK_UNMERGE_PREVIEW]: ({ id, params }) => {
-      if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
-      const parsed = TaskUnmergeRequestSchema.safeParse(params)
-      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
-      return rpcOk(id, ctx.deps.tasks.previewUnmerge(parsed.data))
-    },
-    [RPC_METHOD.TASK_UNMERGE]: async ({ id, params, conn }) => {
-      if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
-      const parsed = TaskUnmergeRequestSchema.safeParse(params)
-      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
-      try {
-        const preview = ctx.deps.tasks.previewUnmerge(parsed.data)
-        // Step 1: disconnect syncTasks before purging locally so no tombstone or re-sync occurs.
-        for (const peerId of preview.peerNodeIds) {
-          await ctx.deps.disableTaskSyncPeer?.(peerId)
-        }
-        let stoppedSessions: string[] = []
-        if (parsed.data.stopSessions && preview.activeLocalSessions.length > 0 && ctx.deps.stopLocalTaskSessions) {
-          stoppedSessions = await ctx.deps.stopLocalTaskSessions(preview.activeLocalSessions)
-        }
-        // Step 2: strictly local Before-Image reverse replay & physical purge.
-        const outcome = ctx.deps.tasks.unmerge(parsed.data)
-        ctx.deps.onTasksChanged?.()
-        await ctx.deps.securityAudit?.record({
-          actionClass: 'privilege_reduction',
-          category: 'task',
-          action: 'task.unmerge',
-          outcome: 'allowed',
-          subject: auditSubjectForConn(conn),
-          target: parsed.data.batchId
-            ? `batch:${parsed.data.batchId}`
-            : parsed.data.fromNodeId
-              ? `peer:${parsed.data.fromNodeId.slice(0, 12)}`
-              : 'task:unmerge',
-          meta: {
-            peerCount: preview.peerNodeIds.length,
-            stoppedSessions: stoppedSessions.length,
-            stopSessions: Boolean(parsed.data.stopSessions)
-          }
+          return projectTask(updated, false)
         })
-        return rpcOk(id, { ...outcome, stoppedSessions })
-      } catch (error) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '回滚剥离失败'))
       }
-    },
+    ),
+    [RPC_METHOD.TASK_SYNC_LOG]: withRequiredDep(
+      () => ctx.deps.tasks,
+      'Tasks unavailable',
+      (tasks, { id }) => {
+        const meta = ctx.deps.getTaskSyncMeta?.()
+        return rpcOk(id, {
+          nodeId: meta?.nodeId || tasks.getNodeId(),
+          ...(meta?.localName ? { localName: meta.localName } : {}),
+          batches: tasks.listMergeBatches(),
+          peers: tasks.listSyncPeers(),
+          clockDrifts: meta?.clockDrifts ?? []
+        })
+      }
+    ),
+    [RPC_METHOD.TASK_UNMERGE_PREVIEW]: withRequiredDep(
+      () => ctx.deps.tasks,
+      'Tasks unavailable',
+      (tasks, { id, params }) => {
+        const parsed = TaskUnmergeRequestSchema.safeParse(params)
+        if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
+        return rpcOk(id, tasks.previewUnmerge(parsed.data))
+      }
+    ),
+    [RPC_METHOD.TASK_UNMERGE]: withRequiredDep(
+      () => ctx.deps.tasks,
+      'Tasks unavailable',
+      (tasks, { id, params, conn }) => {
+        const parsed = TaskUnmergeRequestSchema.safeParse(params)
+        if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
+        return rpcTry(id, 'INVALID_ARGUMENT', '回滚剥离失败', async () => {
+          const preview = tasks.previewUnmerge(parsed.data)
+          // Step 1: disconnect syncTasks before purging locally so no tombstone or re-sync occurs.
+          for (const peerId of preview.peerNodeIds) {
+            await ctx.deps.disableTaskSyncPeer?.(peerId)
+          }
+          let stoppedSessions: string[] = []
+          if (parsed.data.stopSessions && preview.activeLocalSessions.length > 0 && ctx.deps.stopLocalTaskSessions) {
+            stoppedSessions = await ctx.deps.stopLocalTaskSessions(preview.activeLocalSessions)
+          }
+          // Step 2: strictly local Before-Image reverse replay & physical purge.
+          const outcome = tasks.unmerge(parsed.data)
+          ctx.deps.onTasksChanged?.()
+          await ctx.deps.securityAudit?.record({
+            actionClass: 'privilege_reduction',
+            category: 'task',
+            action: 'task.unmerge',
+            outcome: 'allowed',
+            subject: auditSubjectForConn(conn),
+            target: parsed.data.batchId
+              ? `batch:${parsed.data.batchId}`
+              : parsed.data.fromNodeId
+                ? `peer:${parsed.data.fromNodeId.slice(0, 12)}`
+                : 'task:unmerge',
+            meta: {
+              peerCount: preview.peerNodeIds.length,
+              stoppedSessions: stoppedSessions.length,
+              stopSessions: Boolean(parsed.data.stopSessions)
+            }
+          })
+          return { ...outcome, stoppedSessions }
+        })
+      }
+    ),
     ...createBotHandlers(ctx)
   }
 
@@ -1017,11 +1018,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
 
       if (method.startsWith('node.') && deps.onNodeRequest) {
         if ((remote && !conn.fullTrust && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请使用已确认完整信任的个人工作台管理主机'))
-        try {
-          return rpcOk(id, await deps.onNodeRequest(method, params, conn))
-        } catch (error) {
-          return rpcErr(id, createHarborError('UNAVAILABLE', error instanceof Error ? error.message : '节点请求失败'))
-        }
+        const onNodeRequest = deps.onNodeRequest
+        return rpcTry(id, 'UNAVAILABLE', '节点请求失败', () => onNodeRequest(method, params, conn))
       }
 
       if (method.startsWith('hub.') && deps.onHubRequest) {

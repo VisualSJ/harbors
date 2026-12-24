@@ -19,7 +19,6 @@ export {
   type BuildId,
   type CompatLayer,
   type CompatUpgradeTarget,
-  type CompatErrorCode,
   type ProtocolCompatError,
   type CompatHello,
   type CompatResult,

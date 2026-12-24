@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
 import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { TaskBoard } from '../../../../frontend/feature-task/internal/TaskBoard.js'
-import { TaskDetail } from '../../../../frontend/feature-task/internal/TaskDetail.js'
 import { TaskInlineEditCard } from '../../../../frontend/feature-task/internal/TaskInlineCard.js'
 import { TaskLinkedSessionsList } from '../../../../frontend/feature-task/internal/TaskSessionLinks.js'
 import { TaskTree, sortOpenRootTasks } from '../../../../frontend/feature-task/internal/TaskTree.js'
@@ -74,87 +73,8 @@ describe('TaskBoard Things 3 rows & 3-lane personal kanban layout', () => {
   })
 })
 
-describe('TaskDetail secondary activity & relations sheet', () => {
-  function renderDetail(task: TaskRecord, rows: readonly TaskRecord[] = [task], readOnly = false) {
-    return renderToStaticMarkup(
-      <TaskDetail
-        task={task}
-        rows={rows}
-        progress={new Map()}
-        readOnly={readOnly}
-        busy={readOnly}
-        error=""
-        note=""
-        onNoteChange={vi.fn()}
-        onViewTask={vi.fn()}
-        onEditTask={vi.fn()}
-        onCommand={vi.fn()}
-      />
-    )
-  }
-
-  it('shows a manual retry and a read-only assignee for a failed linked conversation', () => {
-    const html = renderDetail(
-      makeTask(1, {
-        status: 'todo',
-        sessionId: 'original',
-        assigneeBotId: 'bot-A',
-        launchError: 'offline'
-      })
-    )
-    expect(html).toContain('offline')
-    expect(html).toMatch(/重新派发|dispatch again/)
-    expect(html).toContain('bot-A')
-    expect(html).not.toMatch(/aria-label="(指派给|Assignee)"/)
-  })
-
-  it('offers direct personal transitions without any legacy delivery review ceremony', () => {
-    const todoHtml = renderDetail(makeTask(1, { status: 'todo' }))
-    expect(todoHtml).toMatch(/开始推进|>Start</)
-    expect(todoHtml).toMatch(/标记完成|Mark done/)
-    expect(todoHtml).not.toMatch(/交给 Bot|Assign to bot|提交验收|Submit for review/)
-
-    const activeHtml = renderDetail(makeTask(2, { status: 'in_progress' }))
-    expect(activeHtml).toMatch(/标记完成|Mark done/)
-    expect(activeHtml).toMatch(/退回待开始|Return to to-do/)
-
-    const closedHtml = renderDetail(makeTask(3, { status: 'done' }))
-    expect(closedHtml).toMatch(/重新打开|Reopen/)
-  })
-
-  it('shows prerequisite blockers, interactive checklist items, and activity history without native date inputs', () => {
-    const prereq = makeTask(1, { title: 'Draft outline', status: 'todo' })
-    const blocked = makeTask(2, {
-      title: 'Publish post',
-      depends: ['1'],
-      description: 'Read [spec](https://example.com/spec)',
-      history: Array.from({ length: 7 }, (_, i) => ({
-        time: 1700000000000 + i,
-        action: i === 0 ? 'create' : 'comment',
-        note: i === 0 ? '' : `Note #${i}`,
-        author: 'user'
-      }))
-    })
-    const html = renderDetail(blocked, [prereq, blocked])
-    expect(html).toContain('task-blockers')
-    expect(html).toContain('#1 Draft outline')
-    expect(html).toContain('task-criteria')
-    expect(html).toContain('Zero hardcoded colors')
-    expect(html).toContain('href="https://example.com/spec"')
-    expect(html).toContain('task-history')
-    expect(html).not.toContain('type="date"')
-    expect(html).not.toContain('type="datetime-local"')
-    expect(html).toMatch(/aria-expanded="false"/)
-    expect(html).not.toContain('Note #1')
-    expect(html).toContain('Note #6')
-  })
-
-  it('marks the detail view inert when inspecting an offline host task', () => {
-    const html = renderDetail(makeTask(9), [makeTask(9)], true)
-    expect(html).toContain('inert=""')
-  })
-
-  it('renders compact Bot status pills on rows, full mirrors in detail, and hides Assignee when Bot plugin is disabled', () => {
+describe('Task rows, inline cards and linked sessions', () => {
+  it('renders compact Bot status pills with session mirror preview on board rows', () => {
     const botTask = makeTask(10, {
       status: 'in_progress',
       assigneeBotId: 'bot-steward',
@@ -178,31 +98,6 @@ describe('TaskDetail secondary activity & relations sheet', () => {
     expect(boardHtml).toContain('All checks passed; ready for your review.')
     expect(boardHtml).toMatch(/跳转到关联对话|Open conversation/)
     expect(boardHtml).toMatch(/标记完成|Mark done/)
-
-    const detailWithBots = renderToStaticMarkup(
-      <TaskDetail
-        task={botTask}
-        rows={[botTask]}
-        progress={new Map()}
-        assignees={[{ id: 'bot-steward', name: 'Repo Steward' }]}
-        botName={(id) => (id === 'bot-steward' ? 'Repo Steward' : undefined)}
-        mirror={botTask.sessionMirror}
-        onOpenSession={vi.fn()}
-        busy={false}
-        error=""
-        note=""
-        onNoteChange={vi.fn()}
-        onViewTask={vi.fn()}
-        onEditTask={vi.fn()}
-        onCommand={vi.fn()}
-      />
-    )
-    expect(detailWithBots).toContain('task-session-list')
-    expect(detailWithBots).toContain('All checks passed; ready for your review.')
-    expect(detailWithBots).toMatch(/指派给|Assignee/)
-
-    const personalNoBots = renderDetail(makeTask(11, { assigneeBotId: null }))
-    expect(personalNoBots).not.toMatch(/指派给|Assignee/)
   })
 
   it('renders strictly one hot/cold aggregated pill for multi-session rows, multi-session list in expanded cards without Bot plugin, and zero top Bot digest banner', () => {
@@ -377,27 +272,6 @@ describe('TaskDetail secondary activity & relations sheet', () => {
     expect(expandedHtml).toMatch(/启动权限档位|Launch permission/)
     expect(expandedHtml).toContain('Plan')
 
-    const detailHtml = renderToStaticMarkup(
-      <TooltipProvider>
-        <TaskDetail
-          task={botDraft}
-          rows={[botDraft]}
-          progress={new Map()}
-          assignees={[{ id: 'bot-steward', name: 'Repo Steward' }]}
-          botName={() => 'Repo Steward'}
-          busy={false}
-          error=""
-          note=""
-          onNoteChange={vi.fn()}
-          onViewTask={vi.fn()}
-          onEditTask={vi.fn()}
-          onCommand={vi.fn()}
-        />
-      </TooltipProvider>
-    )
-    expect(detailHtml).toMatch(/启动 Bot|Launch Bot/)
-    expect(detailHtml).toMatch(/启动权限|Launch permission/)
-
     // Linked sessions: only non-terminal online sessions get the explicit send-to-session button
     const sessions: TaskLinkedSessionOption[] = [
       {
@@ -510,7 +384,7 @@ describe('TaskDetail secondary activity & relations sheet', () => {
 })
 
 describe('Session-authored task notes and rename audit rendering', () => {
-  it('renders session:<id> author pill with resolved session label and rename trail in TaskDetail and standalone TaskInlineEditCard', () => {
+  it('renders session:<id> author pill and session-authored notes in standalone TaskInlineEditCard', () => {
     const task = makeTask('t-sess', {
       title: 'Refined Task Name',
       sessionIds: ['sess_a'],
@@ -539,30 +413,6 @@ describe('Session-authored task notes and rename audit rendering', () => {
         }
       ]
     })
-
-    const detailHtml = renderToStaticMarkup(
-      <TooltipProvider>
-        <TaskDetail
-          task={task}
-          rows={[task]}
-          progress={new Map()}
-          busy={false}
-          error=""
-          note=""
-          onNoteChange={vi.fn()}
-          onViewTask={vi.fn()}
-          onCommand={vi.fn()}
-        />
-      </TooltipProvider>
-    )
-    const historyHtml = detailHtml.slice(detailHtml.indexOf('task-history'))
-    expect(historyHtml).toContain('task-author-pill')
-    expect(historyHtml).toContain('data-author-kind="session"')
-    expect(historyHtml).toMatch(/会话 · Steward · Audit|Session · Steward · Audit/)
-    expect(historyHtml).toContain('标题：Old Task Name → Refined Task Name')
-    expect(historyHtml).toContain('已完成根因分析')
-    expect(historyHtml).not.toContain('session:sess_a')
-    expect(historyHtml).not.toContain('session:sess_removed')
 
     const inlineHtml = renderToStaticMarkup(
       <TooltipProvider>
