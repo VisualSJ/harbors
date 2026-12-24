@@ -24,6 +24,7 @@ import {
   type ChatSessionPresentation,
   type OpenSessionOutcome,
   type OpenSessionUnavailableReason,
+  type PageSelection,
   type PageShellSlots,
   type ShellComposerPerchItem,
   type ShellHostOption
@@ -780,7 +781,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           onClick={() =>
             parent.management === 'archived'
               ? setDetailsId(parent.sessionId)
-              : handleSelectSession(parent.sessionId)
+              : handleNavigateRelatedSession(parent.sessionId)
           }
         >
           {t('worker.backToMainPill')}
@@ -812,7 +813,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           ? [{
               id: 'parent',
               label: t('tools.parent'),
-              onSelect: () => parent.management === 'archived' ? setDetailsId(parent.sessionId) : handleSelectSession(parent.sessionId)
+              onSelect: () => parent.management === 'archived' ? setDetailsId(parent.sessionId) : handleNavigateRelatedSession(parent.sessionId)
             }]
           : []),
         {
@@ -1047,6 +1048,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         const title = s.title?.trim() || (kind === 'terminal' ? 'Terminal' : scopeName || s.sessionId)
         const mirror = resolveTaskSessionMirror(s.sessionId) ?? { state: 'idle' as const }
         const dormant = (s.execution?.status ?? s.status) === 'dormant'
+        const parentSessionId =
+          resolveParentSessionId(s, localNodeId) ?? orphanParentByWorkerId.get(s.sessionId)
         return [
           {
             id: s.sessionId,
@@ -1056,12 +1059,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             kind,
             updatedAtMs: s.updatedAtMs ?? s.createdAtMs ?? 0,
             mirror,
-            ...(dormant ? { dormant: true } : {})
+            ...(dormant ? { dormant: true } : {}),
+            ...(parentSessionId ? { parentSessionId } : {})
           }
         ]
       })
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-  }, [sessions, workspacesById, botsById, botEnabled, resolveTaskSessionMirror])
+  }, [
+    sessions,
+    workspacesById,
+    botsById,
+    botEnabled,
+    resolveTaskSessionMirror,
+    localNodeId,
+    orphanParentByWorkerId
+  ])
 
   const pages = configuredPlugins.filter((plugin): plugin is PagePlugin => !!plugin.page && tools.activePlugins.includes(plugin))
   useLayoutEffect(() => {
@@ -1448,6 +1460,28 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
 
   const showingSession = presenting && tools.focusedResource?.sessionId === pageSession
+  const embeddedPageContextRef = useRef<{
+    readonly active: boolean
+    readonly selection: PageSelection | undefined
+  }>({ active: false, selection: undefined })
+  embeddedPageContextRef.current = {
+    active: Boolean(activePage && showingSession && pageHistory.frame?.selection?.id),
+    selection: pageHistory.frame?.selection
+  }
+
+  const handleNavigateRelatedSession = useCallback(
+    (targetSessionId: string): OpenSessionOutcome => {
+      const ctx = embeddedPageContextRef.current
+      if (ctx.active && ctx.selection?.id) {
+        return openPageNavigation({
+          ...ctx.selection,
+          sessionId: targetSessionId
+        })
+      }
+      return handleSelectSession(targetSessionId)
+    },
+    [openPageNavigation, handleSelectSession]
+  )
   const pageShellSlots: PageShellSlots = {
     active: Boolean(activePage),
     overlay: overlaySessions,
@@ -2091,7 +2125,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setDetailsId(targetSessionId)
         return
       }
-      handleSelectSession(targetSessionId)
+      handleNavigateRelatedSession(targetSessionId)
     }
 
     const toMascotItem = (w: SessionRecord): ShellComposerPerchItem => {
@@ -2248,7 +2282,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         ) {
           return
         }
-        return () => (source.management === 'archived' ? setDetailsId(id) : handleSelectSession(id))
+        return () => (source.management === 'archived' ? setDetailsId(id) : handleNavigateRelatedSession(id))
       },
       onLaunchAgent: !offline ? () => { void handleNewBotChat(selectedBot.botId) } : undefined,
       emptyDescription: t('bot.emptyDesc'),
@@ -2630,7 +2664,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 if(!target)return
                 if(target.management==='archived')return setDetailsId(id)
                 setDetailsId(null)
-                handleSelectSession(id)
+                handleNavigateRelatedSession(id)
               }}
               origin={origLabel}
               workspace={

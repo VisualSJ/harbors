@@ -107,6 +107,8 @@ export interface ShellComposerPerchItem {
   readonly updatedAtMs: number
   readonly scopeKind: 'project' | 'bot'
   readonly scopeLabel: string
+  readonly scopeIcon?: string | null
+  readonly scopeSeed?: string
   readonly agentKind?: string | null
   readonly relativeTime: string
   readonly archived?: boolean

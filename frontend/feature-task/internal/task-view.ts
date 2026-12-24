@@ -235,6 +235,7 @@ export interface TaskLinkedSessionOption {
   readonly updatedAtMs: number
   readonly mirror: TaskSessionMirror
   readonly dormant?: boolean
+  readonly parentSessionId?: string
 }
 
 export type SessionPillHeat = 'danger' | 'warning' | 'warm' | 'running' | 'cool'

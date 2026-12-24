@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { taskPlugin } from '../../../../frontend/feature-task/index.js'
-import { act, useEffect, useState } from 'react'
+import { act, useContext, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHarborError, err, hostKey, ok, RPC_METHOD, type BotRecord, type SessionRecord, type WorkspaceInfo } from '@harbor/contracts'
-import { AppShell, type ShellPlugin } from '../../../../frontend/app-shell/index.js'
+import { AppShell, SessionPresentation, type ShellPlugin } from '../../../../frontend/app-shell/index.js'
+import { botPlugin } from '../../../../frontend/feature-bot/index.js'
 import { ShellBanners } from '../../../../frontend/app-shell/internal/ShellChrome.js'
 import { DeveloperTools } from '../../../../frontend/feature-developer/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../../../frontend/protocol-client/index.js'
@@ -730,5 +731,182 @@ it('keeps the unified task-and-session sidebar with native panels, preserves dra
     expect(current().value).toBe('terminal draft')
   } finally {
     act(() => root.unmount())
+  }
+})
+
+it('navigates between a task-embedded main session and its child Workers in-place without leaving TaskCenter', async () => {
+  const { emitSnapshot } = setupShellFixture()
+  const mainSession: SessionRecord = {
+    sessionId: 'sess-bot-main',
+    workspaceId: '__harbor_bots__',
+    botId: LOCAL_BOT.botId,
+    cwd: LOCAL_BOT.homePath,
+    title: 'Main Bot Chat',
+    agentMode: 'structured',
+    agentKind: 'codex',
+    runtimeKind: 'structured',
+    status: 'idle',
+    cols: 80,
+    rows: 24,
+    createdAtMs: 10,
+    updatedAtMs: 10
+  }
+  const childWorker: SessionRecord = {
+    sessionId: 'sess-worker-1',
+    workspaceId: LOCAL_WS.workspaceId,
+    createdByBotId: LOCAL_BOT.botId,
+    createdBySessionId: mainSession.sessionId,
+    cwd: LOCAL_WS.path,
+    title: 'Frontend Audit Worker',
+    agentMode: 'structured',
+    agentKind: 'codex',
+    runtimeKind: 'structured',
+    status: 'running',
+    cols: 80,
+    rows: 24,
+    createdAtMs: 20,
+    updatedAtMs: 20
+  }
+
+  const panelPlugin: ShellPlugin = {
+    id: 'test.panels',
+    label: 'nav.workspaceViews',
+    panels: [
+      {
+        id: 'structured',
+        kind: 'structured',
+        commandId: 'structured.open',
+        menu: { id: 'structured.menu', label: 'nav.workspaceViews' },
+        async load() {
+          return function MockStructuredPane({ resource }) {
+            const getPres = useContext(SessionPresentation)
+            const pres = resource.sessionId ? getPres(resource.sessionId) : {}
+            const openInlineWorker = pres.workerAction?.(childWorker.sessionId)
+            return (
+              <div data-pane-session={resource.sessionId}>
+                <input data-session={resource.sessionId} />
+                {openInlineWorker && (
+                  <button
+                    type="button"
+                    data-inline-worker={childWorker.sessionId}
+                    onClick={openInlineWorker}
+                  >
+                    Open inline worker
+                  </button>
+                )}
+                {pres.composerPerch}
+              </div>
+            )
+          }
+        }
+      }
+    ]
+  }
+
+  const taskRow = {
+    id: 'task-bot',
+    title: 'Ship UI Alignment',
+    planned: '2026-12-24',
+    status: 'in_progress',
+    description: '',
+    priority: 1,
+    tags: [],
+    depends: [],
+    acceptance: '',
+    version: 1,
+    history: [{ time: 1, action: 'create', author: 'user', note: '' }],
+    created: 1,
+    archived: false,
+    assigneeBotId: LOCAL_BOT.botId,
+    sessionIds: [mainSession.sessionId]
+  }
+
+  vi.spyOn(sharedProtocolClient, 'callHost').mockImplementation(async (_host, method) => {
+    if (method === 'task.list') return ok([taskRow])
+    if (method === 'bot.list') return ok([LOCAL_BOT])
+    if (method === 'workspace.list') return ok([LOCAL_WS])
+    return ok([])
+  })
+
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const find = (selector: string) => container.querySelector<HTMLElement>(selector)!
+  const click = async (selector: string) => act(async () => find(selector).click())
+  const focusedSessionId = () =>
+    (find('.hb-dock-panel:not([inert]) input') as HTMLInputElement).dataset.session
+
+  try {
+    await import('../../../../frontend/feature-task/internal/TaskCenter.js')
+    await act(async () => root.render(<AppShell plugins={[botPlugin, taskPlugin, panelPlugin]} />))
+    await act(async () =>
+      emitSnapshot({
+        state: 'connected',
+        wsUrl: 'ws://127.0.0.1:4311/ws',
+        error: null,
+        serverInfo: { authenticated: true, bootId: BOOT_1 }
+      })
+    )
+    act(() => {
+      useWorkspacesStore.setState({ workspaces: [LOCAL_WS], activeWorkspaceId: LOCAL_WS.workspaceId })
+      useBotsStore.setState({ bots: [LOCAL_BOT], activeBotId: null })
+      useTerminalsStore.setState({ sessions: [mainSession, childWorker] })
+    })
+
+    // 1. Enter TaskCenter and open the linked main Bot session
+    await click('.task-entry')
+    expect(location.hash).toBe('#/plugin/harbor.tasks')
+    await click('.task-tree__session')
+    expect(focusedSessionId()).toBe(mainSession.sessionId)
+    expect(location.hash.startsWith('#/plugin/harbor.tasks/')).toBe(true)
+    expect(find('.task-entry[aria-current="page"]')).toBeTruthy()
+    expect(find('.task-tree')).toBeTruthy()
+    expect(find('.task-tree__session[aria-current="page"]')).toBeTruthy()
+
+    // 2. Open WorkerMascotPerch in bottom-right of main session and click child Worker
+    await click('.hb-dock-panel:not([inert]) .hb-worker-perch')
+    const workerOption = [...document.querySelectorAll<HTMLButtonElement>('.hb-worker-popover__item')].find(
+      (btn) => btn.textContent?.includes('Frontend Audit Worker')
+    )!
+    expect(workerOption).toBeTruthy()
+    await act(async () => workerOption.click())
+
+    // Stays inside TaskCenter (does NOT jump sidebar to Bots or Projects!), shows child Worker,
+    // keeps parent linked session highlighted in TaskTree, and renders both task breadcrumb & `← 主会话` pill!
+    expect(focusedSessionId()).toBe(childWorker.sessionId)
+    expect(location.hash.startsWith('#/plugin/harbor.tasks/')).toBe(true)
+    expect(find('.task-entry[aria-current="page"]')).toBeTruthy()
+    expect(find('.task-tree')).toBeTruthy()
+    expect(container.querySelector('.hb-bot-row.hb-sidebar__row--active')).toBeNull()
+    expect(container.querySelector('.hb-project .hb-sidebar__row--active')).toBeNull()
+    expect(find('.task-tree__session[aria-current="page"]')).toBeTruthy()
+    expect(find('.hb-session-canvas .task-path__back').textContent).toContain('Ship UI Alignment')
+    expect(find('.hb-session-canvas .hb-back-parent-pill')).toBeTruthy()
+
+    // 3. Click topbar `← 主会话` -> returns in-place to main Bot session while remaining in TaskCenter!
+    await click('.hb-session-canvas .hb-back-parent-pill')
+    expect(focusedSessionId()).toBe(mainSession.sessionId)
+    expect(location.hash.startsWith('#/plugin/harbor.tasks/')).toBe(true)
+    expect(find('.task-entry[aria-current="page"]')).toBeTruthy()
+    expect(find('.task-tree')).toBeTruthy()
+    expect(container.querySelector('.hb-session-canvas .hb-back-parent-pill')).toBeNull()
+    expect(find('.hb-session-canvas .task-path__back').textContent).toContain('Ship UI Alignment')
+
+    // 4. Click inline chat worker notice (`workerAction`) -> also switches in-place to child Worker inside TaskCenter
+    await click('.hb-dock-panel:not([inert]) [data-inline-worker="sess-worker-1"]')
+    expect(focusedSessionId()).toBe(childWorker.sessionId)
+    expect(location.hash.startsWith('#/plugin/harbor.tasks/')).toBe(true)
+    expect(find('.task-entry[aria-current="page"]')).toBeTruthy()
+    expect(find('.hb-session-canvas .hb-back-parent-pill')).toBeTruthy()
+
+    // 5. Return via `← 主会话`, then click task breadcrumb `.task-path__back` -> cleanly returns to Task Detail!
+    await click('.hb-session-canvas .hb-back-parent-pill')
+    expect(focusedSessionId()).toBe(mainSession.sessionId)
+    await click('.hb-session-canvas .task-path__back')
+    expect(find('.hb-page-frame').hidden).toBe(false)
+    expect((find('.task-editor .task-inline-card__title') as HTMLTextAreaElement).value).toBe('Ship UI Alignment')
+    expect(find('.task-tree [data-task-id=":task-bot"][aria-current="page"]')).toBeTruthy()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
   }
 })

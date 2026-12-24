@@ -30,6 +30,7 @@ import {
   resolveLinkedSessions,
   sessionTargets,
   summarizeTaskSessions,
+  taskSessionIds,
   type TaskLinkedSessionOption
 } from './task-view.js'
 
@@ -309,17 +310,34 @@ export function TaskTree({
     return false
   }
 
-  function renderSessionLinks(owner: HostedTask) {
+  function resolveActiveLinkedSessionId(owner: HostedTask): string | undefined {
+    if (
+      creatingDraftTitle !== undefined ||
+      archiveActive ||
+      selection?.id !== owner.id ||
+      (selection?.host ?? '') !== (owner.host ?? '') ||
+      !selection?.sessionId
+    ) {
+      return undefined
+    }
+    const linkedIds = new Set(taskSessionIds(owner))
+    const seen = new Set<string>()
+    let cur: string | undefined = selection.sessionId
+    while (cur && !seen.has(cur)) {
+      if (linkedIds.has(cur)) return cur
+      seen.add(cur)
+      cur = sessionsById.get(cur)?.parentSessionId
+    }
+    return undefined
+  }
+
+  function renderSessionLinks(owner: HostedTask, activeLinkedSessionId?: string) {
     if (owner.archived || owner.status === 'done' || owner.status === 'cancelled') {
-      return []
+      return { nodes: [] as ReactNode[], hasActiveSessionRow: false }
     }
     const resolved = resolveLinkedSessions(owner, { sessionsById, resolveMirror, botName, locale }).filter(
       (item) => {
-        const isActive =
-          creatingDraftTitle === undefined &&
-          selection?.id === owner.id &&
-          (selection?.host ?? '') === (owner.host ?? '') &&
-          selection?.sessionId === item.id
+        const isActive = activeLinkedSessionId === item.id
         if (isActive) return true
         const isClosedOrExited = (item.isClosed || item.mirror.state === 'exited') && !item.isLaunchFailed
         return !isClosedOrExited
@@ -331,12 +349,10 @@ export function TaskTree({
       titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1)
     }
 
-    return resolved.map((item) => {
-      const isActive =
-        creatingDraftTitle === undefined &&
-        selection?.id === owner.id &&
-        (selection?.host ?? '') === (owner.host ?? '') &&
-        selection?.sessionId === item.id
+    let hasActiveSessionRow = false
+    const nodes = resolved.map((item) => {
+      const isActive = activeLinkedSessionId === item.id
+      if (isActive) hasActiveSessionRow = true
 
       const hasDuplicateTitle = (titleCounts.get(item.title.trim().toLowerCase()) ?? 0) > 1
       const isRemote = Boolean(resourceHost(item.id) || item.isRemoteOffline)
@@ -378,6 +394,7 @@ export function TaskTree({
         </button>
       )
     })
+    return { nodes, hasActiveSessionRow }
   }
 
   function renderTaskNode(
@@ -398,7 +415,8 @@ export function TaskTree({
     const closedNested = isClosed
       ? []
       : nested.filter((c) => c.status === 'done' || c.status === 'cancelled')
-    const sessionNodes = renderSessionLinks(row)
+    const activeLinkedSessionId = resolveActiveLinkedSessionId(row)
+    const { nodes: sessionNodes, hasActiveSessionRow } = renderSessionLinks(row, activeLinkedSessionId)
     const hasBranch = sessionNodes.length > 0 || openNested.length > 0 || closedNested.length > 0
 
     const autoExpandClosed =
@@ -426,7 +444,7 @@ export function TaskTree({
       creatingDraftTitle === undefined &&
       selection?.id === row.id &&
       (selection?.host ?? '') === (row.host ?? '') &&
-      !selection?.sessionId
+      (!selection?.sessionId || !hasActiveSessionRow)
 
     const count = row.host ? progressByHost?.get(row.host)?.get(row.id) : progress.get(row.id)
     const dueInfo = row.due != null ? formatShortDue(row.due, today, locale) : undefined
