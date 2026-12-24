@@ -10,7 +10,7 @@ vi.mock('../../../../cli/rpc-client/index.js', () => ({
   connectRpcClient: async () => ({ ok: true, value: { call, close: vi.fn() } })
 }))
 beforeEach(() => {
-  for (const key of ['HARBOR_MANAGED_AGENT', 'HARBOR_MANAGED_TOKEN', 'HARBOR_SESSION_ID', 'HARBOR_BOT_SESSION_ID', 'HARBOR_BOT_ID', 'HARBOR_WORKER_OWNER']) {
+  for (const key of ['HARBOR_MANAGED_AGENT', 'HARBOR_SESSION_ID', 'HARBOR_BOT_SESSION_ID', 'HARBOR_BOT_ID', 'HARBOR_WORKER_OWNER']) {
     vi.stubEnv(key, '')
     delete process.env[key]
   }

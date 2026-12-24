@@ -46,6 +46,8 @@ export interface StructuredAgentAttachOptions {
   readonly hostedProcess: HostedProcessInfo
   readonly cwd: string
   readonly workspaceId: WorkspaceId
+  readonly env?: Readonly<Record<string, string>>
+  readonly isBotHome?: boolean
 }
 
 export interface ExternalAgentSessionSummary {

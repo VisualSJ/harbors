@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createHarborError, err, type HubInviteResult, type HubStatus } from '@harbor/contracts'
+import { createHarborError, err, RPC_METHOD, type HubInviteResult, type HubStatus, type TaskRecord } from '@harbor/contracts'
 import { createTaskService } from '@harbor/core'
 import { runAgentCommand } from '../../cli/cmd-agent/index.js'
+import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { createHubServer } from '../../hub/index.js'
-import { createManagedTokenRegistry, DEFAULT_MANAGED_TOKEN_TTL_MS } from '../../server/auth/index.js'
 import { createNodes, validatePairWebBaseUrl } from '../../server/nodes/internal/nodes.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../server/index.js'
 
@@ -271,41 +271,72 @@ describe('Fix 2: custom plugin trust CLI & non-silent daemon rejection', () => {
   })
 })
 
-describe('Fix 3: managed token in-place & sliding renewal beyond 24h', () => {
-  it('keeps the exact same token string alive across 24h+ while active, and expires/revokes cleanly', () => {
-    let nowMs = 1_000_000
-    const registry = createManagedTokenRegistry({
-      defaultTtlMs: DEFAULT_MANAGED_TOKEN_TTL_MS,
-      now: () => nowMs
+describe('Fix 3: long-lived managed session stays valid over tokenless daemon.sock until archived', () => {
+  it('has no TTL expiration across long-running sessions, and revokes managed task access when archived', async () => {
+    const harborHome = makeTempDir('hb-long-sess-home-')
+    const projectDir = makeTempDir('hb-long-sess-proj-')
+
+    const daemon = await startHarborDaemon({
+      harborHome,
+      wsHost: '127.0.0.1',
+      wsPort: 0,
+      processHost: 'inline'
     })
+    daemons.push(daemon)
 
-    const issued = registry.issue({ sessionId: 'sess-long', botId: 'bot-1' })
-    expect(registry.listSessionIds()).toEqual(['sess-long'])
+    const adminRes = await connectRpcClient({ harborHome, autoStart: false })
+    expect(adminRes.ok).toBe(true)
+    if (!adminRes.ok) return
+    const admin = adminRes.value
+    closeables.push(() => admin.close())
 
-    // Periodic timer extends at +12h without rotating token string
-    nowMs += 12 * 3600 * 1000
-    expect(registry.extendSession('sess-long')).toBe(true)
+    const wsRes = await admin.call<{ workspaceId: string }>(RPC_METHOD.WORKSPACE_REGISTER, {
+      repoPath: projectDir
+    })
+    expect(wsRes.ok).toBe(true)
+    if (!wsRes.ok) return
 
-    // At +30h (past original 24h TTL), same token still works and slides forward to +54h
-    nowMs += 18 * 3600 * 1000
-    const claims = registry.verify(issued.token)
-    expect(claims?.sessionId).toBe('sess-long')
-    expect(claims?.expiresAtMs).toBe(nowMs + DEFAULT_MANAGED_TOKEN_TTL_MS)
+    const termRes = await admin.call<{ session: { sessionId: string } }>(RPC_METHOD.TERMINAL_CREATE, {
+      workspaceId: wsRes.value.workspaceId,
+      command: process.execPath,
+      args: ['-e', 'setTimeout(() => {}, 5000)']
+    })
+    expect(termRes.ok).toBe(true)
+    if (!termRes.ok) return
+    const sessionId = termRes.value.session.sessionId
 
-    // At +50h (20h after last verify), still valid
-    nowMs += 20 * 3600 * 1000
-    expect(registry.verify(issued.token)?.sessionId).toBe('sess-long')
+    const managedRes = await connectRpcClient({
+      harborHome,
+      autoStart: false,
+      managedAgent: true,
+      managedSessionId: sessionId
+    })
+    expect(managedRes.ok).toBe(true)
+    if (!managedRes.ok) return
+    const managed = managedRes.value
+    closeables.push(() => managed.close())
 
-    // Go completely idle for 25h -> expires and cannot be resurrected by extendSession
-    nowMs += 25 * 3600 * 1000
-    expect(registry.extendSession('sess-long')).toBe(false)
-    expect(registry.verify(issued.token)).toBeNull()
+    const created = await managed.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'create',
+      fields: { title: 'Long-running session draft' }
+    })
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    expect(created.value.author).toBe(`session:${sessionId}`)
 
-    // Explicit revoke immediately invalidates an active token
-    const issued2 = registry.issue({ sessionId: 'sess-revoked' })
-    expect(registry.revokeSession('sess-revoked')).toBe(true)
-    expect(registry.extendSession('sess-revoked')).toBe(false)
-    expect(registry.verify(issued2.token)).toBeNull()
+    const stopRes = await admin.call(RPC_METHOD.SESSION_STOP, { sessionId })
+    expect(stopRes.ok).toBe(true)
+    const archiveRes = await admin.call(RPC_METHOD.SESSION_ARCHIVE, { sessionId })
+    expect(archiveRes.ok).toBe(true)
+
+    const afterArchive = await managed.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'create',
+      fields: { title: 'Post-archive attempt' }
+    })
+    expect(afterArchive.ok).toBe(false)
+    if (!afterArchive.ok) {
+      expect(afterArchive.error.code).toBe('UNAUTHORIZED')
+    }
   })
 })
 

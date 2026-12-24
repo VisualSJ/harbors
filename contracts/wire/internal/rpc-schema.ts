@@ -41,7 +41,7 @@ export type HubCapability = (typeof HUB_CAPABILITIES)[number]
 
 export const HelloParamsSchema = CompatHelloSchema.extend({
   compatTag: z.string().min(1).max(64).optional(),
-  token: z.string().min(1),
+  token: z.string().min(1).optional(),
   clientKind: z.enum(['cli', 'frontend', 'hook', 'remote']),
   managedSessionId: z.string().trim().min(1).max(256).optional(),
   managedAgent: z.boolean().optional()

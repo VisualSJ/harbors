@@ -539,10 +539,18 @@ export function createResources(src: Sources) {
     }
   }
 
+  let closed = false
+  let pendingOps: Promise<void> = Promise.resolve()
+  function trackOp(run: () => Promise<void>): void {
+    const p = run().catch(() => {})
+    pendingOps = pendingOps.then(() => p)
+  }
+
   return {
     localFile,
     load,
     observe({ sessionId, event: e }: AgentEventEnvelope) {
+      if (closed) return
       if (e.type !== 'message.delta' && e.type !== 'turn.finished') return
       const key = JSON.stringify([sessionId, e.turnId])
       cache.delete(key)
@@ -559,29 +567,45 @@ export function createResources(src: Sources) {
       const capture = recent.get(key) === '*'
       recent.delete(key)
       if (!capture || e.outcome !== 'completed') return
-      setImmediate(async () => {
-        let scope
-        try {
-          scope = conversation(sessionId, turnId)
-        } catch {
-          return
-        }
-        const extraRoots = scope.cwd && isAbsolute(scope.cwd) ? [scope.cwd] : []
-        for (const path of [...scope.refs]
-          .filter((p) => /\.(png|jpe?g|webp|gif|md|markdown|avif)$/i.test(p))
-          .slice(0, 24)) {
-          try {
-            if (!src.session(sessionId)) return
-            await snapshot({ sessionId, turnId, path, offset: 0 }, scope.cwd, extraRoots)
-          } catch {
-            /* unavailable references are reported when opened */
-          }
-        }
-      })
+      trackOp(
+        () =>
+          new Promise<void>((resolveOp) => {
+            setImmediate(async () => {
+              try {
+                if (closed) return
+                let scope
+                try {
+                  scope = conversation(sessionId, turnId)
+                } catch {
+                  return
+                }
+                const extraRoots = scope.cwd && isAbsolute(scope.cwd) ? [scope.cwd] : []
+                for (const path of [...scope.refs]
+                  .filter((p) => /\.(png|jpe?g|webp|gif|md|markdown|avif)$/i.test(p))
+                  .slice(0, 24)) {
+                  if (closed) return
+                  try {
+                    if (!src.session(sessionId)) return
+                    await snapshot({ sessionId, turnId, path, offset: 0 }, scope.cwd, extraRoots)
+                  } catch {
+                    /* unavailable references are reported when opened */
+                  }
+                }
+              } finally {
+                resolveOp()
+              }
+            })
+          })
+      )
     },
     remove(id: string) {
       cache.clear()
-      void rm(folder(id), { recursive: true, force: true }).catch(() => {})
+      if (closed) return
+      trackOp(() => rm(folder(id), { recursive: true, force: true }))
+    },
+    async close(): Promise<void> {
+      closed = true
+      await pendingOps
     }
   }
 }

@@ -857,7 +857,7 @@ export function bindWsConnection(
         }
       }
 
-      if (!verifyBearerToken(token, parsedHello.data.token)) {
+      if (!parsedHello.data.token || !verifyBearerToken(token, parsedHello.data.token)) {
         void options.securityAudit?.record({
           actionClass: 'informational',
           category: 'auth',

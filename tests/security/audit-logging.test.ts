@@ -1262,4 +1262,70 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       await daemon.shutdown()
     }
   })
+
+  it('drains in-flight audit writes on close() and ignores late records after close() to prevent shutdown ENOTEMPTY races', async () => {
+    const root = makeTempDir()
+    const logsDir = join(root, 'data', 'logs')
+    let writesFinished = 0
+    const audit = createSecurityAuditLogger({
+      logsDir,
+      onWarning: () => {},
+      writer: async (line, filePath) => {
+        await new Promise((r) => setTimeout(r, 35))
+        const { mkdir: mkdirAsync, appendFile } = await import('node:fs/promises')
+        await mkdirAsync(logsDir, { recursive: true, mode: 0o700 })
+        await appendFile(filePath, line, { encoding: 'utf8', mode: 0o600 })
+        writesFinished += 1
+      }
+    })
+
+    // Fire-and-forget audit records simulating transport/dispatcher shutdown boundary
+    void audit.record({
+      actionClass: 'informational',
+      category: 'transport_auth',
+      action: 'unix.hello.authenticated',
+      outcome: 'allowed',
+      subject: 'local_admin',
+      target: 'daemon.sock'
+    })
+    void audit.record({
+      actionClass: 'informational',
+      category: 'transport_auth',
+      action: 'unix.hello.authenticated',
+      outcome: 'allowed',
+      subject: 'local_admin',
+      target: 'daemon.sock'
+    })
+
+    expect(writesFinished).toBe(0)
+    await audit.close()
+    expect(writesFinished).toBe(2)
+
+    // Remove the entire directory immediately after close()
+    rmSync(join(root, 'data'), { recursive: true, force: true })
+    expect(existsSync(join(root, 'data'))).toBe(false)
+
+    // Late records after close() must NOT recreate data/logs or touch disk
+    const lateOp = await audit.record({
+      actionClass: 'informational',
+      category: 'transport_auth',
+      action: 'unix.hello.authenticated',
+      outcome: 'allowed',
+      subject: 'local_admin',
+      target: 'daemon.sock'
+    })
+    expect(lateOp.ok).toBe(true)
+    const latePriv = await audit.record({
+      actionClass: 'privilege_increase',
+      category: 'settings',
+      action: 'settings.save',
+      outcome: 'allowed',
+      subject: 'local_admin',
+      target: 'global'
+    })
+    expect(latePriv.ok).toBe(false)
+    expect(latePriv.auditDegraded).toBe(true)
+    expect(writesFinished).toBe(2)
+    expect(existsSync(join(root, 'data'))).toBe(false)
+  })
 })

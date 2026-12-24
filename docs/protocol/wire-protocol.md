@@ -8,7 +8,7 @@
 
 | 通道 | 适用客户端 | 端点与权限 | 鉴权方式 |
 | :--- | :--- | :--- | :--- |
-| **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 连接建立后首帧发送 `hello` + 常量时间校验 `daemon.token` |
+| **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本、受管 Agent 子进程 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 依托操作系统同 UID 文件权限与 `0o700` 非软链父目录信任校验免 Token 直连，首帧发送 `hello` 协商协议代际与 `buildId` |
 | **Daemon WebSocket** | 工作台代理或持有本机凭据的可信原生客户端 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
 | **局域网内置 Hub WSS/WS** | 已授权浏览器 | `ws(s)://<可达的主机地址>:<port>/ws`（默认关闭，`allowLan = true` 显式启用；支持可选 fail-closed 本地 TLS） | 无 Cookie，经应用层 **E2EE v2**（Ed25519 身份密钥 + X25519 前向保密 + transcript 绑定 AES-256-GCM + 6 位 SAS 核验）接入 |
 
@@ -16,7 +16,7 @@
 
 ### 1.1 能力协商 (`hello` 握手)
 
-RPC 客户端在业务请求前完成 `hello` 握手，校验身份、协议代际与能力交集。受管进程携带 `managedSessionId` 与 `managedAgent` 来源信息，服务端结合受管凭据核验。Unix Socket 双方都提供 `buildId` 时，标识不一致会被拒绝。
+RPC 客户端在业务请求前完成 `hello` 握手，校验协议代际、能力交集与网络/设备凭据（本机 `daemon.sock` 由 `0o700`/`0o600` 同 UID 文件系统权限保护免 Token，WebSocket 与远程通道强制校验 Bearer `token` 或 E2EE 设备签名）。受管进程在 `hello` 中携带 `managedSessionId` 与 `managedAgent` 来源信息，服务端结合 `sessionService` 权威会话记录核实角色并执行业务防呆护栏。Unix Socket 双方都提供 `buildId` 时，标识不一致会被拒绝。
 
 当前兼容基线为 `harbor.compat.v1`，协议代际为 1。旧 Peer 权限格式、E2EE 握手版本与业务协议代际分别处理。现有协商和相邻转换框架支持模拟升代验证，正式转换链尚无跨代步骤。见 [ADR-0020](../adr/ADR-0020-two-package-protocol-compatibility.md) 和[兼容性验收边界](../security/compatibility-and-migration.md)。
 

@@ -515,16 +515,19 @@ export async function attachExecSession(
   const meta = attached.value.info.meta
   const custom = asRecord(meta.custom)
   const command = meta.command ?? 'codex'
-  const config = await codexConfig(process.env.CODEX_HOME)
+  const env = options.env ? { ...process.env, ...options.env } : process.env
+  const config = await codexConfig(env.CODEX_HOME)
 
   const controller = createCodexSessionHandle({
     sessionId: options.hostedProcess.sessionId,
     workspaceId: options.workspaceId,
     cwd: options.cwd,
     command,
-    env: process.env,
+    env,
+    rawEnv: options.env,
     processHost: options.processHost,
     config,
+    isBotHome: options.isBotHome,
     initialThread: meta.externalSessionId ?? undefined,
     initialCount: typeof custom?.count === 'number' ? custom.count : 1
   })

@@ -57,6 +57,7 @@ describe('server/auth', () => {
     expect(verifyBearerToken(expected, 'a'.repeat(63))).toBe(false)
     expect(verifyBearerToken(expected, 'a'.repeat(65))).toBe(false)
     expect(verifyBearerToken(expected, '')).toBe(false)
+    expect(verifyBearerToken(expected, undefined)).toBe(false)
     expect(verifyBearerToken('', expected)).toBe(false)
     expect(verifyBearerToken('', '')).toBe(false)
   })

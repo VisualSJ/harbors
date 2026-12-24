@@ -218,7 +218,11 @@ function createGuardState() {
   }
 }
 
-export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): SecurityAuditPort {
+export interface SecurityAuditLogger extends SecurityAuditPort {
+  close(): Promise<void>
+}
+
+export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): SecurityAuditLogger {
   const fs = options.fs ?? defaultFs
   const clock = options.clock ?? Date.now
   const logsDir = resolve(options.logsDir)
@@ -240,6 +244,7 @@ export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): 
   let lastError: string | undefined
   let lastErrorAt: string | undefined
   let failedWriteCount = 0
+  let closed = false
   let writeChain: Promise<void> = Promise.resolve()
 
   async function ensureSecureLogsDir(): Promise<void> {
@@ -448,6 +453,23 @@ export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): 
   return {
     async record(eventInput: SecurityAuditEventInput): Promise<SecurityAuditRecordResult> {
       const event = sanitizeAuditEvent(eventInput, clock)
+      if (closed) {
+        if (event.actionClass === 'privilege_increase') {
+          return {
+            ok: false,
+            eventId: event.eventId,
+            actionClass: event.actionClass,
+            auditDegraded: true,
+            error: 'Audit logger closed'
+          }
+        }
+        return {
+          ok: true,
+          eventId: event.eventId,
+          actionClass: event.actionClass,
+          auditDegraded: false
+        }
+      }
       const line = `${JSON.stringify(event)}\n`
       try {
         await enqueueWrite(line)
@@ -499,7 +521,12 @@ export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): 
     clearPeerRevoked: guard.clearPeerRevoked,
     markSwitchDisabled: guard.markSwitchDisabled,
     isSwitchDisabled: guard.isSwitchDisabled,
-    clearSwitchDisabled: guard.clearSwitchDisabled
+    clearSwitchDisabled: guard.clearSwitchDisabled,
+
+    async close(): Promise<void> {
+      closed = true
+      await writeChain
+    }
   }
 }
 

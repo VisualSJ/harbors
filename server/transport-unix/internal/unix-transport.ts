@@ -22,7 +22,7 @@ import {
   type SecurityAuditPort,
   type WireFrame
 } from '@harbor/contracts'
-import { ensurePrivateDir, isManagedTokenFormat, verifyBearerToken } from '../../auth/index.js'
+import { ensurePrivateDir, verifyBearerToken } from '../../auth/index.js'
 import { publishUnixSocket } from '../../socket-publisher/index.js'
 import {
   createTransportRouter, frameSender, writeRpcResponse,
@@ -33,20 +33,9 @@ export type UnixClientKind = TransportConnection['clientKind']
 export type UnixTransportConnection = TransportConnection
 export type UnixTransportHandler = TransportHandler
 
-export type UnixVerifiedToken =
-  | { readonly kind: 'admin' }
-  | {
-      readonly kind: 'managed'
-      readonly sessionId: string
-      readonly botId?: string
-      readonly workerOwner?: string
-      readonly delegatedBy?: string
-    }
-
 export interface UnixTransportOptions {
   readonly socketPath: string
   readonly token?: string
-  readonly verifyToken?: (candidate: string) => UnixVerifiedToken | null
   readonly handler: UnixTransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
   readonly securityAudit?: SecurityAuditPort
@@ -248,15 +237,7 @@ export async function startUnixTransport(
           return
         }
 
-        const candidate = parsedHello.data.token
-        const verified: UnixVerifiedToken | null = options.verifyToken
-          ? options.verifyToken(candidate)
-          : options.token && verifyBearerToken(options.token, candidate)
-            ? { kind: 'admin' }
-            : null
-
-        if (!verified) {
-          const isStaleManaged = isManagedTokenFormat(candidate)
+        if (options.token !== undefined && !verifyBearerToken(options.token, parsedHello.data.token)) {
           void options.securityAudit?.record({
             actionClass: 'informational',
             category: 'auth',
@@ -264,23 +245,13 @@ export async function startUnixTransport(
             outcome: 'denied',
             subject: `unix:${parsedHello.data.clientKind}`,
             target: 'daemon.sock',
-            denialReason: isStaleManaged
-              ? 'Invalid, expired, or revoked managed token'
-              : 'Invalid bearer token',
-            meta: {
-              tokenKind: isStaleManaged ? 'managed' : 'bearer'
-            }
+            denialReason: 'Invalid bearer token'
           })
           sendRpcResponse(
             socket,
             {
               id: req.id,
-              error: createHarborError(
-                'UNAUTHORIZED',
-                isStaleManaged
-                  ? 'Invalid, expired, or revoked managed token'
-                  : 'Invalid bearer token'
-              )
+              error: createHarborError('UNAUTHORIZED', 'Invalid bearer token')
             },
             true
           )
@@ -289,21 +260,14 @@ export async function startUnixTransport(
 
         clearTimeout(authTimer)
 
-        const identityFields =
-          verified.kind === 'managed'
-            ? {
-                managedAgent: true as const,
-                managedSessionId: verified.sessionId,
-                ...(verified.botId ? { managedBotId: verified.botId } : {}),
-                ...(verified.workerOwner ? { managedWorkerOwner: verified.workerOwner } : {}),
-                ...(verified.delegatedBy ? { managedDelegatedBy: verified.delegatedBy } : {})
-              }
-            : {
-                ...(parsedHello.data.managedSessionId
-                  ? { managedSessionId: parsedHello.data.managedSessionId }
-                  : {}),
-                ...(parsedHello.data.managedAgent ? { managedAgent: true as const } : {})
-              }
+        const identityFields = {
+          ...(parsedHello.data.managedSessionId
+            ? { managedSessionId: parsedHello.data.managedSessionId }
+            : {}),
+          ...(parsedHello.data.managedAgent || parsedHello.data.managedSessionId
+            ? { managedAgent: true as const }
+            : {})
+        }
 
         const conn: UnixTransportConnection = {
           id: `unix_${randomUUID()}`,
@@ -324,15 +288,13 @@ export async function startUnixTransport(
           category: 'auth',
           action: 'unix.hello',
           outcome: 'allowed',
-          subject:
-            verified.kind === 'managed'
-              ? `agent:${verified.sessionId.slice(0, 24)}`
-              : `unix:${parsedHello.data.clientKind}`,
+          subject: identityFields.managedSessionId
+            ? `agent:${identityFields.managedSessionId.slice(0, 24)}`
+            : `unix:${parsedHello.data.clientKind}`,
           target: 'daemon.sock',
           meta: {
             connectionId: conn.id,
-            managedAgent: Boolean(identityFields.managedAgent),
-            tokenKind: verified.kind
+            managedAgent: Boolean(identityFields.managedAgent)
           }
         })
 

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   formatHlc,
+  isTaskSessionAuthor,
   TaskRunRecordSchema,
   taskIdPrefix,
   taskOperation,
@@ -70,7 +71,8 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
   const normalizedAuthor =
     authorStr === 'user' ||
     authorStr === 'system' ||
-    /^schedule (?:#\d+|[A-Za-z0-9_-]+)$/.test(authorStr)
+    /^schedule (?:#\d+|[A-Za-z0-9_-]+)$/.test(authorStr) ||
+    isTaskSessionAuthor(authorStr)
       ? authorStr
       : 'user'
   const linked = normalizeSessionIds(

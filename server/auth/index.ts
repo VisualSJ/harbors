@@ -5,18 +5,6 @@ export {
   verifyPrivateDirTrust
 } from './internal/auth.js'
 export {
-  createManagedTokenRegistry,
-  DEFAULT_MANAGED_TOKEN_TTL_MS,
-  isManagedTokenFormat,
-  MANAGED_TOKEN_BYTES,
-  MANAGED_TOKEN_PREFIX,
-  type IssuedManagedToken,
-  type IssueManagedTokenContext,
-  type ManagedTokenClaims,
-  type ManagedTokenRegistry,
-  type ManagedTokenRegistryOptions
-} from './internal/managed-tokens.js'
-export {
   authorizeAction,
   checkDangerousBypassSwitch,
   createDefaultAuthzPort
@@ -39,5 +27,6 @@ export {
   SECURITY_AUDIT_FILENAME,
   type SecurityAuditFileHandle,
   type SecurityAuditFs,
+  type SecurityAuditLogger,
   type SecurityAuditLoggerOptions
 } from './internal/security-audit.js'

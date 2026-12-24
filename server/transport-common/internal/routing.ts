@@ -15,12 +15,9 @@ export interface TransportConnection {
   readonly multiHost?: boolean
   /** Optional explicit 11-capability grant for remote devices (persisted in M2.3). */
   readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
-  /** Provenance bound by server-verified managed token (or legacy downgrade-only HELLO). */
+  /** Cooperative session provenance declared over local Unix socket HELLO. */
   readonly managedSessionId?: string
   readonly managedAgent?: boolean
-  readonly managedBotId?: string
-  readonly managedWorkerOwner?: string
-  readonly managedDelegatedBy?: string
   readonly id: string
   readonly transport: 'unix' | 'ws'
   readonly clientKind: HelloParams['clientKind']

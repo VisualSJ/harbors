@@ -79,6 +79,33 @@ export interface TaskServiceOptions {
 
 const MAX_STORED_RUNS = 200
 
+const MANAGED_CREATE_ALLOWED_FIELDS: ReadonlySet<string> = new Set([
+  'title',
+  'description',
+  'acceptance',
+  'priority',
+  'planned',
+  'due',
+  'tags',
+  'parent',
+  'depends',
+  'assigneeBotId'
+])
+
+function isTaskVisibleToSession(task: TaskRecord, sessionId: string, nodeId: string): boolean {
+  const ids = normalizeSessionIds(task.sessionIds, task.sessionId)
+  const qualified = nodeId ? hostKey(nodeId, sessionId) : undefined
+  if (ids.some((sid) => sid === sessionId || (qualified !== undefined && sid === qualified))) {
+    return true
+  }
+  const sessionAuthor = formatTaskSessionAuthor(sessionId)
+  const qualifiedAuthor = qualified ? formatTaskSessionAuthor(qualified) : undefined
+  return (
+    task.author === sessionAuthor ||
+    (qualifiedAuthor !== undefined && task.author === qualifiedAuthor)
+  )
+}
+
 function localDay(date = new Date()) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 }
@@ -592,18 +619,30 @@ export function createTaskService(
     }
   }
 
-  function resolveFieldRefs(fields: Partial<TaskCommand['fields']> | undefined) {
+  function resolveFieldRefs(
+    fields: Partial<TaskCommand['fields']> | undefined,
+    allowedRows: readonly TaskRecord[] = rows,
+    restrictedScope = false
+  ) {
     if (!fields) return undefined
     const next: Record<string, unknown> = { ...fields }
     if (fields.parent !== undefined && fields.parent !== null) {
-      const resolved = resolveTaskRef(rows, fields.parent)
-      if (!resolved) throw Error('父任务不存在')
+      const resolved = resolveTaskRef(allowedRows, fields.parent)
+      if (!resolved) {
+        throw Error(
+          restrictedScope ? '引用的父任务不存在或不属于当前会话可见范围' : '父任务不存在'
+        )
+      }
       next.parent = resolved.id
     }
     if (fields.depends !== undefined) {
       next.depends = fields.depends.map((dep) => {
-        const resolved = resolveTaskRef(rows, dep)
-        if (!resolved) throw Error('依赖任务不存在')
+        const resolved = resolveTaskRef(allowedRows, dep)
+        if (!resolved) {
+          throw Error(
+            restrictedScope ? '引用的依赖任务不存在或不属于当前会话可见范围' : '依赖任务不存在'
+          )
+        }
         return resolved.id
       })
     }
@@ -617,6 +656,30 @@ export function createTaskService(
     if (actor.kind === 'managed_session') {
       if (input.action === 'comment') {
         // Allowed for managed sessions (further validated below)
+      } else if (input.action === 'create') {
+        const rawFields = (input.fields ?? {}) as Record<string, unknown>
+        const presentKeys = Object.keys(rawFields).filter((k) => rawFields[k] !== undefined)
+        const hasDisallowedField = presentKeys.some((k) => !MANAGED_CREATE_ALLOWED_FIELDS.has(k))
+        const hasExtraParams =
+          input.id !== undefined ||
+          input.version !== undefined ||
+          input.at !== undefined ||
+          input.minutes !== undefined ||
+          input.recurrence !== undefined ||
+          input.keepCurrentInstance !== undefined ||
+          input.endRecurrence !== undefined ||
+          input.runNowSafetyMode !== undefined ||
+          input.runNowNativeLaunchMode !== undefined ||
+          input.sessionId !== undefined ||
+          input.sessionSnapshot !== undefined
+        if (
+          hasDisallowedField ||
+          hasExtraParams ||
+          typeof input.fields?.title !== 'string' ||
+          !input.fields.title.trim()
+        ) {
+          throw Error('受管会话仅允许创建无定时、无权限覆盖的待办草稿任务')
+        }
       } else if (input.action === 'edit') {
         const fieldKeys = Object.keys(input.fields ?? {}).filter(
           (k) => (input.fields as Record<string, unknown>)[k] !== undefined
@@ -635,7 +698,7 @@ export function createTaskService(
           throw Error('受管会话仅允许修改任务标题')
         }
       } else {
-        throw Error('受管会话仅允许修改任务标题或添加备注')
+        throw Error('受管会话仅允许受控创建待办草稿、修改任务标题或添加备注')
       }
     }
     if (input.runNowSafetyMode !== undefined && input.action !== 'runNow') throw Error('本次运行模式仅适用于立即运行')
@@ -643,10 +706,18 @@ export function createTaskService(
     const note = input.note?.trim() ?? ''
     if (input.action === 'create') {
       if (!input.fields?.title?.trim()) throw Error('请填写任务标题')
-      const resolvedFields = resolveFieldRefs(input.fields)!
+      const allowedRows =
+        actor.kind === 'managed_session'
+          ? rows.filter((t) => isTaskVisibleToSession(t, actor.sessionId, localNodeId))
+          : rows
+      const resolvedFields = resolveFieldRefs(
+        input.fields,
+        allowedRows,
+        actor.kind === 'managed_session'
+      )!
       const candidate = [...rows]
       const nowMs = now()
-      const created = add(candidate, mintUid(), resolvedFields, 'user', {
+      const created = add(candidate, mintUid(), resolvedFields, historyAuthor, {
         nowMs,
         originNodeId: localNodeId
       })

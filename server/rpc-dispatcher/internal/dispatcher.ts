@@ -3,6 +3,7 @@ import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
   DENY_ALL_DEVICE_CAPABILITIES,
+  formatTaskSessionAuthor,
   hostKey,
   NON_RPC_AUTHZ_ACTIONS,
   resourceHost,
@@ -211,6 +212,19 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     return compact ? { ...mirrored, history: [] } : mirrored
   }
 
+  const MANAGED_TASK_CREATE_ALLOWED_FIELDS: ReadonlySet<string> = new Set([
+    'title',
+    'description',
+    'acceptance',
+    'priority',
+    'planned',
+    'due',
+    'tags',
+    'parent',
+    'depends',
+    'assigneeBotId'
+  ])
+
   function taskHasSession(task: import('@harbor/contracts').TaskRecord, sessionId: string): boolean {
     const ids = task.sessionIds?.length ? task.sessionIds : task.sessionId ? [task.sessionId] : []
     const localNodeId = ctx.deps.tasks?.getNodeId()
@@ -218,35 +232,88 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     return ids.some((sid) => sid === sessionId || (qualified !== undefined && sid === qualified))
   }
 
-  function matchBoundTaskRef(
-    boundRows: readonly import('@harbor/contracts').TaskRecord[],
-    ref?: string | number
+  function isTaskVisibleToManagedSession(
+    task: import('@harbor/contracts').TaskRecord,
+    sessionId: string
+  ): boolean {
+    if (taskHasSession(task, sessionId)) return true
+    const localNodeId = ctx.deps.tasks?.getNodeId()
+    const qualified = localNodeId ? hostKey(localNodeId, sessionId) : undefined
+    return (
+      task.author === formatTaskSessionAuthor(sessionId) ||
+      (qualified !== undefined && task.author === formatTaskSessionAuthor(qualified))
+    )
+  }
+
+  function matchVisibleTaskRef(
+    visibleRows: readonly import('@harbor/contracts').TaskRecord[],
+    ref?: string | number | null
   ): import('@harbor/contracts').TaskRecord | undefined {
     if (ref === undefined || ref === null) return undefined
     const raw = String(ref).trim()
     if (!raw) return undefined
-    const exact = boundRows.find((t) => t.id === raw)
+    const exact = visibleRows.find((t) => t.id === raw)
     if (exact) return exact
     if (/^\d+$/.test(raw)) {
       const num = Number(raw)
-      const legacy = boundRows.find((t) => t.legacyLocalId === num)
+      const legacy = visibleRows.find((t) => t.legacyLocalId === num)
       if (legacy) return legacy
     }
-    const matches = boundRows.filter((t) => t.id.startsWith(raw))
+    const matches = visibleRows.filter((t) => t.id.startsWith(raw))
     return matches.length === 1 ? matches[0] : undefined
   }
 
-  function isManagedTitleOnlyEdit(params: Readonly<Record<string, unknown>>): boolean {
-    if (params.action !== 'edit') return false
-    if (
+  function hasDisallowedManagedTaskTopLevelParams(params: Readonly<Record<string, unknown>>): boolean {
+    return (
       params.at !== undefined ||
       params.minutes !== undefined ||
       params.recurrence !== undefined ||
       params.keepCurrentInstance !== undefined ||
       params.endRecurrence !== undefined ||
       params.runNowSafetyMode !== undefined ||
-      params.runNowNativeLaunchMode !== undefined
-    ) {
+      params.runNowNativeLaunchMode !== undefined ||
+      params.sessionId !== undefined ||
+      params.sessionSnapshot !== undefined
+    )
+  }
+
+  function isManagedAllowedTaskCreate(params: Readonly<Record<string, unknown>>): boolean {
+    if (params.action !== 'create') return false
+    if (params.id !== undefined || params.version !== undefined) return false
+    if (hasDisallowedManagedTaskTopLevelParams(params)) return false
+    if (!params.fields || typeof params.fields !== 'object' || Array.isArray(params.fields)) return false
+    const rawFields = asRecord(params.fields)
+    if (typeof rawFields.title !== 'string' || rawFields.title.trim().length === 0) return false
+    const presentKeys = Object.keys(rawFields).filter((k) => rawFields[k] !== undefined)
+    return presentKeys.every((k) => MANAGED_TASK_CREATE_ALLOWED_FIELDS.has(k))
+  }
+
+  function resolveActiveManagedCallerSession(conn: DispatcherConnection): SessionRecord | undefined {
+    const sid = conn.managedSessionId
+    if (!sid) return undefined
+    const session = sessionService.getSession(sid)
+    if (!session || session.management !== 'active') return undefined
+    return session
+  }
+
+  function checkManagedTaskCreateEligibility(conn: DispatcherConnection): string | undefined {
+    const callerSession = resolveActiveManagedCallerSession(conn)
+    if (!callerSession) {
+      return '受管 Agent 进程缺少有效的活跃会话身份，无权创建任务'
+    }
+    const isLeafWorker = !callerSession.botId && Boolean(callerSession.createdByBotId)
+    if (isLeafWorker) {
+      return '叶子 Worker 会话无权创建任务'
+    }
+    if (callerSession.sideOfSessionId) {
+      return '旁路侧聊会话无权创建任务'
+    }
+    return undefined
+  }
+
+  function isManagedTitleOnlyEdit(params: Readonly<Record<string, unknown>>): boolean {
+    if (params.action !== 'edit') return false
+    if (hasDisallowedManagedTaskTopLevelParams(params)) {
       return false
     }
     const rawFields = asRecord(params.fields)
@@ -358,14 +425,20 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     [RPC_METHOD.TASK_LIST]: ({ id, params, conn }) => {
       const allTasks = ctx.deps.tasks?.list() ?? []
       if (conn.managedAgent || conn.managedSessionId) {
-        const verifiedSessionId = conn.managedSessionId
-        if (!verifiedSessionId) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少已验签的会话身份，无权读取任务'))
+        const callerSession = resolveActiveManagedCallerSession(conn)
+        if (!callerSession) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少有效的活跃会话身份，无权读取任务'))
         }
+        const verifiedSessionId = callerSession.sessionId
+        const boundOnly = params.boundOnly === true
         return rpcOk(
           id,
           allTasks
-            .filter((t) => taskHasSession(t, verifiedSessionId))
+            .filter((t) =>
+              boundOnly
+                ? taskHasSession(t, verifiedSessionId)
+                : isTaskVisibleToManagedSession(t, verifiedSessionId)
+            )
             .map((t) => projectTask(t, false))
         )
       }
@@ -379,20 +452,78 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const parsed = TaskCommandSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
       if (conn.managedAgent || conn.managedSessionId) {
-        const verifiedSessionId = conn.managedSessionId
-        if (!verifiedSessionId) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少已验签的会话身份，无权修改任务'))
+        const callerSession = resolveActiveManagedCallerSession(conn)
+        if (!callerSession) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少有效的活跃会话身份，无权修改任务'))
         }
+        const verifiedSessionId = callerSession.sessionId
+        const visibleTasks = ctx.deps.tasks
+          .list()
+          .filter((t) => isTaskVisibleToManagedSession(t, verifiedSessionId))
+
+        if (parsed.data.action === 'create') {
+          const ineligible = checkManagedTaskCreateEligibility(conn)
+          if (ineligible) {
+            return rpcErr(id, createHarborError('UNAUTHORIZED', ineligible))
+          }
+          if (!isManagedAllowedTaskCreate(params)) {
+            return rpcErr(
+              id,
+              createHarborError(
+                'UNAUTHORIZED',
+                '受管会话仅允许创建无定时、无权限覆盖、无会话绑定的待办草稿任务'
+              )
+            )
+          }
+          const nextFields = { ...parsed.data.fields }
+          if (nextFields.parent !== undefined && nextFields.parent !== null) {
+            const matchedParent = matchVisibleTaskRef(visibleTasks, nextFields.parent)
+            if (!matchedParent) {
+              return rpcErr(
+                id,
+                createHarborError('UNAUTHORIZED', '引用的父任务不存在或不属于当前会话可见范围')
+              )
+            }
+            nextFields.parent = matchedParent.id
+          }
+          if (nextFields.depends !== undefined) {
+            const resolvedDepends: string[] = []
+            for (const depRef of nextFields.depends) {
+              const matchedDep = matchVisibleTaskRef(visibleTasks, depRef)
+              if (!matchedDep) {
+                return rpcErr(
+                  id,
+                  createHarborError('UNAUTHORIZED', '引用的依赖任务不存在或不属于当前会话可见范围')
+                )
+              }
+              resolvedDepends.push(matchedDep.id)
+            }
+            nextFields.depends = resolvedDepends
+          }
+          try {
+            const created = ctx.deps.tasks.command(
+              { ...parsed.data, fields: nextFields },
+              { kind: 'managed_session', sessionId: verifiedSessionId }
+            )
+            ctx.deps.onTasksChanged?.()
+            return rpcOk(id, projectTask(created, false))
+          } catch (error) {
+            return rpcErr(
+              id,
+              createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务创建失败')
+            )
+          }
+        }
+
         const allowedOp =
           parsed.data.action === 'comment' ||
           isManagedTitleOnlyEdit(params)
         if (!allowedOp) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '受管会话仅允许修改已绑定任务的标题或添加备注'))
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '受管会话仅允许受控创建待办草稿、修改可见任务标题或添加备注'))
         }
-        const boundTasks = ctx.deps.tasks.list().filter((t) => taskHasSession(t, verifiedSessionId))
-        const target = matchBoundTaskRef(boundTasks, parsed.data.id)
+        const target = matchVisibleTaskRef(visibleTasks, parsed.data.id)
         if (!target) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '只能修改当前会话已绑定的任务'))
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '只能修改当前会话可见的任务'))
         }
         try {
           const updated = ctx.deps.tasks.command(
@@ -572,7 +703,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         fact.type === 'session.archived'
       ) {
         const id = fact.type === 'session.archived' ? fact.session.sessionId : fact.sessionId
-        deps.revokeManagedToken?.(id)
         control.clear(id)
         paused.delete(id)
       }
@@ -697,18 +827,26 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           return deny('受管进程不能管理设备信任、插件或自启')
         }
         if (method.startsWith('task.')) {
-          if (!conn.managedSessionId) {
-            return deny('受管 Agent 进程缺少已验签的会话身份，无权访问任务')
+          if (!resolveActiveManagedCallerSession(conn)) {
+            return deny('受管 Agent 进程缺少有效的活跃会话身份，无权访问任务')
           }
           if (method === RPC_METHOD.TASK_LIST) {
             // Scoped strictly to conn.managedSessionId inside TASK_LIST handler
-          } else if (
-            method === RPC_METHOD.TASK_CHANGE &&
-            (asNonEmptyString(params.action) === 'comment' || isManagedTitleOnlyEdit(params))
-          ) {
-            // Binding and author enforcement happen inside TASK_CHANGE handler
+          } else if (method === RPC_METHOD.TASK_CHANGE) {
+            const taskAction = asNonEmptyString(params.action)
+            if (taskAction === 'create') {
+              const ineligible = checkManagedTaskCreateEligibility(conn)
+              if (ineligible) return deny(ineligible)
+              if (!isManagedAllowedTaskCreate(params)) {
+                return deny('受管会话仅允许创建无定时、无权限覆盖、无会话绑定的待办草稿任务')
+              }
+            } else if (taskAction === 'comment' || isManagedTitleOnlyEdit(params)) {
+              // Visibility and author enforcement happen inside TASK_CHANGE handler
+            } else {
+              return deny('受管会话仅允许读取可见任务、受控创建待办草稿、修改标题或添加备注')
+            }
           } else {
-            return deny('受管会话仅允许读取已绑定任务、修改其标题或添加备注')
+            return deny('受管会话仅允许读取可见任务、受控创建待办草稿、修改标题或添加备注')
           }
         }
         if (method === RPC_METHOD.AGENT_APPROVE) {

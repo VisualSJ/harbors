@@ -2,7 +2,7 @@
 
 清单判定、视图布局与交互定义见[任务看板设计](../../design/features/task.md)。
 
-任务看板是 Harbors 架在核心之上的独立可选扩展：既可作为纯粹的个人待办看板管理日期规划、父子拆解与前置依赖，也可**将一个或多个已有的项目对话、Bot 对话、Worker 或持久终端作为“活书签”单向绑定到任务上统一追踪**，或在主机启用了 Bot 时**可选将未关联会话的任务指派给任一已配对主机的 Bot，启动后新建普通原生对话跟进**（零会话锁、无顶部状态横幅干扰；启用任务插件时已绑定的受管会话仅可查询自身绑定任务、按需改标题或追加备注，不可改变状态或操作其他任务），由人在看板打勾完成。停用 `task` 插件后，多机工作台、项目、Bot 与原生 Agent 对话零残留正常运行。
+任务看板是 Harbors 架在核心之上的独立可选扩展：既可作为纯粹的个人待办看板管理日期规划、父子拆解与前置依赖，也可**将一个或多个已有的项目对话、Bot 对话、Worker 或持久终端作为“活书签”单向绑定到任务上统一追踪**，或在主机启用了 Bot 时**可选将未关联会话的任务指派给任一已配对主机的 Bot，启动后新建普通原生对话跟进**（零会话锁、无顶部状态横幅干扰；启用任务插件时，主受管会话可按用户要求受控创建纯 `todo` 草稿任务/子任务，受管会话仅可查询本会话可见任务、按需改标题或追加备注，不可改变状态、设排期/权限或操作无关私人任务），由人在看板打勾完成。停用 `task` 插件后，多机工作台、项目、Bot 与原生 Agent 对话零残留正常运行。
 
 ---
 
@@ -63,20 +63,20 @@
 
 ## 4. `harbor task` 与开机自启命令行速查
 
-用户侧 CLI 可调用全部 `harbor task` 子命令；受管会话（Bot、Worker、受管项目会话）仅在任务插件启用时放行**已绑定到当前会话的任务**的只读查询（`current` / `list` / `get`）、修改标题（`rename` / `edit --title`）与追加备注（`note` / `comment`），且当当前会话仅绑定 1 条未归档任务时可省略 `<id>` 自动定位，其余子命令、其他字段与未绑定任务一律拒绝。所有命令均支持 `--json` 与 `--home <path>`；任务 `<id>` 同时支持完整 `TaskUid`、4~8 位唯一短前缀（如 `a7f3`）以及本机存量旧整数别名：
+用户侧 CLI 可调用全部 `harbor task` 子命令；持有有效会话身份的受管会话仅在任务插件启用时获得最小受控操作面：主受管会话（Bot 主会话与用户开启的主项目会话；**不含**叶子 Worker 与旁路侧聊 side-chat）可调用 `harbor task create` 创建纯 `todo` 草稿任务或可见任务下的子任务/依赖（允许 `--title`、`--description`、`--acceptance`、`--priority`、`--planned`、`--due`、`--tags`、`--parent`、`--depends`、`--bot` 草稿指派，严禁定时/循环、`--safety`/`--native-mode`、`--session`、`--source`，且 `author` 强制记为 `session:<sessionId>`）；受管会话可对**本会话可见任务**（已绑定到本会话或由本会话创建）执行只读查询（`list` / `get <id>`）、修改标题（`rename` / `edit --title`）与追加备注（`note` / `comment`），其中 `current` 与省略 `<id>` 的 `get`/`rename`/`note` 仅匹配**实际绑定到当前会话**的任务（`boundOnly: true`，确保创建多个未绑定子任务后仍精准命中原绑定父任务），其余子命令、其他字段与无关私人任务一律拒绝。所有命令均支持 `--json` 与 `--home <path>`；任务 `<id>` 同时支持完整 `TaskUid`、4~8 位唯一短前缀（如 `a7f3`）以及本机存量旧整数别名：
 
 ```sh
-# 1. 查询与筛选（受管会话下仅返回绑定到当前会话的任务）
+# 1. 查询与筛选（受管会话下 list/get <id> 返回本会话可见任务；current 与无 id 快捷操作仅匹配已绑定任务）
 harbor task list [--all] [--scheduled] [--recurring] [--status <todo|in_progress|done|cancelled>]
 harbor task current
 harbor task get [idOrShortPrefix]
 
-# 2. 改标题与追加备注（人类与已绑定受管会话均可用；受管会话单绑定任务可省 id）
+# 2. 改标题与追加备注（人类与受管会话对可见任务均可用；受管会话单绑定任务可省 id）
 harbor task rename [a7f3] --title "新的任务标题"
 harbor task note [a7f3] --note "已完成初稿核对"
 harbor task note "已完成初稿核对"   # 受管会话单绑定任务简写
 
-# 3. 创建、编辑（可选 --bot 指派本机或 @<host>/<botId> / --session 绑定跨机会话）与导入 GitHub Issue
+# 3. 创建、编辑（主受管会话允许受控 create 纯 todo 草稿；--safety/--native-mode/--session/--source 仅限用户侧）与导入 GitHub Issue
 harbor task create --title "整理发布清单" --planned 2026-12-18 --priority 1 --tags release,docs
 harbor task create --title "审查鉴权刷新边界" --description "梳理异常分支并给出修复建议" --bot <botIdOrRemoteRef>
 harbor task edit a7f3 --due 2026-12-20T18:00:00+08:00 --acceptance "核对构建产物\n更新变更日志"

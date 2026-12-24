@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHOD, type TaskRecord } from '@harbor/contracts'
-import { runTask } from '../../../../cli/entry/internal/task.js'
+import { isManagedTaskEnv, runTask } from '../../../../cli/entry/internal/task.js'
 
 const call = vi.hoisted(() => vi.fn())
 const close = vi.hoisted(() => vi.fn(async () => {}))
@@ -42,6 +42,17 @@ const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord =
 
 describe('Managed session CLI commands (current / get / rename / note)', () => {
   beforeEach(() => {
+    for (const key of [
+      'HARBOR_MANAGED_AGENT',
+      'HARBOR_SESSION_ID',
+      'HARBOR_BOT_SESSION_ID',
+      'HARBOR_BOT_ID',
+      'HARBOR_WORKER_OWNER',
+      'HARBOR_DELEGATED_BY'
+    ]) {
+      vi.stubEnv(key, '')
+      delete process.env[key]
+    }
     vi.stubEnv('HARBOR_MANAGED_AGENT', '1')
     vi.stubEnv('HARBOR_SESSION_ID', 'sess_1')
     call.mockReset()
@@ -58,6 +69,7 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
 
     const single = await runTask({ subcommand: 'current', positionals: [], flags: {} })
     expect(single.exitCode).toBe(0)
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_LIST, { boundOnly: true })
     expect('data' in single ? single.data : undefined).toEqual(t1)
     expect('text' in single ? single.text : '').toContain('Single bound task')
     expect('text' in single ? single.text : '').toContain('已排查根因')
@@ -75,11 +87,18 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     expect('data' in multi ? multi.data : undefined).toEqual([t1, t2])
   })
 
-  it('auto-resolves single bound task on rename & note without <id>, and prompts with list when multiple tasks are bound', async () => {
+  it('auto-resolves single bound task on rename & note without <id> via boundOnly, while list and get <id> read all visible tasks', async () => {
     const t1 = makeTask('aaaa1111-1', { title: 'Old Title' })
+    const createdSubtask = makeTask('cccc3333-3', {
+      title: 'Created Subtask',
+      status: 'todo',
+      author: 'session:sess_1',
+      parent: 'aaaa1111-1',
+      sessionIds: []
+    })
     const renamedTask = { ...t1, title: 'New Title' }
 
-    // Single bound task -> rename without id
+    // Single bound task -> rename without id queries boundOnly: true
     call
       .mockResolvedValueOnce({ ok: true, value: [t1] })
       .mockResolvedValueOnce({ ok: true, value: renamedTask })
@@ -89,14 +108,14 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
       flags: { title: 'New Title' }
     })
     expect(renameRes.exitCode).toBe(0)
-    expect(call).toHaveBeenNthCalledWith(1, RPC_METHOD.TASK_LIST)
+    expect(call).toHaveBeenNthCalledWith(1, RPC_METHOD.TASK_LIST, { boundOnly: true })
     expect(call).toHaveBeenNthCalledWith(2, RPC_METHOD.TASK_CHANGE, {
       action: 'edit',
       id: 'aaaa1111-1',
       fields: { title: 'New Title' }
     })
 
-    // Single bound task -> note with positional text (no --note flag, no id)
+    // Single bound task -> note with positional text (no --note flag, no id) queries boundOnly: true
     call
       .mockResolvedValueOnce({ ok: true, value: [t1] })
       .mockResolvedValueOnce({ ok: true, value: t1 })
@@ -106,11 +125,34 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
       flags: {}
     })
     expect(notePos.exitCode).toBe(0)
+    expect(call).toHaveBeenNthCalledWith(3, RPC_METHOD.TASK_LIST, { boundOnly: true })
     expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, {
       action: 'comment',
       id: 'aaaa1111-1',
       note: '结论：已完成回归'
     })
+
+    // get without <id> queries boundOnly: true; get <id> and list query full visible tasks
+    call.mockResolvedValueOnce({ ok: true, value: [t1] })
+    const implicitGet = await runTask({ subcommand: 'get', positionals: [], flags: {} })
+    expect(implicitGet.exitCode).toBe(0)
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_LIST, { boundOnly: true })
+
+    call.mockResolvedValueOnce({ ok: true, value: [t1, createdSubtask] })
+    const explicitGet = await runTask({
+      subcommand: 'get',
+      positionals: ['cccc3333'],
+      flags: {}
+    })
+    expect(explicitGet.exitCode).toBe(0)
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_LIST)
+    expect('data' in explicitGet ? explicitGet.data : undefined).toEqual(createdSubtask)
+
+    call.mockResolvedValueOnce({ ok: true, value: [t1, createdSubtask] })
+    const listAllVisible = await runTask({ subcommand: 'list', positionals: [], flags: {} })
+    expect(listAllVisible.exitCode).toBe(0)
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_LIST)
+    expect('data' in listAllVisible ? listAllVisible.data : undefined).toEqual([t1, createdSubtask])
 
     // Explicit id + --note works directly without extra TASK_LIST lookup
     call.mockResolvedValueOnce({ ok: true, value: t1 })
@@ -152,8 +194,127 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     expect('error' in unbound ? unbound.error?.code : undefined).toBe('NOT_FOUND')
   })
 
+  it('supports controlled draft task creation while rejecting schedules, safety overrides, and leaf workers', async () => {
+    expect(isManagedTaskEnv({ HARBOR_MANAGED_AGENT: '1' })).toBe(true)
+    expect(isManagedTaskEnv({ HARBOR_SESSION_ID: 'sess_1' })).toBe(true)
+    expect(isManagedTaskEnv({})).toBe(false)
+
+    const dueIso = '2026-12-26T10:00:00.000Z'
+    const draft = makeTask('dddd4444-1', {
+      title: 'Split subtask A',
+      status: 'todo',
+      author: 'session:sess_1',
+      sessionIds: []
+    })
+    call.mockResolvedValueOnce({ ok: true, value: draft })
+
+    const created = await runTask({
+      subcommand: 'create',
+      positionals: [],
+      flags: {
+        title: 'Split subtask A',
+        description: 'Implement part A',
+        acceptance: '- [ ] Unit tests',
+        priority: '1',
+        planned: '2026-12-25',
+        due: dueIso,
+        tags: 'auth,subtask',
+        parent: 'aaaa1111-1',
+        depends: 'bbbb2222-1,bbbb2222-2',
+        bot: 'bot_reviewer',
+        note: 'Requested in chat'
+      }
+    })
+    expect(created.exitCode).toBe(0)
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, {
+      action: 'create',
+      fields: {
+        title: 'Split subtask A',
+        description: 'Implement part A',
+        acceptance: '- [ ] Unit tests',
+        priority: 1,
+        planned: '2026-12-25',
+        due: Date.parse(dueIso),
+        tags: ['auth', 'subtask'],
+        parent: 'aaaa1111-1',
+        depends: ['bbbb2222-1', 'bbbb2222-2'],
+        assigneeBotId: 'bot_reviewer'
+      },
+      note: 'Requested in chat'
+    })
+
+    call.mockClear()
+
+    // Missing title or unexpected positional argument on create is rejected before RPC
+    expect((await runTask({ subcommand: 'create', positionals: [], flags: {} })).exitCode).toBe(2)
+    expect(
+      (await runTask({ subcommand: 'create', positionals: ['unexpected'], flags: { title: 'x' } })).exitCode
+    ).toBe(2)
+
+    // Schedule, recurrence, safety, native-mode, session, and source flags are strictly rejected on managed create
+    for (const badFlags of [
+      { title: 'x', at: '2026-12-26T10:00:00Z' },
+      { title: 'x', minutes: '60' },
+      { title: 'x', every: 'daily' },
+      { title: 'x', time: '09:00' },
+      { title: 'x', timezone: 'Asia/Shanghai' },
+      { title: 'x', tz: 'Asia/Shanghai' },
+      { title: 'x', days: '1,3' },
+      { title: 'x', 'day-of-month': '15' },
+      { title: 'x', 'on-miss': 'remind' },
+      { title: 'x', safety: 'plan' },
+      { title: 'x', 'native-mode': 'codex:full-auto' },
+      { title: 'x', session: 'sess_1' },
+      { title: 'x', source: 'https://github.com/org/repo/issues/1' }
+    ] as Record<string, string>[]) {
+      const denied = await runTask({ subcommand: 'create', positionals: [], flags: badFlags })
+      expect(denied.exitCode).toBe(2)
+    }
+    expect(call).not.toHaveBeenCalled()
+
+    // Leaf worker env (HARBOR_WORKER_OWNER without HARBOR_BOT_ID) is rejected with UNAUTHORIZED before RPC
+    vi.stubEnv('HARBOR_WORKER_OWNER', 'bot_parent')
+    const leafDenied = await runTask({
+      subcommand: 'create',
+      positionals: [],
+      flags: { title: 'Leaf worker task' }
+    })
+    expect(leafDenied.exitCode).toBe(1)
+    expect('error' in leafDenied ? leafDenied.error?.code : undefined).toBe('UNAUTHORIZED')
+    expect(call).not.toHaveBeenCalled()
+
+    // 1-hop delegated Bot (has HARBOR_BOT_ID) is allowed to create drafts
+    vi.stubEnv('HARBOR_BOT_ID', 'bot_child')
+    call.mockResolvedValueOnce({ ok: true, value: draft })
+    const delegatedBotOk = await runTask({
+      subcommand: 'create',
+      positionals: [],
+      flags: { title: 'Delegated Bot draft' }
+    })
+    expect(delegatedBotOk.exitCode).toBe(0)
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects forbidden subcommands and non-title edit flags in managed sessions before opening RPC', async () => {
-    for (const subcommand of ['create', 'complete', 'cancel', 'delete', 'start', 'schedule', 'link', 'unlink']) {
+    for (const subcommand of [
+      'complete',
+      'cancel',
+      'delete',
+      'start',
+      'run-now',
+      'backlog',
+      'reopen',
+      'archive',
+      'restore',
+      'schedule',
+      'pause',
+      'resume',
+      'link',
+      'unlink',
+      'import',
+      'unmerge'
+    ]) {
       const res = await runTask({ subcommand, positionals: ['t1'], flags: { title: 'x', confirm: true } })
       expect(res.exitCode).toBe(2)
     }

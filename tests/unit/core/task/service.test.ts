@@ -443,7 +443,15 @@ it('preserves session:<id> history authors, logs old -> new rename trails, and g
       note: '标题：Initial Title → Refined Title\n按用户要求重命名'
     })
 
-    // Managed session is blocked from editing non-title fields or changing status
+    // Managed session can create plain todo drafts stamped with session:<id> author
+    const draft = tasks.command(
+      { action: 'create', fields: { title: 'Managed draft' } },
+      { kind: 'managed_session', sessionId: 'sess_abc' }
+    )
+    expect(draft.author).toBe('session:sess_abc')
+    expect(draft.status).toBe('todo')
+
+    // Managed session is blocked from editing non-title fields, scheduling on create, or changing status
     expect(() =>
       tasks.command(
         { action: 'edit', id: created.id, fields: { description: 'hijack' } },
@@ -451,8 +459,14 @@ it('preserves session:<id> history authors, logs old -> new rename trails, and g
       )
     ).toThrow('受管会话仅允许修改任务标题')
     expect(() =>
+      tasks.command(
+        { action: 'create', fields: { title: 'Timed' }, at: Date.now() + 60_000 },
+        { kind: 'managed_session', sessionId: 'sess_abc' }
+      )
+    ).toThrow('受管会话仅允许创建无定时、无权限覆盖的待办草稿任务')
+    expect(() =>
       tasks.command({ action: 'complete', id: created.id }, { kind: 'managed_session', sessionId: 'sess_abc' })
-    ).toThrow('受管会话仅允许修改任务标题或添加备注')
+    ).toThrow('受管会话仅允许受控创建待办草稿、修改任务标题或添加备注')
   } finally {
     tasks.close()
   }

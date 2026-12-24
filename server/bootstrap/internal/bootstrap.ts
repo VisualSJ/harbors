@@ -50,9 +50,6 @@ import { createPtyRuntime } from '@harbor/pty'
 import {
   createDefaultAuthzPort,
   createDeviceRegistry,
-  createManagedTokenRegistry,
-  isManagedTokenFormat,
-  verifyBearerToken,
   createSecurityAuditLogger,
   ensurePrivateDir,
   loadOrCreateToken
@@ -265,16 +262,6 @@ export async function startHarborDaemon(
     throw new Error(`Failed to prepare daemon token: ${tokenRes.error.message}`)
   }
   const token = tokenRes.value
-  const managedTokens = createManagedTokenRegistry()
-  const issueManagedToken = (ctx: {
-    readonly sessionId: string
-    readonly botId?: string | null
-    readonly workerOwner?: string | null
-    readonly delegatedBy?: string | null
-  }): string => managedTokens.issue(ctx).token
-  const revokeManagedToken = (sessionId: string): void => {
-    managedTokens.revokeSession(sessionId)
-  }
 
   const storage = createSqliteStorage(paths.dbPath)
   try {
@@ -371,9 +358,7 @@ export async function startHarborDaemon(
     processHost,
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
-    beforeSessionSpawn: botSync.beforeSessionSpawn,
-    issueManagedToken,
-    revokeManagedToken
+    beforeSessionSpawn: botSync.beforeSessionSpawn
   })
   sessionService.registerRuntime({
     kind: 'structured',
@@ -1076,25 +1061,6 @@ export async function startHarborDaemon(
   cleanupAttachments()
   const attachmentTimer = setInterval(cleanupAttachments, 3600000)
   attachmentTimer.unref()
-  const isSessionTokenActive = (s: NonNullable<ReturnType<typeof sessionService.getSession>>): boolean =>
-    s.management !== 'archived' &&
-    s.status !== 'exited' &&
-    s.runtimeState !== 'dormant' &&
-    s.runtimeState !== 'stopped' &&
-    s.runtimeState !== 'exited' &&
-    s.runtimeState !== 'failed'
-  const managedTokenRenewTimer = setInterval(() => {
-    for (const sessionId of managedTokens.listSessionIds()) {
-      const session = sessionService.getSession(sessionId)
-      if (!session) continue
-      if (isSessionTokenActive(session)) {
-        managedTokens.extendSession(sessionId)
-      } else {
-        managedTokens.revokeSession(sessionId)
-      }
-    }
-  }, 3600000)
-  managedTokenRenewTimer.unref()
   const taskTimer = setInterval(() => {
     if (available('task')) {
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
@@ -1114,8 +1080,6 @@ export async function startHarborDaemon(
   const dispatcher = createRpcDispatcher({
     authz,
     securityAudit,
-    issueManagedToken,
-    revokeManagedToken,
     readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
@@ -1311,18 +1275,16 @@ export async function startHarborDaemon(
         activeUnix ? activeUnix.close() : Promise.resolve()
       ])
       browserAttachmentUploads.clear()
-      managedTokens.revokeAll()
       deviceRegistry.close()
 
       clearTimeout(taskSyncDebounce)
       clearInterval(taskTimer)
       clearInterval(attachmentTimer)
-      clearInterval(managedTokenRenewTimer)
       evolution?.dispose()
       tasks.close()
       dispatcher.dispose()
       workers.close()
-      botSync.dispose()
+      await botSync.dispose()
       await agentSupervisor.dispose(preserveHosted ? { preserveHosted: true } : undefined).catch(() => {})
       sessionService.dispose()
       await ptyRuntime.dispose(preserveHosted ? { preserveHosted: true } : undefined).catch(() => {})
@@ -1332,8 +1294,10 @@ export async function startHarborDaemon(
       } else {
         await processHost.shutdown().catch(() => {})
       }
+      await resources.close()
       diagnostics.dispose()
       storage.close()
+      await securityAudit.close()
       await removeOwnPidFile(paths.pidPath, bootId)
     })()
 
@@ -1389,26 +1353,6 @@ export async function startHarborDaemon(
 
     const unixRes = await startUnixTransport({
       socketPath: paths.socketPath,
-      token,
-      verifyToken(candidate) {
-        if (isManagedTokenFormat(candidate)) {
-          const claims = managedTokens.verify(candidate)
-          if (!claims) return null
-          const session = sessionService.getSession(claims.sessionId)
-          if (session && !isSessionTokenActive(session)) {
-            managedTokens.revokeSession(claims.sessionId)
-            return null
-          }
-          return {
-            kind: 'managed',
-            sessionId: claims.sessionId,
-            ...(claims.botId ? { botId: claims.botId } : {}),
-            ...(claims.workerOwner ? { workerOwner: claims.workerOwner } : {}),
-            ...(claims.delegatedBy ? { delegatedBy: claims.delegatedBy } : {})
-          }
-        }
-        return verifyBearerToken(token, candidate) ? { kind: 'admin' } : null
-      },
       handler: dispatcher.handler,
       getServerInfo,
       securityAudit
