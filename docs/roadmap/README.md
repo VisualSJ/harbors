@@ -1,6 +1,6 @@
 # Harbors 路线图、需求池与方案归档
 
-本目录统一承载项目的**演进态文档**（未决想法、阶段路线、在途跨模块方案与已完成的历史过程稿），从而保证 `design/`、`architecture/`、`protocol/`、`guides/` 四个终态目录**永远只反映当前已确认或已实现的系统真相**。
+本目录统一承载项目的**演进态文档**（未决想法、阶段路线、在途跨模块方案与已完成的历史过程稿），从而保证 `design/`、`architecture/`、`protocol/`、`security/`、`guides/` 五个终态目录**永远只反映当前已确认或已实现的系统真相**。
 
 > [!IMPORTANT]
 > 本目录下的候选需求、路线图和未批准草稿（`Draft`）**不构成直接修改代码的授权**。实施前须遵循 [AGENTS.md](../../AGENTS.md) 与[文档与需求流转规范](../guides/contributing/documentation-rules.md)先对齐确认方案。
@@ -13,13 +13,14 @@
 | :--- | :--- | :--- |
 | **[milestones.md](./milestones.md)** | 宏观分阶段交付目标与完成定义（Phase 0 – Phase 3） | [演进路线与里程碑](./milestones.md) |
 | **[backlog.md](./backlog.md)** | 日常收集的**零散产品需求（`P-xxx`）与技术需求（`T-xxx`）**统一入口与分流账本 | [产品与技术需求池](./backlog.md) |
-| **`specs/`** | 跨模块、改协议或改状态机的**在途方案设计稿** | [P-017 任务中心界面与多会话导航](./specs/2026-12-task-ui.md) · [方案模板](./specs/TEMPLATE.md) |
+| **`specs/`** | 跨模块、改协议或改状态机的**在途方案设计稿** | [方案模板](./specs/TEMPLATE.md) |
 | **`archive/`** | 已完成方案、历史讨论与阶段审核（含未通过的审核） | 见下方归档列表 |
 
 ### 已归档历史记录（`archive/`）
 
 以下文档保留各阶段的设计背景、迁移过程与测试证据；核对**当前系统行为**时请查阅各自顶部指向的终态设计页或架构文档：
 
+- [2026-12-24 · P-017 任务中心界面与多会话导航](./archive/2026-12-task-ui.md)
 - [2026-12-21 · 测试完整性与变更评审](./archive/2026-12-test-gates.md)
 - [2026-12-21 · 跨机续派恢复与模块协作验收](./archive/2026-12-dispatch-recovery.md)
 - [2026-12-21 · 自动化测试规范与 Worker 配置继承试点](./archive/2026-12-automated-testing.md)（现行规则见[模块可测试性与自动化测试规范](../guides/contributing/testability.md)）

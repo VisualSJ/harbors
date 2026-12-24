@@ -63,7 +63,19 @@
 
 ## 4. `harbor task` 与开机自启命令行速查
 
-用户侧 CLI 可调用全部 `harbor task` 子命令；持有有效会话身份的受管会话仅在任务插件启用时获得最小受控操作面：主受管会话（Bot 主会话与用户开启的主项目会话；**不含**叶子 Worker 与旁路侧聊 side-chat）可调用 `harbor task create` 创建纯 `todo` 草稿任务或可见任务下的子任务/依赖（允许 `--title`、`--description`、`--acceptance`、`--priority`、`--planned`、`--due`、`--tags`、`--parent`、`--depends`、`--bot` 草稿指派，严禁定时/循环、`--safety`/`--native-mode`、`--session`、`--source`，且 `author` 强制记为 `session:<sessionId>`）；受管会话可对**本会话可见任务**（已绑定到本会话或由本会话创建）执行只读查询（`list` / `get <id>`）、修改标题（`rename` / `edit --title`）与追加备注（`note` / `comment`），其中 `current` 与省略 `<id>` 的 `get`/`rename`/`note` 仅匹配**实际绑定到当前会话**的任务（`boundOnly: true`，确保创建多个未绑定子任务后仍精准命中原绑定父任务），其余子命令、其他字段与无关私人任务一律拒绝。所有命令均支持 `--json` 与 `--home <path>`；任务 `<id>` 同时支持完整 `TaskUid`、4~8 位唯一短前缀（如 `a7f3`）以及本机存量旧整数别名：
+用户在普通终端用 `harbor task list` 查找任务。`harbor task current` 仅限受管会话，且仅匹配已绑定任务。
+
+任务插件启用后，受管会话按[任务权限矩阵](../../security/permission-matrix.md)操作。
+
+| 操作 | 受管会话的用法 |
+| --- | --- |
+| 查找 | `list` 和 `get <id>` 可查已绑定到本会话或由本会话创建的任务。`current` 和省略编号的 `get`、`rename`、`note` 仅匹配实际绑定项（`boundOnly: true`），不会选中未绑定的新草稿 |
+| 更新 | 对可见任务用 `rename` 或 `edit --title` 修改标题，用 `note` 或 `comment` 追加备注 |
+| 创建 | 用户明确要求时，Bot 主会话和用户直接开启的主项目会话可用 `create` 创建 `todo` 草稿。叶子 Worker 与旁路侧聊不能创建 |
+
+草稿可用 `--title`、`--description`、`--acceptance`、`--priority`、`--planned`、`--due`、`--tags`、`--parent`、`--depends` 和 `--bot`。父任务与依赖须可见，指派不会自动启动。不能配置定时、循环、`--safety`、`--native-mode`、`--session` 或 `--source`。服务端记录作者 `session:<sessionId>`。其他任务操作和无关私人任务对受管会话不可用。
+
+所有命令均支持 `--json` 与 `--home <path>`；任务 `<id>` 同时支持完整 `TaskUid`、4~8 位唯一短前缀（如 `a7f3`）以及本机存量旧整数别名：
 
 ```sh
 # 1. 查询与筛选（受管会话下 list/get <id> 返回本会话可见任务；current 与无 id 快捷操作仅匹配已绑定任务）

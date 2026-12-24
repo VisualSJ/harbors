@@ -52,12 +52,13 @@
 ## 2. 关键安全与稳定性不变量
 
 ### 2.1 Socket 目录属主校验
-- 严禁将带鉴权的 Unix Socket 裸放于全局共享 `/tmp`。
+- 严禁将带鉴权的 Unix Socket 裸放于全局共享 `/tmp`。本机信任模型见 [ADR-0022](../adr/ADR-0022-local-ipc.md)。
+
 | 本机进程 | 连接与凭据职责 |
 | --- | --- |
 | 浏览器 | 只连同源工作台代理，持浏览器续期密钥和临时会话，不接触 Socket 或 `daemon.token` |
-| CLI 与工作台代理 | 连接 `daemon.sock` 前校验父目录属主为当前 UID、权限为 `0o700`。用 daemon 凭据认证，代理验证浏览器 HELLO 后替换临时凭据再转发 |
-| 可信原生直连客户端 | 仅限有权读取本机凭据且支持握手的程序。Unix Socket 同样校验私有目录，Windows 须支持仅当前用户 SID 的 Named Pipe。直连 WebSocket 还须满足 Host 和 Origin 规则 |
+| CLI 与工作台代理 | 连接 `daemon.sock` 前校验父目录属主为当前 UID、权限为 `0o700`。默认 Socket 免 Token，仍需 hello 协商。工作台代理另行验证浏览器 HELLO 并替换临时凭据后转发 |
+| 可信原生直连客户端 | Unix Socket 同样校验私有目录并完成握手，Windows 须支持仅当前用户 SID 的 Named Pipe。直连 WebSocket 需要 daemon 凭据并满足 Host 和 Origin 规则 |
 
 ### 2.2 Daemon Socket 原子发布协议（零间隙切换）
 借鉴 `stablyai/orca` 经过多轮并发评审沉淀的 Socket 所有权不变量（见 [orca-and-tmux-benchmark.md](../research/orca-and-tmux-benchmark.md)）：

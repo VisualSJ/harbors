@@ -81,10 +81,16 @@ pnpm install --frozen-lockfile
 | `pnpm pack:hub` / `pnpm pack:full` / `pnpm pack:all` | 组装 `dist-release/*.tar.gz` 与 `SHA256SUMS` |
 | `pnpm release:hub` / `pnpm release:full` / `pnpm release:all` | 一键构建、打包并在隔离目录执行冒烟测试 |
 | `pnpm check:compat` | 校验版本号对齐、`COMPAT_STEPS` 连续性与 V1 样本 |
-| `pnpm check:frontend-async` | 校验前端异步闭包、目标切换版本戳与统一会话打开约束 |
+| `pnpm check:frontend-async` | 校验前端异步闭包、目标切换版本戳与统一会话打开约束，见[检查脚本](../../../scripts/check-frontend-async.mjs) |
 | `pnpm check` | 提 PR 前统一门禁（含 `build:full`、`check:tests`、`check:arch`、`check:compat`、`check:frontend-async`、`test`、`test:zero-egress`、`test:security`） |
 | `pnpm test:main` / `pnpm test:sample` | 主流程 100% 覆盖率校验 / 关键用例乱序与独立抽检 |
 | `pnpm review:tests --base <ref>` | 生成测试与门禁变更摘要，供评审核对 |
+
+### 前端异步与会话导航
+
+1. 跨 `await` 后只使用本次入参、局部值、最新 `ref.current` 或 Store 的 `getState()`。需要查找刚创建的会话时重新取状态，避免复用旧渲染中的 `sessionsById` 或导航回调。
+2. 主机、Bot 等目标可变时，为请求分配递增序号。写回前检查组件仍挂载、目标一致且序号最新。即使用户从 A 切到 B 再回到 A，也不能让最早的 A 响应覆盖新结果。
+3. 创建后打开与直接打开统一使用 `useSessionNavigation` 的 `requestOpenSession` 或 `openPageNavigation`。按 `OpenSessionOutcome` 处理结果。`opened` 表示已打开，`pending` 等待就绪，`inspected` 已进入查看路径，后二者无需报错。对 `unavailable` 提示不可用原因。业务层不要直接调用 `tools.openSession`。
 
 ### 标题规范
 

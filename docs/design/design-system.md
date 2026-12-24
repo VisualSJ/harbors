@@ -62,6 +62,6 @@
 
 ## 终端与双主题验收
 
-xterm 使用 [getTerminalTheme](../../frontend/design-system/internal/theme.ts) 提供的独立调色板，包含前背景、光标、选区和 16 个 ANSI 色位。终端画布不要求与应用背景数值相同。[终端偏好](../../frontend/design-system/internal/terminal-preferences.ts)可跟随界面或独立固定配色，字号可选 10–24px，默认 13px。
+xterm 使用 [getTerminalTheme](../../frontend/design-system/internal/theme.ts) 提供的独立调色板，包含前背景、光标、选区和 16 个 ANSI 色位。终端画布不要求与应用背景数值相同。[终端偏好](../../frontend/feature-terminal/internal/terminal-preferences.ts)可跟随界面或独立固定配色，字号可选 10–24px，默认 13px。
 
-切换界面主题后核对两种终端模式、原缓冲和滚动位置。浅色下重点查看黄色、青色、白色及其高亮版本，检查选区中仍可读。再检查工具补丁增删行、代码块、关闭按钮、焦点和禁用项。相关测试见[主题映射](../../tests/unit/frontend/design-system/theme.test.ts)与[终端偏好](../../tests/unit/frontend/design-system/terminal-preferences.test.ts)。
+切换界面主题后核对两种终端模式、原缓冲和滚动位置。浅色下重点查看黄色、青色、白色及其高亮版本，检查选区中仍可读。再检查工具补丁增删行、代码块、关闭按钮、焦点和禁用项。相关测试见[主题映射](../../tests/unit/frontend/design-system/theme.test.ts)与[终端偏好](../../tests/unit/frontend/feature-terminal/terminal-preferences.test.tsx)。
