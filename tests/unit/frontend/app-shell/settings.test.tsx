@@ -2,17 +2,18 @@
 import { expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { agentPlugin } from '../../../../frontend/feature-agent/index.js'
+import { botPlugin } from '../../../../frontend/feature-bot/index.js'
 import { availableSettings, settingsPlugin } from '../../../../frontend/feature-settings/index.js'
-import { botPlugin } from '../../../../frontend/app-shell/internal/bot-plugin.js'
 import type { SettingSection } from '../../../../frontend/plugin-api/index.js'
 
-it('keeps full Bot settings parity on mobile and opens every settings link on the requested Bot', () => {
+it('keeps full Bot settings parity on mobile, deduplicates memory into unified bot(tab="memory"), and preserves bot-notes alias', () => {
   const mobileSingleHost = { remote: true, multiHost: false, canManageLan: false, hasPluginActions: true }
-  const sections = [...settingsPlugin.settings, ...botPlugin.settings]
+  const sections = [...settingsPlugin.settings, ...agentPlugin.settings, ...botPlugin.settings]
   expect(availableSettings(settingsPlugin.settings, mobileSingleHost).some((s) => s.target === 'bot')).toBe(false)
   const bot = availableSettings(sections, mobileSingleHost).filter((s) => s.target === 'bot')
   expect(sections.some((s) => 'target' in s && (s.target as string) === 'project')).toBe(false)
-  expect(bot.map((s) => s.id)).toEqual(['bot', 'bot-notes', 'bot-run'])
+  expect(bot.map((s) => s.id)).toEqual(['bot', 'bot-run'])
   const pages: SettingSection[] = bot.map((section) => ({
     ...section,
     Page: ({ target, tab }) => <output>{target}:{section.id}:{tab}</output>
@@ -47,9 +48,30 @@ it('keeps full Bot settings parity on mobile and opens every settings link on th
       'second:bot:profile',
       'second:bot:soul',
       'second:bot:memory',
-      'second:bot-notes:',
       'second:bot-run:'
     ])
+
+    // Legacy 'bot-notes' deep link resolves cleanly to 'bot' with tab='memory'
+    act(() =>
+      root.render(
+        <settingsPlugin.Center
+          sections={pages}
+          initial={{ section: 'bot-notes', target: 'second' }}
+          onClose={() => {}}
+          conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }}
+          sources={{
+            bot: {
+              placeholder: 'prefs.chooseBot',
+              current: 'first',
+              options: ['first', 'second'].map((value) => ({ value, label: value }))
+            }
+          }}
+        />
+      )
+    )
+    expect(document.querySelector('.hb-pref-page:not([hidden]) output')?.textContent).toBe(
+      'second:bot:memory'
+    )
   } finally {
     act(() => root.unmount())
     document.body.replaceChildren()
@@ -62,13 +84,12 @@ it('consolidates Devices & Connections into the 2-section Hub & Trust page and o
   const desktopCtx = { remote: false, multiHost: false, canManageLan: true, hasPluginActions: false }
   const mobileSections = availableSettings(settingsPlugin.settings, mobileCtx)
   const desktopSections = availableSettings(settingsPlugin.settings, desktopCtx)
-  expect(mobileSections.map((s) => s.id)).toEqual(['appearance', 'adapters', 'resources', 'connection'])
-  expect(desktopSections.map((s) => s.id)).toEqual(['appearance', 'adapters', 'resources', 'connection'])
+  expect(mobileSections.map((s) => s.id)).toEqual(['appearance', 'connection'])
+  expect(desktopSections.map((s) => s.id)).toEqual(['appearance', 'connection'])
 
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   try {
-    // Legacy 'nodes' / 'phone' locations normalize directly to the unified 2-section 'connection' page.
     act(() =>
       root.render(
         <settingsPlugin.Center

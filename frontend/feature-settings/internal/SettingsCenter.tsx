@@ -1,16 +1,13 @@
-import { PluginBoundary } from '../../design-system/index.js'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Banner, BoxIcon, Button, CpuIcon, Field, FolderIcon, Input, Modal, PaletteIcon,
-  Select, ServerIcon, SettingsIcon, TerminalIcon, useOverlayHistory, useT, type I18nKey
+  Banner, Button, CpuIcon, Field, Input, Modal, PaletteIcon,
+  PluginBoundary, Select, ServerIcon, SettingsIcon, useOverlayHistory, useT, type I18nKey
 } from '../../design-system/index.js'
 import { resolveSettingsLocation, settingsGroups, settingsLinks } from './navigation.js'
 import { SettingsResources, type ConnectionSnapshot } from '../../state-settings/index.js'
 import type { SettingSection, SettingsLocation } from '../../plugin-api/index.js'
-import { AgentAdaptersPage } from './AgentAdaptersPage.js'
-import { ResourceRootsPage } from './ResourceRootsPage.js'
 import { AuthorizedBrowsersSection, HubGatewaySection, useHubStatusController } from './LanManager.js'
-import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
+import { Appearance } from './SettingsPanel.js'
 import './settings.css'
 
 const EMPTY_TARGET_OPTION = '__hb_empty_target__'
@@ -51,25 +48,12 @@ function DevicesAndConnectionsSettings() {
   )
 }
 
-export const terminalSection: SettingSection = {
-  id: 'terminal', group: 'device', label: 'nav.terminal', keywords: 'font size palette 字体 字号 配色',
-  navigation: { group: { label: 'prefs.general', order: 10 }, order: 30, icon: TerminalIcon },
-  offline: true, useFields: useTerminalFields, Page: TerminalPreview
-}
 export const settingsPlugin = {
   id: 'harbor.settings', label: 'settings.title', required: true, panels: [],
   settings: [
     { id: 'appearance', group: 'device', label: 'settings.appearance', keywords: 'theme language 语言 主题',
       navigation: { group: { label: 'prefs.general', order: 10 }, order: 10, icon: PaletteIcon },
       offline: true, Page: Appearance },
-    { id: 'adapters', group: 'runtime', label: 'prefs.adapters',
-      navigation: { group: { label: 'prefs.general', order: 10 }, order: 35, icon: BoxIcon },
-      keywords: 'adapter agent plugin custom cursor opencode aider 适配器 插件 自定义 版本 兼容',
-      Page: AgentAdaptersPage },
-    { id: 'resources', group: 'runtime', label: 'prefs.resourceRoots',
-      navigation: { group: { label: 'prefs.general', order: 10 }, order: 38, icon: FolderIcon },
-      keywords: 'resource roots folder directory path preview HARBOR_RESOURCE_ROOTS 授权 目录 资源 预览 文件',
-      Page: ResourceRootsPage },
     { id: 'connection', group: 'service', label: 'prefs.devices', offline: true,
       aliases: ['nodes', 'phone'],
       navigation: { group: { label: 'prefs.general', order: 10 }, order: 40, icon: ServerIcon },

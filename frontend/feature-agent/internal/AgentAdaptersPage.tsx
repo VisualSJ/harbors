@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type {
   AgentCatalogEntry,
   AgentPluginDiagnostic,
@@ -9,22 +9,21 @@ import {
   Banner,
   Button,
   CircleAlertIcon,
+  ConfirmDialog,
   CopyButton,
-  Field,
   FolderIcon,
   Input,
   LinkIcon,
   PlusIcon,
   RefreshIcon,
-  Select,
   TrashIcon,
   useI18n,
   type I18nKey
 } from '../../design-system/index.js'
 import type { SettingsPageProps } from '../../plugin-api/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
-import { SettingsResources } from '../../state-settings/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
+import './agent.css'
 
 function reasonLabelKey(reason: AgentPluginRejectReason): I18nKey {
   switch (reason) {
@@ -50,11 +49,15 @@ function folderTailName(dirPath: string): string {
   return parts[parts.length - 1] ?? dirPath
 }
 
-export function AgentAdaptersPage({ status }: SettingsPageProps) {
+interface PendingRemoveTarget {
+  readonly key: string
+  readonly name: string
+  readonly linked: boolean
+}
+
+export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
   const { locale, t } = useI18n()
-  const resources = useContext(SettingsResources)
-  const [selectedHost, setSelectedHost] = useState('')
-  const host = selectedHost
+  const host = target
 
   const hostState = useAgentsStore((s) => s.pluginsByHost[host || ''])
   const fallbackCatalog = useAgentsStore((s) => s.catalog)
@@ -67,6 +70,7 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
   const [folderPath, setFolderPath] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [pendingRemove, setPendingRemove] = useState<PendingRemoveTarget | null>(null)
 
   const [browsing, setBrowsing] = useState(false)
   const [browseDir, setBrowseDir] = useState<{
@@ -93,8 +97,13 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
   useEffect(() => {
     browseSeqRef.current += 1
     actionSeqRef.current += 1
+    setActionBusy(false)
+    setActionError('')
+    setShowAddFolder(false)
+    setBrowsing(false)
     setBrowseLoading(false)
     setBrowseDir(null)
+    setPendingRemove(null)
   }, [host])
 
   useEffect(() => {
@@ -171,22 +180,6 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
   return (
     <div className="hb-pref-form hb-adapters-page">
       <p>{t('prefs.adaptersDesc')}</p>
-
-      {resources?.hosts && resources.hosts.length > 1 ? (
-        <Field label={t('prefs.targetHost')}>
-          <Select
-            value={host || 'local'}
-            disabled={actionBusy}
-            options={resources.hosts.map((h) => ({ value: h.id || 'local', label: h.name }))}
-            onValueChange={(next) => {
-              setActionError('')
-              setShowAddFolder(false)
-              setBrowsing(false)
-              setSelectedHost(next === 'local' ? '' : next)
-            }}
-          />
-        </Field>
-      ) : null}
 
       <div className="hb-adapters-toolbar">
         <div className="hb-adapters-toolbar__meta">
@@ -357,6 +350,7 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
             {rejected.map((diag) => {
               const title = diag.displayName ?? diag.id ?? folderTailName(diag.pluginDir)
               const removeKey = diag.id ?? diag.pluginDir
+              const isLinked = diag.pluginSource === 'linked'
               return (
                 <article
                   key={`${diag.pluginSource}:${diag.pluginDir}`}
@@ -375,7 +369,7 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
                       <Badge variant={reasonBadgeVariant(diag.reason)}>
                         {t(reasonLabelKey(diag.reason))}
                       </Badge>
-                      {diag.pluginSource === 'linked' ? (
+                      {isLinked ? (
                         <Badge variant="accent">
                           <LinkIcon size={11} aria-hidden /> {t('prefs.adaptersSourceLinked')}
                         </Badge>
@@ -386,12 +380,12 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
                         size="sm"
                         variant="ghost"
                         disabled={actionBusy}
-                        onClick={() => void handleRemovePlugin(removeKey)}
+                        onClick={() =>
+                          setPendingRemove({ key: removeKey, name: title, linked: isLinked })
+                        }
                       >
                         <TrashIcon size={13} aria-hidden />
-                        {diag.pluginSource === 'linked'
-                          ? t('prefs.adaptersUnlink')
-                          : t('prefs.adaptersRemove')}
+                        {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
                       </Button>
                     ) : null}
                   </div>
@@ -469,7 +463,13 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
                       size="sm"
                       variant="ghost"
                       disabled={actionBusy}
-                      onClick={() => void handleRemovePlugin(entry.kind)}
+                      onClick={() =>
+                        setPendingRemove({
+                          key: entry.kind,
+                          name: entry.displayName,
+                          linked: isLinked
+                        })
+                      }
                     >
                       <TrashIcon size={13} aria-hidden />
                       {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
@@ -507,6 +507,28 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
           })}
         </div>
       </section>
+
+      {pendingRemove && !actionBusy ? (
+        <ConfirmDialog
+          title={t(
+            pendingRemove.linked
+              ? 'prefs.adaptersConfirmUnlinkTitle'
+              : 'prefs.adaptersConfirmRemoveTitle'
+          )}
+          confirmLabel={t(pendingRemove.linked ? 'prefs.adaptersUnlink' : 'prefs.adaptersRemove')}
+          onClose={() => setPendingRemove(null)}
+          onConfirm={() => void handleRemovePlugin(pendingRemove.key)}
+        >
+          <p>
+            {t(
+              pendingRemove.linked
+                ? 'prefs.adaptersConfirmUnlinkDesc'
+                : 'prefs.adaptersConfirmRemoveDesc',
+              { name: pendingRemove.name }
+            )}
+          </p>
+        </ConfirmDialog>
+      ) : null}
     </div>
   )
 }

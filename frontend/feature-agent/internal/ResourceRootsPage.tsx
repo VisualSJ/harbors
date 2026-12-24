@@ -1,28 +1,60 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { DefaultsRow } from '@harbor/contracts'
-import { Banner, Button, Field, Input, Select, TrashIcon, useT } from '../../design-system/index.js'
-import { DefaultsContext, SettingsResources, settings, useDefaults } from '../../state-settings/index.js'
+import { Banner, Button, Field, Input, TrashIcon, useT } from '../../design-system/index.js'
 import type { SettingsPageProps } from '../../plugin-api/index.js'
+import { DefaultsContext, settings, useDefaults } from '../../state-settings/index.js'
+import './agent.css'
 
 function isValidRootInput(raw: string): boolean {
   const trimmed = raw.trim()
   if (!trimmed || trimmed.includes('\0')) return false
-  return trimmed.startsWith('/') || trimmed === '~' || trimmed.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(trimmed)
+  return (
+    trimmed.startsWith('/') ||
+    trimmed === '~' ||
+    trimmed.startsWith('~/') ||
+    /^[A-Za-z]:[\\/]/.test(trimmed)
+  )
 }
 
-export function ResourceRootsPage(_props: SettingsPageProps) {
+export function ResourceRootsPage({ target, status }: SettingsPageProps) {
   const t = useT()
-  const resources = useContext(SettingsResources)
-  const [selectedHost, setSelectedHost] = useState('')
-  const host = selectedHost
-  const local = useContext(DefaultsContext)!
-  const remote = useDefaults(host, host)
-  const { data, error, reload } = host ? remote : local
+  const host = target
+  const local = useContext(DefaultsContext)
+  const remote = useDefaults(host ? host : '', host)
+  const activeDefaults = host ? remote : local
+  const data = activeDefaults?.data
+  const error = activeDefaults?.error ?? ''
+  const reload = () => activeDefaults?.reload()
 
   const [inputValue, setInputValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [saved, setSaved] = useState(false)
+
+  const mountedRef = useRef(true)
+  const hostRef = useRef(host)
+  hostRef.current = host
+  const saveSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    saveSeqRef.current += 1
+    setBusy(false)
+    setFailure('')
+    setSaved(false)
+    setInputValue('')
+  }, [host])
+
+  const dirty = inputValue.trim().length > 0
+  useEffect(() => {
+    status(dirty, busy)
+  }, [status, dirty, busy])
 
   if (!data) {
     return error ? (
@@ -38,8 +70,10 @@ export function ResourceRootsPage(_props: SettingsPageProps) {
   const currentRow: DefaultsRow = stored ?? { scope: 'global', id: '', version: 0, values: {} }
   const roots = currentRow.values.resourceRoots ?? []
 
-  async function saveRoots(nextRoots: string[]) {
-    if (busy) return
+  async function saveRoots(nextRoots: string[]): Promise<boolean> {
+    if (busy) return false
+    const seq = ++saveSeqRef.current
+    const activeHost = host
     setBusy(true)
     setFailure('')
     setSaved(false)
@@ -49,15 +83,19 @@ export function ResourceRootsPage(_props: SettingsPageProps) {
     } else {
       delete nextValues.resourceRoots
     }
-    const result = await settings.save({ ...currentRow, values: nextValues }, host)
+    const result = await settings.save({ ...currentRow, values: nextValues }, activeHost)
+    if (!mountedRef.current || seq !== saveSeqRef.current || hostRef.current !== activeHost) {
+      return false
+    }
     setBusy(false)
     if (!result.ok) {
       setFailure(result.error.code === 'CONFLICT' ? t('prefs.conflict') : result.error.message)
       reload()
-      return
+      return false
     }
     setSaved(true)
     reload()
+    return true
   }
 
   async function handleAdd() {
@@ -71,31 +109,19 @@ export function ResourceRootsPage(_props: SettingsPageProps) {
       setFailure('')
       return
     }
-    await saveRoots([...roots, trimmed])
-    setInputValue('')
+    const ok = await saveRoots([...roots, trimmed])
+    if (ok) {
+      setInputValue('')
+    }
   }
 
-  async function handleRemove(target: string) {
-    await saveRoots(roots.filter((item) => item !== target))
+  async function handleRemove(dir: string) {
+    await saveRoots(roots.filter((item) => item !== dir))
   }
 
   return (
     <div className="hb-pref-form">
       <p>{t('prefs.resourceRootsDesc')}</p>
-      {resources?.hosts && resources.hosts.length > 1 && (
-        <Field label={t('prefs.targetHost')}>
-          <Select
-            value={host || 'local'}
-            disabled={busy}
-            options={resources.hosts.map((h) => ({ value: h.id || 'local', label: h.name }))}
-            onValueChange={(v) => {
-              setFailure('')
-              setSaved(false)
-              setSelectedHost(v === 'local' ? '' : v)
-            }}
-          />
-        </Field>
-      )}
       <Field label={t('prefs.resourceRootsAdd')} hint={t('prefs.resourceRootsEnvHint')}>
         <div className="hb-resource-roots__add">
           <Input
@@ -105,6 +131,7 @@ export function ResourceRootsPage(_props: SettingsPageProps) {
             maxLength={4096}
             onChange={(e) => {
               setInputValue(e.target.value)
+              setSaved(false)
               if (failure) setFailure('')
             }}
             onKeyDown={(e) => {
@@ -114,20 +141,30 @@ export function ResourceRootsPage(_props: SettingsPageProps) {
               }
             }}
           />
-          <Button variant="primary" disabled={busy || !inputValue.trim()} onClick={() => void handleAdd()}>
+          <Button
+            variant="primary"
+            disabled={busy || !inputValue.trim()}
+            onClick={() => void handleAdd()}
+          >
             {t('prefs.resourceRootsAdd')}
           </Button>
         </div>
       </Field>
       {failure && <Banner variant="warning">{failure}</Banner>}
-      {saved && !failure && <span role="status" className="hb-resource-roots__status">{t('common.saved')}</span>}
+      {saved && !failure && (
+        <span role="status" className="hb-resource-roots__status">
+          {t('common.saved')}
+        </span>
+      )}
       {roots.length === 0 ? (
         <p className="hb-resource-roots__empty">{t('prefs.resourceRootsEmpty')}</p>
       ) : (
         <ul className="hb-resource-roots__list">
           {roots.map((dir) => (
             <li key={dir} className="hb-resource-roots__item">
-              <code className="hb-resource-roots__path" title={dir}>{dir}</code>
+              <code className="hb-resource-roots__path" title={dir}>
+                {dir}
+              </code>
               <Button
                 size="sm"
                 variant="ghost"

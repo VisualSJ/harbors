@@ -27,7 +27,6 @@ export interface ScopeRailProps {
   readonly getBotStatus: (botId: string) => ScopeRailItemStatus
   readonly getWorkspaceStatus: (workspaceId: string) => ScopeRailItemStatus
   readonly pluginEntries?: ReactNode
-  readonly quotaAction?: ReactNode
   readonly statusAction?: ReactNode
   readonly extraFooterActions?: ReactNode
   readonly onExpandSidebar: () => void
@@ -48,7 +47,6 @@ export function ScopeRail({
   getBotStatus,
   getWorkspaceStatus,
   pluginEntries,
-  quotaAction,
   statusAction,
   extraFooterActions,
   onExpandSidebar,
@@ -164,9 +162,8 @@ export function ScopeRail({
       </div>
 
       <div className="hb-rail-footer">
-        {quotaAction}
-        {statusAction}
         {extraFooterActions}
+        {statusAction}
         <Tooltip content={t('settings.title')} side="right">
           <button
             type="button"

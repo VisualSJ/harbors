@@ -89,3 +89,15 @@
 @container (max-height: 220px) {
   .hb-terminal { min-height: 160px; }
 }
+
+.hb-terminal-sample {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  line-height: 1.55;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+
+.hb-pref-page .hb-terminal-sample {
+  padding: 22px;
+}

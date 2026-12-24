@@ -152,7 +152,7 @@ function PairQrCard({
             </Badge>
           )}
         </div>
-        <div className={`hb-adapter-card__cmd${expired ? ' hb-adapter-card__cmd--expired' : ''}`}>
+        <div className={`hb-pref-card__code${expired ? ' hb-pref-card__code--expired' : ''}`}>
           <code>{url}</code>
           {expired ? (
             onRefresh ? (
@@ -497,17 +497,17 @@ export function HubGatewaySection({
   return (
     <div className="hb-pref-form">
       {pending.length > 0 && (
-        <section className="hb-adapters-section" aria-live="polite" data-testid="hub-pending-sas">
-          <h4 className="hb-adapters-section__title hb-adapters-section__title--warning">
+        <section className="hb-pref-section" aria-live="polite" data-testid="hub-pending-sas">
+          <h4 className="hb-pref-section__title hb-pref-section__title--warning">
             {t('hub.pendingTitle', { count: pending.length })}
           </h4>
           <p>{t('hub.pendingHint')}</p>
-          <div className="hb-adapters-list">
+          <div className="hb-pref-section">
             {pending.map((req) => (
-              <article key={req.requestId} className="hb-adapter-card hb-adapter-card--rejected">
-                <div className="hb-adapter-card__header">
-                  <div className="hb-adapter-card__title-group">
-                    <span className="hb-adapter-card__name">{req.name}</span>
+              <article key={req.requestId} className="hb-pref-card hb-pref-card--warning">
+                <div className="hb-pref-card__header">
+                  <div className="hb-pref-card__title-group">
+                    <span className="hb-pref-card__title">{req.name}</span>
                     <Badge variant="warning">
                       {t(req.kind === 'device' ? 'hub.kindDevice' : 'hub.kindNode')}
                     </Badge>
@@ -520,7 +520,7 @@ export function HubGatewaySection({
                 {req.kind === 'device' && <label>{t('hub.trustExpiryDays')} <input type="number" min={1} max={3650} value={expiryDays[req.requestId] ?? ''} onChange={event => setExpiryDays(old => ({ ...old, [req.requestId]: event.target.value }))} /></label>}
                 <div className="hb-lan-row">
                   <strong className="hb-lan-code" data-testid="sas-code">{req.code}</strong>
-                  <div className="hb-adapters-toolbar__actions">
+                  <div className="hb-pref-card__actions">
                     {req.kind === 'device' ? (
                       <Button
                         size="sm"
@@ -593,14 +593,14 @@ export function HubGatewaySection({
             </Banner>
           )}
 
-          <article className="hb-adapter-card" data-testid="hub-pair-web-card">
-            <div className="hb-adapter-card__header">
-              <div className="hb-adapter-card__title-group">
-                <span className="hb-adapter-card__name">{t('hub.pairWebTitle')}</span>
+          <article className="hb-pref-card" data-testid="hub-pair-web-card">
+            <div className="hb-pref-card__header">
+              <div className="hb-pref-card__title-group">
+                <span className="hb-pref-card__title">{t('hub.pairWebTitle')}</span>
               </div>
             </div>
-            <p className="hb-adapter-card__desc">{t('hub.pairWebDesc')}</p>
-            <div className="hb-adapters-toolbar">
+            <p className="hb-pref-card__desc">{t('hub.pairWebDesc')}</p>
+            <div className="hb-pref-card__header">
               <Input
                 value={pairWebDraft}
                 placeholder={t('hub.pairWebPlaceholder')}
@@ -638,10 +638,10 @@ export function HubGatewaySection({
             </div>
           </article>
 
-          <article className="hb-adapter-card" data-testid="hub-lan-card">
-            <div className="hb-adapter-card__header">
-              <div className="hb-adapter-card__title-group">
-                <span className="hb-adapter-card__name">{t('hub.lanTitle')}</span>
+          <article className="hb-pref-card" data-testid="hub-lan-card">
+            <div className="hb-pref-card__header">
+              <div className="hb-pref-card__title-group">
+                <span className="hb-pref-card__title">{t('hub.lanTitle')}</span>
                 {(() => {
                   const badge = describeHubLinkState(status?.lanLinkState, {
                     loaded: Boolean(status),
@@ -668,9 +668,9 @@ export function HubGatewaySection({
                 {t(status?.allowLan ? 'hub.lanDisable' : 'hub.lanEnable')}
               </Button>
             </div>
-            <p className="hb-adapter-card__desc">{t('hub.lanDesc')}</p>
+            <p className="hb-pref-card__desc">{t('hub.lanDesc')}</p>
             {status?.lanLastError && !status.allowLan && (
-              <small className="hb-adapter-card__reason">{status.lanLastError}</small>
+              <small className="hb-pref-card__desc">{status.lanLastError}</small>
             )}
 
             {status?.allowLan && (
@@ -684,7 +684,7 @@ export function HubGatewaySection({
                     onRefresh={() => refreshInvite('lan')}
                   />
                 ) : null}
-                <div className="hb-adapters-toolbar">
+                <div className="hb-pref-card__header">
                   <Button
                     size="sm"
                     disabled={busy}
@@ -697,22 +697,22 @@ export function HubGatewaySection({
                 </div>
                 {status.lanWsUrl && (
                   <Disclosure summary={t('hub.peerHubInfo')}>
-                    <div className="hb-adapter-card__cmd">
-                      <span className="hb-adapter-card__cmd-label">WS</span>
+                    <div className="hb-pref-card__code">
+                      <span className="hb-pref-card__code-label">WS</span>
                       <code>{status.lanWsUrl}</code>
                       <CopyButton text={status.lanWsUrl} />
                     </div>
-                    <small className="hb-adapter-card__desc">{t('hub.secretStoredInFile')}</small>
+                    <small className="hb-pref-card__desc">{t('hub.secretStoredInFile')}</small>
                   </Disclosure>
                 )}
               </>
             )}
           </article>
 
-          <article className="hb-adapter-card" data-testid="hub-official-card">
-            <div className="hb-adapter-card__header">
-              <div className="hb-adapter-card__title-group">
-                <span className="hb-adapter-card__name">{t('hub.officialTitle')}</span>
+          <article className="hb-pref-card" data-testid="hub-official-card">
+            <div className="hb-pref-card__header">
+              <div className="hb-pref-card__title-group">
+                <span className="hb-pref-card__title">{t('hub.officialTitle')}</span>
                 {(() => {
                   const badge = describeHubLinkState(status?.officialLinkState, {
                     loaded: Boolean(status),
@@ -741,11 +741,11 @@ export function HubGatewaySection({
                 {t(status?.allowOfficial ? 'hub.officialDisable' : 'hub.officialEnable')}
               </Button>
             </div>
-            <p className="hb-adapter-card__desc">{t('hub.officialDesc')}</p>
-            <div className="hb-adapter-card__path">{status?.officialUrl ?? 'wss://relay.itharbors.com/ws'}</div>
+            <p className="hb-pref-card__desc">{t('hub.officialDesc')}</p>
+            <div className="hb-pref-card__meta">{status?.officialUrl ?? 'wss://relay.itharbors.com/ws'}</div>
 
             {status?.allowOfficial && status.officialLastError && !status.officialOnline && (
-              <small className="hb-adapter-card__reason">{status.officialLastError}</small>
+              <small className="hb-pref-card__desc">{status.officialLastError}</small>
             )}
 
             {status?.allowOfficial && status.officialOnline && (
@@ -760,7 +760,7 @@ export function HubGatewaySection({
                     onRefresh={() => refreshInvite('official')}
                   />
                 ) : null}
-                <div className="hb-adapters-toolbar">
+                <div className="hb-pref-card__header">
                   <Button
                     size="sm"
                     disabled={busy}
@@ -775,10 +775,10 @@ export function HubGatewaySection({
             )}
           </article>
 
-          <section className="hb-adapters-section" data-testid="hub-upstreams-section">
-            <div className="hb-adapters-toolbar">
+          <section className="hb-pref-section" data-testid="hub-upstreams-section">
+            <div className="hb-pref-card__header">
               <div>
-                <h4 className="hb-adapters-section__title">{t('hub.upstreamsTitle')}</h4>
+                <h4 className="hb-pref-section__title">{t('hub.upstreamsTitle')}</h4>
                 <p>{t('hub.upstreamsDesc')}</p>
               </div>
               <Button
@@ -793,7 +793,7 @@ export function HubGatewaySection({
             </div>
 
             {addingHub && (
-              <div className="hb-adapters-mount-box" data-testid="hub-add-form">
+              <div className="hb-pref-card" data-testid="hub-add-form">
                 <div className="hb-settings-grid">
                   <Field label={t('hub.hubName')} htmlFor="hb-new-hub-name">
                     <Input
@@ -833,7 +833,7 @@ export function HubGatewaySection({
                     />
                   </Field>
                 </div>
-                <div className="hb-adapters-toolbar__actions">
+                <div className="hb-pref-card__actions">
                   <Button
                     size="sm"
                     variant="primary"
@@ -867,14 +867,14 @@ export function HubGatewaySection({
             )}
 
             {(status?.upstreams.length ?? 0) === 0 ? (
-              <div className="hb-memory-empty">{t('hub.noUpstreams')}</div>
+              <div className="hb-pref-empty">{t('hub.noUpstreams')}</div>
             ) : (
-              <div className="hb-adapters-list">
+              <div className="hb-pref-section">
                 {status?.upstreams.map((u) => (
-                  <article key={u.hubId} className="hb-adapter-card" data-hub-id={u.hubId}>
-                    <div className="hb-adapter-card__header">
-                      <div className="hb-adapter-card__title-group">
-                        <span className="hb-adapter-card__name">{u.name}</span>
+                  <article key={u.hubId} className="hb-pref-card" data-hub-id={u.hubId}>
+                    <div className="hb-pref-card__header">
+                      <div className="hb-pref-card__title-group">
+                        <span className="hb-pref-card__title">{u.name}</span>
                         {(() => {
                           const badge = describeHubLinkState(u.linkState, {
                             loaded: true,
@@ -896,7 +896,7 @@ export function HubGatewaySection({
                             : t(u.visibility === 'discoverable' ? 'hub.visDiscoverable' : 'hub.visPaired')}
                         </Badge>
                       </div>
-                      <div className="hb-adapters-toolbar__actions">
+                      <div className="hb-pref-card__actions">
                         {u.online && u.enabled && (
                           <Button
                             size="sm"
@@ -935,9 +935,9 @@ export function HubGatewaySection({
                         </Button>
                       </div>
                     </div>
-                    <div className="hb-adapter-card__path">{u.url}</div>
+                    <div className="hb-pref-card__meta">{u.url}</div>
                     {u.lastError && !u.online && u.enabled && (
-                      <small className="hb-adapter-card__reason">{u.lastError}</small>
+                      <small className="hb-pref-card__desc">{u.lastError}</small>
                     )}
                   </article>
                 ))}
@@ -962,12 +962,12 @@ export function AuthorizedBrowsersSection({
   const nowMs = status?.serverTimeMs ?? Date.now()
 
   return (
-    <section className="hb-adapters-section" data-testid="hub-authorized-browsers">
-      <h4 className="hb-adapters-section__title">{t('hub.browsersTitle')}</h4>
+    <section className="hb-pref-section" data-testid="hub-authorized-browsers">
+      <h4 className="hb-pref-section__title">{t('hub.browsersTitle')}</h4>
       {devices.length === 0 ? (
-        <div className="hb-memory-empty">{t('hub.noBrowsers')}</div>
+        <div className="hb-pref-empty">{t('hub.noBrowsers')}</div>
       ) : (
-        <div className="hb-adapters-list">
+        <div className="hb-pref-section">
           {devices.map((device) => {
             const graceDays =
               device.graceExpiresAtMs !== undefined
@@ -978,10 +978,10 @@ export function AuthorizedBrowsersSection({
             const showExpiryWarn = graceDays === undefined && remainingDays <= 7
 
             return (
-              <article key={device.deviceId} className="hb-adapter-card">
-                <div className="hb-adapter-card__header">
-                  <div className="hb-adapter-card__title-group">
-                    <span className="hb-adapter-card__name">
+              <article key={device.deviceId} className="hb-pref-card">
+                <div className="hb-pref-card__header">
+                  <div className="hb-pref-card__title-group">
+                    <span className="hb-pref-card__title">
                       <bdi>{device.name}</bdi>
                     </span>
                     <Badge variant="neutral">{t('hub.viaRoute', { hub: device.hubName })}</Badge>
@@ -996,7 +996,7 @@ export function AuthorizedBrowsersSection({
                       </Badge>
                     )}
                   </div>
-                  <div className="hb-adapters-toolbar__actions">
+                  <div className="hb-pref-card__actions">
                     <Button
                       size="sm"
                       variant="danger"
@@ -1034,7 +1034,7 @@ export function AuthorizedBrowsersSection({
                   <label>{t('hub.trustExpiryDays')} <input type="number" min={1} max={3650} value={expiryEdits[device.deviceId] ?? ''} onChange={event => setExpiryEdits(old => ({ ...old, [device.deviceId]: event.target.value }))} /></label>
                   <Button size="sm" disabled={busy || Boolean(expiryEdits[device.deviceId]) && (!Number.isInteger(Number(expiryEdits[device.deviceId])) || Number(expiryEdits[device.deviceId]) < 1 || Number(expiryEdits[device.deviceId]) > 3650)} onClick={() => void runManage({ action: 'setDeviceExpiry', deviceId: device.deviceId, ...(expiryEdits[device.deviceId] ? { expiresInDays: Number(expiryEdits[device.deviceId]) } : {}) })}>{t('hub.applyExpiry')}</Button>
                 </div>
-                <small className="hb-adapter-card__path">
+                <small className="hb-pref-card__meta">
                   ID: {device.deviceId.slice(0, 16)} ·{' '}
                   {device.expiresAtMs >= 8_640_000_000_000_000 ? t('hub.noExpiry') : t('lan.approved', {
                     approved: new Date(device.approvedAtMs).toLocaleDateString(),

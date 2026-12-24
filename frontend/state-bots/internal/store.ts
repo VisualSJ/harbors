@@ -57,9 +57,18 @@ export interface BotsState {
   readonly updatingByBot: Readonly<Record<BotId, boolean>>
   readonly loadingMemoryByBot: Readonly<Record<BotId, boolean>>
   readonly savingMemoryByBot: Readonly<Record<BotId, boolean>>
+  readonly createModalOpen: boolean
+  readonly removeModalBotId: BotId | null
+  readonly conversationModalBotId: BotId | null
   readonly error: string | null
 
   setActiveBot: (botId: BotId | null) => void
+  openCreateModal: () => void
+  closeCreateModal: () => void
+  openRemoveModal: (botId: BotId) => void
+  closeRemoveModal: () => void
+  openConversationModal: (botId: BotId) => void
+  closeConversationModal: () => void
   loadBots: () => Promise<boolean>
   createConversation: (
     botId: BotId,
@@ -194,6 +203,9 @@ const initialState = {
   updatingByBot: {} as Readonly<Record<BotId, boolean>>,
   loadingMemoryByBot: {} as Readonly<Record<BotId, boolean>>,
   savingMemoryByBot: {} as Readonly<Record<BotId, boolean>>,
+  createModalOpen: false,
+  removeModalBotId: null as BotId | null,
+  conversationModalBotId: null as BotId | null,
   error: null as string | null
 }
 
@@ -271,6 +283,25 @@ export const useBotsStore = create<BotsState>((set, get) => ({
 
   setActiveBot: (botId) => {
     set({ activeBotId: botId })
+  },
+
+  openCreateModal: () => {
+    set({ error: null, createModalOpen: true })
+  },
+  closeCreateModal: () => {
+    set({ createModalOpen: false })
+  },
+  openRemoveModal: (botId) => {
+    set({ error: null, removeModalBotId: botId })
+  },
+  closeRemoveModal: () => {
+    set({ error: null, removeModalBotId: null })
+  },
+  openConversationModal: (botId) => {
+    set({ error: null, conversationModalBotId: botId })
+  },
+  closeConversationModal: () => {
+    set({ conversationModalBotId: null })
   },
 
   loadBots: async () => {

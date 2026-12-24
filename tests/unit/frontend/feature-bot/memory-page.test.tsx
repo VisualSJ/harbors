@@ -3,8 +3,9 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computeMemoryLineAnchor, ok, type RequestResults } from '@harbor/contracts'
-import { MemoryPage } from '../../../../frontend/feature-settings/index.js'
-import { SettingsResources, settings } from '../../../../frontend/state-settings/index.js'
+import { MemoryPage } from '../../../../frontend/feature-bot/index.js'
+import { botService } from '../../../../frontend/state-bots/index.js'
+import { SettingsResources } from '../../../../frontend/state-settings/index.js'
 
 async function flush() {
   await act(async () => {
@@ -24,15 +25,16 @@ describe('MemoryPage checklist & evolution interactions', () => {
 
     const oldRule = '- [x] Old build command'
     const anchor = computeMemoryLineAnchor(oldRule, 2)
-    let text = [
-      '## Rules',
-      oldRule,
-      `- [ ] [替换上条] Use pnpm check before commit <!-- ev:sess_worker_1#18 replaces:${anchor} -->`,
-      '- [ ] Avoid noisy candidate <!-- ev:sess_worker_2#9 -->'
-    ].join('\n') + '\n'
+    let text =
+      [
+        '## Rules',
+        oldRule,
+        `- [ ] [替换上条] Use pnpm check before commit <!-- ev:sess_worker_1#18 replaces:${anchor} -->`,
+        '- [ ] Avoid noisy candidate <!-- ev:sess_worker_2#9 -->'
+      ].join('\n') + '\n'
     let version = 'a'.repeat(64)
 
-    const memorySpy = vi.spyOn(settings, 'memory').mockImplementation(async (input) => {
+    const memorySpy = vi.spyOn(botService, 'memory').mockImplementation(async (input) => {
       if (input.action === 'save' && input.text !== undefined) {
         text = input.text
         version = 'b'.repeat(64)
@@ -46,7 +48,7 @@ describe('MemoryPage checklist & evolution interactions', () => {
         status: 'manual'
       })
     })
-    const statusSpy = vi.spyOn(settings, 'evolutionStatus').mockResolvedValue(
+    const statusSpy = vi.spyOn(botService, 'evolutionStatus').mockResolvedValue(
       ok<RequestResults['evolution.status']>({
         botId: 'bot_1',
         enabled: true,
@@ -59,7 +61,7 @@ describe('MemoryPage checklist & evolution interactions', () => {
         dismissedCount: 0
       })
     )
-    const dismissSpy = vi.spyOn(settings, 'evolutionDismiss').mockResolvedValue(
+    const dismissSpy = vi.spyOn(botService, 'evolutionDismiss').mockResolvedValue(
       ok<RequestResults['evolution.status']>({
         botId: 'bot_1',
         enabled: true,
@@ -95,9 +97,10 @@ describe('MemoryPage checklist & evolution interactions', () => {
       expect(checkboxes).toHaveLength(3)
       expect(checkboxes[1]!.checked).toBe(false)
 
-      // Click source session link on the replacement candidate
-      const sourceButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter((b) =>
-        b.textContent?.includes('来源会话') || b.textContent?.includes('Source session')
+      const sourceButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button')
+      ).filter(
+        (b) => b.textContent?.includes('来源会话') || b.textContent?.includes('Source session')
       )
       expect(sourceButtons.length).toBeGreaterThanOrEqual(2)
       await act(async () => {
@@ -106,7 +109,6 @@ describe('MemoryPage checklist & evolution interactions', () => {
       expect(close).toHaveBeenCalledTimes(1)
       expect(openSession).toHaveBeenCalledWith('sess_worker_1')
 
-      // Check the replacement candidate -> removes old rule and saves via CAS
       await act(async () => {
         checkboxes[1]!.click()
       })
@@ -121,10 +123,9 @@ describe('MemoryPage checklist & evolution interactions', () => {
       expect(text).not.toContain('Old build command')
       expect(text).toContain('- [x] Use pnpm check before commit <!-- ev:sess_worker_1#18 -->')
 
-      // Dismiss remaining pending candidate
-      const dismissButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(
-        (b) => b.textContent?.trim() === '✕'
-      )
+      const dismissButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button')
+      ).filter((b) => b.textContent?.trim() === '✕')
       expect(dismissButtons).toHaveLength(1)
       await act(async () => {
         dismissButtons[0]!.click()
@@ -142,7 +143,7 @@ describe('MemoryPage checklist & evolution interactions', () => {
 
   it('keeps Settings open and shows an error banner when opening an unavailable evidence session', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    vi.spyOn(settings, 'memory').mockResolvedValue(
+    vi.spyOn(botService, 'memory').mockResolvedValue(
       ok<RequestResults['memory.manage']>({
         path: '/tmp/bot/MEMORY.md',
         files: ['MEMORY.md'],
@@ -152,7 +153,7 @@ describe('MemoryPage checklist & evolution interactions', () => {
         status: 'manual'
       })
     )
-    vi.spyOn(settings, 'evolutionStatus').mockResolvedValue(
+    vi.spyOn(botService, 'evolutionStatus').mockResolvedValue(
       ok<RequestResults['evolution.status']>({
         botId: 'bot_1',
         enabled: true,
@@ -165,21 +166,28 @@ describe('MemoryPage checklist & evolution interactions', () => {
         dismissedCount: 0
       })
     )
-    const openSession = vi.fn(() => ({ status: 'unavailable' as const, reason: 'not_found' as const }))
+    const openSession = vi.fn(() => ({
+      status: 'unavailable' as const,
+      reason: 'not_found' as const
+    }))
     const close = vi.fn()
     const container = document.body.appendChild(document.createElement('div'))
     const root = createRoot(container)
     try {
       await act(async () => {
         root.render(
-          <SettingsResources.Provider value={{ bots: [], projects: [], hostLabel: () => 'local', openSession }}>
+          <SettingsResources.Provider
+            value={{ bots: [], projects: [], hostLabel: () => 'local', openSession }}
+          >
             <MemoryPage target="bot_1" close={close} status={() => {}} bot />
           </SettingsResources.Provider>
         )
       })
       await flush()
 
-      const sourceBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      const sourceBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button')
+      ).find(
         (b) => b.textContent?.includes('来源会话') || b.textContent?.includes('Source session')
       )!
       await act(async () => sourceBtn.click())
@@ -194,7 +202,7 @@ describe('MemoryPage checklist & evolution interactions', () => {
   it('ignores stale memory and evolution responses after switching target Bot', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     let resolveBot1Memory!: (res: ReturnType<typeof ok<RequestResults['memory.manage']>>) => void
-    vi.spyOn(settings, 'memory').mockImplementation((input) => {
+    vi.spyOn(botService, 'memory').mockImplementation((input) => {
       if (input.bot === 'bot_1') {
         return new Promise((resolve) => {
           resolveBot1Memory = resolve
@@ -211,7 +219,7 @@ describe('MemoryPage checklist & evolution interactions', () => {
         })
       )
     })
-    vi.spyOn(settings, 'evolutionStatus').mockResolvedValue(
+    vi.spyOn(botService, 'evolutionStatus').mockResolvedValue(
       ok<RequestResults['evolution.status']>({
         botId: 'bot_2',
         enabled: true,
@@ -236,7 +244,6 @@ describe('MemoryPage checklist & evolution interactions', () => {
         )
       })
 
-      // Switch to bot_2 while bot_1 read is still in flight
       await act(async () => {
         root.render(
           <SettingsResources.Provider value={{ bots: [], projects: [], hostLabel: () => 'local' }}>
@@ -247,7 +254,6 @@ describe('MemoryPage checklist & evolution interactions', () => {
       await flush()
       expect(container.textContent).toContain('Bot 2 fresh rule')
 
-      // Late bot_1 response resolves -> must NOT overwrite bot_2!
       await act(async () => {
         resolveBot1Memory(
           ok({

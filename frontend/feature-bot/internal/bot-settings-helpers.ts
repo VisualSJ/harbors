@@ -1,5 +1,5 @@
 import type { BotId, BotMemorySnapshot } from '@harbor/contracts'
-import type { HarborLocale } from '../../design-system/index.js'
+import { t, type HarborLocale } from '../../design-system/index.js'
 import type { BotMemoryConflictState, UpdateBotMemoryParams } from '../../state-bots/index.js'
 
 export interface DirtyMemoryDraft {
@@ -52,18 +52,17 @@ export function getBotMemoryConflictMessage(
   conflict: BotMemoryConflictState
 ): string {
   const files = formatConflictFiles(conflict.conflictedFields)
-  return locale === 'zh'
-    ? `磁盘上的 ${files} 已被 Bot 或其他会话更新。为避免静默覆盖最新记忆，请先载入最新内容，或明确确认仍以当前编辑覆盖。`
-    : `${files} on disk was updated by the Bot or another session. Reload the latest content to avoid losing changes, or explicitly confirm overwriting it.`
+  return t('botMemory.conflictMessage', { files }, locale)
 }
 
 export function getBotMemoryActionLabels(locale: HarborLocale): {
   readonly reloadLatest: string
   readonly overwriteAnyway: string
 } {
-  return locale === 'zh'
-    ? { reloadLatest: '载入最新内容', overwriteAnyway: '仍覆盖保存' }
-    : { reloadLatest: 'Reload latest', overwriteAnyway: 'Overwrite anyway' }
+  return {
+    reloadLatest: t('botMemory.reloadLatest', undefined, locale),
+    overwriteAnyway: t('botMemory.overwriteAnyway', undefined, locale)
+  }
 }
 
 export function getOverriddenInstructionsNotice(
@@ -72,7 +71,5 @@ export function getOverriddenInstructionsNotice(
 ): string | null {
   if (overriddenInstructionFiles.length === 0) return null
   const list = overriddenInstructionFiles.join(' / ')
-  return locale === 'zh'
-    ? `检测到 ${list} 存在手动定制内容，Harbors 已跳过自动覆盖以保留你的修改。`
-    : `Manual customizations detected in ${list}; Harbors skips auto-overwriting those files to preserve your edits.`
+  return t('botMemory.overriddenNotice', { files: list }, locale)
 }

@@ -1,8 +1,38 @@
 import { type ComponentType, type ReactNode, Suspense, useEffect, useState } from 'react'
 import type { Result, SessionRecord, TaskSessionMirror } from '@harbor/contracts'
 import { EmptyState, PluginBoundary, useT } from '../../design-system/index.js'
-import type { OpenSessionOutcome, PeerHost, SettingsLocation } from '../../plugin-api/index.js'
+import type {
+  OpenSessionOutcome,
+  PeerHost,
+  ShellBotEmptyStateContext,
+  ShellChromeWidget,
+  ShellComposerPerchContext,
+  ShellComposerPerchItem,
+  ShellHostOption,
+  ShellOverlay,
+  ShellOverlayContext,
+  ShellSessionDetailContext,
+  ShellSessionDetailSection,
+  ShellSidebarContext,
+  ShellSidebarSection,
+  ShellWidgetContext
+} from '../../plugin-api/index.js'
 import type { WorkbenchPlugin } from '../../workbench/index.js'
+
+export type {
+  ShellBotEmptyStateContext,
+  ShellChromeWidget,
+  ShellComposerPerchContext,
+  ShellComposerPerchItem,
+  ShellHostOption,
+  ShellOverlay,
+  ShellOverlayContext,
+  ShellSessionDetailContext,
+  ShellSessionDetailSection,
+  ShellSidebarContext,
+  ShellSidebarSection,
+  ShellWidgetContext
+}
 
 export interface PageAssigneeOption {
   readonly id: string
@@ -53,71 +83,20 @@ interface PageProps {
 }
 
 export interface Page {
-  Entry: ComponentType<{ attentionCount?: number; compact?: boolean; active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
+  Entry: ComponentType<{
+    attentionCount?: number
+    compact?: boolean
+    active: boolean
+    onSelect: () => void
+    hosts?: PageProps['hosts']
+  }>
   View: ComponentType<PageProps>
-  search?: ComponentType<{ hosts: PageProps['hosts']; query: string; selected: number; open: (id: string, host?: string) => void }>
-}
-
-export interface ShellHostOption {
-  readonly id: string
-  readonly name: string
-  readonly offline?: boolean
-}
-
-export interface ShellWidgetContext {
-  readonly compact: boolean
-  readonly connected: boolean
-  readonly connectionKey: string
-  readonly remote: boolean
-  readonly localName: string
-  readonly activeHost: string
-  readonly hosts: readonly ShellHostOption[]
-  readonly openSettings: (location: SettingsLocation) => void
-}
-
-export interface ShellChromeWidget {
-  readonly id: string
-  readonly order: number
-  readonly area: 'footer' | 'topbar'
-  readonly render: (ctx: ShellWidgetContext) => ReactNode
-}
-
-export interface ShellSidebarContext {
-  readonly connectionKey: string
-  readonly connected: boolean
-  readonly compact: boolean
-  readonly openSettings: (location: SettingsLocation) => void
-}
-
-export interface ShellSidebarSection {
-  readonly id: string
-  readonly order: number
-  readonly render: (ctx: ShellSidebarContext) => ReactNode
-}
-
-export interface ShellOverlayContext {
-  readonly connectionKey: string
-  readonly connected: boolean
-  readonly remote: boolean
-  readonly openSettings: (location: SettingsLocation) => void
-}
-
-export interface ShellOverlay {
-  readonly id: string
-  readonly render: (ctx: ShellOverlayContext) => ReactNode
-}
-
-export interface ShellSessionDetailContext {
-  readonly session: SessionRecord
-  readonly parentSessionId?: string
-  readonly canMutate: boolean
-  readonly onOpen?: (sessionId: string) => void
-}
-
-export interface ShellSessionDetailSection {
-  readonly id: string
-  readonly order: number
-  readonly render: (ctx: ShellSessionDetailContext) => ReactNode
+  search?: ComponentType<{
+    hosts: PageProps['hosts']
+    query: string
+    selected: number
+    open: (id: string, host?: string) => void
+  }>
 }
 
 export interface ShellPlugin extends WorkbenchPlugin {
@@ -126,6 +105,8 @@ export interface ShellPlugin extends WorkbenchPlugin {
   readonly chromeWidgets?: readonly ShellChromeWidget[]
   readonly overlays?: readonly ShellOverlay[]
   readonly sessionDetails?: readonly ShellSessionDetailSection[]
+  readonly renderComposerPerch?: (ctx: ShellComposerPerchContext) => ReactNode
+  readonly renderBotEmptyState?: (ctx: ShellBotEmptyStateContext) => ReactNode
 }
 
 export type PagePlugin = ShellPlugin & { page: Page }
@@ -139,10 +120,20 @@ export function PluginPage({ plugin, ...props }: { plugin: PagePlugin } & PagePr
   }, [props.active])
   // Keep Suspense mounted so a transition can retain the previous page during the first import.
   const View = plugin.page.View
-  const failure = props.active && <EmptyState title={t('workbench.failed', { label: t(plugin.label) })} />
+  const failure = props.active && (
+    <EmptyState title={t('workbench.failed', { label: t(plugin.label) })} />
+  )
   return (
     <PluginBoundary fallback={failure}>
-      <Suspense fallback={props.active && <div className="hb-panel-loading" role="status">{t('workbench.loading')}</div>}>
+      <Suspense
+        fallback={
+          props.active && (
+            <div className="hb-panel-loading" role="status">
+              {t('workbench.loading')}
+            </div>
+          )
+        }
+      >
         {(props.active || visited) && <View {...props} />}
       </Suspense>
     </PluginBoundary>

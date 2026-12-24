@@ -21,6 +21,21 @@ export {
   type PageSelection,
   type PageShellSlots
 } from './internal/page-slots.js'
+export {
+  SessionHostStatusContext,
+  type ShellBotEmptyStateContext,
+  type ShellChromeWidget,
+  type ShellComposerPerchContext,
+  type ShellComposerPerchItem,
+  type ShellHostOption,
+  type ShellOverlay,
+  type ShellOverlayContext,
+  type ShellSessionDetailContext,
+  type ShellSessionDetailSection,
+  type ShellSidebarContext,
+  type ShellSidebarSection,
+  type ShellWidgetContext
+} from './internal/shell-slots.js'
 
 export interface PeerHost {
   offline?: boolean

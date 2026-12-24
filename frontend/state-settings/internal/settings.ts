@@ -6,6 +6,7 @@ import {
   type BotRecord,
   type WorkspaceInfo,
   type AgentCatalogEntry,
+  type AgentModelOptions,
   type DefaultsRow,
   type RequestResults
 } from '@harbor/contracts'
@@ -82,37 +83,6 @@ export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
 export const DefaultsContext = createContext<ReturnType<typeof useDefaults> | null>(null)
 
 export const settings = {
-  memory: (input: import('@harbor/contracts').RequestParams<'memory.manage'>) => {
-    const host = resourceHost(input.bot)
-    if (!host) return client.request('memory.manage', input)
-    return client.callHost<RequestResults['memory.manage']>(host, 'memory.manage', {
-      ...input,
-      bot: onHostId(host, input.bot)
-    })
-  },
-  evolutionStatus: (bot: string) => {
-    const host = resourceHost(bot)
-    if (!host) return client.request('evolution.status', { bot })
-    return client.callHost<RequestResults['evolution.status']>(host, 'evolution.status', {
-      bot: onHostId(host, bot)
-    })
-  },
-  evolutionDismiss: (input: import('@harbor/contracts').RequestParams<'evolution.dismiss'>) => {
-    const host = resourceHost(input.bot)
-    if (!host) return client.request('evolution.dismiss', input)
-    return client.callHost<RequestResults['evolution.dismiss']>(host, 'evolution.dismiss', {
-      ...input,
-      bot: onHostId(host, input.bot)
-    })
-  },
-  evolutionRun: (input: import('@harbor/contracts').RequestParams<'evolution.run'>) => {
-    const host = resourceHost(input.bot)
-    if (!host) return client.request('evolution.run', input)
-    return client.callHost<RequestResults['evolution.run']>(host, 'evolution.run', {
-      ...input,
-      bot: onHostId(host, input.bot)
-    })
-  },
   save: (row: DefaultsRow, explicitHost?: string, options?: { readonly confirmDangerousBypass?: boolean }) => {
     const host = explicitHost || resourceHost(row.id)
     const payload = {
@@ -123,6 +93,20 @@ export const settings = {
       ? client.callHost<DefaultsRow>(host, 'settings.save', { ...payload, id: row.id ? onHostId(host, row.id) : '' })
       : client.request('settings.save', payload)
   },
+  discoverModels: async (
+    host: string,
+    kind: string,
+    signal?: AbortSignal
+  ): Promise<AgentModelOptions | undefined> => {
+    const response = await client.callHost<Snapshot>(
+      host,
+      'settings.read',
+      { discoverModels: kind },
+      20000,
+      signal ? { signal } : undefined
+    )
+    return response.ok ? response.value.modelOptions?.find((item) => item.kind === kind) : undefined
+  },
   connect: () => client.connect(),
   autostart: (action: 'status' | 'enable' | 'disable', host = '') =>
     host ? client.callHost<RequestResults['daemon.autostart']>(host, 'daemon.autostart', { action }) : client.request('daemon.autostart', { action }),
@@ -132,7 +116,7 @@ export const settings = {
   onHubChanged: (refresh: () => void, host = '') =>
     client.onServerEvent((event) => {
       if ((!host && event.kind === 'hub') || (host && event.kind === 'node' && event.payload.host === host && (!event.payload.topic || event.payload.topic === 'settings'))) refresh()
-    }),
+    })
 }
 
 // Older daemons only return a Codex catalog.
@@ -151,10 +135,8 @@ export function useModelCatalog(host: string, spec?: NonNullable<Snapshot['model
     setResult(undefined)
     if (!discover) return
     const abort = new AbortController()
-    void client.callHost<Snapshot>(host, 'settings.read', { discoverModels: discover }, 20000,
-      { signal: abort.signal }).then(response => {
+    void settings.discoverModels(host, discover, abort.signal).then(option => {
       if (abort.signal.aborted) return
-      const option = response.ok ? response.value.modelOptions?.find(item => item.kind === discover) : undefined
       setResult({ host, kind: discover, option })
     })
     return () => abort.abort()

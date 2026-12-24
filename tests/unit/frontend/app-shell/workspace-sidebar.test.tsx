@@ -5,10 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectTree } from '../../../../frontend/app-shell/internal/ProjectTree.js'
 import { SessionPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { useSidebarOrder } from '../../../../frontend/app-shell/internal/sidebar-order.js'
-import {
-  AgentLauncher,
-  resolveInstantProjectLaunch
-} from '../../../../frontend/app-shell/internal/AgentLauncher.js'
+import { resolveInstantProjectLaunch } from '../../../../frontend/agent-ui/index.js'
+import { AgentLauncher } from '../../../../frontend/feature-agent/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { readNavigation, saveNavigation } from '../../../../frontend/app-shell/internal/navigation.js'

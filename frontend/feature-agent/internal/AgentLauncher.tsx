@@ -1,12 +1,10 @@
 import {
   type AgentCatalogEntry,
-  type AgentKind,
   type ExternalAgentSessionSummary,
-  type PermissionTier,
   type SessionRecord,
   type WorkspaceInfo
 } from '@harbor/contracts'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Badge,
   Banner,
@@ -14,68 +12,14 @@ import {
   EmptyState,
   Modal,
   SegmentedControl,
+  formatRelativeTime,
   useI18n,
   type SegmentedOption
 } from '../../design-system/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
-import {
-  formatRelativeTime,
-  pickDefaultCatalogEntry
-} from './app-shell-helpers.js'
+import './agent.css'
 
-export interface GlobalProjectLaunchDefaults {
-  readonly agent?: AgentKind
-  readonly model?: string
-  readonly effort?: string
-  readonly safetyMode?: PermissionTier
-}
-
-export function resolveInstantProjectLaunch(
-  catalog: readonly AgentCatalogEntry[],
-  globalDefaults: GlobalProjectLaunchDefaults = {}
-): {
-  readonly agentKind: AgentKind
-  readonly model?: string
-  readonly effort?: string
-  readonly safetyMode?: PermissionTier
-} | null {
-  const { agent: fallbackAgent, model: fallbackModel, effort: fallbackEffort, safetyMode } = globalDefaults
-  const candidates = catalog.filter((entry) => entry.supportsStructured)
-  const defaultMatch =
-    fallbackAgent &&
-    candidates.find((entry) => entry.kind === fallbackAgent && entry.installed)
-  if (defaultMatch) {
-    return {
-      agentKind: defaultMatch.kind,
-      ...(fallbackModel ? { model: fallbackModel } : {}),
-      ...(fallbackEffort ? { effort: fallbackEffort } : {}),
-      ...(safetyMode ? { safetyMode } : {})
-    }
-  }
-  const picked = pickDefaultCatalogEntry(candidates, fallbackAgent)
-  if (picked) {
-    const matchesGlobal = picked.kind === fallbackAgent
-    return {
-      agentKind: picked.kind,
-      ...(matchesGlobal && fallbackModel ? { model: fallbackModel } : {}),
-      ...(matchesGlobal && fallbackEffort ? { effort: fallbackEffort } : {}),
-      ...(safetyMode ? { safetyMode } : {})
-    }
-  }
-  // Catalog may still be loading on initial render; fall back to global default or built-in structured kind.
-  const rawKind = fallbackAgent || 'codex'
-  const knownNonStructured = catalog.some((entry) => entry.kind === rawKind && !entry.supportsStructured)
-  if (knownNonStructured) return null
-  const matchesGlobal = rawKind === fallbackAgent
-  return {
-    agentKind: rawKind,
-    ...(matchesGlobal && fallbackModel ? { model: fallbackModel } : {}),
-    ...(matchesGlobal && fallbackEffort ? { effort: fallbackEffort } : {}),
-    ...(safetyMode ? { safetyMode } : {})
-  }
-}
-
-interface Props {
+export interface AgentLauncherProps {
   readonly remoteCatalog?: readonly AgentCatalogEntry[]
   readonly workspace: WorkspaceInfo
   readonly open: boolean
@@ -96,18 +40,30 @@ export function AgentLauncher({
   supports,
   onClose,
   onCreated
-}: Props) {
+}: AgentLauncherProps) {
   const { t, locale } = useI18n()
   const { workspaceId } = workspace
   const [filterKind, setFilterKind] = useState<string>('all')
   const [importing, setImporting] = useState<ExternalAgentSessionSummary | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const localCatalog = useAgentsStore((s) => s.catalog)
   const catalog = remoteCatalog ?? localCatalog
   const structuredCatalog = catalog.filter((entry) => entry.supportsStructured)
   const discoveryAdapters = structuredCatalog.filter((entry) => entry.supportsExternalDiscovery)
   const agentError = useAgentsStore((s) => s.error)
-  const externalRows = useAgentsStore((s) => (s.externalWorkspaceId === workspaceId ? s.externalSessions : null))
-  const loadingExternal = useAgentsStore((s) => s.loadingExternal && s.externalWorkspaceId === workspaceId)
+  const externalRows = useAgentsStore((s) =>
+    s.externalWorkspaceId === workspaceId ? s.externalSessions : null
+  )
+  const loadingExternal = useAgentsStore(
+    (s) => s.loadingExternal && s.externalWorkspaceId === workspaceId
+  )
   const loadExternalSessions = useAgentsStore((s) => s.loadExternalSessions)
 
   const supportsStructured = supports('structured')
@@ -142,7 +98,7 @@ export function AgentLauncher({
       })
       if (session) onCreated(session)
     } finally {
-      setImporting(null)
+      if (mountedRef.current) setImporting(null)
     }
   }
 
@@ -167,7 +123,9 @@ export function AgentLauncher({
           <Button
             variant="secondary"
             disabled={loadingExternal || busy || !connected}
-            onClick={() => void loadExternalSessions(workspaceId, filterKind === 'all' ? undefined : filterKind)}
+            onClick={() =>
+              void loadExternalSessions(workspaceId, filterKind === 'all' ? undefined : filterKind)
+            }
           >
             {loadingExternal ? t('common.refreshing') : t('agentModal.importRefresh')}
           </Button>

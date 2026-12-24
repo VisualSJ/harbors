@@ -1,8 +1,8 @@
 import { sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
 import { hostKey, resourceHost, type AgentCatalogEntry, type AgentStatus, type SessionRecord } from '@harbor/contracts'
-import { t, type HarborLocale, type TranslatorFn } from '../../design-system/index.js'
+import { formatRelativeTime, t, type HarborLocale, type TranslatorFn } from '../../design-system/index.js'
 
-export { pickDefaultCatalogEntry } from '../../agent-ui/index.js'
+export { formatRelativeTime }
 const INSTALL_CMD_PATTERN = /^(npm|pnpm|yarn|brew|pip|pipx|cargo|curl|npx|uv|go|bun|gh)\s/i
 
 export function resolveDefaultAgentMode(entry: AgentCatalogEntry): 'structured' | 'pty' {
@@ -21,21 +21,6 @@ export function canLaunchAgentSelection(
 export function isInstallCommandHint(hint?: string): boolean {
   if (!hint) return false
   return INSTALL_CMD_PATTERN.test(hint.trim())
-}
-
-export function formatRelativeTime(
-  timestampMs: number,
-  nowMs = Date.now(),
-  locale: HarborLocale = 'en'
-): string {
-  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000))
-  if (diffSec < 60) return t('time.now', undefined, locale)
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return t('time.minutes', { count: diffMin }, locale)
-  const diffHr = Math.floor(diffMin / 60)
-  if (diffHr < 24) return t('time.hours', { count: diffHr }, locale)
-  const diffDay = Math.floor(diffHr / 24)
-  return t('time.days', { count: diffDay }, locale)
 }
 
 export function formatSessionSubtitle(

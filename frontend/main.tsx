@@ -1,6 +1,8 @@
 import * as agents from './state-agents/index.js'
 import * as bots from './state-bots/index.js'
+import * as settingsState from './state-settings/index.js'
 import * as tasks from './state-tasks/index.js'
+import * as terminals from './state-terminals/index.js'
 import * as workspaces from './state-workspaces/index.js'
 import * as agentUi from './agent-ui/index.js'
 
@@ -8,9 +10,26 @@ import { startReleases, ReleaseSettings } from './plugin-runtime/index.js'
 import { liveView } from './plugin-api/index.js'
 import { StrictMode, useContext, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { settingsPlugin, terminalSection, RunPage } from './feature-settings/index.js'
-import { botPlugin, nodesPlugin, AppShell, ManagementHosts, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
-import { Select, useT, CpuIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
+import { agentPlugin } from './feature-agent/index.js'
+import { botPlugin } from './feature-bot/index.js'
+import { settingsPlugin } from './feature-settings/index.js'
+import { terminalPlugin } from './feature-terminal/index.js'
+import {
+  nodesPlugin,
+  AppShell,
+  ManagementHosts,
+  LanGate,
+  SessionPresentation,
+  type ShellPlugin
+} from './app-shell/index.js'
+import {
+  Select,
+  useT,
+  CpuIcon,
+  BotIcon,
+  initLocale,
+  initTheme
+} from './design-system/index.js'
 import { RPC_METHOD, type DiagnosticsSnapshot, type PluginStatus } from '@harbor/contracts'
 import { isLanClient, clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
 import { taskPlugin } from './feature-task/index.js'
@@ -36,7 +55,13 @@ async function manageRelease(host: string, params: Record<string, unknown>) {
 }
 
 const localReleases = startReleases({
-  'agent-ui': agentUi, 'state-agents': agents, 'state-bots': bots, 'state-tasks': tasks, 'state-workspaces': workspaces
+  'agent-ui': agentUi,
+  'state-agents': agents,
+  'state-bots': bots,
+  'state-settings': settingsState,
+  'state-tasks': tasks,
+  'state-terminals': terminals,
+  'state-workspaces': workspaces
 })
 const plugins: readonly ShellPlugin[] = [
   {
@@ -47,13 +72,11 @@ const plugins: readonly ShellPlugin[] = [
           manage={host || !localReleases ? manageRelease : undefined} />}</ManagementTarget>
       ) }]
   },
-  settingsPlugin, nodesPlugin, botPlugin, taskPlugin,
-  {
-    id: 'harbor.agent-defaults', label: 'prefs.global', required: true, panels: [],
-    settings: [{ id: 'global', group: 'runtime', label: 'prefs.global',
-      navigation: { group: { label: 'prefs.general', order: 10 }, order: 20, icon: CpuIcon },
-      Page: props => <RunPage {...props} scope="global" /> }]
-  },
+  settingsPlugin,
+  nodesPlugin,
+  botPlugin,
+  taskPlugin,
+  agentPlugin,
   {
     id: 'harbor.chat', label: 'nav.agentChat',
     panels: [{
@@ -70,30 +93,7 @@ const plugins: readonly ShellPlugin[] = [
       }
     }]
   },
-  {
-    id: 'harbor.terminal', requests: ['settings.open'], settings: [terminalSection], label: 'nav.terminal',
-    panels: [{
-      id: 'terminal.viewer', kind: 'pty', commandId: 'terminal.open',
-      menu: { id: 'terminal.sessions', label: 'nav.terminal', icon: <TerminalIcon size={15} aria-hidden /> },
-      load: async () => {
-        const { TerminalPane } = await import('./feature-terminal/index.js')
-        return function Terminal({ resource, visible, focused, connectionKey, reconnectEpoch }) {
-          const presentation = useContext(SessionPresentation)
-          const session = presentation(resource.sessionId!)
-          return (
-            <TerminalPane
-              sessionId={resource.sessionId!}
-              hostOffline={session.hostOffline}
-              visible={visible}
-              focused={focused}
-              connectionKey={connectionKey}
-              reconnectEpoch={reconnectEpoch}
-            />
-          )
-        }
-      }
-    }]
-  },
+  terminalPlugin,
   {
     id: 'harbor.developer', label: 'dev.title', localOnly: !isLanClient(), inspect: !isLanClient(),
     panels: [{

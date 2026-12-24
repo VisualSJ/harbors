@@ -1,7 +1,19 @@
-import type { AgentCatalogEntry, AgentPluginDiagnostic } from '@harbor/contracts'
+import type {
+  AgentCatalogEntry,
+  AgentKind,
+  AgentPluginDiagnostic,
+  PermissionTier
+} from '@harbor/contracts'
 import type { TranslatorFn } from '../../design-system/index.js'
 
 const PREFERRED_AGENT_KINDS: readonly string[] = ['antigravity', 'codex']
+
+export interface GlobalProjectLaunchDefaults {
+  readonly agent?: AgentKind
+  readonly model?: string
+  readonly effort?: string
+  readonly safetyMode?: PermissionTier
+}
 
 export interface RejectedAdapterOption {
   readonly value: string
@@ -58,4 +70,50 @@ export function pickDefaultCatalogEntry(
   if (firstStructured) return firstStructured
 
   return catalog[0] ?? null
+}
+
+export function resolveInstantProjectLaunch(
+  catalog: readonly AgentCatalogEntry[],
+  globalDefaults: GlobalProjectLaunchDefaults = {}
+): {
+  readonly agentKind: AgentKind
+  readonly model?: string
+  readonly effort?: string
+  readonly safetyMode?: PermissionTier
+} | null {
+  const { agent: fallbackAgent, model: fallbackModel, effort: fallbackEffort, safetyMode } =
+    globalDefaults
+  const candidates = catalog.filter((entry) => entry.supportsStructured)
+  const defaultMatch =
+    fallbackAgent && candidates.find((entry) => entry.kind === fallbackAgent && entry.installed)
+  if (defaultMatch) {
+    return {
+      agentKind: defaultMatch.kind,
+      ...(fallbackModel ? { model: fallbackModel } : {}),
+      ...(fallbackEffort ? { effort: fallbackEffort } : {}),
+      ...(safetyMode ? { safetyMode } : {})
+    }
+  }
+  const picked = pickDefaultCatalogEntry(candidates, fallbackAgent)
+  if (picked) {
+    const matchesGlobal = picked.kind === fallbackAgent
+    return {
+      agentKind: picked.kind,
+      ...(matchesGlobal && fallbackModel ? { model: fallbackModel } : {}),
+      ...(matchesGlobal && fallbackEffort ? { effort: fallbackEffort } : {}),
+      ...(safetyMode ? { safetyMode } : {})
+    }
+  }
+  const rawKind = fallbackAgent || 'codex'
+  const knownNonStructured = catalog.some(
+    (entry) => entry.kind === rawKind && !entry.supportsStructured
+  )
+  if (knownNonStructured) return null
+  const matchesGlobal = rawKind === fallbackAgent
+  return {
+    agentKind: rawKind,
+    ...(matchesGlobal && fallbackModel ? { model: fallbackModel } : {}),
+    ...(matchesGlobal && fallbackEffort ? { effort: fallbackEffort } : {}),
+    ...(safetyMode ? { safetyMode } : {})
+  }
 }

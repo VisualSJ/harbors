@@ -656,8 +656,12 @@ export const EN_MESSAGES = {
   'history.empty': 'No local messages yet.',
   'settings.title': 'Settings',
   'plugins.title': 'Plugin versions',
+  'prefs.agentGroup': 'Agents & Runtime',
   'prefs.botRun': 'Bot defaults',
   'prefs.global': 'Agent defaults',
+  'prefs.noEquivalentMode': 'No equivalent mode is confirmed for this engine; its default will be used.',
+  'prefs.undeclaredStartupModes':
+    'This engine has not declared startup modes. Choose its available options after the session starts.',
   'prefs.adapters': 'Agent adapters',
   'prefs.adaptersDesc':
     'Manage built-in engines and custom folder adapters without restarting the daemon.',
@@ -690,6 +694,12 @@ export const EN_MESSAGES = {
   'prefs.adaptersUpgradeCmd': 'Upgrade command:',
   'prefs.adaptersUnlink': 'Unlink',
   'prefs.adaptersRemove': 'Remove',
+  'prefs.adaptersConfirmRemoveTitle': 'Remove custom adapter?',
+  'prefs.adaptersConfirmRemoveDesc':
+    'Remove custom adapter "{name}" from Harbors? Existing sessions will remain readable.',
+  'prefs.adaptersConfirmUnlinkTitle': 'Unlink adapter folder?',
+  'prefs.adaptersConfirmUnlinkDesc':
+    'Unlink local adapter "{name}"? The files on disk will not be deleted.',
   'prefs.adaptersParentDir': 'Up one level',
   'prefs.adaptersUseCurrentDir': 'Select current folder',
   'prefs.resourceRoots': 'Authorized folders',
@@ -785,6 +795,7 @@ export const EN_MESSAGES = {
   'bot.settings': 'Bot settings',
   'bot.settingsTitle': 'Bot settings · {name}',
   'bot.profile': 'Profile',
+  'bot.nameRequired': 'Enter a Bot name.',
   'bot.persona': 'Persona',
   'bot.purpose': 'Description',
   'bot.profileHint': 'This description is for the workbench. Edit Persona to change the instructions in SOUL.md.',
@@ -861,6 +872,33 @@ export const EN_MESSAGES = {
   'botModal.purposePlaceholder':
     'Maintain architecture conventions in memory and delegate coding or test tasks to project sessions.',
   'botModal.agentLabel': 'Underlying Agent CLI',
+  'botModal.hostLabel': 'Target host',
+  'botModal.hostUnavailable': 'This host is unavailable',
+  'botModal.modelLabel': 'Model',
+  'botModal.hostDefaultModel': 'Host default model',
+  'botMemory.conflictMessage':
+    '{files} on disk was updated by the Bot or another session. Reload the latest content to avoid losing changes, or explicitly confirm overwriting it.',
+  'botMemory.reloadLatest': 'Reload latest',
+  'botMemory.overwriteAnyway': 'Overwrite anyway',
+  'botMemory.overriddenNotice':
+    'Manual customizations detected in {files}; Harbors skips auto-overwriting those files to preserve your edits.',
+  'worker.details.history': 'Dispatch history',
+  'worker.details.parentChat': 'Parent chat',
+  'worker.details.continue': 'Continue',
+  'worker.details.viewResult': 'View result',
+  'worker.details.noReply': 'No reply yet',
+  'worker.details.confirmStopped': 'Confirm stopped',
+  'worker.details.checkTitle': 'Check Worker',
+  'worker.details.markInterrupted': 'Mark interrupted',
+  'worker.details.checkDesc': 'Verified stopped? Mark interrupted without retrying?',
+  'worker.dispatch.pending': 'pending',
+  'worker.dispatch.running': 'running',
+  'worker.dispatch.waiting_approval': 'waiting approval',
+  'worker.dispatch.waiting_input': 'waiting input',
+  'worker.dispatch.completed': 'completed',
+  'worker.dispatch.failed': 'failed',
+  'worker.dispatch.uncertain': 'uncertain',
+  'worker.dispatch.interrupted': 'interrupted',
   'removeBotModal.title': 'Remove Bot',
   'removeBotModal.copy':
     'Remove Bot "{name}" and archive its home directory? Project sessions will remain intact.',
@@ -1879,8 +1917,11 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'history.empty': '暂无本地消息。',
   'settings.title': '设置',
   'plugins.title': '插件版本',
+  'prefs.agentGroup': 'Agent 与运行',
   'prefs.botRun': 'Bot 默认配置',
   'prefs.global': 'Agent 默认配置',
+  'prefs.noEquivalentMode': '目标引擎没有已确认的等价模式，将使用其默认模式。',
+  'prefs.undeclaredStartupModes': '此引擎未声明可在启动时设置的模式；会话启动后可选择其实际提供的选项。',
   'prefs.adapters': 'Agent 适配器',
   'prefs.adaptersDesc':
     '统一查看内置核心引擎与自定义 Adapter 文件夹包状态，支持免重启热发现与双向版本兼容诊断。',
@@ -1913,6 +1954,10 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'prefs.adaptersUpgradeCmd': '升级命令：',
   'prefs.adaptersUnlink': '取消链接',
   'prefs.adaptersRemove': '移除',
+  'prefs.adaptersConfirmRemoveTitle': '确认移除自定义适配器？',
+  'prefs.adaptersConfirmRemoveDesc': '确定从 Harbors 移除自定义适配器“{name}”？已有会话历史仍可查看。',
+  'prefs.adaptersConfirmUnlinkTitle': '确认取消链接适配器目录？',
+  'prefs.adaptersConfirmUnlinkDesc': '确定取消链接本地适配器“{name}”？磁盘上的源码文件不会被删除。',
   'prefs.adaptersParentDir': '返回上级目录',
   'prefs.adaptersUseCurrentDir': '使用当前目录',
   'prefs.resourceRoots': '授权目录',
@@ -2008,6 +2053,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'bot.settings': 'Bot 设置',
   'bot.settingsTitle': 'Bot 设置 · {name}',
   'bot.profile': '基本资料',
+  'bot.nameRequired': '请输入 Bot 名称。',
   'bot.persona': '角色设定',
   'bot.purpose': '职责简介',
   'bot.profileHint': '简介用于工作台展示。要修改 SOUL.md 中的行为指令，请打开「角色设定」。',
@@ -2079,6 +2125,33 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'botModal.purposePlaceholder':
     '负责沉淀项目长期规范与决策记忆，并按需调度各项目内的会话完成代码检查与开发任务。',
   'botModal.agentLabel': '底层驱动 Agent',
+  'botModal.hostLabel': '运行主机',
+  'botModal.hostUnavailable': '此主机不可用',
+  'botModal.modelLabel': '模型',
+  'botModal.hostDefaultModel': '主机默认模型',
+  'botMemory.conflictMessage':
+    '磁盘上的 {files} 已被 Bot 或其他会话更新。为避免静默覆盖最新记忆，请先载入最新内容，或明确确认仍以当前编辑覆盖。',
+  'botMemory.reloadLatest': '载入最新内容',
+  'botMemory.overwriteAnyway': '仍覆盖保存',
+  'botMemory.overriddenNotice':
+    '检测到 {files} 存在手动定制内容，Harbors 已跳过自动覆盖以保留你的修改。',
+  'worker.details.history': '派发历史',
+  'worker.details.parentChat': '返回父会话',
+  'worker.details.continue': '继续工作',
+  'worker.details.viewResult': '查看结果',
+  'worker.details.noReply': '暂无文本结果',
+  'worker.details.confirmStopped': '确认已停止',
+  'worker.details.checkTitle': '核对 Worker',
+  'worker.details.markInterrupted': '标记中断',
+  'worker.details.checkDesc': '已核实该工作不再运行？确认后将标记为中断，不会重试。',
+  'worker.dispatch.pending': '启动中',
+  'worker.dispatch.running': '执行中',
+  'worker.dispatch.waiting_approval': '等待审批',
+  'worker.dispatch.waiting_input': '等待输入',
+  'worker.dispatch.completed': '已完成',
+  'worker.dispatch.failed': '失败',
+  'worker.dispatch.uncertain': '待核实',
+  'worker.dispatch.interrupted': '已中断',
   'removeBotModal.title': '移除 Bot',
   'removeBotModal.copy':
     '确定移除 Bot“{name}”并归档其主目录？已创建的项目会话将保留。',
@@ -2617,4 +2690,19 @@ export function useI18n(): {
     [locale]
   )
   return { locale, t: translate }
+}
+
+export function formatRelativeTime(
+  timestampMs: number,
+  nowMs = Date.now(),
+  locale: HarborLocale = 'en'
+): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000))
+  if (diffSec < 60) return t('time.now', undefined, locale)
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return t('time.minutes', { count: diffMin }, locale)
+  const diffHr = Math.floor(diffMin / 60)
+  if (diffHr < 24) return t('time.hours', { count: diffHr }, locale)
+  const diffDay = Math.floor(diffHr / 24)
+  return t('time.days', { count: diffDay }, locale)
 }

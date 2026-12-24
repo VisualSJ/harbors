@@ -5,11 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentPluginsResult } from '@harbor/contracts'
 import { AgentPicker, formatRejectedAdapterOptions } from '../../../../frontend/agent-ui/index.js'
 import { t } from '../../../../frontend/design-system/index.js'
-import { AgentAdaptersPage } from '../../../../frontend/feature-settings/index.js'
+import { AgentAdaptersPage } from '../../../../frontend/feature-agent/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
-import { SettingsResources } from '../../../../frontend/state-settings/index.js'
 
 const SAMPLE_SNAPSHOT: AgentPluginsResult = {
   hostApiVersion: '1.0',
@@ -56,7 +55,8 @@ const SAMPLE_SNAPSHOT: AgentPluginsResult = {
       pluginDir: '/Users/dev/.harbor/config/agents/legacy-aider',
       pluginSource: 'managed',
       reason: 'incompatible_plugin_too_old',
-      message: '未加载：插件版本过旧（插件 API v0.5，当前 Harbors 需要 API v1.0+），请升级该 Adapter 插件',
+      message:
+        '未加载：插件版本过旧（插件 API v0.5，当前 Harbors 需要 API v1.0+），请升级该 Adapter 插件',
       upgradeHint: 'git -C ~/.harbor/config/agents/legacy-aider pull'
     },
     {
@@ -67,7 +67,8 @@ const SAMPLE_SNAPSHOT: AgentPluginsResult = {
       pluginDir: '/Users/dev/.harbor/config/agents/nextgen-agent',
       pluginSource: 'managed',
       reason: 'incompatible_host_too_old',
-      message: '未加载：当前 Harbors 版本过旧（插件需要 API v2.0，当前为 API v1.0），请升级 Harbors',
+      message:
+        '未加载：当前 Harbors 版本过旧（插件需要 API v2.0，当前为 API v1.0），请升级 Harbors',
       upgradeHint: 'brew upgrade harbors'
     }
   ]
@@ -80,32 +81,27 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('P-013 Settings AgentAdaptersPage & rejected Select warnings', () => {
-  it('renders local desktop adapter management, bidirectional diagnostics, and CLI install hints', async () => {
+describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
+  it('consumes unified target host without internal host dropdown, renders diagnostics, and requires secondary confirmation before unlinking/removing adapters', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const reqSpy = vi
       .spyOn(sharedProtocolClient, 'request')
+      .mockResolvedValue({ ok: true, value: SAMPLE_SNAPSHOT })
+    const callHostSpy = vi
+      .spyOn(sharedProtocolClient, 'callHost')
+      .mockResolvedValue({ ok: true, value: SAMPLE_SNAPSHOT })
+    const uninstallSpy = vi
+      .spyOn(useAgentsStore.getState(), 'uninstallPlugin')
       .mockResolvedValue({ ok: true, value: SAMPLE_SNAPSHOT })
 
     const root = createRoot(document.body.appendChild(document.createElement('div')))
     try {
       await act(async () => {
-        root.render(
-          <SettingsResources.Provider
-            value={{
-              bots: [],
-              projects: [],
-              hostLabel: () => 'Local',
-              hosts: [
-                { id: '', name: 'Mac Studio' },
-                { id: 'peer-1', name: 'Linux Box' }
-              ]
-            }}
-          >
-            <AgentAdaptersPage target="" close={() => {}} status={() => {}} />
-          </SettingsResources.Provider>
-        )
+        root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
       })
+
+      // Zero internal targetHost Select dropdown inside the page body
+      expect(document.querySelector('.hb-radix-select__trigger')).toBeNull()
 
       const text = document.body.textContent ?? ''
       expect(reqSpy).toHaveBeenCalledWith('agent.plugins', { action: 'list' })
@@ -116,15 +112,28 @@ describe('P-013 Settings AgentAdaptersPage & rejected Select warnings', () => {
       expect(text).toContain('brew upgrade harbors')
       expect(text).toContain('Cursor Agent')
       expect(text).toContain('npm install -g @cursor/agent-cli')
-      expect(text).toContain(t('prefs.adaptersAddFolder'))
 
-      // Open folder mount form and mount a folder
-      const addBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
-        b.textContent?.includes(t('prefs.adaptersAddFolder'))
+      // Click Unlink on Cursor Agent -> must open secondary confirmation dialog first
+      const unlinkBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersUnlink'))
       )!
-      act(() => addBtn.click())
-      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box input')!
-      expect(input).toBeTruthy()
+      await act(async () => unlinkBtn.click())
+      expect(uninstallSpy).not.toHaveBeenCalled()
+      const dialog = document.querySelector('[role="dialog"]')!
+      expect(dialog).not.toBeNull()
+      expect(dialog.textContent).toContain('Cursor Agent')
+
+      const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersUnlink'))
+      )!
+      await act(async () => confirmBtn.click())
+      expect(uninstallSpy).toHaveBeenCalledWith('cursor-agent', '')
+
+      // Switching unified Header target prop routes directly to remote host
+      await act(async () => {
+        root.render(<AgentAdaptersPage target="peer-1" close={() => {}} status={() => {}} />)
+      })
+      expect(callHostSpy).toHaveBeenCalledWith('peer-1', 'agent.plugins', { action: 'list' })
     } finally {
       act(() => root.unmount())
     }
@@ -193,10 +202,19 @@ describe('P-013 Settings AgentAdaptersPage & rejected Select warnings', () => {
 
   it('ignores stale directory browse responses and preserves user-typed folderPath while browsing is in flight', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({ ok: true, value: SAMPLE_SNAPSHOT })
-    let resolveList!: (
-      res: { ok: true; value: { path: string; parent: string | null; directories: string[]; nextOffset: number | null } }
-    ) => void
+    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({
+      ok: true,
+      value: SAMPLE_SNAPSHOT
+    })
+    let resolveList!: (res: {
+      ok: true
+      value: {
+        path: string
+        parent: string | null
+        directories: string[]
+        nextOffset: number | null
+      }
+    }) => void
     vi.spyOn(useWorkspacesStore.getState(), 'listDirectories').mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -214,23 +232,29 @@ describe('P-013 Settings AgentAdaptersPage & rejected Select warnings', () => {
       )!
       await act(async () => addBtn.click())
 
-      const browseBtn = [...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box button')].find((b) =>
-        b.textContent?.includes(t('projectModal.browse'))
-      )!
+      const browseBtn = [
+        ...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box button')
+      ].find((b) => b.textContent?.includes(t('prefs.adaptersBrowse')))!
       await act(async () => browseBtn.click())
 
-      // User types a custom path while directory listing is still in flight
       const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box input')!
       await act(async () => {
-        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, '/custom/my-adapter')
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(
+          input,
+          '/custom/my-adapter'
+        )
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
 
-      // Directory browser resolves -> must NOT clobber user-typed folderPath!
       await act(async () => {
         resolveList({
           ok: true,
-          value: { path: '/Users/dev', parent: '/Users', directories: ['Projects'], nextOffset: null }
+          value: {
+            path: '/Users/dev',
+            parent: '/Users',
+            directories: ['Projects'],
+            nextOffset: null
+          }
         })
         await Promise.resolve()
       })

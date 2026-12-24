@@ -5,14 +5,15 @@ import { ok, RPC_METHOD, type AgentQuotaSnapshot } from '@harbor/contracts'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ScopeRail } from '../../../../frontend/app-shell/internal/ScopeRail.js'
+import { TooltipProvider, setLocale } from '../../../../frontend/design-system/index.js'
 import {
   QUOTA_RING_CIRCUMFERENCE,
   QuotaMenu,
+  agentPlugin,
   computeQuotaAlertTone,
   computeQuotaRingMetrics
-} from '../../../../frontend/agent-ui/index.js'
-import { ScopeRail } from '../../../../frontend/app-shell/internal/ScopeRail.js'
-import { TooltipProvider, setLocale } from '../../../../frontend/design-system/index.js'
+} from '../../../../frontend/feature-agent/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 
@@ -33,7 +34,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll guard', () => {
+describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent footer slot', () => {
   it('computes accurate SVG stroke-dashoffset metrics with 0..100 clamping', () => {
     expect(QUOTA_RING_CIRCUMFERENCE).toBeCloseTo(94.25, 2)
     expect(computeQuotaRingMetrics(100)).toEqual({
@@ -144,7 +145,6 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
       )
     })
 
-    // No RPC call before user clicks trigger
     expect(callSpy).not.toHaveBeenCalled()
 
     const trigger = document.querySelector<HTMLButtonElement>('.hb-quota-trigger')!
@@ -158,7 +158,6 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
 
     expect(callSpy).toHaveBeenCalledWith(RPC_METHOD.AGENT_QUOTA, {})
 
-    // Case A: Codex single-group card condensed into 1 horizontal row with dual rings
     const codexCard = document.querySelector<HTMLElement>(
       '.hb-quota__card[data-agent-kind="codex"]'
     )!
@@ -182,7 +181,6 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
     ).toBeCloseTo(computeQuotaRingMetrics(84).dashOffset, 2)
     expect(codexRings[1]?.querySelector('.hb-quota__ring-value')?.textContent).toBe('62%')
 
-    // Case B: Acme Agent multi-group card renders 1 row per model group + fallback symbol for percentage-less window
     const acmeCard = document.querySelector<HTMLElement>(
       '.hb-quota__card[data-agent-kind="custom-acme"]'
     )!
@@ -197,12 +195,10 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
     expect(acmeRings[1]?.querySelector('.hb-quota__ring-value')?.textContent).toBe('10%')
     expect(acmeRings[1]?.getAttribute('data-state')).toBe('warning')
     expect(acmeRings[1]?.getAttribute('aria-label')).toContain('剩余 10%')
-    // Window without remainingPercent degrades to compact symbol + semantic aria-label
     expect(acmeRings[2]?.getAttribute('data-has-percent')).toBe('false')
     expect(acmeRings[2]?.querySelector('.hb-quota__ring-value')?.textContent).toBe('!')
     expect(acmeRings[2]?.getAttribute('aria-label')).toContain('余量偏低')
 
-    // Case C: Empty / awaiting_turn card
     const passiveCard = document.querySelector<HTMLElement>(
       '.hb-quota__card[data-agent-kind="passive-cli"]'
     )!
@@ -210,10 +206,8 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
     expect(passiveCard.textContent).toContain('Passive CLI')
     expect(passiveCard.textContent).toContain('发送一次对话后自动获取')
 
-    // Warning dot appears on trigger after loading low-quota window
     expect(computeQuotaAlertTone(useAgentsStore.getState().quotasByHost, '')).toBe('warning')
 
-    // Per-agent refresh button only rendered for supportsActiveRefresh === true
     expect(document.querySelector('button[aria-label="刷新 Acme Agent"]')).not.toBeNull()
     expect(document.querySelector('button[aria-label="刷新 Passive CLI"]')).toBeNull()
 
@@ -227,7 +221,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
     })
   })
 
-  it('applies live passive quota events for local and remote hosts and renders quotaAction in ScopeRail footer', async () => {
+  it('mounts QuotaMenu via agentPlugin.chromeWidgets (footer) in ScopeRail and hides before authentication', async () => {
     const callHostSpy = vi.spyOn(sharedProtocolClient, 'callHost').mockResolvedValue(
       ok({
         quotas: [
@@ -267,6 +261,21 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
       useAgentsStore.getState().quotasByHost['node-remote-1']?.items.map((i) => i.agentKind)
     ).toEqual(['remote-agent', 'claude'])
 
+    const footerWidget = agentPlugin.chromeWidgets[0]!
+    expect(footerWidget.area).toBe('footer')
+    expect(
+      footerWidget.render({
+        compact: true,
+        connected: false,
+        connectionKey: '',
+        remote: false,
+        localName: '本机',
+        activeHost: '',
+        hosts: [{ id: '', name: '本机' }],
+        openSettings: () => {}
+      })
+    ).toBeNull()
+
     act(() => {
       root.render(
         <TooltipProvider>
@@ -279,7 +288,16 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
             activeWorkspaceId={null}
             getBotStatus={() => ({})}
             getWorkspaceStatus={() => ({})}
-            quotaAction={<QuotaMenu hosts={[{ id: '', name: '本机' }]} compact />}
+            extraFooterActions={footerWidget.render({
+              compact: true,
+              connected: true,
+              connectionKey: 'boot-1',
+              remote: false,
+              localName: '本机',
+              activeHost: '',
+              hosts: [{ id: '', name: '本机' }],
+              openSettings: () => {}
+            })}
             onExpandSidebar={() => {}}
             onSearch={() => {}}
             onSelectBot={() => {}}
@@ -304,7 +322,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
     expect(popoverBlock).toContain('--radix-popover-content-available-height')
 
     const quotaCss = readFileSync(
-      resolve(process.cwd(), 'frontend/agent-ui/internal/quota-menu.css'),
+      resolve(process.cwd(), 'frontend/feature-agent/internal/quota-menu.css'),
       'utf8'
     )
     expect(quotaCss).toContain('--radix-popover-content-available-height')
@@ -312,7 +330,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & popover scroll 
     expect(quotaCss).toContain('flex: 1 1 auto;')
 
     const quotaTsx = readFileSync(
-      resolve(process.cwd(), 'frontend/agent-ui/internal/QuotaMenu.tsx'),
+      resolve(process.cwd(), 'frontend/feature-agent/internal/QuotaMenu.tsx'),
       'utf8'
     )
     const colorLiteralPattern = /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(/

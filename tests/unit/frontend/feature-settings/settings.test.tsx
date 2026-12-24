@@ -4,7 +4,9 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { t } from '../../../../frontend/design-system/index.js'
 import type { SettingSection } from '../../../../frontend/plugin-api/index.js'
+import { agentPlugin } from '../../../../frontend/feature-agent/index.js'
 import { settingsPlugin } from '../../../../frontend/feature-settings/index.js'
+import { terminalPlugin } from '../../../../frontend/feature-terminal/index.js'
 import { availableSettings, resolveSettingsLocation, settingsGroups } from '../../../../frontend/feature-settings/internal/navigation.js'
 
 const local = { remote: false, multiHost: false, hasPluginActions: true, canManageLan: true }
@@ -30,11 +32,27 @@ it('sorts contributions from different owners, searches tabs and keeps legacy en
   expect(settingsGroups([base], t, '').get('nav.tasks')).toHaveLength(1)
 })
 
-it('consolidates connection & device settings into one page available on both desktop and mobile while gating unavailable plugin actions', () => {
-  const ids = (context: typeof local) => availableSettings(settingsPlugin.settings, context).map(s => s.id)
-  expect(ids(local)).toEqual(['appearance', 'adapters', 'resources', 'connection', 'plugins'])
-  expect(ids({ ...local, canManageLan: false })).toEqual(['appearance', 'adapters', 'resources', 'connection', 'plugins'])
-  expect(ids({ ...local, remote: true, hasPluginActions: false })).toEqual(['appearance', 'adapters', 'resources', 'connection'])
+it('consolidates connection & device settings into one page while grouping terminal and agent sections into their owning plugins', () => {
+  const coreIds = (context: typeof local) => availableSettings(settingsPlugin.settings, context).map(s => s.id)
+  expect(coreIds(local)).toEqual(['appearance', 'connection', 'plugins'])
+  expect(coreIds({ ...local, canManageLan: false })).toEqual(['appearance', 'connection', 'plugins'])
+  expect(coreIds({ ...local, remote: true, hasPluginActions: false })).toEqual(['appearance', 'connection'])
+
+  const combined = [
+    ...settingsPlugin.settings,
+    ...terminalPlugin.settings,
+    ...agentPlugin.settings
+  ]
+  expect(availableSettings(combined, local).map(s => s.id)).toEqual([
+    'appearance',
+    'terminal',
+    'connection',
+    'global',
+    'adapters',
+    'resources',
+    'plugins'
+  ])
+  expect(agentPlugin.settings.every(s => s.target === 'host')).toBe(true)
 })
 
 it('opens a contributed tab, drops disabled pages and restores a single entry on re-enable', () => {

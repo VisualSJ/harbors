@@ -4,7 +4,8 @@ import { t, type TranslatorFn } from '../../../../frontend/design-system/index.j
 import { connected, connectionLabel } from '../../../../frontend/app-shell/internal/Nodes.js'
 import { NodeStatusMenu, retainedOffline } from '../../../../frontend/app-shell/internal/NodeWorkbench.js'
 import { connectionTone } from '../../../../frontend/app-shell/internal/shell-status.js'
-import { BotEmptyState, WorkspaceEmptyState } from '../../../../frontend/app-shell/internal/ShellChrome.js'
+import { WorkspaceEmptyState } from '../../../../frontend/app-shell/internal/ShellChrome.js'
+import { BotEmptyState } from '../../../../frontend/feature-bot/index.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/index.js'
 
 const zh: TranslatorFn = (key, params) => t(key, params, 'zh')

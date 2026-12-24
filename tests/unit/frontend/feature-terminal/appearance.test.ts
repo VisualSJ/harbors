@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
-import { DEFAULT_TERMINAL_PREFERENCES, TERMINAL_FONTS, getTerminalTheme } from '../../../../frontend/design-system/index.js'
+import { getTerminalTheme } from '../../../../frontend/design-system/index.js'
 import { terminalAppearance, updateTerminalAppearance } from '../../../../frontend/feature-terminal/internal/appearance.js'
+import { DEFAULT_TERMINAL_PREFERENCES, TERMINAL_FONTS } from '../../../../frontend/feature-terminal/internal/terminal-preferences.js'
 
 it('follows the app theme only in automatic mode without refitting or changing input ownership', () => {
   const terminal = { options: { ...terminalAppearance(DEFAULT_TERMINAL_PREFERENCES, 'dark'), disableStdin: true } }

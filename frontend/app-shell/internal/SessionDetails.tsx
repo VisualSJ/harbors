@@ -1,4 +1,3 @@
-import { WorkerDetails } from './WorkerDetails.js'
 import type { SessionAction, SessionRecord } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Badge, Banner, Button, Field, HistoryPager, Input, Modal, PastApprovals, PluginBoundary, useI18n } from '../../design-system/index.js'
@@ -175,9 +174,6 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
             )}
             {session.externalSessionId && <div>{t('session.externalId', { id: session.externalSessionId })}</div>}
           </div>
-          {(session.createdByBotId || session.delegatedFrom) && (
-            <WorkerDetails session={session} parentSessionId={parentSessionId} onOpen={onOpen} />
-          )}
           {extraSections?.map(section => (
             <PluginBoundary key={section.id} fallback={null}>
               {section.render({ session, parentSessionId, canMutate, onOpen })}

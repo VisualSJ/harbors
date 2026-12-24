@@ -796,7 +796,7 @@ export function NodePanel() {
                     </Badge>
                   </div>
                 )}
-                <div className="hb-adapter-card__cmd">
+                <div className={`hb-pref-card__code${inviteExpired ? ' hb-pref-card__code--expired' : ''}`}>
                   <code>{invite.url}</code>
                   {inviteExpired ? (
                     <Button

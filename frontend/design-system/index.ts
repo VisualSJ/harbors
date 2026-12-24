@@ -31,6 +31,7 @@ export {
   MESSAGES,
   ZH_MESSAGES,
   formatMessage,
+  formatRelativeTime,
   getLocale,
   initLocale,
   setLocale,
@@ -136,10 +137,6 @@ export {
   useHarborTheme,
   type HarborTheme
 } from './internal/theme.js'
-export {
-  DEFAULT_TERMINAL_PREFERENCES, TERMINAL_FONTS, setTerminalPreferences, useTerminalPreferences,
-  type TerminalPreferences
-} from './internal/terminal-preferences.js'
 export { HistoryPager, PastApprovals } from './internal/HistoryPager.js'
 
 export { PluginBoundary } from './internal/PluginBoundary.js'

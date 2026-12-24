@@ -21,9 +21,12 @@ import type { AgentCatalogEntry, BotRecord, Result, SessionRecord, TaskSessionMi
 import { createContext, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import {
   PageShellSlotsContext,
+  SessionHostStatusContext,
   type OpenSessionOutcome,
   type OpenSessionUnavailableReason,
-  type PageShellSlots
+  type PageShellSlots,
+  type ShellComposerPerchItem,
+  type ShellHostOption
 } from '../../plugin-api/index.js'
 import {
   Button, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
@@ -63,7 +66,6 @@ import {
   setSessionTaskPrefill,
   useAgentsStore
 } from '../../state-agents/index.js'
-import { QuotaMenu, type QuotaHostOption } from '../../agent-ui/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { dispatchPtyData, useTerminalsStore } from '../../state-terminals/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
@@ -73,19 +75,7 @@ import {
   type Resource
 } from '../../workbench/index.js'
 import { PluginPage, type ShellPlugin, type PagePlugin } from './PluginPage.js'
-import {
-  AgentLauncher,
-  resolveInstantProjectLaunch
-} from './AgentLauncher.js'
-import {
-  CreateBotModal,
-  NewBotConversationModal,
-  RemoveBotModal,
-  WorkerMascotPerch,
-  type WorkerMascotItem
-} from '../../feature-bot/index.js'
 import { availableSettings, settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
-import { botPlugin } from './bot-plugin.js'
 import { SettingsResources, DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { useSidebarOrder } from './sidebar-order.js'
@@ -107,7 +97,6 @@ import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import {
-  BotEmptyState,
   BrowserSavedHostsSection,
   ConnectionActions,
   LeftSidebarToggle,
@@ -116,7 +105,13 @@ import {
   SidebarBrand,
   WorkspaceEmptyState
 } from './ShellChrome.js'
-import { agentStatusIndicator, agentStatusLabel, sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
+import {
+  agentStatusIndicator,
+  agentStatusLabel,
+  resolveInstantProjectLaunch,
+  sessionAttentionCount,
+  sessionPurpose
+} from '../../agent-ui/index.js'
 import './app-shell.css'
 
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
@@ -320,11 +315,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const rows = defaults.data?.rows ?? []
   const [showWsModal, setShowWsModal] = useState(false)
   const [workspaceToRemove, setWorkspaceToRemove] = useState<WorkspaceInfo | null>(null)
-  const [showAgentModal, setShowAgentModal] = useState(false)
-  const [agentTargetId, setAgentTargetId] = useState<string | null>(null)
-  const [showBotModal, setShowBotModal] = useState(false)
-  const [botToRemove, setBotToRemove] = useState<BotRecord | null>(null)
-  const [conversationBot, setConversationBot] = useState<string>()
   const [pagePending, switchPage] = useTransition()
   const [pageAttention, setPageAttention] = useState<number>()
   const [activePage, setActivePage] = useState<PagePlugin | null>(null)
@@ -358,15 +348,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const catalog = useAgentsStore((s) => s.catalog)
   const pluginsByHost = useAgentsStore((s) => s.pluginsByHost)
-  const loadCatalog = useAgentsStore((s) => s.loadCatalog)
-  const loadPlugins = useAgentsStore((s) => s.loadPlugins)
 
   const localBots = useBotsStore((s) => s.bots)
   const bots = useMemo(()=>[...localBots,...network.bots],[localBots,network.bots])
   const activeBotId = useBotsStore((s) => s.activeBotId)
-  const botError = useBotsStore((s) => s.error)
   const setActiveBot = useBotsStore((s) => s.setActiveBot)
-  const removeBot = useBotsStore((s) => s.removeBot)
   const clearBotError = useBotsStore((s) => s.clearError)
 
   const sessionsById = useMemo(() => new Map(sessions.map((s) => [s.sessionId, s])), [sessions])
@@ -428,11 +414,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setSessionServerInfo(null)
         clearTransientShellUi()
         openSettings(null)
-        setConversationBot(undefined)
-        setShowAgentModal(false)
-        setAgentTargetId(null)
         setWorkspaceToRemove(null)
-        setBotToRemove(null)
       }
       currentIdentity = identity
       void Promise.all([
@@ -511,23 +493,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }, [remote])
 
-  const agentHost = resourceHost(agentTargetId)
-  const launchHost = showAgentModal ? agentHost : showBotModal ? creationHost : ''
-  const settingsHost = launchHost || resourceHost(activeBotId || activeWorkspaceId)
+  const settingsHost = resourceHost(activeBotId || activeWorkspaceId)
   const remoteDefaults = useDefaults(settingsHost && daemonIdentity, settingsHost, reconnectEpoch)
-  const launchRows = launchHost ? remoteDefaults.data?.rows ?? [] : rows
-  const launchCatalog = launchHost ? remoteDefaults.catalog : catalog
-  const launchModels = (launchHost ? remoteDefaults : defaults).data?.modelOptions
-  const structuredCatalog = launchCatalog.filter(entry=>entry.supportsStructured)
   const ptyOnlyAgents = useMemo(
     () => catalog.filter((entry) => !entry.supportsStructured && entry.supportsPty && entry.installed),
     [catalog]
   )
   const writableHosts = network.hosts
-  const hostField = <div className="hb-nodes-row">运行主机
-    <Select ariaLabel="运行主机" value={creationHost||'local'} onValueChange={v=>setCreationHost(v==='local'?'':v)}
+  const hostField = <div className="hb-nodes-row">{t('botModal.hostLabel')}
+    <Select ariaLabel={t('botModal.hostLabel')} value={creationHost||'local'} onValueChange={v=>setCreationHost(v==='local'?'':v)}
       options={[{value:'local',label:localName},...writableHosts.map(h=>({value:h.id,label:h.name})),
-        ...(creationHost&&!writableHosts.some(h=>h.id===creationHost)?[{value:creationHost,label:'此主机不可用',disabled:true}]:[])]}/>
+        ...(creationHost&&!writableHosts.some(h=>h.id===creationHost)?[{value:creationHost,label:t('botModal.hostUnavailable'),disabled:true}]:[])]}/>
   </div>
   const defaultCreation = nodes.preferred
   const projectSessions = useMemo(
@@ -818,13 +794,22 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     reconnectEpoch
   })
 
+  const activeShellPlugins = useMemo(
+    () => plugins.filter(plugin => tools.activePlugins.includes(plugin)),
+    [plugins, tools.activePlugins]
+  )
+  const botEnabled = useMemo(
+    () => activeShellPlugins.some(plugin => plugin.id === 'harbor.bot'),
+    [activeShellPlugins]
+  )
+
   const agentBySession = useAgentsStore((s) => s.bySession)
   const taskAssignees = useMemo(
     () =>
-      tools.activePlugins.includes(botPlugin)
+      botEnabled
         ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; const adapter = adapters.find(a => a.kind === b.agentKind); return { id: b.botId, name: b.name, host, agentKind: b.agentKind, supportedSafetyModes: adapter?.supportedSafetyModes, nativeLaunchModes: adapter?.nativeLaunchModes } })
         : [],
-    [bots, tools.activePlugins, catalog, pluginsByHost]
+    [bots, botEnabled, catalog, pluginsByHost]
   )
   const taskWorkspaces = useMemo(
     () =>
@@ -995,7 +980,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
 
   const taskSessions = useMemo(() => {
-    const botEnabled = tools.activePlugins.includes(botPlugin)
     return sessions
       .filter((s) => s.management !== 'archived' && !s.sideOfSessionId)
       .flatMap((s) => {
@@ -1038,7 +1022,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         ]
       })
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-  }, [sessions, workspacesById, botsById, tools.activePlugins, resolveTaskSessionMirror])
+  }, [sessions, workspacesById, botsById, botEnabled, resolveTaskSessionMirror])
 
   const pages = configuredPlugins.filter((plugin): plugin is PagePlugin => !!plugin.page && tools.activePlugins.includes(plugin))
   useLayoutEffect(() => {
@@ -1277,8 +1261,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }, [connectionKey, restored, focusedScope, destination, pendingSession, setActiveBot, setActiveWorkspace])
 
-  const agentTarget = agentTargetId ? workspacesById.get(agentTargetId) : undefined
-
   const handleOpenProjectModal = () => {
     clearWorkspaceError()
     setCreationHost(defaultCreation)
@@ -1286,11 +1268,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }
 
   const handleOpenCreateBotModal = () => {
-    clearBotError()
-    setCreationHost(defaultCreation)
-    setShowBotModal(true)
-    void loadCatalog()
-    void loadPlugins(defaultCreation)
+    useBotsStore.getState().openCreateModal()
   }
 
   const showPage = (plugin: PagePlugin, id?: string, host?: string, keepDrawer = false) => {
@@ -1329,19 +1307,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     if (window.innerWidth <= 760) setCollapsed(true)
   }
 
-  const handleRequestRemoveBot = (bot: BotRecord) => {
-    clearBotError()
-    setBotToRemove(bot)
-  }
-
-  const handleConfirmRemoveBot = async () => {
-    if (!botToRemove) return
-    const ok = await removeBot(botToRemove.botId)
-    if (ok) {
-      setBotToRemove(null)
-    }
-  }
-
   const handleSelectWorkspace = (workspaceId: string) => {
     cancelPendingSession()
     markPushNavigation()
@@ -1360,11 +1325,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const handleOpenImportExternal = (target = activeWorkspaceId) => {
     if (!target || !workspacesById.has(target) || !connectionKey || isHostOffline(target)) return
-    useAgentsStore.getState().clearError()
-    setAgentTargetId(target)
-    setShowAgentModal(true)
-    void loadCatalog()
-    void loadPlugins(defaultCreation)
+    useAgentsStore.getState().openExternalImport(target)
   }
 
   const handleNewProjectChat = async (target = activeWorkspaceId) => {
@@ -1424,8 +1385,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setActiveBot(null)
     setActiveWorkspace(session.workspaceId)
     requestOpenSession(session.sessionId, { mode: 'workspace', waitIfPending: true })
-    setShowAgentModal(false)
-    setAgentTargetId(null)
+  }
+
+  const handleBotSessionCreated = (botId: string, session: SessionRecord) => {
+    useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session })
+    setActiveBot(botId)
+    requestOpenSession(session.sessionId, { mode: 'workspace', waitIfPending: true })
   }
 
   const handleSelectSession = useCallback(
@@ -1436,7 +1401,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const activeBot = activeBotId ? botsById.get(activeBotId) : undefined
   const selectedResource = activeBotId ? activeBot : activeWorkspace
-  const botOrder = useSidebarOrder('bot')
   const projectOrder = useSidebarOrder('project')
   const sessionOrder = useSidebarOrder('session')
   const pickerRows = useMemo(
@@ -1475,10 +1439,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     hasPluginActions: tools.pluginActions.length > 0
   })
 
-  const activeShellPlugins = useMemo(
-    () => plugins.filter(plugin => tools.activePlugins.includes(plugin)),
-    [plugins, tools.activePlugins]
-  )
   const pluginSidebarSections = useMemo(
     () => activeShellPlugins.flatMap(plugin => plugin.sidebar ?? []).sort((a, b) => a.order - b.order),
     [activeShellPlugins]
@@ -1533,7 +1493,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [projectSessions]
   )
 
-  const quotaHosts = useMemo<readonly QuotaHostOption[]>(
+  const quotaHosts = useMemo<readonly ShellHostOption[]>(
     () => [
       { id: '', name: localName },
       ...network.peerHosts.map((peer) => ({
@@ -1549,12 +1509,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     resourceHost(activeBotId) ||
     resourceHost(activeWorkspaceId) ||
     ''
-  const quotaMenu = connectionKey ? (
-    <QuotaMenu hosts={quotaHosts} defaultHost={activeQuotaHost} />
-  ) : undefined
-  const compactQuotaMenu = connectionKey ? (
-    <QuotaMenu hosts={quotaHosts} defaultHost={activeQuotaHost} compact />
-  ) : undefined
 
   const compactNodeStatus = !(hubRemote && savedHubTargets.length >= 2) && nodes.status?.enabled && connectionKey ? (
     <NodeStatusMenu status={nodes.status} items={network.items} compact onOpenConnection={() => {
@@ -1584,7 +1538,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const scopeRail = (
     <ScopeRail
       bots={bots}
-      showBots={tools.activePlugins.includes(botPlugin)}
+      showBots={botEnabled}
       workspaces={workspaces}
       activePageActive={Boolean(activePage)}
       activeBotId={activeBotId}
@@ -1601,7 +1555,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
       }}
       pluginEntries={renderPluginEntries(true)}
-      quotaAction={compactQuotaMenu}
       statusAction={compactNodeStatus}
       extraFooterActions={pluginFooterWidgets.length > 0 ? pluginFooterWidgets.map(widget => (
         <PluginBoundary key={widget.id} fallback={null}>
@@ -1975,7 +1928,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       handleSelectSession(targetSessionId)
     }
 
-    const toMascotItem = (w: SessionRecord): WorkerMascotItem => {
+    const toMascotItem = (w: SessionRecord): ShellComposerPerchItem => {
       const wHost = resourceHost(w.sessionId)
       const wBot = w.botId ? botsById.get(w.botId) : undefined
       const scopeKind: 'project' | 'bot' = w.botId ? 'bot' : 'project'
@@ -2005,7 +1958,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
 
     let composerPerch: AgentChatPaneProps['composerPerch']
-    if (session && !session.sideOfSessionId && tools.activePlugins.includes(botPlugin)) {
+    const perchPlugin = activeShellPlugins.find((p) => p.renderComposerPerch)
+    if (session && !session.sideOfSessionId && perchPlugin?.renderComposerPerch) {
       const ownChildWorkers = workersByParentSessionId.get(sessionId) ?? []
       const parentId =
         resolveParentSessionId(session, localNodeId) ?? orphanParentByWorkerId.get(sessionId)
@@ -2024,13 +1978,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
       if (ownChildWorkers.length > 0) {
         composerPerch = (
-          <WorkerMascotPerch
-            workers={ownChildWorkers.map(toMascotItem)}
-            currentSessionId={sessionId}
-            isInsideChildWorker={false}
-            parentSession={parentRef}
-            onOpenSession={openFromMascot}
-          />
+          <PluginBoundary fallback={null}>
+            {perchPlugin.renderComposerPerch({
+              workers: ownChildWorkers.map(toMascotItem),
+              currentSessionId: sessionId,
+              isInsideChildWorker: false,
+              parentSession: parentRef,
+              onOpenSession: openFromMascot
+            })}
+          </PluginBoundary>
         )
       } else if (isChildWorker) {
         const rawSiblings = parentId ? (workersByParentSessionId.get(parentId) ?? []) : []
@@ -2038,13 +1994,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           ? rawSiblings
           : [session, ...rawSiblings]
         composerPerch = (
-          <WorkerMascotPerch
-            workers={groupList.map(toMascotItem)}
-            currentSessionId={sessionId}
-            isInsideChildWorker
-            parentSession={parentRef}
-            onOpenSession={openFromMascot}
-          />
+          <PluginBoundary fallback={null}>
+            {perchPlugin.renderComposerPerch({
+              workers: groupList.map(toMascotItem),
+              currentSessionId: sessionId,
+              isInsideChildWorker: true,
+              parentSession: parentRef,
+              onOpenSession: openFromMascot
+            })}
+          </PluginBoundary>
         )
       }
     }
@@ -2123,9 +2081,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }
 
-  const extraChat = botToRemove ? conversations(botToRemove.botId)[0] : undefined
-  const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
-
   // Keep connection controls outside the inert sidebar during sign-in.
   const hasTabBar = Boolean(activePage) || tools.hasSelection || Boolean(selectedResource)
   const inlineNavigation = Boolean(connectionKey) && (!collapsed || compact || hasTabBar)
@@ -2164,36 +2119,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     />
   )
   const localConnected = conn.state === 'connected'
-  const botSectionContent = tools.activePlugins.includes(botPlugin) ? (
-    <botPlugin.Sidebar
-      bots={bots}
-      hostLabel={resourceLabel}
-      hostBadge={resourceHostBadge}
-      {...botOrder}
-      selectedId={activePage ? null : activeBotId}
-      canCreateBot={Boolean(connectionKey) && localConnected}
-      supportsStructured={localConnected && tools.supports('structured')}
-      conversations={conversations}
-      onAddBot={handleOpenCreateBotModal}
-      onSelectBot={handleSelectBot}
-      onChangeIcon={(bot, nextIcon) => {
-        if (!canMutateHost(bot.botId)) return
-        void useBotsStore.getState().updateBot({
-          botId: bot.botId,
-          name: bot.name,
-          purpose: bot.purpose,
-          icon: nextIcon
-        })
-      }}
-      onNewChat={id => { void handleNewBotChat(id) }}
-      onOpenSettings={bot => {
-        setNarrowFullSidebar(false)
-        if (overlaySessions) setSessionsOpen(false)
-        openSettings({section: 'bot', target: bot.botId, tab: 'profile'})
-      }}
-      onRemoveBot={handleRequestRemoveBot}
-    />
-  ) : null
+  const botEmptyPlugin = activeShellPlugins.find((p) => p.renderBotEmptyState)
+  const resolveSessionHostStatus = useCallback(
+    (sessionId: string) => ({ hostOffline: !canMutateHost(sessionId) }),
+    [canMutateHost]
+  )
   const projectSectionContent = (
     <ProjectTree
       workspaces={workspaces}
@@ -2297,13 +2227,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                   <SearchIcon size={16} />{t('tools.search')}<kbd>⌘ K</kbd>
                 </Button>}
                 {renderPluginEntries(false)}
-                {botSectionContent}
                 {pluginSidebarSections.map(section => (
                   <PluginBoundary key={section.id} fallback={null}>
                     {section.render({
                       connectionKey,
                       connected: localConnected,
                       compact: false,
+                      bots,
+                      activeBotId: activePage ? null : activeBotId,
+                      supportsStructured: localConnected && tools.supports('structured'),
+                      hostLabel: resourceLabel,
+                      hostBadge: resourceHostBadge,
+                      canMutateHost,
+                      conversations,
+                      onSelectBot: handleSelectBot,
+                      onNewBotChat: id => { void handleNewBotChat(id) },
                       openSettings: location => {
                         setNarrowFullSidebar(false)
                         if (overlaySessions) setSessionsOpen(false)
@@ -2323,7 +2261,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     <SettingsIcon size={16} aria-hidden />
                     <span className="hb-settings-label">{t('settings.title')}</span>
                   </Button>
-                  {quotaMenu}
                   {pluginFooterWidgets.map(widget => (
                     <PluginBoundary key={widget.id} fallback={null}>
                       {widget.render({
@@ -2350,6 +2287,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           {desktop && !collapsed && !focusMode && <ColumnResize name="global" label={t('layout.collapse')} initial={220} min={196} max={310} />}
           <main className="hb-main" inert={!connectionKey || !!waiting} aria-busy={pagePending || !!waiting}>
             <PageShellSlotsContext.Provider value={pageShellSlots}>
+              <SessionHostStatusContext.Provider value={resolveSessionHostStatus}>
               <SessionPresentation.Provider value={presentation}>
                 <div className="hb-session-area">
                   {renderSessions()}
@@ -2381,17 +2319,19 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     {tools.panel}
                     {!activePage && !tools.hasSelection && <>
                 <div className="hb-session-area__empty">
-                {activeBotId ? (
-                  <BotEmptyState
-                    bot={activeBot}
-                    hostLabel={resourceLabel?.(activeBotId)}
-                    leading={overlaySessions ? mobileNavTrigger : desktopNavTrigger}
-                    hideTitle={overlaySessions}
-                    hasSessions={!!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0}
-                    hostOffline={isHostOffline(activeBotId)}
-                    canCreate={canMutateHost(activeBotId) && tools.supports('structured')}
-                    onNewChat={() => { void handleNewBotChat(activeBotId) }}
-                  />
+                {activeBotId && botEmptyPlugin?.renderBotEmptyState ? (
+                  <PluginBoundary fallback={null}>
+                    {botEmptyPlugin.renderBotEmptyState({
+                      bot: activeBot,
+                      hostLabel: resourceLabel?.(activeBotId),
+                      leading: overlaySessions ? mobileNavTrigger : desktopNavTrigger,
+                      hideTitle: overlaySessions,
+                      hasSessions: !!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0,
+                      hostOffline: isHostOffline(activeBotId),
+                      canCreate: canMutateHost(activeBotId) && tools.supports('structured'),
+                      onNewChat: () => { void handleNewBotChat(activeBotId) }
+                    })}
+                  </PluginBoundary>
                 ) : (
                   <WorkspaceEmptyState
                     sidebarToggle={selectedResource && (overlaySessions ? mobileNavTrigger : desktopNavTrigger)}
@@ -2405,7 +2345,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     supportsStructured={tools.supports('structured')}
                     supportsPty={tools.supports('pty')}
                     onOpenProject={handleOpenProjectModal}
-                    onCreateBot={handleOpenCreateBotModal}
+                    onCreateBot={botEnabled ? handleOpenCreateBotModal : undefined}
                     onAddAgent={() => { void handleNewProjectChat() }}
                     onAddTerminal={() => void handleNewTerminal()}
                     onImportExternal={() => handleOpenImportExternal()}
@@ -2417,6 +2357,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                   </div>
                 </div>
               </SessionPresentation.Provider>
+              </SessionHostStatusContext.Provider>
             </PageShellSlotsContext.Provider>
           </main>
         </div>
@@ -2431,7 +2372,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               priority: activePage === page,
               open: () => showPage(page)
             })),
-            ...bots.filter(() => tools.activePlugins.includes(botPlugin)).map(bot => ({
+            ...bots.filter(() => botEnabled).map(bot => ({
               label: bot.name,
               context: ['Bot', !hasConfiguredPeers ? hostLabel(bot.botId) : undefined, searchOfflineSuffix(bot.botId)].filter(Boolean).join(' · '),
               hostBadge: resourceHostBadge?.(bot.botId),
@@ -2580,68 +2521,32 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           onConfirm={handleConfirmRemoveWorkspace}
         />
 
-        <CreateBotModal models={launchModels} host={creationHost} hostField={hostField}
-          open={showBotModal}
-          preferred={resolveDefaults(launchRows, {}).agent}
-          structuredCatalog={structuredCatalog}
-          onClose={() => setShowBotModal(false)}
-          onCreated={(created) => {
-            handleSelectBot(created.botId)
-            setShowBotModal(false)
-          }}
-        />
-
-        <RemoveBotModal
-          bot={botToRemove && {...botToRemove,name: botToRemove.name+' · '+hostLabel(botToRemove.botId)}}
-          extraChat={extraChat}
-          error={botError}
-          onClose={() => {
-            clearBotError()
-            setBotToRemove(null)
-          }}
-          onConfirm={handleConfirmRemoveBot}
-          onInspectSession={setDetailsId}
-        />
-
-        {conversationTargetBot && (
-          <NewBotConversationModal
-            key={conversationTargetBot.botId}
-            bot={{...conversationTargetBot,name:conversationTargetBot.name+' · '+hostLabel(conversationTargetBot.botId)}}
-            error={botError}
-            onClose={() => setConversationBot(undefined)}
-            onCreated={(botId, sessionId, session) => {
-              useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session })
-              setConversationBot(undefined)
-              setActiveBot(botId)
-              requestOpenSession(sessionId, { mode: 'workspace', waitIfPending: true })
-            }}
-          />
-        )}
-
-        {agentTarget && (
-          <AgentLauncher
-            key={agentTarget.workspaceId}
-            remoteCatalog={agentHost ? launchCatalog : undefined}
-            workspace={hasConfiguredPeers ? {...agentTarget,name:agentTarget.name+' · '+hostLabel(agentTarget.workspaceId)} : agentTarget}
-            open={showAgentModal}
-            connected={Boolean(connectionKey)}
-            nowMs={nowMs}
-            supports={tools.supports}
-            onClose={() => setShowAgentModal(false)}
-            onCreated={handleAgentCreated}
-          />
-        )}
-
-        {pluginOverlays.map(overlay => (
-          <PluginBoundary key={overlay.id} fallback={null}>
-            {overlay.render({
-              connectionKey,
-              connected: localConnected,
-              remote,
-              openSettings
-            })}
-          </PluginBoundary>
-        ))}
+        <DefaultsContext.Provider value={defaults}>
+          {pluginOverlays.map(overlay => (
+            <PluginBoundary key={overlay.id} fallback={null}>
+              {overlay.render({
+                connectionKey,
+                connected: localConnected,
+                remote,
+                nowMs,
+                localName,
+                defaultHost: defaultCreation,
+                writableHosts,
+                hasConfiguredPeers,
+                hostLabel,
+                bots,
+                workspaces,
+                conversations,
+                supports: tools.supports,
+                openSettings,
+                onSelectBot: handleSelectBot,
+                onInspectSession: setDetailsId,
+                onBotSessionCreated: handleBotSessionCreated,
+                onProjectSessionCreated: handleAgentCreated
+              })}
+            </PluginBoundary>
+          ))}
+        </DefaultsContext.Provider>
       </div>
     </TooltipProvider>
     </ManagementHosts.Provider>
