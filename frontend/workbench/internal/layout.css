@@ -47,11 +47,6 @@
   min-width: 0;
 }
 
-.hb-dock-header__icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
 .hb-dock-header__title {
   min-width: 0;
   overflow: hidden;

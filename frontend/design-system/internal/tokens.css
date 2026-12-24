@@ -31,8 +31,6 @@
   --accent-fg: #89c2ff;
   --accent-soft: color-mix(in srgb, var(--accent-fg) 14%, transparent);
   --accent-border: color-mix(in srgb, var(--accent-fg) 34%, transparent);
-  --logo-gradient: linear-gradient(135deg, #38bdf8 0%, #2c7be5 100%);
-  --logo-fg: #09131d;
 
   /* 4-color × pulse/static Agent & system status dots (Green / Amber / Red / Gray) */
   --status-idle: #34d399;
@@ -59,7 +57,6 @@
   --danger-fg: #fca5a5;
 
   --info-bg: rgba(56, 189, 248, 0.13);
-  --info-bg-hover: rgba(56, 189, 248, 0.22);
   --info-border: rgba(56, 189, 248, 0.32);
   --info-fg: #7dd3fc;
 
@@ -238,8 +235,6 @@
   --accent-fg: #005cbf;
   --accent-soft: color-mix(in srgb, var(--accent-fg) 14%, transparent);
   --accent-border: color-mix(in srgb, var(--accent-fg) 34%, transparent);
-  --logo-gradient: linear-gradient(135deg, #27857d 0%, #175957 100%);
-  --logo-fg: #fdfbf5;
 
   /* 4-color × pulse/static Agent & system status dots (Green / Amber / Red / Gray) */
   --status-idle: #2d7a47;
@@ -266,7 +261,6 @@
   --danger-fg: #9e261d;
 
   --info-bg: rgba(31, 111, 139, 0.11);
-  --info-bg-hover: rgba(31, 111, 139, 0.18);
   --info-border: rgba(31, 111, 139, 0.28);
   --info-fg: #185970;
 
@@ -907,33 +901,14 @@ body,
 
 /* Shared graphite and pearl material palette. The stored warm theme key stays compatible. */
 :root, [data-theme='dark'] {
-  --material-canvas: #1c1c1f;
-  --material-paper: #2c2c2f;
-  --material-ink: #fcfcff;
-  --material-muted: #c3c3ca;
-  --material-lens: #51545b;
   --material-blue: #78baff;
   --material-purple: #c9afff;
   --material-green: #60e297;
-  --material-orange: #ffbf63;
   --material-red: #ff908a;
-  --material-glint: #fff;
-  --material-depth: #000;
-  --material-action: #0067dc;
-  --material-sky: #326697;
-  --material-iris: #725790;
 }
 [data-theme='warm'] {
-  --material-canvas: #eceef2;
-  --material-paper: #fff;
-  --material-ink: #19191d;
-  --material-muted: #55565e;
-  --material-lens: #fff;
   --material-blue: #005ec4;
   --material-purple: #7341be;
   --material-green: #107744;
-  --material-orange: #994900;
   --material-red: #be2c29;
-  --material-sky: #9dceff;
-  --material-iris: #cbb8fa;
 }

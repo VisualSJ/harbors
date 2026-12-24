@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useT, type TranslatorFn } from '../../design-system/index.js'
 import type { AgentToolCallModel } from '../../state-agents/index.js'
+import { ChevronIcon } from './chat-helpers.js'
 import { formatLiveWholeSeconds, useLiveElapsedMs } from './live-elapsed.js'
 
 export interface ToolActivityRunProps {
@@ -230,25 +231,6 @@ function computeTotalDurationMs(tools: readonly AgentToolCallModel[]): number | 
     last = Math.max(last, end)
   }
   return Math.max(0, last - first)
-}
-
-function ChevronIcon({ open }: { readonly open: boolean }) {
-  return (
-    <svg
-      className={`hb-chat-row__chevron${open ? ' hb-chat-row__chevron--open' : ''}`}
-      width="12"
-      height="12"
-      viewBox="0 0 12 12"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4.25 2.75 7.5 6l-3.25 3.25" />
-    </svg>
-  )
 }
 
 function CategoryIcon({ category }: { readonly category: ToolCategory }) {

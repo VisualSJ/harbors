@@ -31,7 +31,6 @@ export {
   cancelDraftSend,
   consumeSessionTaskPrefill,
   removeTextDraft,
-  seedTextDraft,
   setSessionTaskPrefill,
   useSessionQueue,
   useTextDraft,

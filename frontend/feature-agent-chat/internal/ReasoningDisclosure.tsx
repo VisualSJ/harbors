@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { t, useI18n, type HarborLocale } from '../../design-system/index.js'
+import { ChevronIcon } from './chat-helpers.js'
 import { formatLiveWholeSeconds, useLiveElapsedMs } from './live-elapsed.js'
 
 export interface ReasoningDisclosureProps {
@@ -45,25 +46,6 @@ export function formatReasoningDuration(durationMs?: number, locale: HarborLocal
   return remSecs > 0
     ? t('reasoning.thoughtMinutesSeconds', { mins, secs: remSecs }, locale)
     : t('reasoning.thoughtMinutes', { mins }, locale)
-}
-
-function ChevronIcon({ open }: { readonly open: boolean }) {
-  return (
-    <svg
-      className={`hb-chat-row__chevron${open ? ' hb-chat-row__chevron--open' : ''}`}
-      width="12"
-      height="12"
-      viewBox="0 0 12 12"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4.25 2.75 7.5 6l-3.25 3.25" />
-    </svg>
-  )
 }
 
 function ThinkingIcon({ active }: { readonly active: boolean }) {

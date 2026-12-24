@@ -211,7 +211,6 @@
   .hb-popover__content,
   .hb-chat__composer-card,
   .hb-sidebar__row--active,
-  .hb-dock-tab[data-active='true'],
   .hb-segmented__option--active {
     outline: 1px solid currentColor;
     outline-offset: -1px;
