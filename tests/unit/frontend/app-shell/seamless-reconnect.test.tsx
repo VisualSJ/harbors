@@ -10,6 +10,7 @@ import { ShellBanners } from '../../../../frontend/app-shell/internal/ShellChrom
 import { DeveloperTools } from '../../../../frontend/feature-developer/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore, useSessionQueue } from '../../../../frontend/state-agents/index.js'
+import { useTaskList } from '../../../../frontend/state-tasks/index.js'
 import { useBotsStore } from '../../../../frontend/state-bots/index.js'
 import { useTerminalsStore } from '../../../../frontend/state-terminals/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
@@ -341,6 +342,32 @@ describe('AppShell seamless reconnect', () => {
       'sess-local',
       remoteSessionId
     ])
+  })
+
+  it('defers a late task mount and selection changes until connected', async () => {
+    const { emitSnapshot } = setupShellFixture()
+    const rpc = vi.spyOn(sharedProtocolClient, 'callHost').mockResolvedValue(ok([]))
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    function Probe({ selected }: { selected?: string }) {
+      useTaskList(true, selected)
+      return null
+    }
+    try {
+      await act(async () => { root.render(<Probe />) })
+      await act(async () => { root.render(<Probe selected="latest" />) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(8000) })
+      expect(rpc).not.toHaveBeenCalled()
+      await act(async () => {
+        emitSnapshot({
+          ...sharedProtocolClient.getConnectionSnapshot(),
+          state: 'connected',
+          serverInfo: { authenticated: true, bootId: BOOT_1, canManageLan: true }
+        })
+      })
+      expect(rpc).toHaveBeenCalledExactlyOnceWith('', RPC_METHOD.TASK_LIST, { compact: true, selected: 'latest' })
+    } finally {
+      act(() => root.unmount())
+    }
   })
 
   it('applies exponential backoff, anti-flicker warning state, 1s manual/wake cooldown, 3s stability reset, fatal circuit-breaker, and disconnected polling pause', async () => {

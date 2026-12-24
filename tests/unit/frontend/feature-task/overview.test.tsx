@@ -54,6 +54,12 @@ it('groups open tasks into In Progress, Scheduled, and To Do with collapsible he
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+  const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(connectedSnap)
+    return () => {}
+  })
   vi.spyOn(client, 'callHost').mockImplementation(async (_, method) => ({
     ok: true,
     value: method === 'task.list' ? structuredClone(rows) : []
