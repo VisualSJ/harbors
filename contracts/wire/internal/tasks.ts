@@ -70,7 +70,6 @@ export const TaskStatusSchema = z.enum([
 export type TaskStatus = z.infer<typeof TaskStatusSchema>
 
 export const TaskRecurrenceModeSchema = z.enum(['calendar', 'after_completion'])
-export type TaskRecurrenceMode = z.infer<typeof TaskRecurrenceModeSchema>
 
 export const TaskRecurrenceFrequencySchema = z.enum([
   'daily',
@@ -79,7 +78,6 @@ export const TaskRecurrenceFrequencySchema = z.enum([
   'monthly',
   'custom_minutes'
 ])
-export type TaskRecurrenceFrequency = z.infer<typeof TaskRecurrenceFrequencySchema>
 
 export const TaskRecurrenceMissedPolicySchema = z.enum([
   'catch_up_once',
@@ -104,7 +102,6 @@ export const TaskRunStatusSchema = z.enum([
   'cancelled',
   'skipped'
 ])
-export type TaskRunStatus = z.infer<typeof TaskRunStatusSchema>
 
 export const TaskRunRecordSchema = z
   .object({
@@ -249,56 +246,6 @@ export function arbitrateTaskSafetyMode(
   return { ok: true, effectiveMode: ceiling }
 }
 
-function stableJsonStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value)
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => stableJsonStringify(item)).join(',')}]`
-  }
-  const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj)
-    .filter((k) => obj[k] !== undefined)
-    .sort()
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonStringify(obj[k])}`).join(',')}}`
-}
-
-export function extractTargetHostFromRef(ref?: string | null): string {
-  if (!ref) return ''
-  const match = /^@([a-f0-9]{64})\//.exec(ref)
-  return match ? match[1]! : ''
-}
-
-export function serializeTaskContentForHash(
-  task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'> &
-    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'nativeLaunchMode' | 'schedule'>> & {
-      readonly targetHost?: string | null
-    }
-): string {
-  const assigneeBotId = task.assigneeBotId?.trim() || null
-  const targetHost =
-    task.targetHost !== undefined && task.targetHost !== null
-      ? task.targetHost.trim()
-      : extractTargetHostFromRef(assigneeBotId)
-  const launchSafetyMode =
-    task.launchSafetyMode ?? task.schedule?.recurrence?.launchSafetyMode ?? null
-  const recurrence = task.schedule?.recurrence
-    ? task.schedule.recurrence
-    : task.schedule?.minutes
-      ? { mode: 'calendar', frequency: 'custom_minutes', minutes: task.schedule.minutes }
-      : null
-  return stableJsonStringify({
-    title: task.title.trim(),
-    description: task.description,
-    acceptance: task.acceptance,
-    targetHost,
-    assigneeBotId,
-    launchSafetyMode,
-    ...(task.nativeLaunchMode ? { nativeLaunchMode: task.nativeLaunchMode } : {}),
-    recurrence
-  })
-}
-
 export const TaskRecurrenceSchema = z
   .object({
     mode: TaskRecurrenceModeSchema,
@@ -367,7 +314,6 @@ export const TaskCommandSchema = z
   })
   .strict()
 export type TaskCommand = z.input<typeof TaskCommandSchema>
-export type ParsedTaskCommand = z.infer<typeof TaskCommandSchema>
 
 export interface TaskSessionMirror {
   readonly state: z.infer<typeof TaskSessionStateSchema>
@@ -450,11 +396,6 @@ export function parseHlc(hlc: string): ParsedHlc | null {
   return { ms, counter, nodeId: match[3]! }
 }
 
-export function compareHlc(a: string, b: string): number {
-  if (a === b) return 0
-  return a < b ? -1 : 1
-}
-
 export function nextHlc(prevHlc: string | undefined, nowMs: number, nodeId: string): string {
   const prev = prevHlc ? parseHlc(prevHlc) : null
   if (!prev || nowMs > prev.ms) {
@@ -507,7 +448,6 @@ export const TaskMutationOpSchema = z.enum([
   'task_restore',
   'comment_add'
 ])
-export type TaskMutationOp = z.infer<typeof TaskMutationOpSchema>
 
 export const TaskMutationSchema = z
   .object({
@@ -533,7 +473,6 @@ export const TaskSyncDeltaSchema = z
     clockDriftMs: z.number().int().nonnegative().optional()
   })
   .strict()
-export type TaskSyncDelta = z.infer<typeof TaskSyncDeltaSchema>
 
 export interface TaskMergeCycleFix {
   readonly taskUid: string

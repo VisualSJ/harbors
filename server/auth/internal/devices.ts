@@ -19,7 +19,6 @@ const NO_DEVICE_EXPIRY_MS = 8_640_000_000_000_000
 const pairingMs = 120_000
 export const DEVICE_SLIDING_LIFETIME_MS = 30 * 86_400_000
 export const DEVICE_MAX_LIFETIME_MS = 90 * 86_400_000
-export const DEVICE_GRACE_PERIOD_MS = 7 * 86_400_000
 const lifetimeMs = DEVICE_SLIDING_LIFETIME_MS
 const maxLifetimeMs = DEVICE_MAX_LIFETIME_MS
 const activeRenewThrottleMs = 24 * 60 * 60 * 1000
@@ -132,6 +131,8 @@ export function createDeviceRegistry(
   now = Date.now
 ) {
   const db = new DatabaseSync(file)
+  if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL;')
+  db.exec('PRAGMA busy_timeout = 5000;')
   db.exec(`CREATE TABLE IF NOT EXISTS devices (
     deviceId TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
     ip TEXT NOT NULL, approvedAtMs INTEGER NOT NULL, expiresAtMs INTEGER NOT NULL

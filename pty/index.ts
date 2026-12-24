@@ -1,10 +1,8 @@
 export {
-  createPtyRuntime,
-  type PtyRuntimeOptions
+  createPtyRuntime
 } from './session-runtime/index.js'
 export {
   spawnPtyProcess,
   type ProcessExitInfo,
-  type SpawnPtyOptions,
   type SpawnedPtyProcess
 } from './process-spawn/index.js'

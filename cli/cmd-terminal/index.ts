@@ -1,5 +1,3 @@
 export {
-  runTerminalCommand,
-  type TerminalCommandInput,
-  type TerminalCommandResult
+  runTerminalCommand
 } from './internal/terminal-cmd.js'

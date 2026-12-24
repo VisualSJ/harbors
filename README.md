@@ -147,13 +147,15 @@ harbors/
 ### Development & Quality Gates
 
 ```bash
-pnpm check            # Full quality gate: build -> test typecheck -> depcruise -> Vitest -> zero-egress -> security
-pnpm build            # Build backend, CLI, and frontend bundle (with build-time SRI)
-pnpm check:arch       # Verify 8-layer unidirectional module & plugin boundaries
-pnpm test:zero-egress # Run static bundle scan + 3-layer zero-egress verification (SEC-01)
-pnpm test:security    # Run complete security suite gate with 0-skip enforcement (SEC-12)
-pnpm test             # Run unit and E2E tests
-pnpm test:main        # Enforce main-flow coverage and <60s runtime budget
+pnpm check                 # Full quality gate: build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security
+pnpm build                 # Build backend, CLI, and frontend bundle (with build-time SRI)
+pnpm check:arch            # Verify 8-layer unidirectional module & plugin boundaries
+pnpm check:compat          # Verify package version alignment, compat chain & V1 fixtures
+pnpm check:frontend-async  # Verify frontend async closure & session navigation invariants
+pnpm test:zero-egress      # Run static bundle scan + 3-layer zero-egress verification (SEC-01)
+pnpm test:security         # Run complete security suite gate with 0-skip enforcement (SEC-12)
+pnpm test                  # Run unit and E2E tests
+pnpm test:main             # Enforce main-flow coverage and <60s runtime budget
 ```
 
 See [AGENTS.md](./AGENTS.md) and [`docs/README.md`](./docs/README.md) for detailed architecture, wire protocol specifications, and contribution guidelines.

@@ -148,7 +148,6 @@ export function intersectDeviceCapabilities(
 // ---------------------------------------------------------------------------
 
 export const PeerGrantLevelSchema = z.enum(['none', 'read', 'write'])
-export type PeerGrantLevel = z.infer<typeof PeerGrantLevelSchema>
 
 export const PeerEffectiveGrantSchema = z
   .object({

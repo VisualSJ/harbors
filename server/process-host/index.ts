@@ -3,18 +3,13 @@ export {
   readProcessHostPid,
   resolveProcessHostPaths,
   runProcessHostCli,
-  type ProcessHostPaths,
-  type ProcessHostPidMetadata,
-  type ProcessHostServerHandle,
-  type ProcessHostServerOptions
+  type ProcessHostServerHandle
 } from './internal/process-host-server.js'
 export {
   connectProcessHost,
   createInlineProcessHost,
   ensureProcessHost,
   probeProcessHostStatus,
-  stopDetachedProcessHost,
-  type ConnectProcessHostOptions,
-  type EnsureProcessHostOptions
+  stopDetachedProcessHost
 } from './internal/process-host-client.js'
-export { createProcessManager, type ProcessManager, type ProcessManagerOptions } from './internal/process-manager.js'
+export { createProcessManager } from './internal/process-manager.js'

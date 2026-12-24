@@ -1,1 +1,1 @@
-export { createProcessDetector, detectAgentFromProcess } from './internal/detector.js'
+export { createProcessDetector } from './internal/detector.js'

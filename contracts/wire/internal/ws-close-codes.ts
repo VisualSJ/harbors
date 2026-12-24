@@ -23,4 +23,3 @@ export const WS_CLOSE_CODES = Object.freeze({
 } as const)
 
 export type WsCloseCodeName = keyof typeof WS_CLOSE_CODES
-export type WsCloseCode = (typeof WS_CLOSE_CODES)[WsCloseCodeName]

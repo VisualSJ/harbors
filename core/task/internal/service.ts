@@ -255,6 +255,8 @@ export function createTaskService(
   let isLedgerPeerFn = options.isLedgerPeer
   let isPeerOnlineFn = options.isPeerOnline
   const db = new DatabaseSync(dbPath)
+  if (dbPath !== ':memory:') db.exec('PRAGMA journal_mode = WAL;')
+  db.exec('PRAGMA busy_timeout = 5000;')
   const repo = repositoryFactory(db, options.nodeId)
   let localNodeId = options.nodeId?.trim() || repo.getOrCreateLocalNodeId()
   if (options.nodeId?.trim()) repo.metaSet('node_id', localNodeId)

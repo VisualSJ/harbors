@@ -17,8 +17,6 @@ export const MAX_EVIDENCE_PROMPT_CHARS = 24_000
 const MAX_EVENT_FIELD_CHARS = 600
 const MAX_EVENTS_IN_PACKET = 48
 
-export { redactSensitiveText }
-
 function summarizeInput(input: unknown): string {
   if (input === undefined || input === null) return ''
   try {

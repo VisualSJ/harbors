@@ -81,7 +81,8 @@ pnpm install --frozen-lockfile
 | `pnpm pack:hub` / `pnpm pack:full` / `pnpm pack:all` | 组装 `dist-release/*.tar.gz` 与 `SHA256SUMS` |
 | `pnpm release:hub` / `pnpm release:full` / `pnpm release:all` | 一键构建、打包并在隔离目录执行冒烟测试 |
 | `pnpm check:compat` | 校验版本号对齐、`COMPAT_STEPS` 连续性与 V1 样本 |
-| `pnpm check` | 提 PR 前统一门禁（含 `build:full`、`check:tests`、`check:arch`、`check:compat`、`test`、`test:zero-egress`、`test:security`） |
+| `pnpm check:frontend-async` | 校验前端异步闭包、目标切换版本戳与统一会话打开约束 |
+| `pnpm check` | 提 PR 前统一门禁（含 `build:full`、`check:tests`、`check:arch`、`check:compat`、`check:frontend-async`、`test`、`test:zero-egress`、`test:security`） |
 | `pnpm test:main` / `pnpm test:sample` | 主流程 100% 覆盖率校验 / 关键用例乱序与独立抽检 |
 | `pnpm review:tests --base <ref>` | 生成测试与门禁变更摘要，供评审核对 |
 

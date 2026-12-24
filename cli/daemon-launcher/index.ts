@@ -4,10 +4,7 @@ export {
 } from './internal/socket-dir-trust.js'
 
 export {
-  DEFAULT_DAEMON_LOG_MAX_BACKUPS,
-  DEFAULT_DAEMON_LOG_MAX_BYTES,
   openRotatingLogFile,
-  rotateLogFileIfNeeded,
   resolveHarborHome,
   resolveDaemonPaths,
   readDaemonPid,
@@ -17,7 +14,6 @@ export {
   resolveServerEntry,
   spawnDaemon,
   ensureDaemonRunning,
-  type DaemonLogRotationOptions,
   type DaemonPaths,
   type SocketProbeState,
   type SpawnDaemonOptions,

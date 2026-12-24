@@ -1,6 +1,5 @@
-export { createClaudeAdapter, type ClaudeAdapterOptions } from './internal/adapter.js'
+export { createClaudeAdapter } from './internal/adapter.js'
 export {
   createClaudeParserState,
-  parseClaudeStreamMessage,
-  type ClaudeParserState
+  parseClaudeStreamMessage
 } from './internal/parser.js'

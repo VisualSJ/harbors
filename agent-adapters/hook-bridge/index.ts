@@ -1,1 +1,1 @@
-export { createHookBridge, parseAgentHook } from './internal/bridge.js'
+export { createHookBridge } from './internal/bridge.js'

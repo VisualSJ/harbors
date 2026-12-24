@@ -71,7 +71,6 @@ export interface HubRouter {
     readonly hasValidHubSecret: boolean
     readonly negotiation?: HubRouteNegotiation
   }): ClientRegisterOutcome
-  getConnectionNegotiation(connectionId: string): HubRouteNegotiation | undefined
   syncNodePolicy(
     connectionId: string,
     policy: {
@@ -256,10 +255,6 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
       }
       set.add(record)
       return 'admitted'
-    },
-
-    getConnectionNegotiation(connectionId): HubRouteNegotiation | undefined {
-      return nodesByConn.get(connectionId)?.negotiation ?? clientsByConn.get(connectionId)?.negotiation
     },
 
     syncNodePolicy(connectionId, policy): void {

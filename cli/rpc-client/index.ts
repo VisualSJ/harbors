@@ -1,8 +1,7 @@
 export {
   connectRpcClient,
   type HarborRpcClient,
-  type RpcCallOptions,
-  type RpcClientOptions
+  type RpcCallOptions
 } from './internal/client.js'
 
 export {

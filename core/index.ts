@@ -5,10 +5,7 @@ export {
   formatScheduledRunLabel,
   formatTaskPrompt,
   taskDocument,
-  type TaskCommandActor,
-  type TaskPromptContext,
-  type TaskServiceOptions,
-  type TaskSyncApplyResult
+  type TaskPromptContext
 } from './task/index.js'
 export * from './evolution/index.js'
 export * from './event-bus/index.js'

@@ -3,10 +3,6 @@ import type {
   AgentCatalogEntry,
   AgentConfigOption,
   AgentEvent,
-  AgentPluginDiagnostic,
-  AgentPluginDriver,
-  AgentPluginRejectReason,
-  AgentPluginSource,
   AgentQuotaSnapshot,
   ForegroundProcessSnapshot,
   PermissionTier
@@ -74,15 +70,6 @@ export interface IStructuredAgentSession {
   /** Detach the controller handle without terminating the underlying hosted process (hot handover). */
   detach?(): Promise<void>
   onEvent(listener: (event: AgentEvent) => void): () => void
-}
-
-export type {
-  AgentPluginDriver,
-  AgentPluginSource,
-  AgentPluginRejectReason,
-  AgentPluginDiagnostic,
-  AgentAdapterManifest,
-  AgentCatalogEntry
 }
 
 export interface AdapterHostContext {
