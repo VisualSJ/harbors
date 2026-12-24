@@ -129,7 +129,7 @@ interface Services {
   eventBus: IEventBus
   hasLiveExecution(): boolean
   recoverWorkers?(): void
-  queue: Omit<Parameters<typeof createWorkerNotifications>[0], 'workers' | 'eventBus' | 'paused'>
+  queue: Omit<Parameters<typeof createWorkerNotifications>[0], 'workers' | 'eventBus'>
 }
 
 // Trusted composition only. The optional task board never injects context into

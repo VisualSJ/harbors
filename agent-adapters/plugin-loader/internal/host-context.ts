@@ -148,6 +148,9 @@ export function sanitizePluginAgentEvent(
       return {
         type: 'turn.started',
         turnId,
+        ...(typeof raw.clientMessageId === 'string' && raw.clientMessageId
+          ? { clientMessageId: raw.clientMessageId }
+          : {}),
         ...(typeof raw.userPrompt === 'string' ? { userPrompt: raw.userPrompt } : {}),
         ...(Array.isArray(raw.attachments) ? { attachments: raw.attachments } : {}),
         ...(isRecord(raw.workerNotice)
@@ -382,6 +385,22 @@ export function wrapSanitizedPluginSession(
 ): IStructuredAgentSession {
   let turnCounter = 0
   let currentTurnId = `${manifest.kind}-turn-1`
+  let sendingTurn = false
+  let pendingTurnStart: Extract<AgentEvent, { type: 'turn.started' }> | null = null
+  let synthesizedTurnId: string | null = null
+  let pluginTurnAlias: { readonly from: string; readonly to: string } | null = null
+  const activeListeners = new Set<(event: AgentEvent) => void>()
+  const preSubscribeBuffer: AgentEvent[] = []
+
+  const broadcast = (event: AgentEvent): void => {
+    if (activeListeners.size === 0) {
+      preSubscribeBuffer.push(event)
+      return
+    }
+    for (const listener of activeListeners) {
+      listener(event)
+    }
+  }
 
   const nextTurnId = (): string => {
     turnCounter += 1
@@ -390,12 +409,143 @@ export function wrapSanitizedPluginSession(
     return currentTurnId
   }
 
+  const forwardSanitized = (rawOrSanitized: unknown, alreadySanitized: boolean): void => {
+    let ev: AgentEvent = alreadySanitized
+      ? (rawOrSanitized as AgentEvent)
+      : sanitizePluginAgentEvent(rawOrSanitized, currentTurnId, manifest.kind)
+
+    if (pluginTurnAlias && 'turnId' in ev && ev.turnId === pluginTurnAlias.from) {
+      ev = { ...ev, turnId: pluginTurnAlias.to }
+    }
+
+    if (ev.type === 'turn.started') {
+      if (synthesizedTurnId) {
+        if (ev.turnId !== synthesizedTurnId) {
+          pluginTurnAlias = { from: ev.turnId, to: synthesizedTurnId }
+        }
+        currentTurnId = synthesizedTurnId
+        earlyCallbackEvents?.setCurrentTurn(currentTurnId)
+        synthesizedTurnId = null
+        return
+      }
+      if (pendingTurnStart) {
+        ev = {
+          ...ev,
+          ...(ev.clientMessageId === undefined && pendingTurnStart.clientMessageId
+            ? { clientMessageId: pendingTurnStart.clientMessageId }
+            : {}),
+          ...(ev.userPrompt === undefined && pendingTurnStart.userPrompt !== undefined
+            ? { userPrompt: pendingTurnStart.userPrompt }
+            : {}),
+          ...(ev.attachments === undefined && pendingTurnStart.attachments
+            ? { attachments: pendingTurnStart.attachments }
+            : {})
+        }
+        pendingTurnStart = null
+      }
+      currentTurnId = ev.turnId
+      earlyCallbackEvents?.setCurrentTurn(currentTurnId)
+      broadcast(ev)
+      return
+    }
+
+    if (
+      pendingTurnStart &&
+      (ev.type === 'message.delta' ||
+        ev.type === 'tool.started' ||
+        ev.type === 'tool.finished' ||
+        ev.type === 'approval.requested' ||
+        ev.type === 'turn.finished')
+    ) {
+      const fallback = pendingTurnStart
+      pendingTurnStart = null
+      synthesizedTurnId = fallback.turnId
+      if ('turnId' in ev && ev.turnId && ev.turnId !== fallback.turnId) {
+        pluginTurnAlias = { from: ev.turnId, to: fallback.turnId }
+        ev = { ...ev, turnId: fallback.turnId }
+      }
+      broadcast(fallback)
+    }
+
+    if (ev.type === 'turn.finished') {
+      synthesizedTurnId = null
+      pluginTurnAlias = null
+    }
+    broadcast(ev)
+  }
+
+  let rawBound = false
+  let unsubRaw: (() => void) | undefined
+  let unsubEarly: (() => void) | undefined
+  const ensureBound = (): void => {
+    if (rawBound) return
+    rawBound = true
+    if (typeof rawSession.onEvent === 'function') {
+      unsubRaw = rawSession.onEvent((rawEvt) => forwardSanitized(rawEvt, false))
+    }
+    if (earlyCallbackEvents) {
+      unsubEarly = earlyCallbackEvents.subscribe((sanitizedEvt) =>
+        forwardSanitized(sanitizedEvt, true)
+      )
+    }
+  }
+
   return {
     sessionId: rawSession.sessionId ?? sessionId,
     agentKind: rawSession.agentKind ?? manifest.kind,
     async sendTurn(content, options) {
-      nextTurnId()
-      return rawSession.sendTurn(content, options)
+      const isStopOnly = Boolean(
+        options?.interrupt && !content.trim() && !(options.attachments && options.attachments.length > 0)
+      )
+      if (!isStopOnly && sendingTurn) {
+        return {
+          ok: false,
+          error: createHarborError('CONFLICT', `Plugin "${manifest.kind}" is already sending a turn`)
+        }
+      }
+      if (isStopOnly) {
+        return rawSession.sendTurn(content, options)
+      }
+      ensureBound()
+      sendingTurn = true
+      const turnId = nextTurnId()
+      synthesizedTurnId = null
+      pluginTurnAlias = null
+      pendingTurnStart = {
+        type: 'turn.started',
+        turnId,
+        userPrompt: content,
+        ...(options?.attachments?.length
+          ? {
+              attachments: options.attachments.map(({ id, name, mimeType, size, kind }) => ({
+                id,
+                name,
+                mimeType,
+                size,
+                kind
+              }))
+            }
+          : {}),
+        ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {})
+      }
+      try {
+        const res = await rawSession.sendTurn(content, options)
+        if (!res.ok) {
+          if (pendingTurnStart?.turnId === turnId) {
+            pendingTurnStart = null
+          }
+          return res
+        }
+        if (pendingTurnStart?.turnId === turnId) {
+          const fallback = pendingTurnStart
+          pendingTurnStart = null
+          synthesizedTurnId = fallback.turnId
+          broadcast(fallback)
+        }
+        return res
+      } finally {
+        sendingTurn = false
+      }
     },
     async resolveApproval(requestId, decision, reason) {
       if (typeof rawSession.resolveApproval === 'function') {
@@ -424,23 +574,22 @@ export function wrapSanitizedPluginSession(
     detach:
       typeof rawSession.detach === 'function' ? () => rawSession.detach!() : undefined,
     onEvent(listener) {
-      const unsubs: Array<() => void> = []
-      if (typeof rawSession.onEvent === 'function') {
-        unsubs.push(
-          rawSession.onEvent((rawEvt) => {
-            const sanitized = sanitizePluginAgentEvent(rawEvt, currentTurnId, manifest.kind)
-            if (sanitized.type === 'turn.started') {
-              currentTurnId = sanitized.turnId
-            }
-            listener(sanitized)
-          })
-        )
-      }
-      if (earlyCallbackEvents) {
-        unsubs.push(earlyCallbackEvents.subscribe(listener))
+      activeListeners.add(listener)
+      ensureBound()
+      if (preSubscribeBuffer.length > 0) {
+        for (const buffered of preSubscribeBuffer.splice(0, preSubscribeBuffer.length)) {
+          listener(buffered)
+        }
       }
       return () => {
-        for (const unsub of unsubs) unsub()
+        activeListeners.delete(listener)
+        if (activeListeners.size === 0 && rawBound) {
+          unsubRaw?.()
+          unsubEarly?.()
+          unsubRaw = undefined
+          unsubEarly = undefined
+          rawBound = false
+        }
       }
     }
   }

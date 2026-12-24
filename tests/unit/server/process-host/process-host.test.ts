@@ -301,3 +301,55 @@ it.each(['inline', 'external'])('delivers separate exits for successive turns in
   expect(exits).toEqual([0, 1])
   expect(output).toEqual(['0\n', '1\n'])
 })
+
+it('settles await proc.write microtask continuations before delivering coalesced PTY_DATA and exit frames', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hb-ph-order-'))
+  cleanupFns.push(() => rm(dir, { recursive: true, force: true }))
+  const opts = { socketPath: join(dir, 'ph.sock'), pidPath: join(dir, 'ph.pid'), token: 'test-order-token-123456' }
+  const server = await startProcessHostServer(opts)
+  if (!server.ok) throw Error(server.error.message)
+  cleanupFns.push(() => server.value.close(true))
+  const client = await connectProcessHost({ ...opts, claimController: true })
+  if (!client.ok) throw Error(client.error.message)
+  cleanupFns.push(() => client.value.dispose())
+
+  const proc = await client.value.spawn({
+    sessionId: 'sess_causal_order',
+    kind: 'pipe',
+    cwd: dir,
+    command: process.execPath,
+    args: [
+      '-e',
+      `
+      process.stdin.on('data', () => {
+        process.stdout.write('AFTER_WRITE\\n');
+        process.exit(0);
+      });
+      `
+    ]
+  })
+  if (!proc.ok) throw Error(proc.error.message)
+
+  const timeline: string[] = []
+  proc.value.onData((chunk) => {
+    if (Buffer.from(chunk.data).toString('utf8').includes('AFTER_WRITE')) {
+      timeline.push('onData')
+    }
+  })
+  proc.value.onExit(() => {
+    timeline.push('onExit')
+  })
+
+  // Simulate multi-hop async wrapper around proc.write (like adapter resolveApproval -> eventBridge)
+  const wrappedWrite = async () => {
+    const res = await proc.value.write('approve\n')
+    expect(res.ok).toBe(true)
+    await Promise.resolve()
+    timeline.push('writeSettled')
+  }
+  await wrappedWrite()
+
+  await vi.waitFor(() => {
+    expect(timeline).toEqual(['writeSettled', 'onData', 'onExit'])
+  })
+})

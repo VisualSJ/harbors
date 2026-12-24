@@ -124,6 +124,8 @@ export async function createAntigravitySession(
   let currentStatus: AgentStatus =
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
   let exitEmitted = false
+  let sendingTurn = false
+  let statusEpoch = 0
   const rawInitialConfigOptions = normalizeAcpConfigOptions(sessionNewResult)
   const remoteModeOpt = rawInitialConfigOptions.find((o) => o.id === 'mode')
   let remoteModeChoices: readonly AgentConfigChoice[] = remoteModeOpt?.options ?? []
@@ -220,9 +222,14 @@ export async function createAntigravitySession(
       syncMeta()
     }
     if (event.type === 'approval.requested' || event.type === 'turn.finished') {
+      statusEpoch += 1
       syncMeta()
     }
+    if (event.type === 'agent.exited') {
+      statusEpoch += 1
+    }
     if (event.type === 'session.status') {
+      statusEpoch += 1
       const normalized = normalizeStatusTransition(currentStatus, event.status, event.reason)
       if (normalized === null) {
         return
@@ -385,42 +392,54 @@ export async function createAntigravitySession(
         )
       }
 
-      const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
-      if (!prompt.ok) return prompt
+      if (sendingTurn) {
+        return err(createHarborError('CONFLICT', 'Antigravity session is already sending a turn'))
+      }
+      sendingTurn = true
+      try {
+        const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
+        if (!prompt.ok) return prompt
 
-      if (turnOptions?.interrupt) {
-        const cancelRes = await proc.write(
-          encodeAntigravityJsonRpcNotification('session/cancel', {
-            sessionId: acpSessionId
-          })
-        )
-        if (!cancelRes.ok) {
-          return cancelRes
+        if (turnOptions?.interrupt) {
+          const cancelRes = await proc.write(
+            encodeAntigravityJsonRpcNotification('session/cancel', {
+              sessionId: acpSessionId
+            })
+          )
+          if (!cancelRes.ok) {
+            return cancelRes
+          }
         }
-      }
 
-      turnCounter += 1
-      const turnId = `turn-${turnCounter}`
-      state.turnId = turnId
-      resetActiveMessageStreams(state)
-      rpcIdCounter += 1
-      const reqId = rpcIdCounter
-      state.pendingPromptTurns.set(reqId, turnId)
-      syncMeta()
-
-      emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
-      emitEvent({ type: 'session.status', status: 'running' })
-
-      const frame = encodeAntigravityJsonRpcRequest(reqId, 'session/prompt', {
-        sessionId: acpSessionId,
-        prompt: prompt.value
-      })
-      const writeRes = await writeTurn(() => proc.write(frame), emitEvent, turnId)
-      if (!writeRes.ok) {
-        state.pendingPromptTurns.delete(reqId)
+        turnCounter += 1
+        const turnId = `turn-${turnCounter}`
+        state.turnId = turnId
+        resetActiveMessageStreams(state)
+        rpcIdCounter += 1
+        const reqId = rpcIdCounter
+        state.pendingPromptTurns.set(reqId, turnId)
         syncMeta()
+
+        emitEvent({
+          type: 'turn.started',
+          turnId,
+          ...publicTurn(content, attachments, turnOptions?.clientMessageId)
+        })
+        emitEvent({ type: 'session.status', status: 'running' })
+
+        const frame = encodeAntigravityJsonRpcRequest(reqId, 'session/prompt', {
+          sessionId: acpSessionId,
+          prompt: prompt.value
+        })
+        const writeRes = await writeTurn(() => proc.write(frame), emitEvent, turnId)
+        if (!writeRes.ok) {
+          state.pendingPromptTurns.delete(reqId)
+          syncMeta()
+        }
+        return writeRes
+      } finally {
+        sendingTurn = false
       }
-      return writeRes
     },
 
     async resolveApproval(
@@ -450,6 +469,7 @@ export async function createAntigravitySession(
           ? { outcome: { outcome: 'selected', optionId: pending.allowOptionId } }
           : { outcome: { outcome: 'cancelled' }, ...(reason !== undefined ? { reason } : {}) }
 
+      const epochBeforeWrite = statusEpoch
       const writeRes = await proc.write(
         encodeAntigravityJsonRpcResponse(pending.rpcId, resultPayload)
       )
@@ -462,11 +482,13 @@ export async function createAntigravitySession(
         decision,
         resolvedBy: 'user'
       })
-      emitEvent({
-        type: 'session.status',
-        status: decision === 'allow' ? 'running' : 'idle',
-        ...(reason !== undefined ? { reason } : {})
-      })
+      if (statusEpoch === epochBeforeWrite) {
+        emitEvent({
+          type: 'session.status',
+          status: decision === 'allow' ? 'running' : 'idle',
+          ...(reason !== undefined ? { reason } : {})
+        })
+      }
       return ok(undefined)
     },
 

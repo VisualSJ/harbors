@@ -38,6 +38,7 @@ export const HOST_METHOD = {
   SPAWN: 'spawn',
   ATTACH: 'attach',
   DETACH: 'detach',
+  WRITE: 'write',
   END_STDIN: 'endStdin',
   RESIZE: 'resize',
   UPDATE_META: 'updateMeta',
@@ -45,6 +46,11 @@ export const HOST_METHOD = {
   PREPARE_HANDOVER: 'prepareHandover',
   SHUTDOWN: 'shutdown'
 } as const
+
+export interface HostWriteParams {
+  readonly sessionId: SessionId
+  readonly dataBase64: string
+}
 
 export interface HostHelloParams {
   readonly token: string

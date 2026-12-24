@@ -56,6 +56,8 @@ describe('claude-adapter stream-json parser', () => {
         message: {
           role: 'user',
           content: [
+            { type: 'text', text: 'Echoed user prompt must never become assistant message.delta' },
+            { type: 'thinking', thinking: 'Echoed thinking in user frame must be ignored' },
             { type: 'tool_result', tool_use_id: 'toolu_1', content: '3 passed', is_error: false }
           ]
         }

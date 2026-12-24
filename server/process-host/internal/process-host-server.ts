@@ -28,6 +28,7 @@ import {
   type HostResizeParams,
   type HostSpawnParams,
   type HostUpdateMetaParams,
+  type HostWriteParams,
   type ProcessHostEventPayload,
   type ProcessHostRpcRequest,
   type ProcessHostRpcResponse
@@ -277,6 +278,25 @@ export async function startProcessHostServer(
           }
           const params = req.params as HostDetachParams
           const res = manager.detach(params.sessionId)
+          if (!res.ok) {
+            sendRpcError(socket, req.id, res.error)
+            return
+          }
+          sendRpcResult(socket, req.id, { ok: true })
+          return
+        }
+
+        case HOST_METHOD.WRITE: {
+          if (!state.isController) {
+            sendRpcError(socket, req.id, createHarborError('UNAUTHORIZED', 'Controller role required'))
+            return
+          }
+          const params = req.params as HostWriteParams
+          if (typeof params?.sessionId !== 'string' || typeof params?.dataBase64 !== 'string') {
+            sendRpcError(socket, req.id, createHarborError('INVALID_ARGUMENT', 'sessionId and dataBase64 are required'))
+            return
+          }
+          const res = manager.write(params.sessionId, Buffer.from(params.dataBase64, 'base64'))
           if (!res.ok) {
             sendRpcError(socket, req.id, res.error)
             return

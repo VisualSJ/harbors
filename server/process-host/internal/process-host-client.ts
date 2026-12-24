@@ -316,6 +316,80 @@ export async function connectProcessHost(
   }
 
   const decoder = new FrameDecoder()
+  type DecodedFrame = { readonly kind: number; readonly payload: Uint8Array }
+  const deferredInbound: DecodedFrame[] = []
+  let rpcBarrierActive = false
+  let flushImmediate: ReturnType<typeof setImmediate> | undefined
+  let deferredCloseError: HarborError | null = null
+
+  const clearDeferredInbound = (): void => {
+    deferredInbound.length = 0
+    rpcBarrierActive = false
+    if (flushImmediate !== undefined) {
+      clearImmediate(flushImmediate)
+      flushImmediate = undefined
+    }
+  }
+
+  const dispatchRpcResponse = (frame: DecodedFrame): void => {
+    const parsed = decodeJsonPayload<ProcessHostRpcResponse>(frame.payload)
+    if (!parsed.ok) return
+    const msg = parsed.value
+    const waiter = pendingRpc.get(msg.id)
+    if (!waiter) return
+    pendingRpc.delete(msg.id)
+    clearTimeout(waiter.timer)
+    if (msg.error) {
+      waiter.resolve(err(msg.error))
+    } else {
+      waiter.resolve(ok(msg.result))
+    }
+  }
+
+  const dispatchStreamFrame = (frame: DecodedFrame): void => {
+    if (disposed) return
+    if (frame.kind === FRAME_KIND.PTY_DATA) {
+      const msg = decodeHostOutputPayload(frame.payload)
+      if (!msg) return
+      const handle = handles.get(msg.sessionId)
+      handle?.pushChunk({ seq: msg.seq, stream: msg.stream, data: msg.data })
+    } else if (frame.kind === FRAME_KIND.CTRL_EVENT) {
+      const parsed = decodeJsonPayload<ProcessHostEventPayload>(frame.payload)
+      if (!parsed.ok) return
+      const ev = parsed.value
+      const handle = handles.get(ev.sessionId)
+      if (!handle) return
+      if (ev.event === 'exit') {
+        handle.pushExit(ev.exit)
+      } else if (ev.event === 'fg') {
+        handle.updateFgPgid(ev.fgPgid)
+      }
+    }
+  }
+
+  const scheduleInboundFlush = (): void => {
+    if (flushImmediate !== undefined) return
+    flushImmediate = setImmediate(() => {
+      flushImmediate = undefined
+      rpcBarrierActive = false
+      while (deferredInbound.length > 0 && !disposed) {
+        const next = deferredInbound.shift()!
+        if (next.kind === FRAME_KIND.CTRL_RPC_RES) {
+          dispatchRpcResponse(next)
+          rpcBarrierActive = true
+          scheduleInboundFlush()
+          return
+        }
+        dispatchStreamFrame(next)
+      }
+      if (deferredInbound.length === 0 && deferredCloseError) {
+        const closeErr = deferredCloseError
+        deferredCloseError = null
+        failPending(closeErr)
+      }
+    })
+  }
+
   socket.on('data', (raw: Buffer) => {
     const decoded = decoder.push(raw)
     if (!decoded.ok) {
@@ -323,44 +397,41 @@ export async function connectProcessHost(
       return
     }
     for (const frame of decoded.value) {
+      // Preserve wire causal ordering: when CTRL_RPC_RES and subsequent PTY_DATA / CTRL_EVENT
+      // arrive in the same socket buffer or I/O turn, allow the resolved RPC Promise's microtask
+      // chain (e.g. await proc.write -> emit approval.resolved) to run before child stdout/exit.
+      if (deferredInbound.length > 0 || rpcBarrierActive) {
+        deferredInbound.push(frame)
+        scheduleInboundFlush()
+        continue
+      }
       if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
-        const parsed = decodeJsonPayload<ProcessHostRpcResponse>(frame.payload)
-        if (!parsed.ok) continue
-        const msg = parsed.value
-        const waiter = pendingRpc.get(msg.id)
-        if (!waiter) continue
-        pendingRpc.delete(msg.id)
-        clearTimeout(waiter.timer)
-        if (msg.error) {
-          waiter.resolve(err(msg.error))
-        } else {
-          waiter.resolve(ok(msg.result))
-        }
-      } else if (frame.kind === FRAME_KIND.PTY_DATA) {
-        const msg = decodeHostOutputPayload(frame.payload)
-        if (!msg) continue
-        const handle = handles.get(msg.sessionId)
-        handle?.pushChunk({ seq: msg.seq, stream: msg.stream, data: msg.data })
-      } else if (frame.kind === FRAME_KIND.CTRL_EVENT) {
-        const parsed = decodeJsonPayload<ProcessHostEventPayload>(frame.payload)
-        if (!parsed.ok) continue
-        const ev = parsed.value
-        const handle = handles.get(ev.sessionId)
-        if (!handle) continue
-        if (ev.event === 'exit') {
-          handle.pushExit(ev.exit)
-        } else if (ev.event === 'fg') {
-          handle.updateFgPgid(ev.fgPgid)
-        }
+        dispatchRpcResponse(frame)
+        rpcBarrierActive = true
+        scheduleInboundFlush()
+      } else {
+        dispatchStreamFrame(frame)
       }
     }
   })
 
   socket.once('close', () => {
-    failPending(createHarborError('UNAVAILABLE', 'process-host connection closed'))
+    const closeErr = createHarborError('UNAVAILABLE', 'process-host connection closed')
+    if (!disposed && (deferredInbound.length > 0 || rpcBarrierActive)) {
+      deferredCloseError = closeErr
+      scheduleInboundFlush()
+      return
+    }
+    failPending(closeErr)
   })
   socket.once('error', (cause) => {
-    failPending(createHarborError('UNAVAILABLE', `process-host socket error: ${cause.message}`))
+    const sockErr = createHarborError('UNAVAILABLE', `process-host socket error: ${cause.message}`)
+    if (!disposed && (deferredInbound.length > 0 || rpcBarrierActive)) {
+      deferredCloseError = sockErr
+      scheduleInboundFlush()
+      return
+    }
+    failPending(sockErr)
   })
 
   const rpc = <T>(method: string, params?: unknown, timeoutOverrideMs?: number): Promise<Result<T>> => {
@@ -408,10 +479,28 @@ export async function connectProcessHost(
         if (disposed || socket.destroyed || !socket.writable) {
           return err(createHarborError('UNAVAILABLE', 'process-host client is closed'))
         }
-        // Pipe stdin is a byte stream. Enqueue the complete write synchronously so
-        // a concurrent control message cannot split a JSON line between chunks.
+        if (handle.info.kind === 'pipe') {
+          const rpcChunk = 4 * 1024 * 1024
+          for (let offset = 0; offset < data.length || (offset === 0 && data.length === 0); offset += rpcChunk) {
+            const slice = data.subarray(offset, offset + rpcChunk)
+            const res = await rpc<void>(HOST_METHOD.WRITE, {
+              sessionId,
+              dataBase64: Buffer.from(slice).toString('base64')
+            })
+            if (!res.ok) {
+              if (res.error.code === 'NOT_FOUND' && res.error.message.includes('Unknown process-host method')) {
+                break
+              }
+              return res
+            }
+            if (offset + rpcChunk >= data.length) {
+              return ok(undefined)
+            }
+          }
+        }
+        // Fallback / PTY stream write: enqueue complete frame synchronously.
         const limit = MAX_FRAME_PAYLOAD_BYTES - 2 - Buffer.byteLength(sessionId)
-        const chunkSize = info.kind === 'pipe' ? limit : Math.max(data.length, 1)
+        const chunkSize = handle.info.kind === 'pipe' ? limit : Math.max(data.length, 1)
         for (let offset = 0; offset < data.length; offset += chunkSize) {
           const payload = encodeHostWritePayload(sessionId, data.subarray(offset, offset + chunkSize))
           const frame = encodeFrame(FRAME_KIND.PTY_WRITE, payload)
@@ -521,6 +610,7 @@ export async function connectProcessHost(
     async shutdown(): Promise<Result<void>> {
       const res = await rpc<void>(HOST_METHOD.SHUTDOWN, {}, 10_000)
       disposed = true
+      clearDeferredInbound()
       handles.clear()
       socket.destroy()
       return res
@@ -529,6 +619,7 @@ export async function connectProcessHost(
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true
+      clearDeferredInbound()
       handles.clear()
       failPending(createHarborError('UNAVAILABLE', 'process-host client disposed'))
       socket.destroy()

@@ -33,8 +33,8 @@ interface HostedRecord {
   meta: HostedProcessMetadata
   readonly ring: ProcessOutputRingBuffer
   cleanupTimer?: ReturnType<typeof setTimeout>
-  readonly writeBytes: (bytes: Uint8Array) => void
-  readonly endStdinFn: () => void
+  readonly writeBytes: (bytes: Uint8Array) => Result<void>
+  readonly endStdinFn: () => Result<void>
   readonly resizeFn: (cols: number, rows: number) => void
   readonly killFn: (signal?: string) => void
 }
@@ -200,6 +200,14 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
     }
 
     const ring = new ProcessOutputRingBuffer(options.maxBufferBytes)
+    let stdinClosedReason: string | null = null
+    child.stdin.on('error', (cause) => {
+      stdinClosedReason = cause.message || 'stdin error'
+    })
+    child.stdin.on('close', () => {
+      stdinClosedReason ??= 'stdin closed'
+    })
+
     const record: HostedRecord = {
       sessionId: spawnOpts.sessionId,
       pid,
@@ -220,13 +228,44 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
       ),
       ring,
       writeBytes(bytes) {
-        if (child.stdin.destroyed || !child.stdin.writable) return
-        child.stdin.write(bytes)
+        if (
+          stdinClosedReason !== null ||
+          child.stdin.destroyed ||
+          child.stdin.writableEnded ||
+          !child.stdin.writable
+        ) {
+          return err(
+            createHarborError(
+              'CONFLICT',
+              `Hosted process "${spawnOpts.sessionId}" stdin is not writable${stdinClosedReason ? ` (${stdinClosedReason})` : ''}`
+            )
+          )
+        }
+        try {
+          child.stdin.write(bytes)
+          return ok(undefined)
+        } catch (cause) {
+          return err(
+            createHarborError(
+              'INTERNAL',
+              `Failed writing to hosted process "${spawnOpts.sessionId}" stdin: ${cause instanceof Error ? cause.message : String(cause)}`
+            )
+          )
+        }
       },
       endStdinFn() {
+        if (stdinClosedReason !== null && child.stdin.destroyed) {
+          return err(
+            createHarborError(
+              'CONFLICT',
+              `Hosted process "${spawnOpts.sessionId}" stdin is already closed (${stdinClosedReason})`
+            )
+          )
+        }
         if (!child.stdin.destroyed && child.stdin.writable) {
           child.stdin.end()
         }
+        return ok(undefined)
       },
       resizeFn() {},
       killFn(signal = 'SIGTERM') {
@@ -237,10 +276,6 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
         }
       }
     }
-
-    child.stdin.on('error', () => {
-      // Ignore EPIPE on closing child stdin
-    })
 
     child.stdout.on('data', (buf: Buffer | string) => {
       const raw = typeof buf === 'string' ? textEncoder.encode(buf) : new Uint8Array(buf)
@@ -314,9 +349,21 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
       ),
       ring,
       writeBytes(bytes) {
-        ptyProc.write(bytes)
+        try {
+          ptyProc.write(bytes)
+          return ok(undefined)
+        } catch (cause) {
+          return err(
+            createHarborError(
+              'INTERNAL',
+              `Failed writing to PTY "${spawnOpts.sessionId}": ${cause instanceof Error ? cause.message : String(cause)}`
+            )
+          )
+        }
       },
-      endStdinFn() {},
+      endStdinFn() {
+        return ok(undefined)
+      },
       resizeFn(nextCols, nextRows) {
         record.cols = nextCols
         record.rows = nextRows
@@ -428,8 +475,7 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
         return err(createHarborError('CONFLICT', `Hosted process "${sessionId}" already exited`))
       }
       const bytes = typeof data === 'string' ? textEncoder.encode(data) : data
-      record.writeBytes(bytes)
-      return ok(undefined)
+      return record.writeBytes(bytes)
     },
 
     endStdin(sessionId: SessionId): Result<void> {
@@ -440,8 +486,7 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
       if (!record.running) {
         return err(createHarborError('CONFLICT', `Hosted process "${sessionId}" already exited`))
       }
-      record.endStdinFn()
-      return ok(undefined)
+      return record.endStdinFn()
     },
 
     resize(sessionId: SessionId, cols: number, rows: number): Result<void> {

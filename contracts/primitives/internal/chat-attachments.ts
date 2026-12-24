@@ -42,6 +42,7 @@ export interface QueuedMessage {
   id: string
   content: string
   attachments: ChatAttachmentMeta[]
+  clientMessageId?: string
 }
 
 export interface SessionQueue {
@@ -49,4 +50,8 @@ export interface SessionQueue {
   items: QueuedMessage[]
   sending?: string
   paused?: 'stopped' | 'failed' | 'unknown' | 'changed'
+}
+
+export interface SessionQueueSnapshot extends SessionQueue {
+  turn: number
 }

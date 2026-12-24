@@ -144,6 +144,10 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
     return accepts(storage.getSession(id))
   }
 
+  function isTransitioning(id: SessionId): boolean {
+    return exclusive.has(id)
+  }
+
   // Shared during live calls (including single-flight wake), exclusive for lifecycle transitions.
   // Never queue a destructive command behind a change of state.
   async function withRuntimeUse<T>(id: SessionId, operation: () => Promise<Result<T>>): Promise<Result<T>> {
@@ -318,7 +322,7 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
   }
 
   return {
-    registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, isRuntimeLive, withRuntimeUse,
+    registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, isTransitioning, isRuntimeLive, withRuntimeUse,
     setKeepAlive, renameSession, stopSession, hibernateSession, reclaimIdleRuntime, archiveSession, restoreSession,
     deleteSession
   }

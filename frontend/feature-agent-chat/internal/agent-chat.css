@@ -1054,6 +1054,19 @@
   line-height: 1.5;
 }
 
+.hb-chat__optimistic-failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.hb-chat__optimistic-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Reply trailing action & meta bar */
 .hb-chat__reply-meta {
   display: flex;
@@ -1410,6 +1423,15 @@
 }
 .hb-queue-line strong { margin-right: auto; }
 .hb-queue-line [role="status"] { color: var(--warning-fg); }
+.hb-queue-line--failed { color: var(--danger-fg); }
+.hb-queue-error {
+  color: var(--danger-fg);
+  font-size: var(--chat-text-xs);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .hb-queue-text, .hb-queue-line textarea {
   min-width: 0;
   flex: 1;

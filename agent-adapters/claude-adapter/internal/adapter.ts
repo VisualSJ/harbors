@@ -275,6 +275,7 @@ function createClaudeSession(
       : 'default')
   const pendingApprovalIds = new Set<RequestId>()
   let exited = false
+  let sendingTurn = false
 
   const syncMeta = (ackSeq?: number): void => {
     proc.updateMeta(
@@ -293,12 +294,14 @@ function createClaudeSession(
     )
   }
 
+  let statusEpoch = 0
   const emitEvent = (event: AgentEvent): void => {
     if (event.type === 'agent.session_bound') {
       externalSessionId = event.externalSessionId
       syncMeta()
     }
     if (event.type === 'approval.requested') {
+      statusEpoch += 1
       pendingApprovalIds.add(event.requestId)
       syncMeta()
     }
@@ -306,10 +309,15 @@ function createClaudeSession(
       pendingApprovalIds.delete(event.requestId)
     }
     if (event.type === 'turn.finished') {
+      statusEpoch += 1
       pendingApprovalIds.clear()
       syncMeta()
     }
+    if (event.type === 'agent.exited') {
+      statusEpoch += 1
+    }
     if (event.type === 'session.status') {
+      statusEpoch += 1
       const normalized = normalizeStatusTransition(currentStatus, event.status, event.reason)
       if (normalized === null) {
         return
@@ -520,37 +528,49 @@ function createClaudeSession(
         })
       }
 
-      let message: string | object[] = content
-      if (attachments.length) {
-        const items = await readAttachments(attachments)
-        if (!items.ok) return items
-        message = items.value.map(item => item.type === 'image'
-          ? { type: 'image', source: { type: 'base64', media_type: item.attachment.mimeType, data: item.data } }
-          : { type: 'text', text: attachmentText(item, 'Read') })
-        message.push({ type: 'text', text: content.trim() ? content : attachmentPrompt })
+      if (sendingTurn) {
+        return err(createHarborError('CONFLICT', 'Claude session is already sending a turn'))
       }
-
-      if (turnOptions?.interrupt) {
-        const interruptRes = await writeJsonLine(proc, {
-          type: 'control_request',
-          request: { subtype: 'interrupt' }
-        })
-        if (!interruptRes.ok) {
-          return interruptRes
+      sendingTurn = true
+      try {
+        let message: string | object[] = content
+        if (attachments.length) {
+          const items = await readAttachments(attachments)
+          if (!items.ok) return items
+          message = items.value.map(item => item.type === 'image'
+            ? { type: 'image', source: { type: 'base64', media_type: item.attachment.mimeType, data: item.data } }
+            : { type: 'text', text: attachmentText(item, 'Read') })
+          message.push({ type: 'text', text: content.trim() ? content : attachmentPrompt })
         }
+
+        if (turnOptions?.interrupt) {
+          const interruptRes = await writeJsonLine(proc, {
+            type: 'control_request',
+            request: { subtype: 'interrupt' }
+          })
+          if (!interruptRes.ok) {
+            return interruptRes
+          }
+        }
+
+        turnCounter += 1
+        const turnId = `turn-${turnCounter}`
+        parserState.turnId = turnId
+        syncMeta()
+        emitEvent({
+          type: 'turn.started',
+          turnId,
+          ...publicTurn(content, attachments, turnOptions?.clientMessageId)
+        })
+        emitEvent({ type: 'session.status', status: 'running' })
+
+        return await writeTurn(() => writeJsonLine(proc, {
+          type: 'user',
+          message: { role: 'user', content: message }
+        }), emitEvent, turnId)
+      } finally {
+        sendingTurn = false
       }
-
-      turnCounter += 1
-      const turnId = `turn-${turnCounter}`
-      parserState.turnId = turnId
-      syncMeta()
-      emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
-      emitEvent({ type: 'session.status', status: 'running' })
-
-      return writeTurn(() => writeJsonLine(proc, {
-        type: 'user',
-        message: { role: 'user', content: message }
-      }), emitEvent, turnId)
     },
 
     async resolveApproval(
@@ -561,6 +581,7 @@ function createClaudeSession(
       if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'Claude session has already exited'))
       }
+      const epochBeforeWrite = statusEpoch
       const writeRes = await writeJsonLine(proc, {
         type: 'control_response',
         response: {
@@ -581,11 +602,13 @@ function createClaudeSession(
         decision,
         resolvedBy: 'user'
       })
-      emitEvent({
-        type: 'session.status',
-        status: decision === 'allow' ? 'running' : 'idle',
-        ...(reason !== undefined ? { reason } : {})
-      })
+      if (statusEpoch === epochBeforeWrite) {
+        emitEvent({
+          type: 'session.status',
+          status: decision === 'allow' ? 'running' : 'idle',
+          ...(reason !== undefined ? { reason } : {})
+        })
+      }
       return ok(undefined)
     },
 

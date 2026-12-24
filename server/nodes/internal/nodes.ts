@@ -40,6 +40,7 @@ import {
   PEER_V2_LEGACY_UPGRADE_CAP_CEILING,
   randomHex,
   READ_ONLY_PEER_CAP_CEILING,
+  resourceHost,
   TaskSyncDeltaSchema,
   verifyInviteProof,
   workbenchBuilds,
@@ -1184,6 +1185,71 @@ export function createNodes(options: CreateNodesOptions) {
           kind: 'quota',
           payload: { ...event.payload, hostId: peerNodeId }
         })
+        return
+      }
+      if (event.kind === 'queue') {
+        if (
+          !event.payload ||
+          event.payload.type !== 'queue.updated' ||
+          typeof event.payload.sessionId !== 'string' ||
+          !event.payload.sessionId ||
+          !event.payload.queue
+        ) {
+          return
+        }
+        const qualify = (id: string) => (resourceHost(id) ? id : hostKey(peerNodeId, id))
+        browser.sendEvent({
+          kind: 'queue',
+          payload: {
+            ...event.payload,
+            sessionId: qualify(event.payload.sessionId)
+          }
+        })
+        return
+      }
+      if (event.kind === 'session') {
+        const fact = event.payload
+        if (!fact || typeof fact.type !== 'string') return
+        const qualify = (id: string) => (resourceHost(id) ? id : hostKey(peerNodeId, id))
+        if ('session' in fact) {
+          const s = fact.session
+          if (!s || typeof s.sessionId !== 'string' || !s.sessionId || typeof s.workspaceId !== 'string' || !s.workspaceId) {
+            return
+          }
+          const qualifiedSession: import('@harbor/contracts').SessionRecord = {
+            ...s,
+            sessionId: qualify(s.sessionId),
+            workspaceId: qualify(s.workspaceId),
+            ...(typeof s.botId === 'string' && s.botId ? { botId: qualify(s.botId) } : {}),
+            ...(typeof s.createdBySessionId === 'string' && s.createdBySessionId
+              ? { createdBySessionId: qualify(s.createdBySessionId) }
+              : {}),
+            ...(typeof s.createdByBotId === 'string' && s.createdByBotId
+              ? { createdByBotId: qualify(s.createdByBotId) }
+              : {}),
+            ...(typeof s.sideOfSessionId === 'string' && s.sideOfSessionId
+              ? { sideOfSessionId: qualify(s.sideOfSessionId) }
+              : {}),
+            ...(s.execution && typeof s.execution.sessionId === 'string'
+              ? { execution: { ...s.execution, sessionId: qualify(s.execution.sessionId) } }
+              : {})
+          }
+          browser.sendEvent({
+            kind: 'session',
+            payload: { ...fact, session: qualifiedSession }
+          })
+          return
+        }
+        if (
+          (fact.type === 'session.exited' || fact.type === 'session.removed') &&
+          typeof fact.sessionId === 'string' &&
+          fact.sessionId
+        ) {
+          browser.sendEvent({
+            kind: 'session',
+            payload: { ...fact, sessionId: qualify(fact.sessionId) }
+          })
+        }
         return
       }
       if (event.kind !== 'agent' && event.kind !== 'agent.historyGap' && event.kind !== 'terminal') return

@@ -2,6 +2,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createHarborError, err, ok } from '@harbor/contracts'
+import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore, createEmptyAgentSession } from '../../../../frontend/state-agents/index.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/internal/AgentChatPane.js'
 import { TurnView } from '../../../../frontend/feature-agent-chat/internal/TurnView.js'
@@ -10,7 +12,8 @@ const image = { id: 'pic', name: 'shot.png', mimeType: 'image/png', kind: 'image
 const file = { id: 'doc', name: 'review.md', mimeType: 'text/markdown', kind: 'file' as const, size: 2048 }
 const screenshot = new File(['pic'], image.name, { type: image.mimeType })
 const upload = vi.fn(useAgentsStore.getState().uploadAttachment)
-const send = vi.fn(useAgentsStore.getState().sendTurn)
+const spySend = () => vi.spyOn(sharedProtocolClient, 'sendAgentTurn')
+let send: ReturnType<typeof spySend>
 const load = vi.fn(useAgentsStore.getState().loadAttachmentBlob)
 const revoke = vi.fn()
 let root: Root
@@ -22,12 +25,12 @@ beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', undefined)
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(revoke)
+  send = vi.spyOn(sharedProtocolClient, 'sendAgentTurn').mockResolvedValue(ok({}))
   root = createRoot(document.body.appendChild(document.createElement('div')))
   upload.mockResolvedValue({ ok: true, value: image })
-  send.mockResolvedValue(true)
   load.mockResolvedValue({ ok: true, value: { blob: new Blob(), contentType: image.mimeType } })
   useAgentsStore.setState({
-    chatAttachmentsSupported: true, sendTurn: send, uploadAttachment: upload, loadAttachmentBlob: load
+    chatAttachmentsSupported: true, uploadAttachment: upload, loadAttachmentBlob: load
   })
 })
 
@@ -72,7 +75,15 @@ it.each(['change', 'paste', 'drop'] as const)('uploads on %s and submits attachm
     if (type === 'paste') find('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     else submit().click()
   })
-  expect(send).toHaveBeenCalledWith('s', '', { attachments: [{ id: 'pic' }] })
+  expect(send).toHaveBeenCalledWith(
+    's',
+    '',
+    expect.objectContaining({
+      attachments: [{ id: 'pic' }],
+      enqueue: true,
+      clientMessageId: expect.any(String)
+    })
+  )
 })
 
 it('rejects unsupported images without consuming text and hides the picker on legacy connections', async () => {
@@ -235,8 +246,13 @@ it('keeps drafts separate across sessions and clears only acknowledged text', as
   expect(input().value).toBe('')
   await pane(true, 'draft1')
   expect(input().value).toBe('hello')
-  send.mockResolvedValueOnce(false)
+  send.mockResolvedValueOnce(err(createHarborError('UNAVAILABLE', 'offline')))
   await act(async () => submit().click())
+  expect(input().value).toBe('')
+  const returnToInput = Array.from(document.querySelectorAll<HTMLButtonElement>('.hb-chat__optimistic-actions button'))
+    .find((btn) => btn.textContent?.includes('Return to input') || btn.textContent?.includes('退回输入框'))!
+  expect(returnToInput).toBeTruthy()
+  await act(async () => returnToInput.click())
   expect(input().value).toBe('hello')
   await act(async () => submit().click())
   await pane(true, 'draft2')

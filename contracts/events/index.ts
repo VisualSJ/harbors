@@ -31,6 +31,7 @@ export type {
   BotMemorySnapshot,
   WorkspaceEvent,
   SessionLifecycleEvent,
+  SessionQueueEvent,
   BotEvent,
   ServerEvent
 } from './internal/domain-events.js'

@@ -70,6 +70,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     sessionService,
     agentRegistry,
     idleHibernateMs,
+    hasQueuedWork: options.hasQueuedWork,
     isDisposed
   })
 
@@ -234,10 +235,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     isDisposed
   })
 
+  const recentClientMessageIds = new Map<SessionId, string[]>()
+
   const unsubscribeRemoval = eventBus.subscribe((event) => {
     if (event.kind === 'session' && event.payload.type === 'session.removed') {
       eventBridge.forgetSession(event.payload.sessionId)
       registry.clearIdleTimer(event.payload.sessionId)
+      recentClientMessageIds.delete(event.payload.sessionId)
     }
   })
 
@@ -246,7 +250,35 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     content: string,
     turnOptions?: Parameters<IAgentSupervisor['sendTurn']>[2]
   ): Promise<Result<void>> {
+    const clientMessageId = turnOptions?.clientMessageId?.trim() || undefined
+    if (clientMessageId && !turnOptions?.interrupt) {
+      const recent = recentClientMessageIds.get(sessionId)
+      if (recent?.includes(clientMessageId)) {
+        return ok(undefined)
+      }
+      const latestStart = storage.latestAgentEvent(sessionId, 'turn.started')
+      if (
+        latestStart?.event.type === 'turn.started' &&
+        latestStart.event.clientMessageId === clientMessageId
+      ) {
+        const latestFinish = storage.latestAgentEvent(sessionId, 'turn.finished', Infinity)
+        const didFail =
+          latestFinish &&
+          latestFinish.seq > latestStart.seq &&
+          latestFinish.event.type === 'turn.finished' &&
+          latestFinish.event.outcome === 'failed'
+        if (!didFail) {
+          return ok(undefined)
+        }
+      }
+    }
     return sessionService.withRuntimeUse(sessionId, async () => {
+      if (clientMessageId && !turnOptions?.interrupt) {
+        const recent = recentClientMessageIds.get(sessionId)
+        if (recent?.includes(clientMessageId)) {
+          return ok(undefined)
+        }
+      }
       let effectiveOptions = turnOptions
       if (effectiveOptions?.interrupt) {
         const interruptedRetry = retryCoordinator?.interruptRetry(sessionId)
@@ -356,8 +388,19 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         try {
           sent = await handle.value.liveSession.sendTurn(
             content + context,
-            effectiveOptions && { interrupt: effectiveOptions.interrupt, attachments, readOnly: effectiveOptions.readOnly }
+            effectiveOptions && {
+              interrupt: effectiveOptions.interrupt,
+              attachments,
+              readOnly: effectiveOptions.readOnly,
+              ...(clientMessageId ? { clientMessageId } : {})
+            }
           )
+          if (sent.ok && clientMessageId && !stopping) {
+            const list = recentClientMessageIds.get(sessionId) ?? []
+            list.push(clientMessageId)
+            if (list.length > 32) list.splice(0, list.length - 32)
+            recentClientMessageIds.set(sessionId, list)
+          }
           return sent
         } finally {
           if (!stopping) handle.value.sending = false

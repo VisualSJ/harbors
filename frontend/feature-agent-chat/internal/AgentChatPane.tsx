@@ -31,11 +31,12 @@ import {
 } from '../../design-system/index.js'
 import { formatRejectedAdapterOptions } from '../../agent-ui/index.js'
 import {
-  beginDraftSend,
-  cancelDraftSend,
+  appendSessionDraftText,
+  mergeRestoredDraftText,
   useAgentsStore,
   useSessionQueue,
   useTextDraft,
+  type ChatAttachmentMeta,
   type ChatAttachmentRef
 } from '../../state-agents/index.js'
 import { UnifiedPreviewProvider } from '../../markdown-renderer/index.js'
@@ -50,7 +51,7 @@ import { ComposerDock } from './ComposerDock.js'
 import { isImeComposing } from './composer-ux.js'
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
 import { SideChatDrawer } from './SideChatDrawer.js'
-import { TurnView, type MessageQuotePayload } from './TurnView.js'
+import { OptimisticTurnView, TurnView, type MessageQuotePayload } from './TurnView.js'
 import {
   buildSideContextSummary,
   createQuoteItem,
@@ -179,6 +180,9 @@ function SessionChat({
   const setConfigOption = useAgentsStore((s) => s.setConfigOption)
   const clearSessionError = useAgentsStore((s) => s.clearSessionError)
   const history = useAgentsStore((s) => (sessionId ? s.historyBySession[sessionId] : undefined))
+  const optimisticItems = useAgentsStore((s) =>
+    sessionId ? s.optimisticBySession[sessionId] : undefined
+  )
   const effectiveCatalog = remoteCatalog ?? catalog
 
   const {
@@ -227,8 +231,23 @@ function SessionChat({
   const isPlainTerminal = mode === 'none'
   const isStructured = mode === 'structured'
   const isRunning = status === 'running'
-  const queue = useSessionQueue(sessionId, !hostOffline && visible && isStructured && record?.management !== 'archived', isRunning)
-  const enqueue = !hostOffline && (isRunning || (!!queue.queue?.items.length && !queue.queue.paused && status !== 'waiting_input'))
+  const isWaitingApproval = status === 'waiting_approval'
+  const optimisticTurns = (optimisticItems ?? []).filter((it) => it.placement === 'turn')
+  const optimisticQueued = (optimisticItems ?? []).filter((it) => it.placement === 'queue')
+  const hasStartingOptimisticTurn = optimisticTurns.some((it) => it.status === 'sending')
+  const hiddenQueueClientIds = new Set(optimisticTurns.map((it) => it.clientMessageId))
+  const queue = useSessionQueue(
+    sessionId,
+    !hostOffline && visible && isStructured && record?.management !== 'archived',
+    isRunning || isWaitingApproval
+  )
+  const enqueue =
+    !hostOffline &&
+    isStructured &&
+    (isRunning ||
+      isWaitingApproval ||
+      hasStartingOptimisticTurn ||
+      (!!queue.queue?.items.length && !queue.queue.paused && status !== 'waiting_input'))
   const isExited = status === 'exited'
   const firstTurn = status === 'dormant' && !record?.externalSessionId && !record?.resumable
   const unavailable =
@@ -284,32 +303,52 @@ function SessionChat({
     )
   }
 
-  const submitPrompt = async (rawText: string, attachments: readonly ChatAttachmentRef[] = [], insert = false) => {
+  const submitPrompt = async (
+    rawText: string,
+    attachments: readonly ChatAttachmentRef[] = [],
+    insert = false
+  ) => {
     const formatted = formatPromptWithQuotes(rawText, quotes)
     const text = formatted.trim()
-    if (!visible || updatingConfig || (!text && !attachments.length) || busy || isExited || queue.busy) return
-    const send = async () => {
-      if (enqueue) {
-        if (await queue.update(insert ? 'insert' : 'add', { content: text, attachments })) {
-          for (const item of useAgentsStore.getState().draftsBySession[sessionId] ?? []) {
-            if (attachments.some(a => a.id === item.meta?.id)) useAgentsStore.getState().removeAttachment(sessionId, item.key)
+    if (!visible || updatingConfig || (!text && !attachments.length) || isExited) return
+
+    if (insert) {
+      if (busy || queue.busy) return
+      if (await queue.update('insert', { content: text, attachments })) {
+        for (const item of useAgentsStore.getState().draftsBySession[sessionId] ?? []) {
+          if (attachments.some((a) => a.id === item.meta?.id)) {
+            useAgentsStore.getState().removeAttachment(sessionId, item.key)
           }
-          setQuotes([])
-          sent(rawText)
         }
-      } else if (canSend && !insert) {
-        pinToBottom()
-        beginDraftSend(sessionId, rawText)
-        if (await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)) {
-          if (firstTurn && record) onProjectStarted?.(record)
-          setQuotes([])
-          sent(rawText)
-        } else {
-          cancelDraftSend(sessionId)
-        }
+        setQuotes([])
+        sent(rawText)
       }
+      return
     }
-    await send()
+
+    const placement: 'turn' | 'queue' = enqueue ? 'queue' : canSend ? 'turn' : 'queue'
+    if (!enqueue && !canSend) return
+
+    const metas: readonly ChatAttachmentMeta[] = attachments.length
+      ? (useAgentsStore.getState().draftsBySession[sessionId] ?? [])
+          .filter((d) => d.meta && attachments.some((a) => a.id === d.meta!.id))
+          .map((d) => d.meta!)
+      : []
+
+    setQuotes([])
+    if (placement === 'turn') {
+      pinToBottom()
+    }
+    const okSend = await useAgentsStore.getState().submitOptimisticMessage({
+      sessionId,
+      rawText,
+      content: text,
+      attachments: metas,
+      placement
+    })
+    if (okSend && firstTurn && record) {
+      onProjectStarted?.(record)
+    }
   }
 
   const handleStop = async () => {
@@ -385,7 +424,8 @@ function SessionChat({
     const formatted = formatPromptWithQuotes(questionText, carriedQuotes, contextSummary)
     if (!formatted.trim() && attachments.length === 0) return
 
-    if (!existingTargetId) {
+    let targetId = existingTargetId
+    if (!targetId) {
       setCreatingSide(true)
       try {
         const { model, effort } = resolveCurrentModelAndEffort()
@@ -400,41 +440,57 @@ function SessionChat({
           ...(model ? { model } : {}),
           ...(effort ? { effort } : {})
         })
-        if (!created) return
+        if (!created) {
+          // Keep draft & quotes safe in the side drawer composer on creation failure!
+          return
+        }
         setCreatedSideSession(created)
-        setSideDraft('')
-        setSideQuotes([])
-        await sendTurn(
-          created.sessionId,
-          formatted,
-          attachments.length ? { attachments } : undefined
-        )
+        targetId = created.sessionId
       } finally {
         setCreatingSide(false)
       }
-      return
     }
 
-    const ok = await sendTurn(
-      existingTargetId,
-      formatted,
-      attachments.length ? { attachments } : undefined
-    )
-    if (ok) {
-      setSideDraft('')
-      setSideQuotes([])
-    }
+    const sideState = useAgentsStore.getState().bySession[targetId]
+    const sideQueue = useAgentsStore.getState().queuesBySession[targetId]
+    const sideOpt = useAgentsStore.getState().optimisticBySession[targetId] ?? []
+    const sideBusy =
+      sideState?.status === 'running' ||
+      sideState?.status === 'waiting_approval' ||
+      sideOpt.some((it) => it.status === 'sending') ||
+      Boolean(sideQueue?.items.length && !sideQueue.paused)
+    const metas: readonly ChatAttachmentMeta[] = attachments.length
+      ? (useAgentsStore.getState().draftsBySession[targetId] ?? [])
+          .filter((d) => d.meta && attachments.some((a) => a.id === d.meta!.id))
+          .map((d) => d.meta!)
+      : []
+
+    setSideDraft('')
+    setSideQuotes([])
+    await useAgentsStore.getState().submitOptimisticMessage({
+      sessionId: targetId,
+      rawText: questionText,
+      content: formatted.trim(),
+      attachments: metas,
+      placement: sideBusy ? 'queue' : 'turn',
+      skipDraftClear: true
+    })
   }
 
   const handleSideChatCommand = (_command: 'btw' | 'side', question: string) => {
     if (!sideChatSupported) return
-    setDraft('')
-    setSideOpen(true)
     const carriedQuotes = quotes
+    setDraft('')
     if (carriedQuotes.length > 0) setQuotes([])
+    setSideOpen(true)
     if (!question.trim() && carriedQuotes.length === 0) {
       setSideFocusSignal((n) => n + 1)
       return
+    }
+    // Preserve question & quotes inside SideChatDrawer composer until creation succeeds!
+    setSideDraft((prev) => mergeRestoredDraftText(prev, question))
+    if (carriedQuotes.length > 0) {
+      setSideQuotes((prev) => [...prev, ...carriedQuotes])
     }
     void createAndSendSideChat(question, carriedQuotes, [])
   }
@@ -673,7 +729,7 @@ function SessionChat({
                 unpin={unpin}
               />
               {history && <PastApprovals entries={history.approvals} />}
-              {turns.length === 0 ? (
+              {turns.length === 0 && optimisticTurns.length === 0 ? (
                 !history || history.loading || history.error ? null : !canSend ||
                   history.incomplete ||
                   history.hasOlder ? (
@@ -756,15 +812,18 @@ function SessionChat({
                             const attachmentRefs = !hasProgress && turn.attachments?.length
                               ? turn.attachments.map((a) => ({ id: a.id }))
                               : undefined
-                            const retryText = hasProgress
+                              const retryText = hasProgress
                               ? t('chat.continuePrompt')
                               : (turn.userPrompt?.trim() || (attachmentRefs?.length ? '' : t('chat.retryPrompt')))
                             pinToBottom()
-                            void sendTurn(
-                              targetId,
-                              retryText,
-                              attachmentRefs?.length ? { attachments: attachmentRefs } : undefined
-                            )
+                            void useAgentsStore.getState().submitOptimisticMessage({
+                              sessionId: targetId,
+                              rawText: retryText,
+                              content: retryText,
+                              attachments: !hasProgress && turn.attachments ? turn.attachments : [],
+                              placement: 'turn',
+                              skipDraftClear: true
+                            })
                           }
                         : undefined
                     }
@@ -775,6 +834,18 @@ function SessionChat({
                   />
                 ))
               )}
+              {optimisticTurns.map((opt) => (
+                <OptimisticTurnView
+                  key={opt.clientMessageId}
+                  item={opt}
+                  waking={isDormant}
+                  onRetry={(cid) => void useAgentsStore.getState().retryOptimisticMessage(sessionId, cid)}
+                  onWithdraw={(cid) => {
+                    useAgentsStore.getState().withdrawOptimisticMessage(sessionId, cid)
+                    setFocusSignal((n) => n + 1)
+                  }}
+                />
+              ))}
             </div>
           </div>
 
@@ -802,8 +873,24 @@ function SessionChat({
         {isStructured ? (
           <ComposerDock
             queue={queue}
+            hiddenQueueClientIds={hiddenQueueClientIds}
+            optimisticQueueItems={optimisticQueued}
+            onWithdrawQueuedText={(restored) => {
+              appendSessionDraftText(sessionId, restored)
+              setFocusSignal((n) => n + 1)
+            }}
+            onRetryOptimistic={(cid) =>
+              void useAgentsStore.getState().retryOptimisticMessage(sessionId, cid)
+            }
+            onWithdrawOptimistic={(cid) => {
+              useAgentsStore.getState().withdrawOptimisticMessage(sessionId, cid)
+              setFocusSignal((n) => n + 1)
+            }}
+            onDismissOptimistic={(cid) =>
+              useAgentsStore.getState().dismissOptimisticMessage(sessionId, cid)
+            }
             enqueue={enqueue}
-            running={isRunning}
+            running={isRunning || isWaitingApproval}
             sessionId={sessionId}
             workspaceId={record?.workspaceId ?? agentSession?.workspaceId}
             agentKind={activeKind}
@@ -888,7 +975,9 @@ function SessionChat({
           onAddQuote={addSideQuote}
           onRemoveQuote={removeSideQuote}
           onQuoteToMain={handleQuoteFromSideToMain}
-          onSubmit={(text, attachments) => createAndSendSideChat(text, sideQuotes, attachments)}
+          onSubmit={(text, attachments) =>
+            createAndSendSideChat(text, sideQuotes, attachments)
+          }
           onPromote={handlePromoteActiveSide}
           onClear={onDeleteSideChat || onArchiveSideChat ? handleClearActiveSide : undefined}
         />

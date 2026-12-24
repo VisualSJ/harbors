@@ -85,6 +85,7 @@ export type AgentEvent =
       readonly type: 'turn.started'
       readonly attachments?: readonly ChatAttachmentMeta[]
       readonly turnId: TurnId
+      readonly clientMessageId?: string
       readonly userPrompt?: string
       readonly workerNotice?: WorkerNotice
       readonly decisionMessage?: string

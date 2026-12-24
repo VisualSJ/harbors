@@ -118,12 +118,14 @@ it('qualifies session and bot references while preserving tool arguments and pro
   })
   const result = hostReply(host, {
     session: { sessionId: '1', botId: '1' },
+    queue: { sessionId: '1', version: 2, items: [{ id: 'q1', content: 'raw prompt' }] },
     events: [{ sessionId: '1', event }],
     sessionIds: ['1', '2'],
     sessionMirrors: { '1': { state: 'idle' }, '2': { state: 'waiting_approval' } }
   })
   expect(result).toEqual({
     session: { sessionId: hostKey(host, '1'), botId: hostKey(host, '1') },
+    queue: { sessionId: hostKey(host, '1'), version: 2, items: [{ id: 'q1', content: 'raw prompt' }] },
     events: [{ sessionId: hostKey(host, '1'), event }],
     sessionIds: [hostKey(host, '1'), hostKey(host, '2')],
     sessionMirrors: {

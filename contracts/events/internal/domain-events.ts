@@ -1,4 +1,4 @@
-import type { SessionAttachmentCapabilities } from '../../primitives/index.js'
+import type { SessionAttachmentCapabilities, SessionQueueSnapshot } from '../../primitives/index.js'
 import type { TraceContext } from '../../primitives/index.js'
 import type { AgentKind, AgentMode, BotId, SessionId, WorkspaceId } from '../../primitives/index.js'
 import type { AgentEventEnvelope, AgentStatus } from './agent-events.js'
@@ -169,6 +169,12 @@ export type SessionLifecycleEvent =
   | { readonly type: 'session.exited'; readonly sessionId: SessionId; readonly exitCode: number | null }
   | { readonly type: 'session.removed'; readonly sessionId: SessionId }
 
+export interface SessionQueueEvent {
+  readonly type: 'queue.updated'
+  readonly sessionId: SessionId
+  readonly queue: SessionQueueSnapshot
+}
+
 export type ServerEvent = { readonly trace?: TraceContext } & (
   | { readonly kind: 'settings'; readonly payload: { readonly type: 'settings.changed' } }
   | { readonly kind: 'node'; readonly payload: { readonly type: 'node.changed'; readonly host?: string; readonly topic?: 'tasks' | 'settings' | 'catalog' } }
@@ -179,5 +185,6 @@ export type ServerEvent = { readonly trace?: TraceContext } & (
   | { readonly kind: 'quota'; readonly payload: AgentQuotaEvent }
   | { readonly kind: 'workspace'; readonly payload: WorkspaceEvent }
   | { readonly kind: 'session'; readonly payload: SessionLifecycleEvent }
+  | { readonly kind: 'queue'; readonly payload: SessionQueueEvent }
   | { readonly kind: 'bot'; readonly payload: BotEvent }
 )

@@ -87,6 +87,8 @@ export function eventMetadata(event: ServerEvent) {
       }
     case 'terminal':
       return { name: event.payload.type, sessionId: event.payload.sessionId }
+    case 'queue':
+      return { name: event.payload.type, sessionId: event.payload.sessionId }
     default:
       return { name: event.payload.type }
   }

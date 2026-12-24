@@ -56,7 +56,7 @@ export function isSessionAgentEvent(event: unknown): event is AgentEvent {
     }
     case 'turn.started': {
       const notice = event.workerNotice
-      return id(event.turnId) && optionalText(event.userPrompt) && validAttachments(event.attachments) &&
+      return id(event.turnId) && optionalText(event.clientMessageId) && optionalText(event.userPrompt) && validAttachments(event.attachments) &&
         (notice === undefined || (object(notice) && id(notice.worker) && text(notice.title) &&
           Number.isSafeInteger(notice.seq) && oneOf(notice.outcome, 'completed', 'failed', 'waiting_input', 'interrupted')))
     }

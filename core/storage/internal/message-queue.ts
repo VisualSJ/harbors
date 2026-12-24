@@ -6,6 +6,8 @@ export interface StoredQueue extends SessionQueue {
   insertSeq?: number
   afterSeq?: number
   acceptedSeq?: number
+  acceptedUnknownSeq?: number
+  deliveredClientIds?: string[]
 }
 
 // Keep the list and its delivery cursor in one atomic SQLite write.

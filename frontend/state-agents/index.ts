@@ -20,16 +20,19 @@ export {
   type HostPluginsState,
   type HostQuotaState,
   type DraftAttachment,
-  type CreateAgentParams
+  type CreateAgentParams,
+  type OptimisticSubmission
 } from './internal/store.js'
 
 export type { AgentHistoryState } from './internal/history.js'
 
 export {
   acknowledgeSentDraft,
+  appendSessionDraftText,
   beginDraftSend,
   cancelDraftSend,
   consumeSessionTaskPrefill,
+  mergeRestoredDraftText,
   removeTextDraft,
   setSessionTaskPrefill,
   useSessionQueue,

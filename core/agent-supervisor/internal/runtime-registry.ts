@@ -15,6 +15,7 @@ export interface RuntimeRegistryDeps {
   readonly sessionService: ISessionService
   readonly agentRegistry: IAgentRegistry
   readonly idleHibernateMs: number
+  readonly hasQueuedWork?: (sessionId: SessionId) => boolean
   readonly isDisposed: () => boolean
 }
 
@@ -97,6 +98,9 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     }
     const timer = setTimeout(() => {
       idleTimers.delete(sessionId)
+      if (deps.hasQueuedWork?.(sessionId)) {
+        return
+      }
       const latest = sessionService.getSession(sessionId)
       if (
         !isDisposed() &&
