@@ -13,6 +13,7 @@ import {
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
+import type { SettingsPageProps } from '../../plugin-api/index.js'
 import {
   buildDirtyMemorySaveParams,
   getBotMemoryActionLabels,
@@ -24,7 +25,7 @@ export type BotTab = 'profile' | 'soul' | 'memory'
 interface Props {
   readonly bot: BotRecord
   readonly initialTab: BotTab
-  readonly status: (dirty: boolean, busy: boolean) => void
+  readonly status: SettingsPageProps['status']
 }
 
 type BotSafetyChoice = 'inherit' | PermissionTier
@@ -183,7 +184,13 @@ export function BotSettings({ bot, initialTab, status }: Props) {
     } finally { setSaving(false) }
   }
 
-  useEffect(() => { status(dirty, saving) }, [status, dirty, saving])
+  useEffect(() => {
+    const dirtyTabs: string[] = []
+    if (profileChanged) dirtyTabs.push('profile')
+    if (soulChanged) dirtyTabs.push('soul')
+    if (memoryChanged) dirtyTabs.push('memory')
+    status(dirty, saving, dirtyTabs)
+  }, [status, dirty, saving, profileChanged, soulChanged, memoryChanged])
 
   const editingSoul = tab === 'soul'
   const actionLabels = getBotMemoryActionLabels(locale)

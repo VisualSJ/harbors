@@ -1,7 +1,7 @@
-import { type ComponentType, Suspense, useEffect, useState } from 'react'
+import { type ComponentType, type ReactNode, Suspense, useEffect, useState } from 'react'
 import type { Result, SessionRecord, TaskSessionMirror } from '@harbor/contracts'
 import { EmptyState, PluginBoundary, useT } from '../../design-system/index.js'
-import type { OpenSessionOutcome, PeerHost } from '../../plugin-api/index.js'
+import type { OpenSessionOutcome, PeerHost, SettingsLocation } from '../../plugin-api/index.js'
 import type { WorkbenchPlugin } from '../../workbench/index.js'
 
 export interface PageAssigneeOption {
@@ -58,8 +58,74 @@ export interface Page {
   search?: ComponentType<{ hosts: PageProps['hosts']; query: string; selected: number; open: (id: string, host?: string) => void }>
 }
 
+export interface ShellHostOption {
+  readonly id: string
+  readonly name: string
+  readonly offline?: boolean
+}
+
+export interface ShellWidgetContext {
+  readonly compact: boolean
+  readonly connected: boolean
+  readonly connectionKey: string
+  readonly remote: boolean
+  readonly localName: string
+  readonly activeHost: string
+  readonly hosts: readonly ShellHostOption[]
+  readonly openSettings: (location: SettingsLocation) => void
+}
+
+export interface ShellChromeWidget {
+  readonly id: string
+  readonly order: number
+  readonly area: 'footer' | 'topbar'
+  readonly render: (ctx: ShellWidgetContext) => ReactNode
+}
+
+export interface ShellSidebarContext {
+  readonly connectionKey: string
+  readonly connected: boolean
+  readonly compact: boolean
+  readonly openSettings: (location: SettingsLocation) => void
+}
+
+export interface ShellSidebarSection {
+  readonly id: string
+  readonly order: number
+  readonly render: (ctx: ShellSidebarContext) => ReactNode
+}
+
+export interface ShellOverlayContext {
+  readonly connectionKey: string
+  readonly connected: boolean
+  readonly remote: boolean
+  readonly openSettings: (location: SettingsLocation) => void
+}
+
+export interface ShellOverlay {
+  readonly id: string
+  readonly render: (ctx: ShellOverlayContext) => ReactNode
+}
+
+export interface ShellSessionDetailContext {
+  readonly session: SessionRecord
+  readonly parentSessionId?: string
+  readonly canMutate: boolean
+  readonly onOpen?: (sessionId: string) => void
+}
+
+export interface ShellSessionDetailSection {
+  readonly id: string
+  readonly order: number
+  readonly render: (ctx: ShellSessionDetailContext) => ReactNode
+}
+
 export interface ShellPlugin extends WorkbenchPlugin {
   readonly page?: Page
+  readonly sidebar?: readonly ShellSidebarSection[]
+  readonly chromeWidgets?: readonly ShellChromeWidget[]
+  readonly overlays?: readonly ShellOverlay[]
+  readonly sessionDetails?: readonly ShellSessionDetailSection[]
 }
 
 export type PagePlugin = ShellPlugin & { page: Page }

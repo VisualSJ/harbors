@@ -27,7 +27,7 @@ import {
 } from '../../plugin-api/index.js'
 import {
   Button, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
-  PlusIcon, SettingsIcon,
+  PlusIcon, SettingsIcon, PluginBoundary,
   TooltipProvider,
   allocateHostTones,
   claimOverlayFrameForNavigation,
@@ -1475,6 +1475,39 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     hasPluginActions: tools.pluginActions.length > 0
   })
 
+  const activeShellPlugins = useMemo(
+    () => plugins.filter(plugin => tools.activePlugins.includes(plugin)),
+    [plugins, tools.activePlugins]
+  )
+  const pluginSidebarSections = useMemo(
+    () => activeShellPlugins.flatMap(plugin => plugin.sidebar ?? []).sort((a, b) => a.order - b.order),
+    [activeShellPlugins]
+  )
+  const pluginFooterWidgets = useMemo(
+    () =>
+      activeShellPlugins
+        .flatMap(plugin => plugin.chromeWidgets ?? [])
+        .filter(widget => widget.area === 'footer')
+        .sort((a, b) => a.order - b.order),
+    [activeShellPlugins]
+  )
+  const pluginTopbarWidgets = useMemo(
+    () =>
+      activeShellPlugins
+        .flatMap(plugin => plugin.chromeWidgets ?? [])
+        .filter(widget => widget.area === 'topbar')
+        .sort((a, b) => a.order - b.order),
+    [activeShellPlugins]
+  )
+  const pluginOverlays = useMemo(
+    () => activeShellPlugins.flatMap(plugin => plugin.overlays ?? []),
+    [activeShellPlugins]
+  )
+  const pluginSessionDetails = useMemo(
+    () => activeShellPlugins.flatMap(plugin => plugin.sessionDetails ?? []).sort((a, b) => a.order - b.order),
+    [activeShellPlugins]
+  )
+
   const renderPluginEntries = (isCompact: boolean) => connectionKey ? pages.map(plugin => {
     const Entry = plugin.page.Entry
     return (
@@ -1570,6 +1603,26 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       pluginEntries={renderPluginEntries(true)}
       quotaAction={compactQuotaMenu}
       statusAction={compactNodeStatus}
+      extraFooterActions={pluginFooterWidgets.length > 0 ? pluginFooterWidgets.map(widget => (
+        <PluginBoundary key={widget.id} fallback={null}>
+          {widget.render({
+            compact: true,
+            connected: conn.state === 'connected',
+            connectionKey,
+            remote,
+            localName,
+            activeHost: activeQuotaHost,
+            hosts: quotaHosts,
+            openSettings: location => {
+              if (overlaySessions) {
+                setNarrowFullSidebar(false)
+                setSessionsOpen(false)
+              }
+              openSettings(location)
+            }
+          })}
+        </PluginBoundary>
+      )) : undefined}
       onExpandSidebar={() => {
         if (overlaySessions) {
           setNarrowFullSidebar(true)
@@ -1612,7 +1665,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           setNarrowFullSidebar(false)
           setSessionsOpen(false)
         }
-        openSettings({ section: 'appearance' })
+        openSettings({ section: 'appearance', browse: true })
       }}
     />
   )
@@ -2082,6 +2135,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const displayConn: ConnectionSnapshot = { ...conn, serverInfo: activeServerInfo }
   const connectionActions = (
     <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={displayConn} onOpenConnection={openConnection}
+      extraActions={pluginTopbarWidgets.length > 0 ? pluginTopbarWidgets.map(widget => (
+        <PluginBoundary key={widget.id} fallback={null}>
+          {widget.render({
+            compact: false,
+            connected: conn.state === 'connected',
+            connectionKey,
+            remote,
+            localName,
+            activeHost: activeQuotaHost,
+            hosts: quotaHosts,
+            openSettings
+          })}
+        </PluginBoundary>
+      )) : undefined}
       deviceMenu={!(hubRemote && savedHubTargets.length >= 2) && nodes.status?.enabled ? (
         <NodeStatusMenu status={nodes.status} items={network.items} connState={displayConn.state} onOpenConnection={openConnection} />
       ) : hubRemote && savedHubTargets.length >= 2 ? (
@@ -2231,18 +2298,49 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 </Button>}
                 {renderPluginEntries(false)}
                 {botSectionContent}
+                {pluginSidebarSections.map(section => (
+                  <PluginBoundary key={section.id} fallback={null}>
+                    {section.render({
+                      connectionKey,
+                      connected: localConnected,
+                      compact: false,
+                      openSettings: location => {
+                        setNarrowFullSidebar(false)
+                        if (overlaySessions) setSessionsOpen(false)
+                        openSettings(location)
+                      }
+                    })}
+                  </PluginBoundary>
+                ))}
                 <div className="hb-sidebar__divider" />
                 {projectSectionContent}
                 <div className="hb-sidebar__footer">
                   <Button variant="ghost" size="sm" title={t('settings.title')} aria-label={t('settings.title')}
                     onClick={() => {
                       setNarrowFullSidebar(false)
-                      openSettings({ section: 'appearance' })
+                      openSettings({ section: 'appearance', browse: true })
                     }}>
                     <SettingsIcon size={16} aria-hidden />
                     <span className="hb-settings-label">{t('settings.title')}</span>
                   </Button>
                   {quotaMenu}
+                  {pluginFooterWidgets.map(widget => (
+                    <PluginBoundary key={widget.id} fallback={null}>
+                      {widget.render({
+                        compact: false,
+                        connected: localConnected,
+                        connectionKey,
+                        remote,
+                        localName,
+                        activeHost: activeQuotaHost,
+                        hosts: quotaHosts,
+                        openSettings: location => {
+                          setNarrowFullSidebar(false)
+                          openSettings(location)
+                        }
+                      })}
+                    </PluginBoundary>
+                  ))}
                   {connectionKey && connectionActions}
                 </div>
               </>
@@ -2396,6 +2494,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               session={inspected}
               canMutate={canMutateHost(inspected.sessionId)}
               parentSessionId={orig?.parentSessionId}
+              extraSections={pluginSessionDetails.length > 0 ? pluginSessionDetails : undefined}
               onOpen={id=>{
                 const target=sessionsById.get(id)
                 if(!target)return
@@ -2449,7 +2548,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             ) : undefined}
             sources={{
               bot: { placeholder: 'prefs.chooseBot', current: activeBotId ?? undefined,
-                options: bots.map(b => ({ value: b.botId, label: hasConfiguredPeers ? b.name + ' · ' + hostLabel(b.botId) : b.name })) }
+                options: bots.map(b => ({ value: b.botId, label: hasConfiguredPeers ? b.name + ' · ' + hostLabel(b.botId) : b.name })) },
+              host: {
+                placeholder: 'prefs.targetHost',
+                current: '',
+                hideWhenSingle: !remote,
+                options: [{ value: '', label: localName }, ...writableHosts.map(h => ({ value: h.id, label: h.name }))]
+              }
             }}
             onClose={() => { clearBotError(); setSettingsDirty(false); openSettings(null) }} />
         </DefaultsContext.Provider></SettingsResources.Provider></NodesContext.Provider>}
@@ -2526,6 +2631,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             onCreated={handleAgentCreated}
           />
         )}
+
+        {pluginOverlays.map(overlay => (
+          <PluginBoundary key={overlay.id} fallback={null}>
+            {overlay.render({
+              connectionKey,
+              connected: localConnected,
+              remote,
+              openSettings
+            })}
+          </PluginBoundary>
+        ))}
       </div>
     </TooltipProvider>
     </ManagementHosts.Provider>

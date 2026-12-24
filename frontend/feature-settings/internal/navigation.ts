@@ -1,8 +1,38 @@
-import type { SettingSection } from '../../plugin-api/index.js'
+import type { SettingAlias, SettingSection, SettingsLocation } from '../../plugin-api/index.js'
 import type { I18nKey } from '../../design-system/index.js'
 
 const advanced = { label: 'prefs.advanced', order: 50 } as const
 type Context = Parameters<NonNullable<SettingSection['visible']>>[0]
+
+export function settingAliasId(alias: SettingAlias): string {
+  return typeof alias === 'string' ? alias : alias.id
+}
+
+export function resolveSettingsLocation(
+  location: SettingsLocation,
+  sections: readonly SettingSection[]
+): SettingsLocation {
+  if (sections.some((section) => section.id === location.section)) {
+    return location
+  }
+  for (const section of sections) {
+    for (const alias of section.aliases ?? []) {
+      if (settingAliasId(alias) === location.section) {
+        const aliasTab = typeof alias === 'string' ? undefined : alias.tab
+        return {
+          ...location,
+          section: section.id,
+          ...(location.tab !== undefined
+            ? { tab: location.tab }
+            : aliasTab !== undefined
+              ? { tab: aliasTab }
+              : {})
+        }
+      }
+    }
+  }
+  return location
+}
 
 export function availableSettings(sections: readonly SettingSection[], context: Context) {
   return sections.filter(section => !(context.remote && section.localOnly) && (section.visible?.(context) ?? true))

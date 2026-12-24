@@ -1,6 +1,17 @@
 import type { ComponentType } from 'react'
 import type { I18nKey } from '../../design-system/index.js'
 
+export type SettingTargetKind = 'bot' | 'host' | (string & {})
+
+export type SettingAlias = string | { readonly id: string; readonly tab?: string }
+
+export interface SettingsLocation {
+  readonly section: string
+  readonly target?: string
+  readonly tab?: string
+  readonly browse?: boolean
+}
+
 export type SettingField = {
   key: string
   label: I18nKey
@@ -15,7 +26,7 @@ export interface SettingsPageProps {
   target: string
   tab?: string
   close: () => void
-  status: (dirty: boolean, busy: boolean) => void
+  status: (dirty: boolean, busy: boolean, dirtyTabs?: readonly string[]) => void
 }
 export interface SettingsContext {
   remote: boolean
@@ -28,7 +39,8 @@ export interface SettingSection {
   label: I18nKey
   group: 'device' | 'runtime' | 'service'
   keywords?: string
-  target?: string
+  aliases?: readonly SettingAlias[]
+  target?: SettingTargetKind
   primary?: boolean
   navigation?: {
     group: { label: I18nKey; order: number }

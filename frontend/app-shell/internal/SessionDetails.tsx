@@ -1,7 +1,8 @@
 import { WorkerDetails } from './WorkerDetails.js'
 import type { SessionAction, SessionRecord } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Badge, Banner, Button, Field, HistoryPager, Input, Modal, PastApprovals, useI18n } from '../../design-system/index.js'
+import { Badge, Banner, Button, Field, HistoryPager, Input, Modal, PastApprovals, PluginBoundary, useI18n } from '../../design-system/index.js'
+import type { ShellSessionDetailSection } from './PluginPage.js'
 import { agentStatusLabel } from '../../agent-ui/index.js'
 import { useAgentsStore, removeTextDraft } from '../../state-agents/index.js'
 import { useTerminalsStore, type SessionCommand } from '../../state-terminals/index.js'
@@ -13,6 +14,7 @@ interface Props {
   readonly session: SessionRecord
   readonly workspace: string
   readonly canMutate?: boolean
+  readonly extraSections?: readonly ShellSessionDetailSection[]
   readonly onClose: () => void
 }
 
@@ -58,7 +60,7 @@ function SessionHistory({ session }: { session: SessionRecord }) {
   )
 }
 
-export function SessionDetails({ session, workspace, onClose, origin, parentSessionId, onOpen, canMutate = true }: Props) {
+export function SessionDetails({ session, workspace, onClose, origin, parentSessionId, onOpen, canMutate = true, extraSections }: Props) {
   const { t, locale } = useI18n()
   const [draft, setDraft] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<'stop' | 'delete' | null>(null)
@@ -176,6 +178,11 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
           {(session.createdByBotId || session.delegatedFrom) && (
             <WorkerDetails session={session} parentSessionId={parentSessionId} onOpen={onOpen} />
           )}
+          {extraSections?.map(section => (
+            <PluginBoundary key={section.id} fallback={null}>
+              {section.render({ session, parentSessionId, canMutate, onOpen })}
+            </PluginBoundary>
+          ))}
           {can('rename') && (
             <form onSubmit={event => {
               event.preventDefault()

@@ -75,13 +75,14 @@ export function SidebarBrand({ collapsed, children }: { collapsed: boolean; chil
 }
 
 export function ConnectionActions({
-  conn, remote, deviceMenu, onOpenConnection, onOpenPhone
-}: Pick<AppTopbarProps, 'conn' | 'remote' | 'deviceMenu' | 'onOpenConnection'> & { onOpenPhone: () => void }) {
+  conn, remote, deviceMenu, extraActions, onOpenConnection, onOpenPhone
+}: Pick<AppTopbarProps, 'conn' | 'remote' | 'deviceMenu' | 'onOpenConnection'> & { onOpenPhone: () => void; extraActions?: ReactNode }) {
   const { t } = useI18n()
   const connMeta = connectionTone(conn.state, t)
   const isConnected = conn.state === 'connected'
   return (
     <div className="hb-topbar__right">
+      {extraActions}
       {isConnected && (remote ? conn.serverInfo?.multiHost : conn.serverInfo?.canManageLan) === true && (
         <LanManager conn={conn} onOpen={onOpenPhone} />
       )}
