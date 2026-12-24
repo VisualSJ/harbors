@@ -27,6 +27,10 @@ import { createHibernateWakeController } from './hibernate-wake.js'
 import { createTurnReader } from './history.js'
 import { createPtyObserver } from './pty-observer.js'
 import { createAgentQuotaTracker } from './quota-tracker.js'
+import {
+  createRateLimitRetryCoordinator,
+  type RateLimitRetryCoordinator
+} from './rate-limit-retry.js'
 import { createRuntimeRegistry } from './runtime-registry.js'
 import {
   buildSessionEnv,
@@ -80,12 +84,15 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     }
   })
 
+  let retryCoordinator: RateLimitRetryCoordinator | undefined
+
   const eventBridge = createAgentEventBridge({
     storage,
     eventBus,
     sessionService,
     diagnostics,
     registry,
+    getRetryCoordinator: () => retryCoordinator,
     onCommandsUpdated: (kind, cmds) => commandCache.recordProtocolCommands(kind, cmds),
     onQuotaUpdated: (kind, snapshot, mergeWindows) =>
       quotaTracker.recordPassive(kind, snapshot, mergeWindows),
@@ -111,6 +118,99 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     harborBinDir,
     beforeSessionSpawn: options.beforeSessionSpawn,
     isDisposed
+  })
+
+  retryCoordinator = createRateLimitRetryCoordinator({
+    options: options.rateLimitRetry,
+    peekQuota: (kind) => quotaTracker.peek(kind),
+    refreshQuotaAsync: (kind) => {
+      if (!kind || disposed) return
+      const adapter = agentRegistry.getAdapter(kind)
+      if (!adapter || typeof adapter.getQuota !== 'function') return
+      void quotaTracker.query({ agentKind: kind, refresh: true }).catch(() => {})
+    },
+    hasActiveHandle: (sessionId) => registry.activeStructured.has(sessionId),
+    canResume: (session) => registry.canResume(session),
+    detachActiveHandle: (sessionId) => registry.detachActiveHandle(sessionId),
+    isDisposed,
+    recordEvent: (sessionId, workspaceId, ev, opts) =>
+      eventBridge.recordAndPublishEvent(sessionId, workspaceId, ev, opts),
+    executeRetrySend: async ({
+      sessionId,
+      track,
+      content,
+      attachments,
+      readOnly,
+      workerContext
+    }) => {
+      return sessionService.withRuntimeUse(sessionId, async () => {
+        if (disposed || !retryCoordinator?.isWaitingOrLaunching(sessionId) || track.phase !== 'waiting_timer') {
+          return ok(undefined)
+        }
+        const handle = await lifecycle.ensureLiveHandle(sessionId, { forRetry: true })
+        if (!handle.ok) return handle
+        if (registry.activeStructured.get(sessionId) !== handle.value) {
+          return err(createHarborError('CONFLICT', 'Agent exited before receiving retry turn'))
+        }
+        if (disposed || !retryCoordinator.isWaitingOrLaunching(sessionId) || track.phase !== 'waiting_timer') {
+          return ok(undefined)
+        }
+        const session = sessionService.getSession(sessionId)
+        const mode = session && managedMode(session)
+        if (mode && handle.value.appliedMode !== mode) {
+          handle.value.sending = true
+          try {
+            const checked = await applySafety(handle.value, mode, history.config(sessionId))
+            if (!checked.ok) return checked
+            const latest = sessionService.getSession(sessionId)
+            if (
+              registry.activeStructured.get(sessionId) !== handle.value ||
+              !latest ||
+              managedMode(latest) !== mode
+            ) {
+              return err(createHarborError('CONFLICT', '会话或执行权限已变化，请重试'))
+            }
+          } finally {
+            handle.value.sending = false
+          }
+        }
+        if (disposed || !retryCoordinator.isWaitingOrLaunching(sessionId) || track.phase !== 'waiting_timer') {
+          return ok(undefined)
+        }
+        registry.clearIdleTimer(sessionId)
+        track.totalHops += 1
+        track.phase = 'launching_hop'
+        const send = async (trace?: TraceContext) => {
+          if (trace) handle.value.nextTurn = trace
+          const restriction = readOnly
+            ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate or perform side effects.'
+            : ''
+          const context =
+            restriction +
+            (workerContext ?? '') +
+            (options.turnContext?.(sessionId, content) ?? '')
+          handle.value.workerContext = context || undefined
+          handle.value.sending = true
+          let sent: Result<void> | undefined
+          try {
+            sent = await handle.value.liveSession.sendTurn(
+              content + context,
+              attachments || readOnly !== undefined ? { attachments, readOnly } : undefined
+            )
+            return sent
+          } finally {
+            handle.value.sending = false
+            if (!sent?.ok && handle.value.nextTurn === trace) {
+              handle.value.nextTurn = undefined
+            }
+          }
+        }
+        const sent = await (diagnostics?.atAdapter({ name: 'agent.sendTurn', sessionId }, send) ??
+          send())
+        if (!sent.ok) registry.refreshIdleTimer(sessionId)
+        return sent
+      })
+    }
   })
 
   const externalSessions = createExternalSessionManager({
@@ -147,11 +247,61 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     turnOptions?: Parameters<IAgentSupervisor['sendTurn']>[2]
   ): Promise<Result<void>> {
     return sessionService.withRuntimeUse(sessionId, async () => {
-      if (turnOptions?.interrupt) {
-        const live = registry.activeStructured.get(sessionId)?.liveSession
-        if (!live || !registry.supportsInterrupt(live.agentKind)) {
-          return err(createHarborError('CONFLICT', 'No interruptible agent is active'))
+      let effectiveOptions = turnOptions
+      if (effectiveOptions?.interrupt) {
+        const interruptedRetry = retryCoordinator?.interruptRetry(sessionId)
+        if (interruptedRetry) {
+          const live = registry.activeStructured.get(sessionId)?.liveSession
+          if (interruptedRetry.wasLaunching && live && registry.supportsInterrupt(live.agentKind)) {
+            await live.sendTurn('', { interrupt: true }).catch(() => {})
+          }
+          eventBridge.recordAndPublishEvent(
+            sessionId,
+            interruptedRetry.workspaceId,
+            {
+              type: 'turn.finished',
+              turnId: interruptedRetry.canonicalTurnId,
+              outcome: 'interrupted'
+            },
+            { bypassRetry: true }
+          )
+          const cur = sessionService.getSession(sessionId)
+          if (!registry.activeStructured.has(sessionId)) {
+            if (cur) {
+              eventBridge.recordAndPublishEvent(
+                sessionId,
+                interruptedRetry.workspaceId,
+                {
+                  type: 'session.status',
+                  status: registry.canResume(cur) ? 'dormant' : 'exited',
+                  reason: 'Retry interrupted'
+                },
+                { bypassRetry: true }
+              )
+            }
+          } else {
+            eventBridge.recordAndPublishEvent(
+              sessionId,
+              interruptedRetry.workspaceId,
+              { type: 'session.status', status: 'idle' },
+              { bypassRetry: true }
+            )
+            registry.refreshIdleTimer(sessionId)
+          }
+          if (!content.trim() && !effectiveOptions.attachments?.length) {
+            return ok(undefined)
+          }
+          effectiveOptions = { ...effectiveOptions, interrupt: undefined }
+        } else {
+          const live = registry.activeStructured.get(sessionId)?.liveSession
+          if (!live || !registry.supportsInterrupt(live.agentKind)) {
+            return err(createHarborError('CONFLICT', 'No interruptible agent is active'))
+          }
         }
+      }
+
+      if (!effectiveOptions?.interrupt && retryCoordinator?.isWaitingOrLaunching(sessionId)) {
+        return err(createHarborError('CONFLICT', 'Session is waiting to retry a rate-limited turn'))
       }
 
       const handle = await lifecycle.ensureLiveHandle(sessionId)
@@ -159,13 +309,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       if (registry.activeStructured.get(sessionId) !== handle.value) {
         return err(createHarborError('CONFLICT', 'Agent exited before receiving the turn'))
       }
-      const stopping = turnOptions?.interrupt && !content.trim()
+      const stopping = effectiveOptions?.interrupt && !content.trim()
       if (!stopping && handle.value.sending) {
         return err(createHarborError('CONFLICT', 'A message is being sent to this session'))
       }
       const session = sessionService.getSession(sessionId)
       const mode = session && managedMode(session)
-      if (mode && !turnOptions?.interrupt && handle.value.appliedMode !== mode) {
+      if (mode && !effectiveOptions?.interrupt && handle.value.appliedMode !== mode) {
         handle.value.sending = true
         try {
           const checked = await applySafety(handle.value, mode, history.config(sessionId))
@@ -177,33 +327,42 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           handle.value.sending = false
         }
       }
-      if (turnOptions?.beforeSend && !turnOptions.beforeSend()) {
+      if (effectiveOptions?.beforeSend && !effectiveOptions.beforeSend()) {
         registry.refreshIdleTimer(sessionId)
         return err(createHarborError('CONFLICT', 'Background notification is no longer ready'))
       }
       registry.clearIdleTimer(sessionId)
       const send = async (trace?: TraceContext) => {
         if (trace) handle.value.nextTurn = trace
-        const restriction = turnOptions?.readOnly
+        const restriction = effectiveOptions?.readOnly
           ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate or perform side effects.'
           : ''
-        const context = restriction + (turnOptions?.workerContext ?? '') +
+        const context = restriction + (effectiveOptions?.workerContext ?? '') +
           (stopping ? '' : options.turnContext?.(sessionId, content) ?? '')
         handle.value.workerContext = context || undefined
-        const notice = turnOptions?.workerNotice
+        const notice = effectiveOptions?.workerNotice
         if (notice) handle.value.notification = {content, notice}
-        const attachments = turnOptions?.attachments
-        if (!stopping) handle.value.sending = true
+        const attachments = effectiveOptions?.attachments
+        if (!stopping) {
+          handle.value.sending = true
+          retryCoordinator?.prepareSubmission(sessionId, {
+            content,
+            attachments,
+            readOnly: effectiveOptions?.readOnly,
+            workerContext: effectiveOptions?.workerContext
+          })
+        }
         let sent: Result<void> | undefined
         try {
           sent = await handle.value.liveSession.sendTurn(
             content + context,
-            turnOptions && { interrupt: turnOptions.interrupt, attachments, readOnly: turnOptions.readOnly }
+            effectiveOptions && { interrupt: effectiveOptions.interrupt, attachments, readOnly: effectiveOptions.readOnly }
           )
           return sent
         } finally {
           if (!stopping) handle.value.sending = false
           if (!sent?.ok) {
+            if (!stopping) retryCoordinator?.cancelPendingSubmission(sessionId)
             if (handle.value.notification?.notice === notice) handle.value.notification = undefined
             if (handle.value.nextTurn === trace) handle.value.nextTurn = undefined
           }
@@ -219,9 +378,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   return {
     hasPendingCreations: () => pendingCreations.size > 0,
     hasLiveSession: (sessionId) =>
-      registry.activeStructured.has(sessionId) || lifecycle.hasInFlightResume(sessionId),
+      registry.activeStructured.has(sessionId) ||
+      lifecycle.hasInFlightResume(sessionId) ||
+      Boolean(retryCoordinator?.hasPendingRetry(sessionId)),
     supportsResume: registry.supportsResume,
-    supportsInterrupt: registry.supportsInterrupt,
+    supportsInterrupt: (kind, sessionId) =>
+      Boolean(sessionId && retryCoordinator?.hasPendingRetry(sessionId)) ||
+      registry.supportsInterrupt(kind),
     supportsConfigure: registry.supportsConfigure,
 
     catalog(): Promise<readonly AgentCatalogEntry[]> {
@@ -631,7 +794,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         // Consult only a locally available catalog. Never hold a stale session
         // snapshot across this read or trigger network discovery during edits.
         const before = sessionService.getSession(sessionId)
-        const available = configId === 'model' && before?.status === 'dormant' &&
+        const available = configId === 'model' && (before?.status === 'dormant' || before?.status === 'error') &&
           before.launch?.effort && before.agentKind && !before.externalSessionId
           ? await agentRegistry.getAdapter(before.agentKind)?.listModels?.(false).catch(() => undefined)
           : undefined
@@ -656,7 +819,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             current.agentMode === 'structured' &&
             !current.externalSessionId &&
             !current.resumable &&
-            current.status === 'dormant'
+            (current.status === 'dormant' || current.status === 'error')
           if (
             isFreshBlank &&
             (configId === 'agent' ||
@@ -780,14 +943,29 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     hibernate: lifecycle.hibernate,
 
     async stop(sessionId: SessionId): Promise<Result<void>> {
+      const cancelledRetry = retryCoordinator?.cancelForStop(sessionId)
       const handle = registry.activeStructured.get(sessionId)
-      if (!handle) {
+      if (!handle && !cancelledRetry) {
         return err(
           createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
         )
       }
-      const result = await registry.stopHandle(sessionId, handle)
-      if (!result.ok) return result
+      if (handle) {
+        const result = await registry.stopHandle(sessionId, handle)
+        if (!result.ok) return result
+      }
+      if (cancelledRetry) {
+        eventBridge.recordAndPublishEvent(
+          sessionId,
+          cancelledRetry.workspaceId,
+          {
+            type: 'turn.finished',
+            turnId: cancelledRetry.canonicalTurnId,
+            outcome: 'interrupted'
+          },
+          { bypassRetry: true }
+        )
+      }
       const session = sessionService.getSession(sessionId)
       if (!session) return err(createHarborError('NOT_FOUND', 'Session removed during stop'))
       const recorded = eventBridge.recordAndPublishEvent(
@@ -798,7 +976,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           status: 'exited',
           reason: 'Agent stopped by user'
         },
-        { permanentExit: true }
+        { permanentExit: true, bypassRetry: true }
       )
       return recorded.ok ? ok(undefined) : recorded
     },
@@ -927,6 +1105,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
     async dispose(disposeOpts?: { readonly preserveHosted?: boolean }): Promise<void> {
       disposed = true
+      retryCoordinator?.clear()
       history.dispose()
       quotaTracker.clear()
       unsubscribeRemoval()

@@ -67,3 +67,36 @@ export function useLiveElapsedMs(active: boolean, startedAtMs: number | undefine
 
   return elapsedMs
 }
+
+function computeRemainingWholeSeconds(targetAtMs: number | undefined, nowMs: number): number {
+  if (targetAtMs === undefined || !Number.isFinite(targetAtMs)) return 0
+  return Math.max(0, Math.ceil((targetAtMs - nowMs) / 1000))
+}
+
+/**
+ * Live 1-second countdown hook that mounts a timer ONLY while `active` is true and `targetAtMs` is finite.
+ */
+export function useLiveCountdownSeconds(active: boolean, targetAtMs: number | undefined): number {
+  const [seconds, setSeconds] = useState<number>(() =>
+    active ? computeRemainingWholeSeconds(targetAtMs, Date.now()) : 0
+  )
+
+  useEffect(() => {
+    if (!active || targetAtMs === undefined || !Number.isFinite(targetAtMs)) {
+      setSeconds(0)
+      return
+    }
+
+    const update = () => {
+      setSeconds(computeRemainingWholeSeconds(targetAtMs, Date.now()))
+    }
+    update()
+
+    const timerId = globalThis.setInterval(update, 500)
+    return () => {
+      globalThis.clearInterval(timerId)
+    }
+  }, [active, targetAtMs])
+
+  return seconds
+}

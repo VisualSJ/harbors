@@ -459,3 +459,80 @@ it('splits reused message IDs at tool boundaries even within one millisecond', (
   expect(state.turns[0]?.messageSegments).toMatchObject([{ startSeq: 1, text: 'a' }, { startSeq: 3, text: 'bc' }])
   expect(state.turns[0]?.tools[0]).toMatchObject({ startSeq: 2, toolKind: 'read' })
 })
+
+it('tracks turn retry countdown metadata on session.status and clears it on resumed output or finish, marking failed turns as error', () => {
+  let state = reduceAgentEvent(
+    undefined,
+    env(1, { type: 'turn.started', turnId: 'turn-429', userPrompt: 'Refactor' }, 1000)
+  )
+  state = reduceAgentEvent(
+    state,
+    env(
+      2,
+      {
+        type: 'session.status',
+        status: 'running',
+        reason: '429 Too Many Requests',
+        retry: {
+          turnId: 'turn-429',
+          attempt: 1,
+          maxAttempts: 4,
+          delayMs: 5000,
+          retryAtMs: 6000,
+          reason: '429 Too Many Requests'
+        }
+      },
+      1100
+    )
+  )
+  expect(state.status).toBe('running')
+  expect(state.turns[0]?.retry).toMatchObject({
+    turnId: 'turn-429',
+    attempt: 1,
+    maxAttempts: 4,
+    retryAtMs: 6000
+  })
+
+  // Streaming a delta immediately clears the retry banner
+  state = reduceAgentEvent(
+    state,
+    env(
+      3,
+      {
+        type: 'message.delta',
+        turnId: 'turn-429',
+        messageId: 'm1',
+        role: 'assistant',
+        delta: 'Working...'
+      },
+      6100
+    )
+  )
+  expect(state.turns[0]?.retry).toBeUndefined()
+
+  // Final failed turn sets session status to error and retains statusReason
+  state = reduceAgentEvent(
+    state,
+    env(
+      4,
+      {
+        type: 'turn.finished',
+        turnId: 'turn-429',
+        outcome: 'failed',
+        errorMessage: 'Quota exhausted'
+      },
+      6500
+    )
+  )
+  expect(state.status).toBe('error')
+  expect(state.statusReason).toBe('Quota exhausted')
+  expect(state.turns[0]?.status).toBe('failed')
+
+  // Starting a subsequent turn clears statusReason and moves back to running
+  state = reduceAgentEvent(
+    state,
+    env(5, { type: 'turn.started', turnId: 'turn-next', userPrompt: 'Retry now' }, 7000)
+  )
+  expect(state.status).toBe('running')
+  expect(state.statusReason).toBeUndefined()
+})

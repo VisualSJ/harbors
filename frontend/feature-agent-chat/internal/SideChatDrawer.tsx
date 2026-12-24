@@ -26,7 +26,11 @@ import {
 import { ComposerDock } from './ComposerDock.js'
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
 import { TurnView, type MessageQuotePayload } from './TurnView.js'
-import { mapStatus } from './chat-helpers.js'
+import {
+  hasTurnSubstantiveProgress,
+  mapStatus,
+  resolveFallbackStatusErrorReason
+} from './chat-helpers.js'
 import type { ChatQuoteItem } from './quote-helpers.js'
 import { useChatScroll } from './use-chat-scroll.js'
 
@@ -258,6 +262,42 @@ export function SideChatDrawer({
                     sessionId={activeSideId ?? undefined}
                     active={isRunning && index === turns.length - 1}
                     turn={turn}
+                    onContinue={
+                      activeSideId &&
+                      index === turns.length - 1 &&
+                      turn.status === 'interrupted' &&
+                      canSend &&
+                      !busy
+                        ? () => {
+                            pinToBottom()
+                            void sendTurn(activeSideId, t('chat.continuePrompt'))
+                          }
+                        : undefined
+                    }
+                    onRetryFailed={
+                      activeSideId &&
+                      index === turns.length - 1 &&
+                      turn.status === 'failed' &&
+                      canSend &&
+                      !busy
+                        ? () => {
+                            const targetId = activeSideId
+                            const hasProgress = hasTurnSubstantiveProgress(turn)
+                            const attachmentRefs = !hasProgress && turn.attachments?.length
+                              ? turn.attachments.map((a) => ({ id: a.id }))
+                              : undefined
+                            const retryText = hasProgress
+                              ? t('chat.continuePrompt')
+                              : (turn.userPrompt?.trim() || (attachmentRefs?.length ? '' : t('chat.retryPrompt')))
+                            pinToBottom()
+                            void sendTurn(
+                              targetId,
+                              retryText,
+                              attachmentRefs?.length ? { attachments: attachmentRefs } : undefined
+                            )
+                          }
+                        : undefined
+                    }
                     resolveLocalImageUrl={resolveLocalImageUrl}
                     loadLocalImageUrl={loadLocalImageUrl}
                     onQuote={onAddQuote}
@@ -319,7 +359,11 @@ export function SideChatDrawer({
             pendingApprovals={pendingApprovals}
             sessionError={sessionError}
             outcomeUnknown={unknown}
-            statusErrorReason={status === 'error' ? (agentSession?.statusReason ?? null) : null}
+            statusErrorReason={resolveFallbackStatusErrorReason(
+              status,
+              agentSession?.statusReason,
+              turns
+            )}
             onDraftChange={onDraftChange}
             onSubmit={(text, attachments, insert) => void handleSideSubmit(text, attachments, insert)}
             onStop={() => void handleStop()}

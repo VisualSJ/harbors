@@ -20,7 +20,7 @@ export interface SessionRuntime {
   isLive(id: SessionId): boolean
   hasPending?(): boolean
   supportsResume?(kind: AgentKind): boolean
-  supportsInterrupt?(kind: AgentKind): boolean
+  supportsInterrupt?(kind: AgentKind, id?: SessionId): boolean
   supportsConfigure?(id: SessionId, kind: AgentKind): boolean
   hibernate?(id: SessionId): Promise<Result<SessionRecord>>
   stop(id: SessionId, signal?: string): Promise<Result<void>>
@@ -103,17 +103,17 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       if (runtimeKind === 'pty' && live) capabilities.push('attach')
       if (runtimeKind === 'structured') {
         const resume = canResume(s)
-        const fresh = !s.externalSessionId && !s.resumable && s.status === 'dormant'
-        if (live || (runtime && (resume || fresh) && runtimeState === 'dormant')) {
+        const fresh = !s.externalSessionId && !s.resumable && (s.status === 'dormant' || s.status === 'error')
+        if (live || (runtime && (resume || fresh) && (runtimeState === 'dormant' || runtimeState === 'failed'))) {
           if (activity === 'idle' || activity === 'waiting_input') capabilities.push('send')
           if (activity === 'waiting_approval' && live) capabilities.push('approve')
-          if (activity !== 'idle' && live && s.agentKind && runtime?.supportsInterrupt?.(s.agentKind)) {
+          if (activity !== 'idle' && live && s.agentKind && runtime?.supportsInterrupt?.(s.agentKind, s.sessionId)) {
             capabilities.push('interrupt')
           }
           if ((activity === 'idle' || activity === 'waiting_approval' || activity === 'waiting_input') && s.agentKind && (fresh || runtime?.supportsConfigure?.(s.sessionId, s.agentKind))) {
             capabilities.push('configure')
           }
-          if (live && s.status === 'idle' && resume && runtime?.hibernate) capabilities.push('hibernate')
+          if (live && (s.status === 'idle' || s.status === 'error') && resume && runtime?.hibernate) capabilities.push('hibernate')
         }
       }
       const quiescent = !live && ['dormant', 'stopped', 'exited', 'failed'].includes(runtimeState)
@@ -219,6 +219,19 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       s.management === 'active' && s.runtimeState === 'dormant' ? Promise.resolve(ok(s)) : sleep(s))
   }
 
+  function reclaimIdleRuntime(id: SessionId, release: () => Promise<Result<void>>) {
+    return manage<SessionRecord>(id, async s => {
+      if (s.management !== 'active') return conflict('Cannot reclaim an archived session')
+      const res = await release()
+      if (!res.ok) return res
+      const current = storage.getSession(id)
+      if (!current) return missing(id)
+      const projected = project(current)
+      eventBus.publish({ kind: 'session', payload: { type: 'session.updated', session: projected } })
+      return ok(projected)
+    })
+  }
+
   function setKeepAlive(id:SessionId,keepAlive:boolean){
     return manage<SessionRecord>(id,async s=>{
       if (!s.createdByBotId || s.management!=='active' || runtimeKindOf(s)!=='structured')
@@ -306,7 +319,7 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
 
   return {
     registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, isRuntimeLive, withRuntimeUse,
-    setKeepAlive, renameSession, stopSession, hibernateSession, archiveSession, restoreSession,
+    setKeepAlive, renameSession, stopSession, hibernateSession, reclaimIdleRuntime, archiveSession, restoreSession,
     deleteSession
   }
 }

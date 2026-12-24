@@ -1015,6 +1015,19 @@
   color: var(--chat-fg-faint);
 }
 
+.hb-chat__retry-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-fg);
+  font-size: var(--chat-text-xs);
+  line-height: 1.5;
+}
+
 .hb-chat__turn-error {
   padding: 9px 12px;
   border-radius: var(--radius-md);

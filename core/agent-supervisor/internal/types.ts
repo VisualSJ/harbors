@@ -35,6 +35,17 @@ import type { AgentTurnSummary } from './history.js'
 
 export type { AgentTurnSummary } from './history.js'
 
+export interface RateLimitRetryOptions {
+  readonly enabled?: boolean
+  readonly maxAttempts?: number
+  readonly backoffStepsMs?: readonly number[]
+  readonly maxWaitMs?: number
+  readonly explicitBufferMs?: number
+  readonly jitterRange?: number
+  readonly now?: () => number
+  readonly random?: () => number
+}
+
 export const DEFAULT_IDLE_HIBERNATE_MS = 30 * 60 * 1000
 
 export interface AgentSupervisorOptions {
@@ -52,6 +63,7 @@ export interface AgentSupervisorOptions {
   readonly harborBinDir?: string
   readonly turnContext?: (sessionId: string, content: string) => string
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
+  readonly rateLimitRetry?: RateLimitRetryOptions
 }
 
 export interface CreateStructuredAgentInput {
@@ -97,7 +109,7 @@ export interface IAgentSupervisor {
   hasPendingCreations(): boolean
   hasLiveSession(sessionId: SessionId): boolean
   supportsResume(kind: AgentKind): boolean
-  supportsInterrupt(kind: AgentKind): boolean
+  supportsInterrupt(kind: AgentKind, sessionId?: SessionId): boolean
   supportsConfigure(sessionId: SessionId, kind: AgentKind): boolean
   catalog(): Promise<readonly AgentCatalogEntry[]>
   queryQuotas?(input?: {
@@ -186,6 +198,7 @@ export interface RecordEventOptions {
   readonly permanentExit?: boolean
   readonly localId?: RequestId
   readonly detectedKind?: AgentKind
+  readonly bypassRetry?: boolean
 }
 
 export function isGenericDefaultTitle(title: string, agentKind: AgentKind | null): boolean {
@@ -238,7 +251,7 @@ export function deriveSessionPatch(
     case 'approval.resolved':
       return { status: 'running' }
     case 'turn.finished':
-      return { status: 'idle' }
+      return { status: event.outcome === 'failed' ? 'error' : 'idle' }
     case 'agent.exited':
       return event.confirmed ? { status: 'exited' } : null
     case 'message.delta':

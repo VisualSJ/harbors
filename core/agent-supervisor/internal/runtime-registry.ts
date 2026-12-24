@@ -90,7 +90,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
       !session ||
       session.keepAlive ||
       !activeStructured.has(sessionId) ||
-      session.status !== 'idle' ||
+      (session.status !== 'idle' && session.status !== 'error') ||
       !canResume(session)
     ) {
       return
@@ -101,10 +101,21 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
       if (
         !isDisposed() &&
         latest &&
-        !latest.keepAlive && latest.status === 'idle' &&
+        !latest.keepAlive &&
+        (latest.status === 'idle' || latest.status === 'error') &&
         canResume(latest) &&
         activeStructured.has(sessionId)
       ) {
+        if (latest.status === 'error') {
+          const handle = activeStructured.get(sessionId)
+          if (!handle) return
+          void sessionService
+            .reclaimIdleRuntime(sessionId, () => stopHandle(sessionId, handle))
+            .then((result) => {
+              if (!result.ok) refreshIdleTimer(sessionId)
+            })
+          return
+        }
         void sessionService.hibernateSession(sessionId).then((result) => {
           if (!result.ok) refreshIdleTimer(sessionId)
         })

@@ -284,7 +284,15 @@ function createCodexSessionHandle(init: CodexControllerInit) {
         if (!failure && run.interrupted) result = { type: 'turn.finished', turnId, outcome: 'interrupted' }
         else if (!failure && finish && (code === 0 || finish.outcome === 'failed')) result = finish
         events.emit(result)
-        events.emit({ type: 'session.status', status: 'idle' })
+        events.emit(
+          result.outcome === 'failed'
+            ? {
+                type: 'session.status',
+                status: 'error',
+                ...(result.errorMessage ? { reason: result.errorMessage } : {})
+              }
+            : { type: 'session.status', status: 'idle' }
+        )
       }
       settle()
     })

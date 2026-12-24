@@ -4,6 +4,7 @@ import type {
   AgentComposerCommand,
   AgentConfigOption,
   AgentEventEnvelope,
+  AgentTurnRetryInfo,
   WorkerNotice,
   AgentKind,
   AgentMode,
@@ -64,6 +65,7 @@ export interface AgentTurnModel {
   readonly messageSegments?: readonly AgentMessageModel[]
   readonly tools: readonly AgentToolCallModel[]
   readonly status: 'running' | 'completed' | 'interrupted' | 'failed'
+  readonly retry?: AgentTurnRetryInfo
   readonly interruptedByRestart?: boolean
   readonly errorMessage?: string
   readonly usage?: AgentTurnUsage
@@ -147,6 +149,17 @@ function finalizeRunningTools(
   return changed ? next : tools
 }
 
+function clearTurnRetry(turn: AgentTurnModel): AgentTurnModel {
+  if (turn.retry === undefined) return turn
+  const { retry: _cleared, ...rest } = turn
+  return rest
+}
+
+function clearAllTurnRetries(turns: readonly AgentTurnModel[]): readonly AgentTurnModel[] {
+  if (!turns.some((t) => t.retry !== undefined)) return turns
+  return turns.map(clearTurnRetry)
+}
+
 function updateTurn(
   turns: readonly AgentTurnModel[],
   turnId: TurnId,
@@ -198,11 +211,32 @@ export function reduceAgentEvent(
       const statusReason = ev.type === 'agent.exited'
         ? `Exited${ev.exitCode !== null ? ` (code ${ev.exitCode})` : ''}`
         : ev.reason
-      const next = { ...base, lastSeq: envelope.seq, status, statusReason }
+      if (ev.type === 'session.status' && status === 'running' && ev.retry) {
+        const retryInfo = ev.retry
+        const turnsWithRetry = updateTurn(
+          clearAllTurnRetries(base.turns),
+          retryInfo.turnId,
+          envelope.timestampMs,
+          (turn) => ({
+            ...turn,
+            status: 'running',
+            retry: retryInfo
+          })
+        )
+        return {
+          ...base,
+          lastSeq: envelope.seq,
+          status,
+          statusReason,
+          turns: turnsWithRetry
+        }
+      }
+      const clearedTurns = clearAllTurnRetries(base.turns)
+      const next = { ...base, lastSeq: envelope.seq, status, statusReason, turns: clearedTurns }
       if (status !== 'exited' && status !== 'dormant') return next
 
       const interruptedByRestart = Boolean(statusReason?.includes('Daemon restarted'))
-      const nextTurns = base.turns.map((turn) =>
+      const nextTurns = clearedTurns.map((turn) =>
         turn.status === 'running'
           ? {
               ...finalizeThinking(turn, envelope.timestampMs),
@@ -231,9 +265,10 @@ export function reduceAgentEvent(
         ...base,
         lastSeq: envelope.seq,
         status: 'running',
+        ...(base.statusReason !== undefined ? { statusReason: undefined } : {}),
         ...(base.suggestedPrompt !== undefined ? { suggestedPrompt: undefined } : {}),
-        turns: updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => ({
-          ...turn,
+        turns: updateTurn(clearAllTurnRetries(base.turns), ev.turnId, envelope.timestampMs, (turn) => ({
+          ...clearTurnRetry(turn),
           attachments: ev.attachments ?? turn.attachments,
           userPrompt: ev.userPrompt ?? turn.userPrompt,
           workerNotice: ev.workerNotice ?? turn.workerNotice,
@@ -242,7 +277,8 @@ export function reduceAgentEvent(
       }
 
     case 'message.delta': {
-      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => {
+      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (rawTurn) => {
+        let turn = clearTurnRetry(rawTurn)
         // CLI startup diagnostics can arrive before any user turn. They do
         // not indicate that an idle agent started a task.
         if (ev.role === 'system' && base.status === 'idle' &&
@@ -296,7 +332,8 @@ export function reduceAgentEvent(
     }
 
     case 'tool.started': {
-      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => {
+      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (rawTurn) => {
+        const turn = clearTurnRetry(rawTurn)
         const prepared = finalizeThinking(turn, envelope.timestampMs)
         const toolIdx = prepared.tools.findIndex((t) => t.toolCallId === ev.toolCallId)
         const nextTool: AgentToolCallModel = {
@@ -325,7 +362,8 @@ export function reduceAgentEvent(
     }
 
     case 'tool.finished': {
-      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => {
+      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (rawTurn) => {
+        const turn = clearTurnRetry(rawTurn)
         const toolIdx = turn.tools.findIndex((t) => t.toolCallId === ev.toolCallId)
         if (toolIdx === -1) {
           return {
@@ -424,26 +462,37 @@ export function reduceAgentEvent(
     }
 
     case 'turn.finished': {
-      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => ({
-        ...finalizeThinking(turn, envelope.timestampMs),
-        tools:
-          ev.outcome === 'interrupted' || ev.outcome === 'failed'
-            ? finalizeRunningTools(turn.tools, envelope.timestampMs, ev.outcome)
-            : turn.tools,
-        status: ev.outcome,
-        errorMessage: ev.errorMessage,
-        usage: ev.usage,
-        finishedAtMs: envelope.timestampMs
-      }))
+      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (rawTurn) => {
+        const turn = clearTurnRetry(rawTurn)
+        return {
+          ...finalizeThinking(turn, envelope.timestampMs),
+          tools:
+            ev.outcome === 'interrupted' || ev.outcome === 'failed'
+              ? finalizeRunningTools(turn.tools, envelope.timestampMs, ev.outcome)
+              : turn.tools,
+          status: ev.outcome,
+          errorMessage: ev.errorMessage,
+          usage: ev.usage,
+          finishedAtMs: envelope.timestampMs
+        }
+      })
 
       const hasPendingApproval = base.approvals.some((a) => a.status === 'pending')
-      // A failed turn is recorded above. The runtime can remain healthy.
-      const nextStatus: AgentStatus = hasPendingApproval ? 'waiting_approval' : 'idle'
+      const nextStatus: AgentStatus = hasPendingApproval
+        ? 'waiting_approval'
+        : ev.outcome === 'failed'
+          ? 'error'
+          : 'idle'
 
       return {
         ...base,
         lastSeq: envelope.seq,
         status: nextStatus,
+        ...(ev.outcome === 'failed'
+          ? { statusReason: ev.errorMessage ?? base.statusReason }
+          : base.statusReason !== undefined
+            ? { statusReason: undefined }
+            : {}),
         turns: nextTurns,
         ...(ev.suggestedPrompt !== undefined
           ? { suggestedPrompt: ev.suggestedPrompt }

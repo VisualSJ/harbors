@@ -1,3 +1,4 @@
+import type { AgentTurnRetryInfo } from '@harbor/contracts'
 import { useState } from 'react'
 import { activityTimeline } from './activity-timeline.js'
 import {
@@ -17,8 +18,8 @@ import { useResources } from '../../state-resources/index.js'
 import { TurnAttachment } from './AttachmentView.js'
 import { ReasoningDisclosure } from './ReasoningDisclosure.js'
 import { StatusGlyph, ToolStepRow } from './ToolActivityRun.js'
-import { formatNumber } from './chat-helpers.js'
-import { formatLiveWholeSeconds, useLiveElapsedMs } from './live-elapsed.js'
+import { formatNumber, hasTurnSubstantiveProgress } from './chat-helpers.js'
+import { formatLiveWholeSeconds, useLiveCountdownSeconds, useLiveElapsedMs } from './live-elapsed.js'
 import { extractMessageExcerpt, parseUserPromptDisplay } from './quote-helpers.js'
 
 export interface MessageQuotePayload {
@@ -279,10 +280,33 @@ function ActivityWorkBlock({
   )
 }
 
+function RateLimitRetryBanner({ retry }: { readonly retry: AgentTurnRetryInfo }) {
+  const t = useT()
+  const seconds = useLiveCountdownSeconds(true, retry.retryAtMs)
+  const label =
+    seconds > 0
+      ? t('chat.rateLimitRetrying', {
+          seconds,
+          attempt: retry.attempt,
+          max: retry.maxAttempts
+        })
+      : t('chat.rateLimitRetryingNow', {
+          attempt: retry.attempt,
+          max: retry.maxAttempts
+        })
+  return (
+    <div className="hb-chat__retry-status hb-tabular" role="status" aria-live="polite">
+      <span className="hb-chat-tool__spinner" aria-hidden="true" />
+      <span>{label}</span>
+    </div>
+  )
+}
+
 function ReplyMetaBar({
   turn,
   assistantText,
   onContinue,
+  onRetryFailed,
   onQuote,
   onAskInSide,
   onQuoteToMain
@@ -290,6 +314,7 @@ function ReplyMetaBar({
   readonly turn: AgentTurnModel
   readonly assistantText: string
   readonly onContinue?: () => void
+  readonly onRetryFailed?: () => void
   readonly onQuote?: (input: MessageQuotePayload) => void
   readonly onAskInSide?: (input: MessageQuotePayload) => void
   readonly onQuoteToMain?: (input: MessageQuotePayload) => void
@@ -362,7 +387,16 @@ function ReplyMetaBar({
             ) : null}
           </>
         ) : null}
-        {turn.status === 'failed' ? <Badge variant="danger">{t('chat.failed')}</Badge> : null}
+        {turn.status === 'failed' ? (
+          <>
+            <Badge variant="danger">{t('chat.failed')}</Badge>
+            {onRetryFailed ? (
+              <Button size="sm" variant="secondary" onClick={onRetryFailed}>
+                {t(hasTurnSubstantiveProgress(turn) ? 'chat.continue' : 'chat.retry')}
+              </Button>
+            ) : null}
+          </>
+         ) : null}
       </div>
 
       {turn.usage ? (
@@ -386,6 +420,7 @@ export interface TurnViewProps {
   readonly active: boolean
   readonly turn: AgentTurnModel
   readonly onContinue?: () => void
+  readonly onRetryFailed?: () => void
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
   readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
   readonly onQuote?: (input: MessageQuotePayload) => void
@@ -399,6 +434,7 @@ export function TurnView({
   active,
   turn,
   onContinue,
+  onRetryFailed,
   resolveLocalImageUrl,
   loadLocalImageUrl,
   onQuote,
@@ -415,8 +451,10 @@ export function TurnView({
     (item) => item.kind === 'message' && item.message.role === 'assistant'
   )
   const isTurnRunning = active && turn.status === 'running'
+  const activeRetry = isTurnRunning ? turn.retry : undefined
   const isWaitingFirstToken =
     isTurnRunning &&
+    !activeRetry &&
     thinkingMessages.length === 0 &&
     assistantMessages.length === 0 &&
     turn.tools.length === 0
@@ -652,6 +690,8 @@ export function TurnView({
         })
       })()}
 
+      {activeRetry ? <RateLimitRetryBanner retry={activeRetry} /> : null}
+
       {isWaitingFirstToken ? (
         <div className="hb-chat__working" role="status" aria-live="polite">
           <span className="hb-chat-tool__spinner" aria-hidden="true" />
@@ -670,6 +710,7 @@ export function TurnView({
           turn={turn}
           assistantText={combinedAssistantText}
           onContinue={onContinue}
+          onRetryFailed={onRetryFailed}
           onQuote={onQuote}
           onAskInSide={onAskInSide}
           onQuoteToMain={onQuoteToMain}

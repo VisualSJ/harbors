@@ -17,6 +17,7 @@ import {
 } from '@harbor/contracts'
 import { eventMetadata, type RuntimeDiagnostics } from '../../event-bus/index.js'
 import type { ISessionService } from '../../session/index.js'
+import type { RateLimitRetryCoordinator } from './rate-limit-retry.js'
 import type { RuntimeRegistry } from './runtime-registry.js'
 import { deriveSessionPatch, type ActiveStructuredHandle, type PendingApprovalEntry, type RecordEventOptions } from './types.js'
 
@@ -26,6 +27,7 @@ export interface AgentEventBridgeDeps {
   readonly sessionService: ISessionService
   readonly diagnostics?: RuntimeDiagnostics
   readonly registry: RuntimeRegistry
+  readonly getRetryCoordinator?: () => RateLimitRetryCoordinator | undefined
   readonly onCommandsUpdated?: (
     agentKind: string | null | undefined,
     commands: readonly import('@harbor/contracts').AgentComposerCommand[]
@@ -70,8 +72,9 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     sessionId: SessionId,
     workspaceId: WorkspaceId,
     rawEvent: AgentEvent,
-    { permanentExit, localId, detectedKind }: RecordEventOptions = {}
+    recordOptions: RecordEventOptions = {}
   ): Result<AgentEventEnvelope | null> {
+    const { permanentExit, localId, detectedKind } = recordOptions
     if (isDisposed()) return ok(null)
     const currentSession = sessionService.getSession(sessionId)
     if (!currentSession || currentSession.management === 'archived') return ok(null)
@@ -82,6 +85,32 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
         deps.onQuotaUpdated?.(kind, rawEvent.snapshot, rawEvent.mergeWindows)
       }
       return ok(null)
+    }
+
+    const activeBefore = registry.activeStructured.get(sessionId)
+    const traceBefore = diagnostics?.current()
+    if (activeBefore && traceBefore && rawEvent.type === 'turn.started') {
+      activeBefore.turn = { id: rawEvent.turnId, trace: traceBefore }
+      activeBefore.nextTurn = undefined
+    }
+
+    const retryCoordinator = deps.getRetryCoordinator?.()
+    if (retryCoordinator) {
+      const intercept = retryCoordinator.onBeforeRecord(
+        sessionId,
+        workspaceId,
+        currentSession,
+        rawEvent,
+        recordOptions
+      )
+      if (intercept.action === 'suppress') {
+        return ok(null)
+      }
+      if (intercept.action === 'replace') {
+        rawEvent = intercept.event
+      } else if (intercept.event) {
+        rawEvent = intercept.event
+      }
     }
 
     let event: AgentEvent = rawEvent
@@ -104,14 +133,14 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
         ({ id, name, mimeType, size, kind })) }
     }
     const previous = lastBySession.get(sessionId)
-    // Older adapters mirror a failed Turn into an adjacent status error. The process is still usable.
+    // Suppress an adjacent unlabeled idle status right after a failed turn so error state stays visible.
     if (
       rawEvent.type === 'session.status' &&
-      rawEvent.status === 'error' &&
-      previous?.failedTurn &&
-      previous.failedTurn.reason === rawEvent.reason
+      rawEvent.status === 'idle' &&
+      rawEvent.reason === undefined &&
+      previous?.failedTurn
     ) {
-      event = { type: 'session.status', status: 'idle' }
+      return ok(null)
     }
     if (rawEvent.type === 'agent.session_bound') {
       if (currentSession.agentMode !== 'structured' || !currentSession.agentKind) return ok(null)
@@ -127,6 +156,17 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       if (!permanentExit && registry.canResume(currentSession)) {
         if (currentSession.status === 'dormant') {
           registry.detachActiveHandle(sessionId)
+          return ok(null)
+        }
+        if (currentSession.status === 'error') {
+          registry.detachActiveHandle(sessionId)
+          const updated = sessionService.updateAgentState(sessionId, {})
+          if (updated.ok) {
+            eventBus.publish({
+              kind: 'session',
+              payload: { type: 'session.updated', session: updated.value }
+            })
+          }
           return ok(null)
         }
         event = {
@@ -217,7 +257,9 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       failedTurn:
         event.type === 'turn.finished' && event.outcome === 'failed'
           ? { reason: event.errorMessage }
-          : undefined
+          : event.type === 'session.status' && event.status === 'error' && previous?.failedTurn
+            ? previous.failedTurn
+            : undefined
     })
     if (clearsApprovals) approvals?.clear()
     else if (event.type === 'approval.requested' && localId !== undefined) {
@@ -230,7 +272,7 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       const session = exiting
         ? (sessionService.getSession(sessionId) ?? committed.value)
         : committed.value
-      if (session.status === 'idle') registry.refreshIdleTimer(sessionId)
+      if (session.status === 'idle' || session.status === 'error') registry.refreshIdleTimer(sessionId)
       else registry.clearIdleTimer(sessionId)
       eventBus.publish({ kind: 'session', payload: { type: 'session.updated', session } })
     }
@@ -309,9 +351,11 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     recordAndPublishEvent,
     forgetSession: (sessionId) => {
       lastBySession.delete(sessionId)
+      deps.getRetryCoordinator?.()?.forgetSession(sessionId)
     },
     clear: () => {
       lastBySession.clear()
+      deps.getRetryCoordinator?.()?.clear()
     }
   }
 }

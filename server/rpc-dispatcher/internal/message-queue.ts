@@ -28,8 +28,10 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
       queues!.put(id, q)
     }
     if (!session || session.management === 'archived') return pause('changed')
-    if (session.status === 'error' || session.status === 'exited') return pause('failed')
-    if (blocked || !['idle', 'dormant'].includes(session.status)) return
+    const canSendOnError = session.status === 'error' && Boolean(session.capabilities?.includes('send'))
+    if (session.status === 'exited' || (session.status === 'error' && !canSendOnError)) return pause('failed')
+    if (session.status === 'error' && q.acceptedSeq !== turn.seq) return pause('failed')
+    if (blocked || !['idle', 'dormant', 'error'].includes(session.status)) return
     if (q.afterSeq !== undefined && turn.seq <= q.afterSeq) return pause('unknown')
     if (turn.seq && !turn.outcome) return pause('unknown')
     if (turn.outcome && turn.outcome !== 'completed' && q.acceptedSeq !== turn.seq &&
@@ -47,7 +49,9 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
         if (closed) return false
         const now = target(id)
         return !now.blocked && now.session?.management !== 'archived' &&
-          !!now.session && ['idle', 'dormant'].includes(now.session.status) && queueTurn(id).seq === turn.seq
+          !!now.session && (['idle', 'dormant'].includes(now.session.status) ||
+            (now.session.status === 'error' && Boolean(now.session.capabilities?.includes('send')))) &&
+          queueTurn(id).seq === turn.seq
       })
     } finally {
       release?.()
@@ -87,7 +91,9 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
     const reply = () => rpcOk(id, { items: q.items, version: q.version, paused: q.paused,
       sending: q.sending, turn: queueTurn(sid).seq })
     if (p.action === 'list') return reply()
+    const sendableError = session.status === 'error' && Boolean(session.capabilities?.includes('send'))
     if (!['idle', 'running', 'waiting_input', 'waiting_approval', 'dormant'].includes(session.status) &&
+        !sendableError &&
         ['add', 'insert', 'resume'].includes(String(p.action))) return error('Session unavailable')
     if (q.sending || active.has(sid) || p.version !== q.version) return error('队列已变化，请核对后重试')
     const index = q.items.findIndex(item => item.id === p.id)

@@ -6,6 +6,7 @@ export type {
   AgentConfigOption,
   AgentComposerCommand,
   WorkspaceMentionEntry,
+  AgentTurnRetryInfo,
   AgentEvent,
   AgentEventEnvelope
 } from './internal/agent-events.js'
