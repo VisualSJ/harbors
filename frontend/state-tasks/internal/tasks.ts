@@ -50,13 +50,14 @@ export function useTaskList(
   const [state, setState] = useState<{ rows: HostedTask[]; error?: string; synced?: number } | undefined>()
   const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)
   const seq = useRef(0)
-  const initialLoadedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     return client.onConnectionState((snap) => setConnState(snap.state))
   }, [])
 
   async function refresh(_host = '') {
+    // A timer or write completion may run before React applies the disconnect.
+    if (client.getConnectionSnapshot().state !== 'connected') return
     const n = ++seq.current
     const res = await tasks.list(selected, '')
     if (seq.current !== n) return
@@ -76,14 +77,12 @@ export function useTaskList(
   const isConnected = connState === 'connected'
 
   useEffect(() => {
-    if (!active) {
-      initialLoadedKeyRef.current = null
-      return
-    }
-    const selectionKey = String(selected ?? '')
+    if (!active || !isConnected) return
+    let disposed = false
     let pending = false
     let dirty = false
     const trigger = () => {
+      if (disposed) return
       if (pending) {
         dirty = true
         return
@@ -97,17 +96,6 @@ export function useTaskList(
         }
       })
     }
-    if (!isConnected) {
-      if (initialLoadedKeyRef.current !== selectionKey) {
-        initialLoadedKeyRef.current = selectionKey
-        trigger()
-      }
-      return () => {
-        dirty = false
-        seq.current += 1
-      }
-    }
-    initialLoadedKeyRef.current = selectionKey
     trigger()
     const timer = setInterval(trigger, 4000)
     const unsubscribe = client.onServerEvent((event) => {
@@ -116,7 +104,7 @@ export function useTaskList(
       if (!topic || topic === 'tasks') trigger()
     })
     return () => {
-      dirty = false
+      disposed = true
       unsubscribe()
       clearInterval(timer)
       seq.current += 1

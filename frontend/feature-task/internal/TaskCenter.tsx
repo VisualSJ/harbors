@@ -1375,6 +1375,7 @@ export function TaskCenter({
             ? [
                 {
                   id: 'task-run-now',
+                  disabled: selected.status === 'in_progress' || !!selected.activeCycleRunId || selected.missedScheduleAtMs !== undefined,
                   label: l('立即运行一次', 'Run once now'),
                   onSelect: () =>
                     void mutateTask(selected.host ?? '', {

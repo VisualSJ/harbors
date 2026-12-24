@@ -489,6 +489,9 @@ export async function runTask(
     if (statusFilter !== undefined && !TaskStatusSchema.safeParse(statusFilter).success)
       return invalid('Invalid --status. Expected todo|in_progress|done|cancelled')
   }
+  if (sub === 'run-now' && ('timezone' in input.flags || 'tz' in input.flags)) {
+    return invalid('Use --timezone or --tz with --every. run-now uses the saved schedule time zone.')
+  }
   const recParsed =
     sub === 'schedule' || sub === 'create' || sub === 'edit'
       ? parseCliRecurrence(flag, native, sub === 'create' || sub === 'edit')

@@ -1,3 +1,5 @@
+import { homedir } from 'node:os'
+import { isAbsolute, parse, resolve } from 'node:path'
 import { createHarborError, RPC_METHOD, type DefaultsRow } from '@harbor/contracts'
 import { endpoint, recheckAuthorization } from './requests.js'
 import {
@@ -54,8 +56,11 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           if (!trimmed || trimmed.includes('\0')) {
             return rpcErr(id, createHarborError('INVALID_ARGUMENT', '授权资源目录路径无效'))
           }
-          if (!(trimmed.startsWith('/') || trimmed === '~' || trimmed.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(trimmed))) {
-            return rpcErr(id, createHarborError('INVALID_ARGUMENT', `授权资源目录必须为绝对路径或 ~/ 路径：${trimmed}`))
+          const expanded = trimmed === '~' || trimmed.startsWith('~/')
+            ? homedir() + trimmed.slice(1) : trimmed
+          const resolved = resolve(expanded)
+          if (!isAbsolute(expanded) || resolved === parse(resolved).root) {
+            return rpcErr(id, createHarborError('INVALID_ARGUMENT', `请选择有效的绝对目录或 ~/ 路径，不能授权文件系统根目录：${trimmed}`))
           }
           if (!seenRoots.has(trimmed)) {
             seenRoots.add(trimmed)

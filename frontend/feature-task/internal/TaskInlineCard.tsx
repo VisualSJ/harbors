@@ -915,6 +915,7 @@ export function TaskInlineEditCard({
 
   const isDone = task.status === 'done' || task.status === 'cancelled'
   const isRule = isRecurringSchedule(task.schedule)
+  const canRunNow = task.status !== 'in_progress' && !task.activeCycleRunId && task.missedScheduleAtMs === undefined
   const dueInfo = !isRule && task.due != null ? formatShortDue(task.due, today, locale) : undefined
   const scheduleBadge = task.schedule ? formatScheduleCompactBadge(task.schedule, today, locale) : undefined
   const nextRun = task.schedule ? formatScheduleNextRun(task.schedule, locale) : undefined
@@ -1111,7 +1112,7 @@ export function TaskInlineEditCard({
                   void commandWithFlush('schedule', { recurrence: next.recurrence })
                 }
               }}
-              onRunNow={task.schedule ? () => void commandWithFlush('runNow') : undefined}
+              onRunNow={task.schedule && canRunNow ? () => void commandWithFlush('runNow') : undefined}
               onTogglePause={
                 task.schedule
                   ? (paused) => void commandWithFlush(paused ? 'pause' : 'resume')
@@ -1345,7 +1346,7 @@ export function TaskInlineEditCard({
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={busy || blocked}
+                  disabled={busy || blocked || !canRunNow}
                   onClick={() => void commandWithFlush('runNow')}
                 >
                   <PlayIcon size={11} aria-hidden />

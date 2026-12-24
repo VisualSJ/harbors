@@ -231,6 +231,8 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
       expect(nextActive.activeCycleRunId).toBe('slot-2026-06-08T09-00')
       expect(nextActive.runs).toHaveLength(2)
 
+      expect(() => svc.command({ action: 'runNow', id: task.id })).toThrow('当前期次')
+      svc.command({ action: 'complete', id: task.id })
       // Run-now trial triggers in-place with reset checklist
       const trial = svc.command({ action: 'runNow', id: task.id })
       expect(trial.id).toBe(task.id)

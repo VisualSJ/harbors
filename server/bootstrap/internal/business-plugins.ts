@@ -144,9 +144,12 @@ export function createBusinessPlugins(
   const backoff = createUncertainBackoff()
   const launchingTasks = new Set<string>()
   const initialTurnDone = new Set<string>()
+  const completionBackoff = createUncertainBackoff()
+  const checking = new Set<string>()
 
   function reconcileCalendarBotRuns() {
     if (!claimed || !tasks || !taskLauncher || !runtime.available('task')) return
+    const activeRemote = new Set<string>()
     for (const t of tasks.list()) {
       if (
         t.archived ||
@@ -162,10 +165,35 @@ export function createBusinessPlugins(
         continue
       }
       const sid = t.launchSessionId
-      if (resourceHost(sid)) {
+      const host = resourceHost(sid)
+      if (host) {
+        const runId = t.activeCycleRunId
         if (t.sessionRefs?.[sid]?.lastState === 'idle') {
-          tasks.completeCalendarRun(t.id, t.activeCycleRunId, sid)
+          tasks.completeCalendarRun(t.id, runId, sid)
+          continue
         }
+        // A successful reservation stops startup reconciliation. Observe only
+        // that original conversation, never submit another start on timeout.
+        if (!t.assigneeBotId || resourceHost(t.assigneeBotId) !== host ||
+            !taskLauncher.probeRemoteConversation || !taskLauncher.isPeerOnline?.(host)) continue
+        const reserved = onHostId(host, sid)
+        if (reserved !== taskReservedSessionId(t.id, runId)) continue
+        activeRemote.add(sid)
+        if (checking.has(sid) || completionBackoff.shouldSkip(sid)) continue
+        const bot = onHostId(host, t.assigneeBotId)
+        const release = runtime.acquire('task.manage', 1)
+        checking.add(sid)
+        completionBackoff.recordRunning(sid, host)
+        void taskLauncher.probeRemoteConversation(host, bot, reserved).then(result => {
+          if (claimed && runtime.available('task') && result?.sessionId === reserved && result.lastState === 'idle') {
+            tasks.completeCalendarRun(t.id, runId, sid)
+          }
+        }).catch(() => {
+          // An unavailable peer cannot establish completion. Retry with backoff.
+        }).finally(() => {
+          checking.delete(sid)
+          release()
+        })
         continue
       }
       const finished = taskLauncher.isSessionIdleAfterTurn
@@ -178,6 +206,7 @@ export function createBusinessPlugins(
         void Promise.resolve(taskLauncher.hibernateSession?.(sid)).catch(() => {})
       }
     }
+    completionBackoff.prune(activeRemote)
   }
 
   async function sendInitialPrompt(id: string, sessionId: string, send: () => Promise<Result<void>>) {
