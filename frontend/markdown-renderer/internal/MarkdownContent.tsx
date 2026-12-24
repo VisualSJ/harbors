@@ -1,27 +1,55 @@
-import { bareResource, canOpenResource, isVideoResource, type ResourceMediaKind } from '@harbor/contracts'
+import {
+  isLoopbackUrl,
+  matchInlineCodeResource,
+  parseResourceRef,
+  tokenizePromptResources,
+  type ResourceLineRange
+} from '@harbor/contracts'
 import './markdown.css'
-import { createContext, Fragment, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Button, CopyButton, Modal, useI18n, useOverlayHistory, useT } from '../../design-system/index.js'
+import {
+  createContext,
+  Fragment,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react'
+import { Button, CopyButton, useI18n, useT } from '../../design-system/index.js'
 import {
   collectPreviewableImages,
   extractExternalImageDomain,
   extractLocalFilePath,
   isAutoRenderableImageSrc,
   isExternalHttpUrl,
-  isImageHref,
   parseMarkdownBlocks,
   type MarkdownBlock,
   type MarkdownInline,
   type PreviewableImageRef
 } from './markdown-parser.js'
+import {
+  FileActions,
+  PreviewLightboxHost,
+  isOpenableImageLink,
+  readResourceErrorMeta,
+  usePreviewController,
+  type LoadLocalImageFn,
+  type PreviewTarget,
+  type ResourceReader
+} from './PreviewLightbox.js'
 
-export type LoadLocalImageFn = (localPath: string, signal: AbortSignal) => Promise<string | null>
+export type { LoadLocalImageFn, ResourceReader }
 
 const ImageLoading = createContext(true)
 const LocalImageLoader = createContext<LoadLocalImageFn | undefined>(undefined)
+const LocalImageResolver = createContext<((localPath: string) => string | null) | undefined>(undefined)
+export const ResourceContext = createContext<ResourceReader | undefined>(undefined)
+const ParentFile = createContext<string | undefined>(undefined)
 
 export interface MarkdownContentProps {
-  readonly resources?: Reader
+  readonly resources?: ResourceReader
   readonly parentFile?: string
   readonly loadImages?: boolean
   readonly content: string
@@ -30,33 +58,10 @@ export interface MarkdownContentProps {
   readonly loadLocalImageUrl?: LoadLocalImageFn
 }
 
-interface LightboxImage {
-  readonly url?: string
-  readonly localPath?: string
-  readonly alt: string
-  readonly pathLabel: string
-}
-
 function parentDirOf(filePath: string): string {
   const clean = filePath.replace(/\/+$/, '')
   const idx = clean.lastIndexOf('/')
   return idx > 0 ? clean.slice(0, idx) : ''
-}
-
-function readErrorMeta(error: unknown, fallback: string): {
-  readonly message: string
-  readonly code?: string
-  readonly suggestedRoot?: string
-} {
-  if (error instanceof Error) {
-    const meta = error as Error & { code?: unknown; suggestedRoot?: unknown }
-    return {
-      message: error.message || fallback,
-      code: typeof meta.code === 'string' ? meta.code : undefined,
-      suggestedRoot: typeof meta.suggestedRoot === 'string' ? meta.suggestedRoot : undefined
-    }
-  }
-  return { message: fallback }
 }
 
 function useResolvedImageSource(
@@ -74,16 +79,17 @@ function useResolvedImageSource(
   readonly suggestedRoot?: string
 } {
   const loadLocalImageUrl = useContext(LocalImageLoader)
+  const imageLoadingEnabled = useContext(ImageLoading)
   const autoRenderable = isAutoRenderableImageSrc(rawSrc)
   const localPath = autoRenderable ? extractLocalFilePath(rawSrc) : null
-  const imageLoadingEnabled = useContext(ImageLoading) || (!!localPath && !!loadLocalImageUrl)
-  const syncUrl = !autoRenderable
-    ? null
-    : localPath !== null
-      ? resolveLocalImageUrl
-        ? resolveLocalImageUrl(localPath)
-        : null
-      : rawSrc
+  const syncUrl =
+    !imageLoadingEnabled || !autoRenderable
+      ? null
+      : localPath !== null
+        ? resolveLocalImageUrl
+          ? resolveLocalImageUrl(localPath)
+          : null
+        : rawSrc
   const pathLabel = localPath ?? rawSrc
 
   const [asyncState, setAsyncState] = useState<{
@@ -121,7 +127,7 @@ function useResolvedImageSource(
       })
       .catch((e) => {
         if (!controller.signal.aborted) {
-          const meta = readErrorMeta(e, '')
+          const meta = readResourceErrorMeta(e, '')
           setAsyncState({
             key: localPath,
             url: null,
@@ -161,15 +167,6 @@ function useResolvedImageSource(
     suggestedRoot: asyncState.suggestedRoot,
     failed: asyncState.failed
   }
-}
-
-function isOpenableImageLink(url: string | null, pathLabel: string): url is string {
-  if (!url) return false
-  // Same-origin blob: URLs do not inherit /api/local-image HTTP CSP headers; never open SVG blobs as top-level documents.
-  if (url.startsWith('blob:') && pathLabel.trim().toLowerCase().endsWith('.svg')) {
-    return false
-  }
-  return true
 }
 
 function resolveImageUrl(
@@ -238,12 +235,10 @@ function CodeBlock({ language, content }: { readonly language: string; readonly 
 
 function ImagePreviewCard({
   image,
-  resolveLocalImageUrl,
-  onZoom
+  resolveLocalImageUrl
 }: {
   readonly image: PreviewableImageRef
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
-  readonly onZoom: (item: LightboxImage) => void
 }) {
   const t = useT()
   const { locale } = useI18n()
@@ -253,18 +248,22 @@ function ImagePreviewCard({
   const [authorizing, setAuthorizing] = useState(false)
   const [authError, setAuthError] = useState('')
   const reader = useContext(ResourceContext)
-  const enabled = useContext(ImageLoading) || (!!reader && !!extractLocalFilePath(image.src))
-  const { url, localPath, pathLabel, loading, failed, reason, errorCode, suggestedRoot } = useResolvedImageSource(
-    image.src,
-    resolveLocalImageUrl,
-    attempt
-  )
+  const parentFile = useContext(ParentFile)
+  const loadLocalImageUrl = useContext(LocalImageLoader)
+  const preview = usePreviewController()
+  const enabled = useContext(ImageLoading)
+  const readerRef = useRef(reader)
+  readerRef.current = reader
+
+  const { url, localPath, pathLabel, loading, failed, reason, errorCode, suggestedRoot } =
+    useResolvedImageSource(image.src, resolveLocalImageUrl, attempt)
+
   useEffect(() => {
     setImgError(false)
     setAuthError('')
   }, [url])
 
-  if (!enabled) return <span>{image.alt || pathLabel}</span>
+  if (!enabled) return null
   const displayName = image.alt || pathLabel.split('/').pop() || 'image'
 
   if (loading) {
@@ -277,7 +276,8 @@ function ImagePreviewCard({
 
   if (!url || failed || imgError) {
     const targetDir = suggestedRoot || (localPath?.startsWith('/') ? parentDirOf(localPath) : '')
-    const canAuthorize = !reader?.forward && !!reader?.authorizeRoot && errorCode === 'UNAUTHORIZED_ROOT' && !!targetDir
+    const canAuthorize =
+      !reader?.forward && !!reader?.authorizeRoot && errorCode === 'UNAUTHORIZED_ROOT' && !!targetDir
     return (
       <div className="hb-md__img-fallback" role="status">
         <div>{reason || t('chat.imagePreviewError', { path: pathLabel })}</div>
@@ -300,19 +300,51 @@ function ImagePreviewCard({
                       setImgError(false)
                       setAttempt((n) => n + 1)
                     })
-                    .catch((e) => setAuthError(readErrorMeta(e, zh ? '授权目录失败' : 'Failed to authorize folder').message))
+                    .catch((e) =>
+                      setAuthError(
+                        readResourceErrorMeta(
+                          e,
+                          zh ? '授权目录失败' : 'Failed to authorize folder'
+                        ).message
+                      )
+                    )
                     .finally(() => setAuthorizing(false))
                 }}
               >
                 {zh ? '授权此目录并重试' : 'Authorize folder & retry'}
               </Button>
             )}
-            <Button size="sm" disabled={authorizing} onClick={() => { setImgError(false); setAttempt(n => n + 1) }}>{t('workbench.retry')}</Button>
-            <FileActions path={localPath} />
+            <Button
+              size="sm"
+              disabled={authorizing}
+              onClick={() => {
+                setImgError(false)
+                setAttempt((n) => n + 1)
+              }}
+            >
+              {t('workbench.retry')}
+            </Button>
+            <FileActions path={localPath} parentFile={parentFile} reader={reader} />
           </div>
         )}
       </div>
     )
+  }
+
+  const openInLightbox = () => {
+    if (!preview) return
+    const target: PreviewTarget = {
+      source: 'resource',
+      path: localPath ?? image.src,
+      displayName,
+      parentFile,
+      reader: readerRef.current,
+      getReader: () => readerRef.current,
+      ...(localPath === null ? { directUrl: url } : {}),
+      resolveLocalImageUrl,
+      loadLocalImageUrl
+    }
+    preview.openPreview(target)
   }
 
   return (
@@ -321,13 +353,7 @@ function ImagePreviewCard({
         type="button"
         className="hb-md__img-trigger"
         aria-label={t('chat.imageZoomAria', { name: displayName })}
-        onClick={() =>
-          onZoom(
-            localPath !== null
-              ? { localPath, alt: displayName, pathLabel }
-              : { url, alt: displayName, pathLabel }
-          )
-        }
+        onClick={openInLightbox}
       >
         <img
           src={url}
@@ -356,14 +382,13 @@ function ImagePreviewCard({
 
 function ImagePreviewGallery({
   images,
-  resolveLocalImageUrl,
-  onZoom
+  resolveLocalImageUrl
 }: {
   readonly images: readonly PreviewableImageRef[]
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
-  readonly onZoom: (item: LightboxImage) => void
 }) {
-  if (images.length === 0) return null
+  const imageLoadingEnabled = useContext(ImageLoading)
+  if (!imageLoadingEnabled || images.length === 0) return null
   return (
     <div className="hb-md__img-gallery">
       {images.map((img) => (
@@ -371,116 +396,146 @@ function ImagePreviewGallery({
           key={img.src}
           image={img}
           resolveLocalImageUrl={resolveLocalImageUrl}
-          onZoom={onZoom}
         />
       ))}
     </div>
   )
 }
 
+function InlineImageLink({
+  src,
+  alt,
+  children
+}: {
+  readonly src: string
+  readonly alt: string
+  readonly children: ReactNode
+}) {
+  const reader = useContext(ResourceContext)
+  const parentFile = useContext(ParentFile)
+  const resolveLocalImageUrl = useContext(LocalImageResolver)
+  const loadLocalImageUrl = useContext(LocalImageLoader)
+  const preview = usePreviewController()
+  const readerRef = useRef(reader)
+  readerRef.current = reader
+
+  const { url, localPath, pathLabel } = resolveImageUrl(src, resolveLocalImageUrl)
+  const canOpen = Boolean(preview && (url || (localPath !== null && (reader || loadLocalImageUrl))))
+  if (!canOpen) {
+    return (
+      <code className="hb-md__inline-code" title={pathLabel}>
+        {children}
+      </code>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      className="hb-md__file-link"
+      title={pathLabel}
+      onContextMenu={
+        localPath !== null && reader
+          ? (event) => {
+              event.preventDefault()
+              preview!.openPreview({
+                source: 'resource',
+                path: localPath,
+                displayName: alt,
+                parentFile,
+                reader: readerRef.current,
+                getReader: () => readerRef.current,
+                resolveLocalImageUrl,
+                loadLocalImageUrl,
+                actionsOnly: true
+              })
+            }
+          : undefined
+      }
+      onClick={() => {
+        preview!.openPreview({
+          source: 'resource',
+          path: localPath ?? src,
+          displayName: alt,
+          parentFile,
+          reader: readerRef.current,
+          getReader: () => readerRef.current,
+          ...(localPath === null && url ? { directUrl: url } : {}),
+          resolveLocalImageUrl,
+          loadLocalImageUrl
+        })
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
 function renderInlines(
   nodes: readonly MarkdownInline[],
   keyPrefix: string,
-  resolveLocalImageUrl: ((localPath: string) => string | null) | undefined,
-  onZoom: (item: LightboxImage) => void
+  resolveLocalImageUrl: ((localPath: string) => string | null) | undefined
 ): ReactNode {
   return nodes.map((node, index) => {
     const key = `${keyPrefix}-${index}`
     switch (node.type) {
       case 'text':
         return <Fragment key={key}>{node.value}</Fragment>
-      case 'code':
-        if (
-          (bareResource(node.value, 0) === node.value && !/^https?:/i.test(node.value)) ||
-          isLoopback(node.value) ||
-          /^(?:file:\/\/\/|\.{1,2}\/|\/(?:Users|Volumes|home|tmp|private|var|mnt|opt)\/)[^\n]+\.\w{1,10}$/.test(node.value)
-        )
+      case 'code': {
+        const codeResource = matchInlineCodeResource(node.value)
+        if (codeResource) {
+          const resolvedPath = isLoopback(codeResource.path)
+            ? codeResource.path
+            : (extractLocalFilePath(codeResource.path) ?? codeResource.path)
           return (
-            <ResourceLink key={key} path={extractLocalFilePath(node.value) ?? node.value}>
+            <ResourceLink key={key} path={resolvedPath} lineRange={codeResource.lineRange}>
               {node.value}
             </ResourceLink>
           )
+        }
         return (
           <code key={key} className="hb-md__inline-code">
             {node.value}
           </code>
         )
+      }
       case 'strong':
-        return <strong key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</strong>
+        return <strong key={key}>{renderInlines(node.children, key, resolveLocalImageUrl)}</strong>
       case 'em':
-        return <em key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</em>
+        return <em key={key}>{renderInlines(node.children, key, resolveLocalImageUrl)}</em>
       case 'strike':
-        return <del key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</del>
+        return <del key={key}>{renderInlines(node.children, key, resolveLocalImageUrl)}</del>
       case 'image': {
         if (isExternalHttpUrl(node.src) || !isAutoRenderableImageSrc(node.src)) {
           return <ExternalImageLinkCard key={key} alt={node.alt} src={node.src} />
         }
-        // Rendered in the block's preview gallery right below; show a quiet inline chip if mixed with text
-        const { url, localPath, pathLabel } = resolveImageUrl(node.src, resolveLocalImageUrl)
-        if (!url && localPath === null) {
-          return (
-            <code key={key} className="hb-md__inline-code" title={pathLabel}>
-              {node.alt}
-            </code>
-          )
-        }
         return (
-          <button
-            key={key}
-            type="button"
-            className="hb-md__file-link"
-            title={pathLabel}
-            onClick={() =>
-              onZoom(
-                localPath !== null
-                  ? { localPath, alt: node.alt, pathLabel }
-                  : { url: url!, alt: node.alt, pathLabel }
-              )
-            }
-          >
+          <InlineImageLink key={key} src={node.src} alt={node.alt}>
             {node.alt}
-          </button>
+          </InlineImageLink>
         )
       }
       case 'link': {
-        const localPath = extractLocalFilePath(node.href)
-        if (isLoopback(node.href))
+        if (isLoopback(node.href)) {
           return (
             <ResourceLink key={key} path={node.href}>
-              {renderInlines(node.label, key, resolveLocalImageUrl, onZoom)}
+              {renderInlines(node.label, key, resolveLocalImageUrl)}
             </ResourceLink>
           )
+        }
+        const parsedRef = parseResourceRef(node.href)
+        const localPath = extractLocalFilePath(parsedRef.path)
         if (localPath !== null) {
-          if (isImageHref(node.href)) {
-            const { url } = resolveImageUrl(node.href, resolveLocalImageUrl)
-            return (
-              <button
-                key={key}
-                type="button"
-                className="hb-md__file-link"
-                title={localPath}
-                onClick={() =>
-                  onZoom(
-                    url
-                      ? { url, localPath, alt: localPath.split('/').pop() || 'image', pathLabel: localPath }
-                      : { localPath, alt: localPath.split('/').pop() || 'image', pathLabel: localPath }
-                  )
-                }
-              >
-                {renderInlines(node.label, key, resolveLocalImageUrl, onZoom)}
-              </button>
-            )
-          }
           return (
-            <ResourceLink key={key} path={localPath}>
-              {renderInlines(node.label, key, resolveLocalImageUrl, onZoom)}
+            <ResourceLink key={key} path={localPath} lineRange={parsedRef.lineRange}>
+              {renderInlines(node.label, key, resolveLocalImageUrl)}
             </ResourceLink>
           )
         }
 
         return (
           <a key={key} className="hb-md__link" href={node.href} target="_blank" rel="noopener noreferrer">
-            {renderInlines(node.label, key, resolveLocalImageUrl, onZoom)}
+            {renderInlines(node.label, key, resolveLocalImageUrl)}
           </a>
         )
       }
@@ -492,7 +547,7 @@ function renderBlocks(
   blocks: readonly MarkdownBlock[],
   keyPrefix: string,
   resolveLocalImageUrl: ((localPath: string) => string | null) | undefined,
-  onZoom: (item: LightboxImage) => void,
+  loadImages: boolean,
   streaming?: boolean
 ): ReactNode {
   const lastIndex = blocks.length - 1
@@ -504,7 +559,7 @@ function renderBlocks(
       case 'heading': {
         const children = (
           <>
-            {renderInlines(block.inlines, key, resolveLocalImageUrl, onZoom)}
+            {renderInlines(block.inlines, key, resolveLocalImageUrl)}
             {showCursorHere ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
           </>
         )
@@ -534,8 +589,9 @@ function renderBlocks(
       }
 
       case 'paragraph': {
-        const previewImages = collectPreviewableImages(block.inlines)
+        const previewImages = loadImages ? collectPreviewableImages(block.inlines) : []
         const onlyImageNodes =
+          loadImages &&
           block.inlines.length > 0 &&
           block.inlines.every(
             (n) =>
@@ -546,15 +602,16 @@ function renderBlocks(
           <Fragment key={key}>
             {!onlyImageNodes ? (
               <p className="hb-md__p">
-                {renderInlines(block.inlines, key, resolveLocalImageUrl, onZoom)}
+                {renderInlines(block.inlines, key, resolveLocalImageUrl)}
                 {showCursorHere ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
               </p>
             ) : null}
-            <ImagePreviewGallery
-              images={previewImages}
-              resolveLocalImageUrl={resolveLocalImageUrl}
-              onZoom={onZoom}
-            />
+            {loadImages ? (
+              <ImagePreviewGallery
+                images={previewImages}
+                resolveLocalImageUrl={resolveLocalImageUrl}
+              />
+            ) : null}
           </Fragment>
         )
       }
@@ -570,18 +627,19 @@ function renderBlocks(
       case 'list': {
         const listItems = block.items.map((item, itemIdx) => {
           const isLastItem = showCursorHere && itemIdx === block.items.length - 1
-          const itemImages = collectPreviewableImages(item)
+          const itemImages = loadImages ? collectPreviewableImages(item) : []
           return (
             <li key={`${key}-li-${itemIdx}`}>
               <span>
-                {renderInlines(item, `${key}-li-${itemIdx}`, resolveLocalImageUrl, onZoom)}
+                {renderInlines(item, `${key}-li-${itemIdx}`, resolveLocalImageUrl)}
                 {isLastItem ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
               </span>
-              <ImagePreviewGallery
-                images={itemImages}
-                resolveLocalImageUrl={resolveLocalImageUrl}
-                onZoom={onZoom}
-              />
+              {loadImages ? (
+                <ImagePreviewGallery
+                  images={itemImages}
+                  resolveLocalImageUrl={resolveLocalImageUrl}
+                />
+              ) : null}
             </li>
           )
         })
@@ -602,7 +660,7 @@ function renderBlocks(
       case 'blockquote':
         return (
           <blockquote key={key} className="hb-md__quote">
-            {renderBlocks(block.blocks, `${key}-q`, resolveLocalImageUrl, onZoom, showCursorHere)}
+            {renderBlocks(block.blocks, `${key}-q`, resolveLocalImageUrl, loadImages, showCursorHere)}
           </blockquote>
         )
 
@@ -620,7 +678,7 @@ function renderBlocks(
                           block.alignments[colIdx] ? { textAlign: block.alignments[colIdx]! } : undefined
                         }
                       >
-                        {renderInlines(header, `${key}-th-${colIdx}`, resolveLocalImageUrl, onZoom)}
+                        {renderInlines(header, `${key}-th-${colIdx}`, resolveLocalImageUrl)}
                       </th>
                     ))}
                   </tr>
@@ -635,7 +693,7 @@ function renderBlocks(
                             block.alignments[colIdx] ? { textAlign: block.alignments[colIdx]! } : undefined
                           }
                         >
-                          {renderInlines(cell, `${key}-td-${rowIdx}-${colIdx}`, resolveLocalImageUrl, onZoom)}
+                          {renderInlines(cell, `${key}-td-${rowIdx}-${colIdx}`, resolveLocalImageUrl)}
                         </td>
                       ))}
                     </tr>
@@ -658,115 +716,40 @@ function renderBlocks(
   })
 }
 
-function ImageLightboxModal({
-  lightboxImage,
-  resolveLocalImageUrl,
-  onClose
+export function UnifiedPreviewProvider({
+  active = true,
+  children
 }: {
-  readonly lightboxImage: LightboxImage | null
-  readonly resolveLocalImageUrl?: (localPath: string) => string | null
-  readonly onClose: () => void
+  readonly active?: boolean
+  readonly children: ReactNode
 }) {
-  const t = useT()
-  const { locale } = useI18n()
-  const zh = locale === 'zh'
-  const reader = useContext(ResourceContext)
-  const [attempt, setAttempt] = useState(0)
-  const [authorizing, setAuthorizing] = useState(false)
-  const [authError, setAuthError] = useState('')
-  useOverlayHistory(lightboxImage !== null, () => {
-    onClose()
-    return true
-  })
-  const rawSrc = lightboxImage?.localPath ?? lightboxImage?.url ?? ''
-  useEffect(() => {
-    setAuthError('')
-  }, [rawSrc])
-  const { url, loading, failed, reason, errorCode, suggestedRoot } = useResolvedImageSource(
-    rawSrc,
-    resolveLocalImageUrl,
-    attempt
-  )
-  const resolvedUrl = lightboxImage ? (lightboxImage.url ?? url) : null
-  const targetDir =
-    suggestedRoot || (lightboxImage?.localPath?.startsWith('/') ? parentDirOf(lightboxImage.localPath) : '')
-  const canAuthorize =
-    !reader?.forward && !!reader?.authorizeRoot && errorCode === 'UNAUTHORIZED_ROOT' && !!targetDir
-
+  const existing = usePreviewController()
+  if (existing) return <>{children}</>
   return (
-    <Modal
-      open={lightboxImage !== null}
-      onClose={onClose}
-      title={lightboxImage?.alt ?? t('chat.imageLightboxTitle')}
-      subtitle={lightboxImage?.pathLabel}
-      size="lg"
-      footer={
-        lightboxImage ? (
-          <>
-            {resolvedUrl && lightboxImage.localPath && <a className="hb-btn hb-btn--md" href={resolvedUrl} download={lightboxImage.localPath.split('/').pop()}>{t('chat.downloadFile')}</a>}
-            <Button variant="ghost" onClick={onClose}>
-              {t('common.close')}
-            </Button>
-            {isOpenableImageLink(resolvedUrl, lightboxImage.pathLabel) ? (
-              <a
-                className="hb-btn hb-btn--md hb-btn--primary"
-                href={resolvedUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {t('chat.imageOpenOriginal')}
-              </a>
-            ) : null}
-          </>
-        ) : undefined
-      }
+    <PreviewLightboxHost
+      active={active}
+      renderMarkdown={({ content, parentFile, reader, resolveLocalImageUrl, loadLocalImageUrl }) => (
+        <MarkdownContent
+          content={content}
+          parentFile={parentFile}
+          resources={reader}
+          loadImages={false}
+          resolveLocalImageUrl={resolveLocalImageUrl}
+          loadLocalImageUrl={loadLocalImageUrl}
+        />
+      )}
     >
-      {lightboxImage?.localPath && <FileActions path={lightboxImage.localPath} />}
-      {lightboxImage ? (
-        loading && !resolvedUrl ? (
-          <div className="hb-md__img-fallback" role="status">
-            {t('chat.imagePreviewLoading')}
-          </div>
-        ) : !resolvedUrl || failed ? (
-          <div className="hb-md__img-fallback" role="status">
-            <div>{reason || t('chat.imagePreviewError', { path: lightboxImage.pathLabel })}</div>
-            {authError && <small role="alert">{authError}</small>}
-            <div className="hb-md__error-actions">
-              {canAuthorize && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={authorizing}
-                  title={targetDir}
-                  onClick={() => {
-                    if (!reader?.authorizeRoot || !targetDir) return
-                    setAuthorizing(true)
-                    setAuthError('')
-                    void reader
-                      .authorizeRoot(targetDir)
-                      .then(() => setAttempt((n) => n + 1))
-                      .catch((e) =>
-                        setAuthError(readErrorMeta(e, zh ? '授权目录失败' : 'Failed to authorize folder').message)
-                      )
-                      .finally(() => setAuthorizing(false))
-                  }}
-                >
-                  {zh ? '授权此目录并重试' : 'Authorize folder & retry'}
-                </Button>
-              )}
-              <Button size="sm" disabled={authorizing} onClick={() => setAttempt((n) => n + 1)}>
-                {t('workbench.retry')}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="hb-md__lightbox-stage">
-            <img src={resolvedUrl} alt={lightboxImage.alt} className="hb-md__lightbox-img" />
-          </div>
-        )
-      ) : null}
-    </Modal>
+      {children}
+    </PreviewLightboxHost>
   )
+}
+
+function ReaderChangeNotifier({ reader }: { readonly reader?: ResourceReader }) {
+  const preview = usePreviewController()
+  useLayoutEffect(() => {
+    preview?.notifyReaderUpdated()
+  }, [reader, preview])
+  return null
 }
 
 export function MarkdownContent({
@@ -797,7 +780,6 @@ export function MarkdownContent({
       }
     }
   }, [reader, parentFile, loadLegacy])
-  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content])
 
   if (blocks.length === 0) {
@@ -809,273 +791,193 @@ export function MarkdownContent({
   }
 
   return (
-    <ResourceContext.Provider value={reader}>
-      <ParentFile.Provider value={parentFile}>
-        <LocalImageLoader.Provider value={loadLocalImageUrl}>
-          <div className="hb-md">
-            <ImageLoading.Provider value={loadImages}>
-              {renderBlocks(blocks, 'md', resolveLocalImageUrl, setLightboxImage, streaming)}
-            </ImageLoading.Provider>
-          </div>
-
-          <ImageLightboxModal
-            lightboxImage={lightboxImage}
-            resolveLocalImageUrl={resolveLocalImageUrl}
-            onClose={() => setLightboxImage(null)}
-          />
-        </LocalImageLoader.Provider>
-      </ParentFile.Provider>
-    </ResourceContext.Provider>
+    <UnifiedPreviewProvider>
+      <ReaderChangeNotifier reader={reader} />
+      <ResourceContext.Provider value={reader}>
+        <ParentFile.Provider value={parentFile}>
+          <LocalImageResolver.Provider value={resolveLocalImageUrl}>
+            <LocalImageLoader.Provider value={loadLocalImageUrl}>
+              <div className="hb-md">
+                <ImageLoading.Provider value={loadImages}>
+                  {renderBlocks(blocks, 'md', resolveLocalImageUrl, loadImages, streaming)}
+                </ImageLoading.Provider>
+              </div>
+            </LocalImageLoader.Provider>
+          </LocalImageResolver.Provider>
+        </ParentFile.Provider>
+      </ResourceContext.Provider>
+    </UnifiedPreviewProvider>
   )
 }
 
-interface Reader {
-  localAction?: (path: string, action: 'open' | 'reveal', parent?: string) => Promise<void>
-  authorizeRoot?: (dir: string) => Promise<void>
-  forward: boolean
-  load: (
-    path: string,
-    signal: AbortSignal,
-    parent?: string,
-    onProgress?: (loaded: number, total: number) => void
-  ) => Promise<{ blob: Blob; name: string; kind?: ResourceMediaKind }>
-}
-export const ResourceContext = createContext<Reader | undefined>(undefined)
-const ParentFile = createContext<string | undefined>(undefined)
 export function isLoopback(path: string) {
-  try {
-    return ['127.0.0.1', '0.0.0.0', 'localhost', '[::1]'].includes(new URL(path).hostname)
-  } catch {
-    return false
-  }
+  return isLoopbackUrl(path)
 }
 
-const isolation =
-  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'\">"
+export function MessageText({
+  text,
+  resources
+}: {
+  readonly text: string
+  readonly resources?: ResourceReader
+}) {
+  const inherited = useContext(ResourceContext)
+  const reader = resources ?? inherited
+  const segments = useMemo(() => tokenizePromptResources(text), [text])
 
-export function MessageText({ text }: { text: string }) {
-  const parts: ReactNode[] = []
-  let start = 0
-  for (let i = 0; i < text.length; i++) {
-    const url = bareResource(text, i)
-    if (!url || !/^https?:/i.test(url) || isLoopback(url)) continue
-    parts.push(text.slice(start, i), <a key={i} className="hb-md__link" target="_blank" rel="noopener noreferrer" href={url}>{url}</a>)
-    start = i + url.length
-    i = start - 1
-  }
-  return <>{parts}{text.slice(start)}</>
-}
-
-function FileActions({ path }: { path: string }) {
-  const reader = useContext(ResourceContext)
-  const parent = useContext(ParentFile)
-  const { locale } = useI18n()
-  const zh = locale === 'zh'
-  const [busy, setBusy] = useState(false)
-  const [errorMessage, setErrorMessage] = useState('')
-  const local = !reader?.forward && reader?.localAction
-  async function run(action: 'open' | 'reveal') {
-    if (!local || busy) return
-    setErrorMessage('')
-    setBusy(true)
-    try { await local(path, action, parent) }
-    catch (e) {
-      const fallback = zh
-        ? '无法打开原文件，请检查文件是否存在、磁盘挂载和目录授权。'
-        : 'Check the original file, mounted volume and folder access.'
-      setErrorMessage(readErrorMeta(e, fallback).message)
+  if (!reader) {
+    const parts: ReactNode[] = []
+    let start = 0
+    for (let i = 0; i < text.length; i++) {
+      const url = tokenizeExternalAt(text, i)
+      if (!url) continue
+      parts.push(
+        text.slice(start, i),
+        <a
+          key={i}
+          className="hb-md__link"
+          target="_blank"
+          rel="noopener noreferrer"
+          href={url}
+        >
+          {url}
+        </a>
+      )
+      start = i + url.length
+      i = start - 1
     }
-    finally { setBusy(false) }
+    return (
+      <>
+        {parts}
+        {text.slice(start)}
+      </>
+    )
   }
-  return <div className="hb-md__actions">
-    <CopyButton text={path} label={zh ? '复制路径' : 'Copy path'} size="sm" />
-    {local && <Button size="sm" disabled={busy} onClick={() => void run('reveal')}>{zh ? '在访达中显示' : 'Show in Finder'}</Button>}
-    {local && canOpenResource(path) && <Button size="sm" disabled={busy} onClick={() => void run('open')}>{zh ? '用默认应用打开' : 'Open with default app'}</Button>}
-    {errorMessage && <small role="alert">{errorMessage}</small>}
-  </div>
+
+  return (
+    <UnifiedPreviewProvider>
+      <ReaderChangeNotifier reader={reader} />
+      <ResourceContext.Provider value={reader}>
+        {segments.map((seg, idx) => {
+          if (seg.type === 'text') return <Fragment key={idx}>{seg.value}</Fragment>
+          if (seg.type === 'external-link') {
+            return (
+              <a
+                key={idx}
+                className="hb-md__link"
+                target="_blank"
+                rel="noopener noreferrer"
+                href={seg.href}
+              >
+                {seg.label}
+              </a>
+            )
+          }
+          const resolvedPath = isLoopback(seg.path)
+            ? seg.path
+            : (extractLocalFilePath(seg.path) ?? seg.path)
+          return (
+            <ResourceLink key={idx} path={resolvedPath} lineRange={seg.lineRange}>
+              {seg.label}
+            </ResourceLink>
+          )
+        })}
+      </ResourceContext.Provider>
+    </UnifiedPreviewProvider>
+  )
 }
 
-export function ResourceLink({ path, children }: { path: string; children: ReactNode }) {
+function tokenizeExternalAt(text: string, index: number): string | null {
+  if (index && !/[\s<（(：]/.test(text[index - 1]!)) return null
+  if (!/^https?:\/\//i.test(text.slice(index, index + 8))) return null
+  const m = /^https?:\/\/[^\s<>"'\x60，。；！？）]+/i.exec(text.slice(index, index + 4096))
+  if (!m) return null
+  let url = m[0].replace(/[.,;!]+$/, '')
+  let balance = 0
+  for (const c of url) balance += c === '(' ? 1 : c === ')' ? -1 : 0
+  while (balance++ < 0 && url.endsWith(')')) url = url.slice(0, -1)
+  return !isLoopback(url) ? url : null
+}
+
+export function ResourceLink({
+  path,
+  lineRange,
+  children
+}: {
+  readonly path: string
+  readonly lineRange?: ResourceLineRange
+  readonly children: ReactNode
+}) {
   const resources = useContext(ResourceContext)
   const parent = useContext(ParentFile)
-  const { locale } = useI18n()
-  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const [open, setOpen] = useState(false)
-  const [loadError, setLoadError] = useState<{ message: string; code?: string; suggestedRoot?: string } | null>(null)
-  const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null)
-  const [authorizing, setAuthorizing] = useState(false)
-  const [authError, setAuthError] = useState('')
-  const [videoFailed, setVideoFailed] = useState(false)
-  const [file, setFile] = useState<{ url: string; name: string; content?: string; size: number; isVideo?: boolean }>()
-  const [actionsOnly, setActionsOnly] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  const web = isLoopback(path)
-  useEffect(() => {
-    if (!open || actionsOnly || !resources) return
-    const controller = new AbortController()
-    const signal = controller.signal
-    let url = ''
-    setLoadError(null)
-    setAuthError('')
-    setProgress(null)
-    setVideoFailed(false)
-    setFile(undefined)
-    void resources
-      .load(path, signal, parent, (loaded, total) => {
-        if (!signal.aborted) setProgress({ loaded, total })
-      })
-      .then(async ({ blob, name, kind }) => {
-        const isVideo = !web && (kind === 'video' || blob.type.startsWith('video/') || isVideoResource(name || path))
-        const content =
-          web || (!isVideo && blob.type === 'text/plain' && blob.size <= 2 * 1024 * 1024)
-            ? await blob.text()
-            : undefined
-        if (signal.aborted) return
-        if (!web) url = URL.createObjectURL(blob)
-        setFile({ url, name, content, size: blob.size, isVideo })
-      })
-      .catch((e) => {
-        if (!signal.aborted) setLoadError(readErrorMeta(e, l('无法读取文件', 'File unavailable')))
-      })
-    return () => {
-      controller.abort()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [open, resources, path, parent, attempt, actionsOnly])
-  if (web && !resources?.forward)
+  const resolveLocalImageUrl = useContext(LocalImageResolver)
+  const loadLocalImageUrl = useContext(LocalImageLoader)
+  const preview = usePreviewController()
+  const readerRef = useRef(resources)
+  readerRef.current = resources
+
+  const parsed = parseResourceRef(path)
+  const cleanPath = isLoopback(path) ? path : parsed.path
+  const effectiveRange = lineRange ?? parsed.lineRange
+  const web = isLoopback(cleanPath)
+
+  if (web && !resources?.forward) {
     return (
-      <a href={path} target="_blank" rel="noopener noreferrer" className="hb-md__link">
+      <a href={cleanPath} target="_blank" rel="noopener noreferrer" className="hb-md__link">
         {children}
       </a>
     )
-  if (!resources)
+  }
+  if (!resources || !preview) {
     return (
-      <code className="hb-md__inline-code" title={path}>
+      <code className="hb-md__inline-code" title={cleanPath}>
         {children}
       </code>
     )
-  const targetDir = loadError?.suggestedRoot || (path.startsWith('/') ? parentDirOf(path) : '')
-  const canAuthorize =
-    !resources.forward && !!resources.authorizeRoot && loadError?.code === 'UNAUTHORIZED_ROOT' && !!targetDir
-  const progressLabel =
-    progress && progress.total > 0
-      ? ` ${(progress.loaded / 1024 / 1024).toFixed(1)} / ${(progress.total / 1024 / 1024).toFixed(1)} MiB (${Math.min(100, Math.round((progress.loaded / progress.total) * 100))}%)`
-      : ''
+  }
+
+  const titleHint = effectiveRange
+    ? `${cleanPath}:${effectiveRange.startLine}${effectiveRange.endLine ? `-${effectiveRange.endLine}` : ''}`
+    : cleanPath
+
   return (
-    <>
-      <button type="button" className="hb-md__file-link" title={path}
-        onContextMenu={web ? undefined : event => {
-          event.preventDefault()
-          setActionsOnly(true)
-          setOpen(true)
-        }}
-        onClick={() => { setActionsOnly(false); setOpen(true) }}>
-        {children}
-      </button>
-      {open && (
-        <Modal
-          open
-          title={actionsOnly ? l('文件操作', 'File actions') : web ? l('原设备网页预览', 'Preview on source host') : (file?.name ?? path.split('/').pop())}
-          subtitle={path}
-          size="lg"
-          onClose={() => setOpen(false)}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setOpen(false)}>
-                {l('关闭', 'Close')}
-              </Button>
-              {!actionsOnly && file?.url && (
-                <a className="hb-btn hb-btn--md hb-btn--primary" download={file.name} href={file.url}>
-                  {l('下载文件', 'Download')}
-                </a>
-              )}
-            </>
-          }
-        >
-          {!web && <FileActions path={path} />}
-          {actionsOnly ? (
-            <Button onClick={() => setActionsOnly(false)}>{l('预览和下载', 'Preview and download')}</Button>
-          ) : loadError ? (
-            <>
-              <p role="alert">{loadError.message}</p>
-              {authError && <p role="alert">{authError}</p>}
-              <div className="hb-md__error-actions">
-                {canAuthorize && (
-                  <Button
-                    variant="primary"
-                    disabled={authorizing}
-                    title={targetDir}
-                    onClick={() => {
-                      if (!resources.authorizeRoot || !targetDir) return
-                      setAuthorizing(true)
-                      setAuthError('')
-                      void resources
-                        .authorizeRoot(targetDir)
-                        .then(() => setAttempt((n) => n + 1))
-                        .catch((e) =>
-                          setAuthError(readErrorMeta(e, l('授权目录失败', 'Failed to authorize folder')).message)
-                        )
-                        .finally(() => setAuthorizing(false))
-                    }}
-                  >
-                    {l('授权此目录并重试', 'Authorize folder & retry')}
-                  </Button>
-                )}
-                <Button disabled={authorizing} onClick={() => setAttempt(n => n + 1)}>
-                  {l('重试', 'Retry')}
-                </Button>
-              </div>
-            </>
-          ) : !file ? (
-            <p role="status">{l('正在从原设备读取…', 'Loading from source…')}{progressLabel}</p>
-          ) : web ? (
-            <>
-              <iframe
-                title={path}
-                className="hb-md__page"
-                referrerPolicy="no-referrer"
-                sandbox="allow-scripts"
-                srcDoc={isolation + file.content}
-              />
-              <small>
-                {l(
-                  '隔离预览，登录、外部接口或实时连接可能不可用。',
-                  'Isolated preview. Login, external APIs or live connections may be unavailable.'
-                )}
-              </small>
-            </>
-          ) : file.isVideo ? (
-            videoFailed ? (
-              <p role="status">
-                {l(
-                  '当前浏览器暂无法直接播放该视频，请下载后查看或使用默认应用打开。',
-                  'Your browser cannot play this video directly. Download it or open with the default app.'
-                )}{' '}
-                · {file.name} · {(file.size / 1024 / 1024).toFixed(2)} MiB
-              </p>
-            ) : (
-              <div className="hb-md__video-stage">
-                <video
-                  className="hb-md__video"
-                  src={file.url}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  onError={() => setVideoFailed(true)}
-                />
-              </div>
-            )
-          ) : file.content === undefined ? (
-            <p>
-              {l('暂不支持内联预览，可下载后查看', 'Download to view this file')} · {file.name} · {(file.size / 1024 / 1024).toFixed(2)} MiB
-            </p>
-          ) : /\.(md|markdown)$/i.test(file.name) ? (
-            <MarkdownContent content={file.content} parentFile={path} loadImages={false} />
-          ) : (
-            <pre className="hb-md__source">{file.content}</pre>
-          )}
-        </Modal>
-      )}
-    </>
+    <button
+      type="button"
+      className="hb-md__file-link"
+      title={titleHint}
+      onContextMenu={
+        web
+          ? undefined
+          : (event) => {
+              event.preventDefault()
+              preview.openPreview({
+                source: 'resource',
+                path: cleanPath,
+                lineRange: effectiveRange,
+                parentFile: parent,
+                reader: readerRef.current,
+                getReader: () => readerRef.current,
+                resolveLocalImageUrl,
+                loadLocalImageUrl,
+                actionsOnly: true
+              })
+            }
+      }
+      onClick={() => {
+        preview.openPreview({
+          source: 'resource',
+          path: cleanPath,
+          lineRange: effectiveRange,
+          parentFile: parent,
+          reader: readerRef.current,
+          getReader: () => readerRef.current,
+          resolveLocalImageUrl,
+          loadLocalImageUrl,
+          actionsOnly: false
+        })
+      }}
+    >
+      {children}
+    </button>
   )
 }

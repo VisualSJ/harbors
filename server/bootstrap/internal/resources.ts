@@ -1,10 +1,20 @@
 import {
+  AUDIO_MIME_BY_EXT,
+  IMAGE_MIME_BY_EXT,
+  PDF_MIME,
+  READABLE_DOWNLOAD_EXT_RE,
+  READABLE_PLAIN_BASENAME_RE,
+  READABLE_TEXT_EXT_RE,
   VIDEO_MIME_BY_EXT,
   bareResource,
   canOpenResource,
+  extractToolCallFilePaths,
   inlineDestination,
   isBlockedLocalOpenPath,
   isSensitiveResourcePath,
+  matchInlineCodeResource,
+  parseResourceRef,
+  tokenizePromptResources,
   type AgentEventEnvelope,
   type RequestParams,
   type RequestResults,
@@ -29,23 +39,12 @@ type Sources = {
   session: (id: string) => SessionRecord | undefined | null
   history: (id: string) => readonly AgentEventEnvelope[]
 }
-const images: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.avif': 'image/avif',
-  '.bmp': 'image/bmp',
-  '.ico': 'image/x-icon',
-  '.svg': 'image/svg+xml'
-}
+const images = IMAGE_MIME_BY_EXT
 const videos = VIDEO_MIME_BY_EXT
-const text =
-  /^\.(?:txt|md|markdown|csv|tsv|json|jsonl|jsx?|tsx?|[cm][jt]s|py|go|rs|java|kt|swift|[ch](?:pp)?|css|scss|less|html?|vue|svelte|xml|yml|yaml|toml|sh|sql|diff|patch|map)$/i
-const plainName = /^(README|LICENSE|Dockerfile|Makefile)$/i
-const download =
-  /^\.(?:pdf|zip|tgz|gz|tar|7z|glb|gltf|obj|fbx|stl|usdz|blend|mp[34]|webm|mov|m4[av]|wav|ogg|docx?|xlsx?|pptx?)$/i
+const audios = AUDIO_MIME_BY_EXT
+const text = READABLE_TEXT_EXT_RE
+const plainName = READABLE_PLAIN_BASENAME_RE
+const download = READABLE_DOWNLOAD_EXT_RE
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 const block = 192 * 1024
 const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32'
@@ -103,13 +102,19 @@ export function parseEnvResourceRoots(raw: string | undefined, home = homedir())
   return normalizeResourceRoots(raw.split(delimiter), home)
 }
 
-function normalize(src: string) {
+export function normalizeResourcePath(src: string): string {
   if (/^https?:\/\//i.test(src)) return src
-  const path = src.replace(/^file:\/\//i, '').split(/[?#]/)[0]!
+  let raw = parseResourceRef(src).path
+  if (/^file:\/\//i.test(raw)) {
+    raw = raw.replace(/^file:\/\//i, '')
+    if (/^localhost\//i.test(raw)) raw = raw.slice('localhost'.length)
+  }
+  const clean = raw.split(/[?#]/)[0]!
+  const parsed = parseResourceRef(clean).path
   try {
-    return decodeURIComponent(path)
+    return decodeURIComponent(parsed)
   } catch {
-    return path
+    return parsed
   }
 }
 
@@ -122,13 +127,19 @@ export function resourceLinks(source: string) {
       !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?:[:/?#]|$)/i.test(value)
     )
       return
-    links.add(normalize(value))
+    const normalized = normalizeResourcePath(value)
+    if (normalized) links.add(normalized)
   }
   for (const match of source.matchAll(
     /\]\(|<img\s[^>]*?\bsrc=["']([^"']+)["']|\x60([^\x60\n]{1,4096})\x60/gim
   )) {
     if (match[2]) {
-      if (/^(?:https?:\/\/|file:\/\/\/|\/|\.{1,2}\/)/i.test(match[2])) add(match[2])
+      const codeRef = matchInlineCodeResource(match[2])
+      if (codeRef) {
+        add(codeRef.path)
+      } else if (/^(?:https?:\/\/|file:\/\/\/|\/|\.{1,2}\/)/i.test(match[2])) {
+        add(match[2])
+      }
     } else add(match[1] ?? inlineDestination(source, match.index + 2)?.value)
   }
   for (let i = 0; i < source.length && links.size < 256; i++) {
@@ -141,13 +152,36 @@ export function resourceLinks(source: string) {
   return links
 }
 
+function promptAndToolLinks(userPrompts: readonly string[], toolPaths: readonly string[]): Set<string> {
+  const links = new Set<string>()
+  const add = (value?: string) => {
+    if (!value || links.size >= 256) return
+    if (
+      /^https?:\/\//i.test(value) &&
+      !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?:[:/?#]|$)/i.test(value)
+    )
+      return
+    const normalized = normalizeResourcePath(value)
+    if (normalized) links.add(normalized)
+  }
+  for (const prompt of userPrompts) {
+    for (const seg of tokenizePromptResources(prompt)) {
+      if (seg.type === 'resource') add(seg.path)
+    }
+  }
+  for (const tp of toolPaths) {
+    add(tp)
+  }
+  return links
+}
+
 async function read(
   file: string,
   root: string,
   offset: number,
   revision?: string,
   max = 128 * 1024 * 1024,
-  validateOnly = false
+  metaOnly = false
 ) {
   let canonicalRoot: string
   try {
@@ -205,7 +239,7 @@ async function read(
     if (offset > meta.size) {
       return unavailable('文件读取偏移越界，请重新打开', 'FILE_CHANGED')
     }
-    if (!validateOnly && meta.size > max) {
+    if (meta.size > max) {
       return unavailable('文件过大，请通过其他方式传输', 'FILE_TOO_LARGE')
     }
     const verify = await stat(canonicalFile)
@@ -216,11 +250,11 @@ async function read(
     ) {
       return unavailable('文件在读取过程中发生变化，请重新打开', 'FILE_CHANGED')
     }
-    if (validateOnly) return { buf: Buffer.alloc(0), revision: '', size: meta.size }
     const key = [meta.dev, meta.ino, meta.size, meta.mtimeMs, meta.ctimeMs].join('-')
     if (offset && key !== revision) {
       return unavailable('文件已变化，请重新打开', 'FILE_CHANGED')
     }
+    if (metaOnly) return { buf: Buffer.alloc(0), revision: key, size: meta.size }
     const buf = Buffer.alloc(Math.min(max < 128 * 1024 * 1024 ? max : block, meta.size - offset))
     if (buf.length && (await fd.read(buf, 0, buf.length, offset)).bytesRead !== buf.length) {
       return unavailable('文件读取中断，请重试', 'FILE_CHANGED')
@@ -233,7 +267,7 @@ async function read(
 
 export function createResources(src: Sources) {
   const brain = resolve(src.brain ?? join(homedir(), '.gemini', 'antigravity-cli', 'brain'))
-  const cache = new Map<string, { refs: Set<string>; cwd: string }>()
+  const cache = new Map<string, { refs: Set<string>; assistantRefs: Set<string>; cwd: string }>()
   const recent = new Map<string, string>()
   const pending = new Map<string, Promise<{ file: string; root: string }>>()
   const folder = (id: string) => join(src.dir, digest(id))
@@ -244,7 +278,8 @@ export function createResources(src: Sources) {
     return /^[0-9a-f-]{36}\//i.test(rel)
   }
 
-  async function locate(path: string, cwd: string, extraRoots: readonly string[] = []) {
+  async function locate(rawPath: string, cwd: string, extraRoots: readonly string[] = []) {
+    const path = normalizeResourcePath(rawPath)
     if (
       (!cwd && !isAbsolute(path)) ||
       !path ||
@@ -259,7 +294,16 @@ export function createResources(src: Sources) {
       return unavailable('敏感文件受安全策略保护，禁止读取', 'SENSITIVE_FILE')
     }
     const ext = extname(file).toLowerCase()
-    if (!(images[ext] || videos[ext] || text.test(ext) || download.test(ext) || plainName.test(basename(file)))) {
+    if (
+      !(
+        images[ext] ||
+        videos[ext] ||
+        audios[ext] ||
+        text.test(ext) ||
+        download.test(ext) ||
+        plainName.test(basename(file))
+      )
+    ) {
       return unavailable('该文件类型暂不支持读取', 'UNSUPPORTED_TYPE')
     }
 
@@ -362,11 +406,23 @@ export function createResources(src: Sources) {
     let scope = cache.get(key)
     if (!scope) {
       const messages = new Map<string, string>()
+      const userPrompts: string[] = []
+      const toolPaths: string[] = []
       for (const { event: e } of src.history(id)) {
-        if (e.type === 'message.delta' && e.role === 'assistant' && e.turnId === turn)
+        if (e.type === 'message.delta' && e.role === 'assistant' && e.turnId === turn) {
           messages.set(e.messageId, (messages.get(e.messageId) ?? '') + e.delta)
+        } else if (e.type === 'turn.started' && e.turnId === turn && e.userPrompt) {
+          userPrompts.push(e.userPrompt)
+        } else if (e.type === 'tool.started' && e.turnId === turn) {
+          for (const tp of extractToolCallFilePaths(e.toolName, e.toolKind, e.input)) {
+            toolPaths.push(tp)
+          }
+        }
       }
-      scope = { refs: resourceLinks([...messages.values()].join('\n')), cwd: s.cwd }
+      const assistantRefs = resourceLinks([...messages.values()].join('\n'))
+      const extraRefs = promptAndToolLinks(userPrompts, toolPaths)
+      const refs = new Set<string>([...assistantRefs, ...extraRefs])
+      scope = { refs, assistantRefs, cwd: s.cwd }
       if (cache.size >= 128) cache.delete(cache.keys().next().value!)
       cache.set(key, scope)
     }
@@ -375,10 +431,14 @@ export function createResources(src: Sources) {
 
   // Publish complete snapshots atomically. A later turn may reuse the same pathname.
   function snapshot(q: Query, cwd: string, extraRoots: readonly string[] = []) {
-    const key = JSON.stringify([q.sessionId, q.turnId, q.parent, q.path])
+    const cleanPath = normalizeResourcePath(q.path)
+    const cleanParent = q.parent ? normalizeResourcePath(q.parent) : undefined
+    const key = JSON.stringify([q.sessionId, q.turnId, cleanParent, cleanPath])
     const current = pending.get(key)
     if (current) return current
-    const job = saveSnapshot(q, cwd, extraRoots).finally(() => pending.delete(key))
+    const job = saveSnapshot({ ...q, path: cleanPath, parent: cleanParent }, cwd, extraRoots).finally(() =>
+      pending.delete(key)
+    )
     pending.set(key, job)
     return job
   }
@@ -412,41 +472,43 @@ export function createResources(src: Sources) {
       return unavailable('缺少会话或轮次信息，无法定位资源引用', 'UNREFERENCED')
     }
     const scope = conversation(q.sessionId, q.turnId)
-    const parent = q.parent?.startsWith('artifact://') ? undefined : q.parent
-    if (!scope.refs.has(parent ?? q.path)) {
+    const rawParent = q.parent?.startsWith('artifact://') ? undefined : q.parent
+    const cleanParent = rawParent ? normalizeResourcePath(rawParent) : undefined
+    const cleanPath = normalizeResourcePath(q.path)
+    if (!scope.refs.has(cleanParent ?? cleanPath)) {
       return unavailable('当前消息中未找到该资源引用，请检查链接', 'UNREFERENCED')
     }
     const sessionCwd = scope.cwd
     const extraRoots = sessionCwd && isAbsolute(sessionCwd) ? [sessionCwd] : []
     let cwd = sessionCwd
-    if (parent) {
-      if (!/\.(md|markdown)$/i.test(parent)) {
+    if (cleanParent) {
+      if (!/\.(md|markdown)$/i.test(cleanParent)) {
         return unavailable('仅支持从 Markdown 文档中解析相对资源引用', 'UNSUPPORTED_TYPE')
       }
-      const doc = await snapshot({ ...q, path: parent, parent: undefined }, cwd, extraRoots)
+      const doc = await snapshot({ ...q, path: cleanParent, parent: undefined }, cwd, extraRoots)
       const raw = await read(doc.file, doc.root, 0, undefined, 2 * 1024 * 1024)
-      if (!resourceLinks(raw.buf.toString()).has(q.path)) {
+      if (!resourceLinks(raw.buf.toString()).has(cleanPath)) {
         return unavailable('父文档中未找到该资源引用，请检查链接', 'UNREFERENCED')
       }
-      cwd = dirname(resolve(cwd, parent))
+      cwd = dirname(resolve(cwd, cleanParent))
     }
-    return { cwd, extraRoots }
+    return { cwd, extraRoots, cleanPath, cleanParent }
   }
 
   // Local Finder / default-app actions are decoupled from remote roots() allow-list,
   // while still strictly enforcing message reference, existence, symlink & executable-file safety.
   async function localFile(q: Query, action: 'open' | 'reveal') {
-    const { cwd } = await resolveReference(q)
+    const { cwd, cleanPath } = await resolveReference(q)
     if (
-      (!cwd && !isAbsolute(q.path)) ||
-      !q.path ||
-      q.path.includes('\0') ||
-      q.path.includes('\\') ||
-      q.path.startsWith('//')
+      (!cwd && !isAbsolute(cleanPath)) ||
+      !cleanPath ||
+      cleanPath.includes('\0') ||
+      cleanPath.includes('\\') ||
+      cleanPath.startsWith('//')
     ) {
       return unavailable('文件路径格式无效', 'UNSUPPORTED_TYPE')
     }
-    const file = resolve(cwd, q.path)
+    const file = resolve(cwd, cleanPath)
     let lst: Awaited<ReturnType<typeof lstat>>
     try {
       lst = await lstat(file)
@@ -502,39 +564,62 @@ export function createResources(src: Sources) {
   }
 
   async function load(q: Query): Promise<Chunk> {
-    const { cwd, extraRoots } = await resolveReference(q)
-    if (/^https?:\/\//i.test(q.path)) {
-      return previewPage(q, src.blockedPorts ? { getBlockedPorts: src.blockedPorts } : undefined)
+    const { cwd, extraRoots, cleanPath, cleanParent } = await resolveReference(q)
+    if (/^https?:\/\//i.test(cleanPath)) {
+      return previewPage(
+        { ...q, path: cleanPath, parent: cleanParent },
+        src.blockedPorts ? { getBlockedPorts: src.blockedPorts } : undefined
+      )
     }
-    const ext = extname(q.path).toLowerCase()
+    const ext = extname(cleanPath).toLowerCase()
     let source
-    if (images[ext] || /^\.(md|markdown)$/.test(ext)) {
+    if (!q.metaOnly && (images[ext] || /^\.(md|markdown)$/.test(ext))) {
       try {
-        source = await snapshot(q, cwd, extraRoots)
+        source = await snapshot({ ...q, path: cleanPath, parent: cleanParent }, cwd, extraRoots)
       } catch (error) {
         if ((error as ResourceError).name !== 'ResourceError' || (error as ResourceError).resourceCode !== 'FILE_TOO_LARGE') {
           throw error
         }
       }
+    } else if (q.metaOnly && (images[ext] || /^\.(md|markdown)$/.test(ext))) {
+      const dir = folder(q.sessionId)
+      const saved = join(dir, digest(JSON.stringify([q.turnId, cleanParent, cleanPath])))
+      try {
+        await lstat(saved)
+        source = { file: saved, root: dir }
+      } catch {
+        source = undefined
+      }
     }
-    source ??= await locate(q.path, cwd, extraRoots)
-    const value = await read(source.file, source.root, q.offset, q.revision)
+    source ??= await locate(cleanPath, cwd, extraRoots)
+    const value = await read(source.file, source.root, q.offset, q.revision, 128 * 1024 * 1024, Boolean(q.metaOnly))
     const imageMime = images[ext]
     const videoMime = videos[ext]
-    const isText = text.test(ext) || plainName.test(basename(q.path))
+    const audioMime = audios[ext]
+    const isPdf = ext === '.pdf'
+    const isText = text.test(ext) || plainName.test(basename(cleanPath))
     const kind: ResourceMediaKind = imageMime
       ? 'image'
       : videoMime
         ? 'video'
-        : isText
-          ? 'text'
-          : 'binary'
+        : audioMime
+          ? 'audio'
+          : isPdf
+            ? 'pdf'
+            : isText
+              ? 'text'
+              : 'binary'
+    const mime =
+      imageMime ??
+      videoMime ??
+      audioMime ??
+      (isPdf ? PDF_MIME : isText ? 'text/plain' : 'application/octet-stream')
     return {
-      data: value.buf.toString('base64'),
+      data: q.metaOnly ? '' : value.buf.toString('base64'),
       size: value.size,
       revision: value.revision,
-      name: basename(q.path),
-      mime: imageMime ?? videoMime ?? (isText ? 'text/plain' : 'application/octet-stream'),
+      name: basename(cleanPath),
+      mime,
       kind
     }
   }
@@ -551,9 +636,17 @@ export function createResources(src: Sources) {
     load,
     observe({ sessionId, event: e }: AgentEventEnvelope) {
       if (closed) return
-      if (e.type !== 'message.delta' && e.type !== 'turn.finished') return
+      if (
+        e.type !== 'message.delta' &&
+        e.type !== 'turn.finished' &&
+        e.type !== 'turn.started' &&
+        e.type !== 'tool.started'
+      ) {
+        return
+      }
       const key = JSON.stringify([sessionId, e.turnId])
       cache.delete(key)
+      if (e.type === 'turn.started' || e.type === 'tool.started') return
       if (e.type === 'message.delta') {
         if (e.role !== 'assistant') return
         const tail = recent.get(key) ?? ''
@@ -580,7 +673,7 @@ export function createResources(src: Sources) {
                   return
                 }
                 const extraRoots = scope.cwd && isAbsolute(scope.cwd) ? [scope.cwd] : []
-                for (const path of [...scope.refs]
+                for (const path of [...scope.assistantRefs]
                   .filter((p) => /\.(png|jpe?g|webp|gif|md|markdown|avif)$/i.test(p))
                   .slice(0, 24)) {
                   if (closed) return

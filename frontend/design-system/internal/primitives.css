@@ -61,6 +61,29 @@
   width: min(620px, calc(100vw - 40px));
 }
 
+.hb-modal-positioner:has(.hb-modal--xl) {
+  width: calc(100vw - 48px);
+}
+
+.hb-modal--xl {
+  width: min(960px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  max-height: calc(var(--hb-window-height, 100dvh) - 48px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+
+.hb-modal-positioner:has(.hb-modal--maximized) {
+  width: calc(100vw - 16px);
+  max-width: none;
+}
+
+.hb-modal--maximized {
+  width: calc(100vw - 16px);
+  height: calc(100vh - 16px);
+  height: calc(var(--hb-window-height, 100dvh) - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  max-height: calc(100vh - 16px);
+  max-height: calc(var(--hb-window-height, 100dvh) - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+
 .hb-modal--security {
   background: var(--chat-approval-surface);
   border-color: var(--chat-approval-border);
@@ -80,6 +103,27 @@
 .hb-modal--security .hb-modal__header {
   background: var(--chat-approval-surface);
   border-bottom-color: var(--chat-approval-border);
+}
+
+.hb-modal__header-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.hb-modal__header-leading {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.hb-modal__header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .hb-modal__title-group {
@@ -976,6 +1020,13 @@
   .hb-input, .hb-textarea { font-size: 14px; }
   .hb-input, .hb-modal .hb-btn, .hb-radix-select__trigger--default,
   .hb-menu__item, .hb-radix-select__item { min-height: 34px; }
+  .hb-modal-positioner:has(.hb-modal--xl:not(.hb-modal--maximized)) {
+    width: calc(100vw - 20px);
+  }
+  .hb-modal--xl:not(.hb-modal--maximized) {
+    width: calc(100vw - 20px);
+    max-height: calc(var(--hb-window-height, 100dvh) - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
   .hb-modal__body { padding: 10px 12px; }
   .hb-modal__body > * { flex-shrink: 0; }
   .hb-modal__header, .hb-modal__footer { padding: 8px 12px; }

@@ -33,7 +33,8 @@ const schemas = {
     sessionId: id, turnId: id,
     path: z.string().min(1).max(4096), parent: z.string().min(1).max(4096).optional(),
     offset: z.number().int().min(0).max(128 * 1024 * 1024),
-    revision: z.string().max(160).optional()
+    revision: z.string().max(160).optional(),
+    metaOnly: z.boolean().optional()
   }).strict(),
   'memory.manage': z.object({
     bot: id, name: z.string().min(1).max(100).optional(),
@@ -102,7 +103,7 @@ export interface RequestResults {
     revision: string
     mime: string
     name: string
-    kind?: 'image' | 'video' | 'text' | 'binary'
+    kind?: 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'binary'
   }
   'settings.save': DefaultsRow
   'workspace.directories': {

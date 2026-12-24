@@ -1,5 +1,7 @@
-import { useState } from 'react'
+import { extractPrimaryToolCallFile, type ResourceLineRange } from '@harbor/contracts'
+import { useContext, useRef, useState } from 'react'
 import { useT, type TranslatorFn } from '../../design-system/index.js'
+import { ResourceContext, usePreviewController } from '../../markdown-renderer/index.js'
 import type { AgentToolCallModel } from '../../state-agents/index.js'
 import { ChevronIcon } from './chat-helpers.js'
 import { formatLiveWholeSeconds, useLiveElapsedMs } from './live-elapsed.js'
@@ -23,6 +25,10 @@ interface ToolDescriptor {
   readonly verb: string
   readonly target: string
   readonly commandText?: string
+  readonly fileTarget?: {
+    readonly path: string
+    readonly lineRange?: ResourceLineRange
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -96,8 +102,17 @@ function describeToolCall(tool: AgentToolCallModel, t: TranslatorFn): ToolDescri
   const name = identifier.replace(/^mcp__[a-z0-9_-]+__/, '')
   const cmd = pickString(input, ['command', 'cmd', 'script', 'commandLine', 'command_line'])
   const fileTitle = !unknownName ? /^File\s+(.+)$/i.exec(rawToolName)?.[1] : undefined
-  const path = pickString(input, ['path', 'file_path', 'filePath', 'target', 'filename']) ?? fileTitle
-  const target = path ? compactPath(path, pickString(input, ['cwd', 'workdir'])) : displayToolName
+  const extractedFile = extractPrimaryToolCallFile(tool.toolName, tool.toolKind, tool.input)
+  const path =
+    extractedFile?.path ??
+    pickString(input, ['path', 'Path', 'file_path', 'filePath', 'target_file', 'targetFile', 'target', 'filename']) ??
+    fileTitle
+  const target = path
+    ? compactPath(path, extractedFile?.cwd ?? pickString(input, ['cwd', 'workdir']))
+    : displayToolName
+  const fileTarget = extractedFile
+    ? { path: extractedFile.path, ...(extractedFile.lineRange ? { lineRange: extractedFile.lineRange } : {}) }
+    : undefined
   if (
     /^(bash|bash\.exec|shell|shell_command|run_?command|exec|execute|exec_command|command_execution|terminal)$/.test(
       name
@@ -112,18 +127,19 @@ function describeToolCall(tool: AgentToolCallModel, t: TranslatorFn): ToolDescri
       commandText
     }
   }
-  if (/^(read|read_?file|fs\.read|view_file)$/.test(name)) {
-    return { category: 'read', verb: t('tool.verbRead'), target }
+  if (/^(read|read_?file|fs\.read|view_file|view_file_outline|view_code_item)$/.test(name)) {
+    return { category: 'read', verb: t('tool.verbRead'), target, ...(fileTarget ? { fileTarget } : {}) }
   }
   if (
-    /^(write|write_?file|edit|multi_?edit|edit_?file|replace|replace_in_file|patch|apply_patch|file_change)$/.test(
+    /^(write|write_?file|edit|multi_?edit|edit_?file|replace|replace_in_file|patch|apply_patch|file_change|notebook_edit)$/.test(
       name
     )
   ) {
     return {
       category: 'edit',
       verb: name.startsWith('write') ? t('tool.verbWrote') : t('tool.verbEdited'),
-      target
+      target,
+      ...(fileTarget ? { fileTarget } : {})
     }
   }
   if (/^(grep|search|web_?search|glob|find|search_files)$/.test(name)) {
@@ -134,7 +150,14 @@ function describeToolCall(tool: AgentToolCallModel, t: TranslatorFn): ToolDescri
       target: query ? compactLine(query) : displayToolName
     }
   }
-  if (fileTitle) return { category: 'generic', verb: t('tool.verbUsed'), target: 'File ' + target }
+  if (fileTitle) {
+    return {
+      category: 'generic',
+      verb: t('tool.verbUsed'),
+      target: 'File ' + target,
+      ...(fileTarget ? { fileTarget } : {})
+    }
+  }
 
   const fallbackTarget = pickString(input, [
     'toolSummary',
@@ -376,6 +399,10 @@ export function ToolStepRow({
   onToggle
 }: ToolStepRowProps) {
   const t = useT()
+  const reader = useContext(ResourceContext)
+  const preview = usePreviewController()
+  const readerRef = useRef(reader)
+  readerRef.current = reader
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isRunning = tool.status === 'running'
   const liveElapsedMs = useLiveElapsedMs(isRunning, tool.startedAtMs)
@@ -390,6 +417,17 @@ export function ToolStepRow({
   }
 
   const descriptor = describeToolCall(tool, t)
+  const canPreviewTarget = Boolean(descriptor.fileTarget && reader && preview)
+  const openTargetPreview = () => {
+    if (!descriptor.fileTarget || !preview || !readerRef.current) return
+    preview.openPreview({
+      source: 'resource',
+      path: descriptor.fileTarget.path,
+      lineRange: descriptor.fileTarget.lineRange,
+      reader: readerRef.current,
+      getReader: () => readerRef.current
+    })
+  }
   const settledDurationMs =
     tool.durationMs ??
     (tool.finishedAtMs !== undefined
@@ -423,7 +461,29 @@ export function ToolStepRow({
         <CategoryIcon category={descriptor.category} />
         <span className="hb-chat-tool__verb">{descriptor.verb}</span>
         <span className="hb-chat-tool__target" title={title}>
-          {descriptor.target}
+          {canPreviewTarget ? (
+            <span
+              role="link"
+              tabIndex={0}
+              className="hb-chat-tool__target-link"
+              onClick={(event) => {
+                event.stopPropagation()
+                event.preventDefault()
+                openTargetPreview()
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.stopPropagation()
+                  event.preventDefault()
+                  openTargetPreview()
+                }
+              }}
+            >
+              {descriptor.target}
+            </span>
+          ) : (
+            descriptor.target
+          )}
         </span>
         <span className="hb-chat-tool__meta hb-tabular">
           {isRunning ? (

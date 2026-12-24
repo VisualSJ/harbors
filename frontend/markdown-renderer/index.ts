@@ -1,1 +1,37 @@
-export { MessageText, MarkdownContent, ResourceLink, ResourceContext, isLoopback } from './internal/MarkdownContent.js'
+export {
+  MessageText,
+  MarkdownContent,
+  ResourceLink,
+  ResourceContext,
+  UnifiedPreviewProvider,
+  isLoopback,
+  type LoadLocalImageFn,
+  type MarkdownContentProps,
+  type ResourceReader
+} from './internal/MarkdownContent.js'
+export {
+  FileActions,
+  MAX_INLINE_PDF_BYTES,
+  MAX_INLINE_TEXT_BYTES,
+  PreviewControllerContext,
+  PreviewLightboxHost,
+  canInlinePreviewPdf,
+  formatPreviewBytes,
+  isOpenableImageLink,
+  resolvePreviewMedia,
+  shouldInlineFetchMedia,
+  usePreviewController,
+  type PreviewController,
+  type PreviewLightboxHostProps,
+  type PreviewTarget,
+  type ResourceProbeSeed
+} from './internal/PreviewLightbox.js'
+export {
+  detectSyntaxLanguage,
+  highlightCodeLines,
+  type DiffLineKind,
+  type HighlightedCodeLine,
+  type SyntaxLanguage,
+  type SyntaxToken,
+  type SyntaxTokenKind
+} from './internal/syntax-highlight.js'
