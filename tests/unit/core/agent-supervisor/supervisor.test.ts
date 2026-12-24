@@ -486,7 +486,7 @@ describe('structured runtime ownership and session coordination', () => {
     }
   })
 
-  it('keeps a failed turn separate from process failure and retries the idle timer after concurrent use', async () => {
+  it('surfaces a failed turn as error without locking the session and reclaims idle runtime after concurrent use', async () => {
     vi.useFakeTimers()
     const { sessionService: service, supervisor, callbacks, start, calls } = createRuntimeFixture({ idleMs: 100 })
     try {
@@ -494,7 +494,14 @@ describe('structured runtime ownership and session coordination', () => {
       callbacks[0]!({ type: 'turn.finished', turnId: 't', outcome: 'failed', errorMessage: 'invalid prompt' })
       callbacks[0]!({ type: 'session.status', status: 'error', reason: 'invalid prompt' })
       expect(supervisor.readLatestSummary(id)).toMatchObject({ value: { errorMessage: 'invalid prompt' } })
-      expect(service.getSession(id)).toMatchObject({ runtimeState: 'online', activity: 'idle' })
+      expect(service.getSession(id)).toMatchObject({
+        status: 'error',
+        runtimeState: 'failed',
+        activity: 'idle'
+      })
+      expect(service.getSession(id)?.capabilities).toEqual(
+        expect.arrayContaining(['rename', 'send', 'hibernate', 'archive', 'stop'])
+      )
       const hold = gate()
       const operation = service.withRuntimeUse(id, async () => {
         await hold.promise
@@ -505,7 +512,10 @@ describe('structured runtime ownership and session coordination', () => {
       hold.release()
       await operation
       await vi.advanceTimersByTimeAsync(100)
-      expect(service.getSession(id)?.status).toBe('dormant')
+      expect(service.getSession(id)?.status).toBe('error')
+      expect(service.getSession(id)?.capabilities).toEqual(
+        expect.arrayContaining(['rename', 'send', 'archive'])
+      )
       expect(calls).toEqual(['spawn', 'stop', 'unsubscribe'])
     } finally {
       await supervisor.dispose()

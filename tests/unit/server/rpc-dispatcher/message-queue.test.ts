@@ -69,3 +69,20 @@ it('does not replay uncertain delivery on restart or suppress a future failure a
   await call('delete', { id: q.items[0]!.id })
   expect(read().items).toHaveLength(0)
 })
+
+it('pauses once on an unacknowledged error status and allows resuming delivery while send capability remains enabled', async () => {
+  const { call, session, turn, sent, read } = setup()
+  Object.assign(session, { capabilities: ['rename', 'send', 'configure', 'archive'] })
+  await call('add', { content: 'after-error' })
+  session.status = 'error'
+  turn.outcome = 'failed'
+  await vi.advanceTimersByTimeAsync(700)
+  expect(read().paused).toBe('failed')
+  expect(sent).toEqual([])
+
+  // User acknowledges and resumes the queue on the sendable error session
+  expect((await call('resume')).error).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(700)
+  expect(sent).toEqual(['after-error'])
+  expect(read().items).toHaveLength(0)
+})

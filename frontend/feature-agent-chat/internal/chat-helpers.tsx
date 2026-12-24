@@ -27,6 +27,38 @@ export function formatNumber(n: number): string {
   return n.toLocaleString('en-US')
 }
 
+export function hasTurnSubstantiveProgress(turn: {
+  readonly tools: readonly unknown[]
+  readonly messages: readonly { readonly role: string; readonly text: string }[]
+}): boolean {
+  return (
+    turn.tools.length > 0 ||
+    turn.messages.some((m) => m.role === 'assistant' && m.text.trim().length > 0)
+  )
+}
+
+export function resolveFallbackStatusErrorReason(
+  status: AgentStatus,
+  statusReason: string | undefined | null,
+  turns: readonly { readonly status: string; readonly errorMessage?: string }[]
+): string | null {
+  if (status !== 'error') return null
+  const trimmedReason = statusReason?.trim()
+  if (!trimmedReason) return null
+  const lastTurn = turns.at(-1)
+  if (lastTurn?.status === 'failed' && lastTurn.errorMessage?.trim()) {
+    const turnErr = lastTurn.errorMessage.trim()
+    if (
+      turnErr === trimmedReason ||
+      turnErr.includes(trimmedReason) ||
+      trimmedReason.includes(turnErr)
+    ) {
+      return null
+    }
+  }
+  return trimmedReason
+}
+
 export function mapStatus(
   status: AgentStatus,
   t: TranslatorFn

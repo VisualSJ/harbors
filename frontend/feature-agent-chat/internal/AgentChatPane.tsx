@@ -38,7 +38,13 @@ import {
   useTextDraft,
   type ChatAttachmentRef
 } from '../../state-agents/index.js'
-import { ArrowDownIcon, mapStatus, SparkIcon } from './chat-helpers.js'
+import {
+  ArrowDownIcon,
+  hasTurnSubstantiveProgress,
+  mapStatus,
+  resolveFallbackStatusErrorReason,
+  SparkIcon
+} from './chat-helpers.js'
 import { ComposerDock } from './ComposerDock.js'
 import { isImeComposing } from './composer-ux.js'
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
@@ -233,8 +239,12 @@ function SessionChat({
   const canInterrupt = !hostOffline && (capabilities?.includes('interrupt') ?? isRunning)
   const canConfigure = !hostOffline && !unavailable && (capabilities?.includes('configure') ?? !isExited)
   const canApprove = !hostOffline && (capabilities?.includes('approve') ?? !isExited)
-  const statusErrorReason = status === 'error' ? (agentSession?.statusReason ?? null) : null
   const turns = agentSession?.turns ?? []
+  const statusErrorReason = resolveFallbackStatusErrorReason(
+    status,
+    agentSession?.statusReason,
+    turns
+  )
 
   if (isPlainTerminal) {
     return (
@@ -730,6 +740,29 @@ function SessionChat({
                             const resume = () => void submitPrompt(t('chat.continuePrompt'))
                             if (onContinueInterrupted) onContinueInterrupted(resume)
                             else resume()
+                          }
+                        : undefined
+                    }
+                    onRetryFailed={
+                      index === turns.length - 1 &&
+                      turn.status === 'failed' &&
+                      canSend &&
+                      !busy
+                        ? () => {
+                            const targetId = sessionId
+                            const hasProgress = hasTurnSubstantiveProgress(turn)
+                            const attachmentRefs = !hasProgress && turn.attachments?.length
+                              ? turn.attachments.map((a) => ({ id: a.id }))
+                              : undefined
+                            const retryText = hasProgress
+                              ? t('chat.continuePrompt')
+                              : (turn.userPrompt?.trim() || (attachmentRefs?.length ? '' : t('chat.retryPrompt')))
+                            pinToBottom()
+                            void sendTurn(
+                              targetId,
+                              retryText,
+                              attachmentRefs?.length ? { attachments: attachmentRefs } : undefined
+                            )
                           }
                         : undefined
                     }

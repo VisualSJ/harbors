@@ -51,6 +51,15 @@ export interface WorkspaceMentionEntry {
   readonly kind: 'file' | 'directory'
 }
 
+export interface AgentTurnRetryInfo {
+  readonly turnId: TurnId
+  readonly attempt: number
+  readonly maxAttempts: number
+  readonly delayMs: number
+  readonly retryAtMs: number
+  readonly reason?: string
+}
+
 export type AgentEvent =
   | {
       readonly type: 'agent.detected'
@@ -70,6 +79,7 @@ export type AgentEvent =
       readonly type: 'session.status'
       readonly status: AgentStatus
       readonly reason?: string
+      readonly retry?: AgentTurnRetryInfo
     }
   | {
       readonly type: 'turn.started'

@@ -14,6 +14,21 @@ export {
   type QueryAgentQuotaInput,
   type QuotaTrackerOptions
 } from './internal/quota-tracker.js'
+export {
+  classifyRateLimitFailure,
+  computeRateLimitRetryDelayMs,
+  DEFAULT_RATE_LIMIT_BACKOFF_STEPS_MS,
+  DEFAULT_RATE_LIMIT_EXPLICIT_BUFFER_MS,
+  DEFAULT_RATE_LIMIT_JITTER_RANGE,
+  DEFAULT_RATE_LIMIT_MAX_ATTEMPTS,
+  DEFAULT_RATE_LIMIT_MAX_WAIT_MS,
+  enrichQuotaExhaustedMessage,
+  extractExhaustedQuotaReset,
+  parseExplicitWaitMs,
+  RATE_LIMIT_CONTINUE_PROMPT,
+  type RateLimitClassification,
+  type RateLimitRetryOptions
+} from './internal/rate-limit-retry.js'
 export type {
   AgentSupervisorOptions,
   AgentTurnSummary,

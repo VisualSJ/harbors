@@ -31,10 +31,17 @@ export interface HibernateWakeDeps {
   readonly isDisposed: () => boolean
 }
 
+export interface EnsureLiveHandleOptions {
+  readonly forRetry?: boolean
+}
+
 export interface HibernateWakeController {
   hasInFlightResume(sessionId: SessionId): boolean
   hibernate(sessionId: SessionId): Promise<Result<SessionRecord>>
-  ensureLiveHandle(sessionId: SessionId): Promise<Result<ActiveStructuredHandle>>
+  ensureLiveHandle(
+    sessionId: SessionId,
+    options?: EnsureLiveHandleOptions
+  ): Promise<Result<ActiveStructuredHandle>>
 }
 
 export function createHibernateWakeController(deps: HibernateWakeDeps): HibernateWakeController {
@@ -66,7 +73,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     }
     const handle = registry.activeStructured.get(sessionId)
     if (!handle && session.status === 'dormant') return ok(session)
-    if (!handle || handle.approvals.size > 0 || session.status !== 'idle') {
+    if (!handle || handle.approvals.size > 0 || (session.status !== 'idle' && session.status !== 'error')) {
       return err(createHarborError('CONFLICT', 'Only idle live agents can hibernate'))
     }
 
@@ -85,7 +92,8 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
   }
 
   async function ensureLiveHandle(
-    sessionId: SessionId
+    sessionId: SessionId,
+    wakeOptions?: EnsureLiveHandleOptions
   ): Promise<Result<ActiveStructuredHandle>> {
     if (isDisposed() || !sessionService.canStartRuntime('agent', 'structured')) {
       return err(createHarborError('UNAVAILABLE', 'Structured runtime unavailable'))
@@ -101,14 +109,22 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     }
 
     const session = sessionService.getSession(sessionId)
-    const fresh = !session?.externalSessionId && !session?.resumable && session?.capabilities?.includes('send')
+    const forRetry = wakeOptions?.forRetry === true
+    const fresh =
+      !session?.externalSessionId &&
+      !session?.resumable &&
+      (forRetry || Boolean(session?.capabilities?.includes('send')))
+    const wakeableStatus =
+      session?.status === 'dormant' ||
+      session?.status === 'error' ||
+      (forRetry && session?.status === 'running')
     if (
       !session ||
       session.agentMode !== 'structured' ||
       !session.agentKind ||
       (!fresh && (!session.resumable || !session.externalSessionId)) ||
       session.management === 'archived' ||
-      session.status !== 'dormant'
+      !wakeableStatus
     ) {
       return err(
         createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
@@ -231,11 +247,12 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         }
       }
 
+      const fallbackIdleStatus = session.status === 'error' ? 'error' : 'dormant'
       const failReplay = async (message: string): Promise<Result<ActiveStructuredHandle>> => {
         const stopped = await registry.stopHandle(sessionId, handle)
         if (!stopped.ok) return stopped
         eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
-          type: 'session.status', status: 'dormant', reason: message
+          type: 'session.status', status: fallbackIdleStatus, reason: message
         })
         return err(createHarborError('CONFLICT', message))
       }
@@ -263,7 +280,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
                 if (!stopped.ok) return stopped
                 eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
                   type: 'session.status',
-                  status: 'dormant',
+                  status: fallbackIdleStatus,
                   reason: modeCheck.error.message
                 })
                 return modeCheck
@@ -287,7 +304,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         const stopped = await registry.stopHandle(sessionId, handle)
         if (!stopped.ok) return stopped
         eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
-          type: 'session.status', status: 'dormant', reason: checked.error.message
+          type: 'session.status', status: fallbackIdleStatus, reason: checked.error.message
         })
         return checked
       }
@@ -295,7 +312,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         return err(createHarborError('CONFLICT', 'Agent exited during resume'))
       }
       const current = sessionService.getSession(sessionId)
-      if (current?.status === 'dormant') {
+      if (!forRetry && (current?.status === 'dormant' || current?.status === 'error')) {
         eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
           type: 'session.status',
           status: 'idle',

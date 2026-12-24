@@ -27,7 +27,7 @@
 | --- | --- |
 | `agent.detected` | `attachmentCapabilities?: SessionAttachmentCapabilities`、`agentKind: AgentKind`、`mode: 'structured' \| 'pty'`、`confidence: number`、`detectedBy: 'adapter' \| 'process' \| 'hook'` |
 | `agent.exited` | `agentKind: AgentKind`、`exitCode: number \| null`、`confirmed: boolean` |
-| `session.status` | `status: AgentStatus`、`reason?: string` |
+| `session.status` | `status: AgentStatus`、`reason?: string`、`retry?: AgentTurnRetryInfo` |
 | `turn.started` | `attachments?: readonly ChatAttachmentMeta[]`、`turnId: TurnId`、`userPrompt?: string`、`workerNotice?: WorkerNotice`、`decisionMessage?: string`、`decisionScope?: readonly string[]` |
 | `message.delta` | `turnId: TurnId`、`messageId: string`、`role: 'assistant' \| 'thinking' \| 'system'`、`delta: string` |
 | `tool.started` | `turnId: TurnId`、`toolCallId: string`、`toolName: string`、`toolKind?: string`、`input: unknown` |
@@ -51,7 +51,7 @@
 1. **严格区分“确认退出”与“失联/不可验证”**：只有实际收到子进程 `waitpid` 退出信号才允许将 `agent.exited.confirmed` 设为 `true`；超时、沉默或连接中断只能报告状态不可验证，**严禁自动重发写操作或重复拉起第二个 Agent**。
 2. **适配器幂等归一化**：进程探测和 Hook 重复捕获审批或工具事件时，按会话内的请求或工具调用标识识别同一操作。已入库事件按 `sessionId` 和 `seq` 合并回放。连续两次 `message.delta` 的文本可以相同，禁止按正文去重。适配器按字节流增量解码 UTF-8，完整行再解析为事件。
 
-3. **唤醒后的标识隔离**。部分 CLI 会在新进程中重新从 1 计数。Supervisor 给续聊进程的轮次和审批标识加入本次执行的唯一前缀。客户端按原样回传事件中的 `requestId`，由当前句柄映射回适配器的局部标识，避免旧审批作用于新请求。失败的 Turn 保留自身结果，兼容适配器紧接着重复上报的同因错误不会将在线进程标为失败。
+3. **唤醒后的标识隔离与限流退避重试**。部分 CLI 会在新进程中重新从 1 计数。Supervisor 给续聊进程的轮次和审批标识加入本次执行的唯一前缀。客户端按原样回传事件中的 `requestId`，由当前句柄映射回适配器的局部标识，避免旧审批作用于新请求。结构化会话遇到瞬态 `429` / 速率限流 / 服务过载（且非账单硬限额或 `> 3 min` 长周期耗尽）导致 `turn.finished(failed)` 时，Supervisor 拦截中间失败事件并在原轮次内按官方重置时间（`+ 1.5s` 余量）或递增抖动阶梯最多自动退避重试 4 次，通过 `session.status`（`status: 'running'`，附带可选 `retry` 倒计时信息）通知工作台，等待期随时响应中断取消；重试在无实质进展时重发原始输入，已有工具调用或助手输出时发送续跑指令并将事件归并回原 `turnId`，不生成重复用户气泡。当轮次最终以 `failed` 落定时，会话进入 `status: 'error'`（侧栏亮红点提示待处理，同时保留在线或可恢复会话的 `send` / `configure` / `archive` 能力，发下一轮时自动唤醒恢复）。
 
 
 ### Codex 非交互对话

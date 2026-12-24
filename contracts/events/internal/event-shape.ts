@@ -40,9 +40,20 @@ export function isSessionAgentEvent(event: unknown): event is AgentEvent {
         typeof event.confirmed === 'boolean'
     case 'agent.session_bound':
       return id(event.externalSessionId) && typeof event.resumable === 'boolean' && optionalText(event.title)
-    case 'session.status':
+    case 'session.status': {
+      const retry = event.retry
+      const retryOk = retry === undefined || (
+        object(retry) &&
+        id(retry.turnId) &&
+        typeof retry.attempt === 'number' && Number.isSafeInteger(retry.attempt) && retry.attempt >= 1 &&
+        typeof retry.maxAttempts === 'number' && Number.isSafeInteger(retry.maxAttempts) && retry.maxAttempts >= 1 &&
+        typeof retry.delayMs === 'number' && Number.isFinite(retry.delayMs) && retry.delayMs >= 0 &&
+        typeof retry.retryAtMs === 'number' && Number.isFinite(retry.retryAtMs) && retry.retryAtMs >= 0 &&
+        optionalText(retry.reason)
+      )
       return oneOf(event.status, 'idle', 'running', 'dormant', 'waiting_approval', 'waiting_input', 'error', 'exited') &&
-        optionalText(event.reason)
+        optionalText(event.reason) && retryOk
+    }
     case 'turn.started': {
       const notice = event.workerNotice
       return id(event.turnId) && optionalText(event.userPrompt) && validAttachments(event.attachments) &&
