@@ -210,8 +210,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (peerInfo && !peerInfo.online) waitingForHost = peerInfo.name
       }
     }
+    const updatedAt = t.history.at(-1)?.time ?? t.updatedAt ?? t.created
     const mirrored: import('@harbor/contracts').TaskRecord = {
       ...t,
+      updatedAt,
       sessionIds,
       ...(sessionIds[0] ? { sessionId: sessionIds[0] } : {}),
       ...(waitingForHost ? { waitingForHost } : {}),

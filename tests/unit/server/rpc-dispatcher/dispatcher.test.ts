@@ -726,3 +726,52 @@ it('reports distinct errors for missing botId vs >120-char title in bot.createSe
   const renamed = await sessionService.renameSession(directAgent.sessionId, directAgent.title)
   expect(renamed.ok).toBe(true)
 })
+
+it('projects updatedAt from the latest history timestamp before compact task.list strips history', async () => {
+  let clock = 1_000
+  const storage = createMemoryStorage()
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+  const tasks = createTaskService(':memory:', { now: () => clock })
+  const dispatcher = createRpcDispatcher({
+    tasks,
+    eventBus,
+    ptyRuntime,
+    sessionService,
+    agentSupervisor: {} as IAgentSupervisor,
+    workspaceService: {} as IWorkspaceService,
+    getMetadata: () => {
+      throw new Error('Unexpected metadata request')
+    },
+    onShutdown: () => {}
+  })
+  const conn = createConnection('tasks-compact')
+  dispatcher.handler.onConnect(conn)
+  onTestFinished(() => {
+    dispatcher.dispose()
+    tasks.close()
+    sessionService.dispose()
+  })
+
+  const older = tasks.command({ action: 'create', fields: { title: 'Old task completed late' } })
+  clock = 5_000
+  const newer = tasks.command({ action: 'create', fields: { title: 'Newer task untouched' } })
+  clock = 9_500
+  tasks.command({ action: 'complete', id: older.id })
+
+  const compactReply = await dispatcher.handler.onRpcRequest(conn, {
+    id: 'list-compact',
+    method: RPC_METHOD.TASK_LIST,
+    params: { compact: true, selected: newer.id }
+  })
+  expect(compactReply.error).toBeUndefined()
+  const list = compactReply.result as import('@harbor/contracts').TaskRecord[]
+  const projectedOlder = list.find((t) => t.id === older.id)!
+  const projectedNewer = list.find((t) => t.id === newer.id)!
+  expect(projectedOlder.history).toEqual([])
+  expect(projectedOlder.created).toBe(1_000)
+  expect(projectedOlder.updatedAt).toBe(9_500)
+  expect(projectedNewer.history).not.toEqual([])
+  expect(projectedNewer.updatedAt).toBe(5_000)
+})

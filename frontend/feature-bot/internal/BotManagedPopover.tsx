@@ -8,8 +8,9 @@ import {
   FolderIcon,
   LayersIcon,
   Popover,
+  ScopeIcon,
+  SessionKindIcon,
   StatusIcon,
-  TerminalIcon,
   useI18n,
   type TranslatorFn
 } from '../../design-system/index.js'
@@ -72,7 +73,7 @@ export function BotHeaderActions({
           <WorkerGroup
             sessions={managedSessions}
             render={(ms) => {
-              const Icon = sessionPurpose(ms) === 'terminal' ? TerminalIcon : BotIcon
+              const kind = sessionPurpose(ms) === 'terminal' ? 'terminal' : 'worker'
               const dot = agentStatusIndicator(ms.execution?.status ?? ms.status)
               const statusText = agentStatusLabel(ms.execution?.status ?? ms.status, t)
               const project = workspacesById.get(ms.workspaceId)
@@ -82,7 +83,7 @@ export function BotHeaderActions({
                   <div className="hb-bot-managed__meta">
                     <div className="hb-bot-managed__title-row">
                       <StatusIcon {...dot} title={statusText}>
-                        <Icon size={15} aria-hidden />
+                        <SessionKindIcon kind={kind} size={15} />
                       </StatusIcon>
                       <span className="hb-bot-managed__title" title={ms.title}>
                         {ms.title || ms.sessionId}
@@ -139,6 +140,8 @@ export interface WorkerMascotItem {
   readonly updatedAtMs: number
   readonly scopeKind: 'project' | 'bot'
   readonly scopeLabel: string
+  readonly scopeIcon?: string | null
+  readonly scopeSeed?: string
   readonly agentKind?: string | null
   readonly relativeTime: string
   readonly archived?: boolean
@@ -711,7 +714,8 @@ export function WorkerMascotPerch({
             const { item, tier, attentionKind, approvalCount } = entry
             const isCurrent = item.sessionId === currentSessionId
             const engineShort = formatAgentShortLabel(item.agentKind)
-            const ScopeGlyph = item.scopeKind === 'bot' ? BotIcon : FolderIcon
+            const hasScopeIdentity = item.scopeIcon != null || Boolean(item.scopeSeed)
+            const FallbackScopeGlyph = item.scopeKind === 'bot' ? BotIcon : FolderIcon
 
             let pillText: string | null = null
             let pillVariant: 'warn' | 'error' | 'run' | 'current' | 'muted' = 'current'
@@ -794,7 +798,16 @@ export function WorkerMascotPerch({
 
                 <span className="hb-worker-popover__row2">
                   <span className="hb-worker-popover__scope-tag" title={item.scopeLabel}>
-                    <ScopeGlyph size={11} aria-hidden />
+                    {hasScopeIdentity ? (
+                      <ScopeIcon
+                        kind={item.scopeKind}
+                        icon={item.scopeIcon}
+                        seed={item.scopeSeed || item.scopeLabel}
+                        size={11}
+                      />
+                    ) : (
+                      <FallbackScopeGlyph size={11} aria-hidden />
+                    )}
                     <span>{item.scopeLabel}</span>
                   </span>
                   {engineShort ? <span>{engineShort}</span> : null}

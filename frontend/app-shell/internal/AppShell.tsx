@@ -24,6 +24,7 @@ import {
   type ChatSessionPresentation,
   type OpenSessionOutcome,
   type OpenSessionUnavailableReason,
+  type PageSelection,
   type PageShellSlots,
   type ShellComposerPerchItem,
   type ShellHostOption
@@ -83,11 +84,16 @@ import { SettingsResources, DefaultsContext, useDefaults } from '../../state-set
 import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { useSidebarOrder } from './sidebar-order.js'
 import {
+  RECONNECT_NOTICE_DELAY_MS,
+  RECONNECT_STABLE_RESET_MS,
+  RECONNECT_TRIGGER_COOLDOWN_MS,
+  computeReconnectBackoffMs,
   computeTotalAttentionCount,
   delegationOrigin,
   deriveBotRailStatus,
   formatRelativeTime,
   isBotOutboundOrChildWorker,
+  isUnrecoverableConnectionError,
   resolveParentSessionId
 } from './app-shell-helpers.js'
 import { WorkspaceSidebar } from './WorkspaceSidebar.js'
@@ -116,7 +122,6 @@ import './app-shell.css'
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
 const BOT_STARTER_KEYS: readonly I18nKey[] = ['bot.starter1', 'bot.starter2', 'bot.starter3']
 const NO_PLUGINS: readonly ShellPlugin[] = []
-const RECONNECT_NOTICE_DELAY_MS = 1_500
 
 const botScope = (id: string) => 'bot:' + id
 const projectScope = (id: string) => 'project:' + id
@@ -136,14 +141,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     () => sharedProtocolClient.getConnectionSnapshot().serverInfo
   )
   const [showReconnectNotice, setShowReconnectNotice] = useState(false)
+  const hasDaemonSession = Boolean(daemonIdentity)
+  const isConnConnected = conn.state === 'connected'
   useEffect(() => {
-    if (!daemonIdentity || conn.state === 'connected') {
+    if (!hasDaemonSession || isConnConnected) {
       setShowReconnectNotice(false)
       return
     }
     const timer = window.setTimeout(() => setShowReconnectNotice(true), RECONNECT_NOTICE_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [daemonIdentity, conn.state])
+  }, [hasDaemonSession, isConnConnected])
   const connectionKey = daemonIdentity
   const activeServerInfo = conn.serverInfo ?? (daemonIdentity ? sessionServerInfo : null)
   const multiHost = remote && activeServerInfo?.multiHost === true
@@ -647,7 +654,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         title: session.title || session.agentKind || sessionId,
         statusDot: {
           ...dot,
-          icon: sessionPurpose(session) === 'terminal' ? 'terminal' : 'chat',
           label: agentStatusLabel(session.execution?.status ?? session.status, t)
         },
         closable: true
@@ -775,7 +781,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           onClick={() =>
             parent.management === 'archived'
               ? setDetailsId(parent.sessionId)
-              : handleSelectSession(parent.sessionId)
+              : handleNavigateRelatedSession(parent.sessionId)
           }
         >
           {t('worker.backToMainPill')}
@@ -807,7 +813,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           ? [{
               id: 'parent',
               label: t('tools.parent'),
-              onSelect: () => parent.management === 'archived' ? setDetailsId(parent.sessionId) : handleSelectSession(parent.sessionId)
+              onSelect: () => parent.management === 'archived' ? setDetailsId(parent.sessionId) : handleNavigateRelatedSession(parent.sessionId)
             }]
           : []),
         {
@@ -840,7 +846,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const taskAssignees = useMemo(
     () =>
       botEnabled
-        ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; const adapter = adapters.find(a => a.kind === b.agentKind); return { id: b.botId, name: b.name, host, agentKind: b.agentKind, supportedSafetyModes: adapter?.supportedSafetyModes, nativeLaunchModes: adapter?.nativeLaunchModes } })
+        ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; const adapter = adapters.find(a => a.kind === b.agentKind); return { id: b.botId, name: b.name, host, icon: b.icon, agentKind: b.agentKind, supportedSafetyModes: adapter?.supportedSafetyModes, nativeLaunchModes: adapter?.nativeLaunchModes } })
         : [],
     [bots, botEnabled, catalog, pluginsByHost]
   )
@@ -851,7 +857,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         .map((w) => ({
           id: w.workspaceId,
           name: w.name,
-          host: resourceHost(w.workspaceId)
+          host: resourceHost(w.workspaceId),
+          icon: w.icon
         })),
     [workspaces, network.peerHosts]
   )
@@ -1041,6 +1048,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         const title = s.title?.trim() || (kind === 'terminal' ? 'Terminal' : scopeName || s.sessionId)
         const mirror = resolveTaskSessionMirror(s.sessionId) ?? { state: 'idle' as const }
         const dormant = (s.execution?.status ?? s.status) === 'dormant'
+        const parentSessionId =
+          resolveParentSessionId(s, localNodeId) ?? orphanParentByWorkerId.get(s.sessionId)
         return [
           {
             id: s.sessionId,
@@ -1050,12 +1059,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             kind,
             updatedAtMs: s.updatedAtMs ?? s.createdAtMs ?? 0,
             mirror,
-            ...(dormant ? { dormant: true } : {})
+            ...(dormant ? { dormant: true } : {}),
+            ...(parentSessionId ? { parentSessionId } : {})
           }
         ]
       })
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-  }, [sessions, workspacesById, botsById, botEnabled, resolveTaskSessionMirror])
+  }, [
+    sessions,
+    workspacesById,
+    botsById,
+    botEnabled,
+    resolveTaskSessionMirror,
+    localNodeId,
+    orphanParentByWorkerId
+  ])
 
   const pages = configuredPlugins.filter((plugin): plugin is PagePlugin => !!plugin.page && tools.activePlugins.includes(plugin))
   useLayoutEffect(() => {
@@ -1442,6 +1460,28 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
 
   const showingSession = presenting && tools.focusedResource?.sessionId === pageSession
+  const embeddedPageContextRef = useRef<{
+    readonly active: boolean
+    readonly selection: PageSelection | undefined
+  }>({ active: false, selection: undefined })
+  embeddedPageContextRef.current = {
+    active: Boolean(activePage && showingSession && pageHistory.frame?.selection?.id),
+    selection: pageHistory.frame?.selection
+  }
+
+  const handleNavigateRelatedSession = useCallback(
+    (targetSessionId: string): OpenSessionOutcome => {
+      const ctx = embeddedPageContextRef.current
+      if (ctx.active && ctx.selection?.id) {
+        return openPageNavigation({
+          ...ctx.selection,
+          sessionId: targetSessionId
+        })
+      }
+      return handleSelectSession(targetSessionId)
+    },
+    [openPageNavigation, handleSelectSession]
+  )
   const pageShellSlots: PageShellSlots = {
     active: Boolean(activePage),
     overlay: overlaySessions,
@@ -1556,7 +1596,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         const stat = projectRailStats.get(wsId)
         return {
           pending: Boolean(stat && (stat.attention || stat.pending > 0)),
-          running: Boolean(stat?.running)
+          running: Boolean(stat?.running),
+          error: Boolean(stat?.error)
         }
       }}
       pluginEntries={renderPluginEntries(true)}
@@ -1792,31 +1833,186 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const localWorkbench = typeof document !== 'undefined' && !!document.querySelector('meta[name="harbor-local"]')
 
+  const [autoReconnecting, setAutoReconnecting] = useState(false)
+  const reconnectAttemptRef = useRef(0)
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastReconnectTriggerAtRef = useRef<number | null>(null)
+  const reconnectInFlightRef = useRef(false)
+  const mountedRef = useRef(true)
   useEffect(() => {
-    if (remote || conn.needsLaunch || conn.revoked || !sharedProtocolClient.getConfig().token) return
-    if (conn.state !== 'disconnected' && conn.state !== 'error' && conn.state !== 'host_offline') return
-    const timer = setTimeout(() => { void sharedProtocolClient.connect() }, 1500)
-    return () => clearTimeout(timer)
-  }, [remote, conn.state, conn.needsLaunch, conn.revoked])
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
-  // Direct/local mode foreground wakeup: reconnect immediately if already dropped,
-  // or probe lightly to catch silently dead sockets after tab suspension / sleep.
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleNextAutoReconnect = useCallback(() => {
+    if (remote || !mountedRef.current) return
+    const snap = sharedProtocolClient.getConnectionSnapshot()
+    if (
+      snap.state === 'connected' ||
+      snap.state === 'connecting' ||
+      snap.state === 'authenticating'
+    ) {
+      return
+    }
+    if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(snap)) {
+      clearReconnectTimer()
+      setAutoReconnecting(false)
+      return
+    }
+    setAutoReconnecting(true)
+    if (typeof document !== 'undefined' && document.hidden) {
+      clearReconnectTimer()
+      return
+    }
+    if (reconnectTimerRef.current !== null || reconnectInFlightRef.current) return
+    const delayMs = computeReconnectBackoffMs(reconnectAttemptRef.current)
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null
+      if (!mountedRef.current || remote) return
+      if (typeof document !== 'undefined' && document.hidden) return
+      const current = sharedProtocolClient.getConnectionSnapshot()
+      if (
+        current.state === 'connected' ||
+        !sharedProtocolClient.getConfig().token ||
+        isUnrecoverableConnectionError(current)
+      ) {
+        setAutoReconnecting(false)
+        return
+      }
+      reconnectInFlightRef.current = true
+      void sharedProtocolClient.connect({ reconnecting: true }).then((res) => {
+        reconnectInFlightRef.current = false
+        if (!mountedRef.current || remote) return
+        const after = sharedProtocolClient.getConnectionSnapshot()
+        if (res.ok || after.state === 'connected') return
+        if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(after)) {
+          setAutoReconnecting(false)
+          return
+        }
+        reconnectAttemptRef.current += 1
+        scheduleNextAutoReconnect()
+      })
+    }, delayMs)
+  }, [remote, clearReconnectTimer])
+
+  const triggerImmediateReconnect = useCallback(
+    (source: 'manual' | 'wake') => {
+      if (remote || !mountedRef.current) return
+      const snap = sharedProtocolClient.getConnectionSnapshot()
+      if (snap.state === 'connected' || snap.revoked || snap.needsLaunch) return
+      if (!sharedProtocolClient.getConfig().token) return
+      if (source === 'wake' && isUnrecoverableConnectionError(snap)) return
+      const now = Date.now()
+      if (
+        lastReconnectTriggerAtRef.current !== null &&
+        now - lastReconnectTriggerAtRef.current < RECONNECT_TRIGGER_COOLDOWN_MS
+      ) {
+        return
+      }
+      lastReconnectTriggerAtRef.current = now
+      reconnectAttemptRef.current = 0
+      clearReconnectTimer()
+      if (!isUnrecoverableConnectionError(snap)) {
+        setAutoReconnecting(true)
+      }
+      if (reconnectInFlightRef.current) return
+      reconnectInFlightRef.current = true
+      void sharedProtocolClient
+        .connect({ reconnecting: true, manual: source === 'manual' })
+        .then((res) => {
+          reconnectInFlightRef.current = false
+          if (!mountedRef.current || remote) return
+          const after = sharedProtocolClient.getConnectionSnapshot()
+          if (res.ok || after.state === 'connected') return
+          if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(after)) {
+            setAutoReconnecting(false)
+            return
+          }
+          reconnectAttemptRef.current = 1
+          scheduleNextAutoReconnect()
+        })
+    },
+    [remote, clearReconnectTimer, scheduleNextAutoReconnect]
+  )
+
+  useEffect(() => {
+    if (remote) return
+    if (conn.state === 'connected') {
+      clearReconnectTimer()
+      setAutoReconnecting(false)
+      lastReconnectTriggerAtRef.current = null
+      const stableTimer = setTimeout(() => {
+        reconnectAttemptRef.current = 0
+      }, RECONNECT_STABLE_RESET_MS)
+      return () => clearTimeout(stableTimer)
+    }
+    if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(conn)) {
+      clearReconnectTimer()
+      setAutoReconnecting(false)
+      return
+    }
+    if (
+      conn.state === 'disconnected' ||
+      conn.state === 'error' ||
+      conn.state === 'host_offline'
+    ) {
+      scheduleNextAutoReconnect()
+    }
+  }, [
+    remote,
+    conn.state,
+    conn.needsLaunch,
+    conn.revoked,
+    conn.lanStopped,
+    conn.authFailed,
+    conn.versionMismatch,
+    conn.compatError,
+    clearReconnectTimer,
+    scheduleNextAutoReconnect
+  ])
+
+  useEffect(() => clearReconnectTimer, [clearReconnectTimer])
+
+  useEffect(() => {
+    if (remote) return
+    return sharedProtocolClient.onManualConnect(() => {
+      reconnectAttemptRef.current = 0
+      clearReconnectTimer()
+    })
+  }, [remote, clearReconnectTimer])
+
+  // Direct/local mode foreground wakeup: pause background timers when hidden,
+  // reconnect immediately if already dropped, or probe lightly to catch silently dead sockets.
   useEffect(() => {
     if (remote) return
     let probing = false
     const wake = () => {
-      if (document.hidden) return
+      if (document.hidden) {
+        clearReconnectTimer()
+        return
+      }
       const snap = sharedProtocolClient.getConnectionSnapshot()
       if (snap.needsLaunch || !sharedProtocolClient.getConfig().token) return
-      if (snap.state === 'disconnected' || snap.state === 'error') {
-        void sharedProtocolClient.connect()
-      } else if (snap.state === 'connected' && !probing) {
+      if (snap.state !== 'connected') {
+        if (!isUnrecoverableConnectionError(snap)) {
+          triggerImmediateReconnect('wake')
+        }
+      } else if (!probing) {
         probing = true
         void sharedProtocolClient.probe(5000).then((alive) => {
           probing = false
           if (!alive && snap === sharedProtocolClient.getConnectionSnapshot()) {
             sharedProtocolClient.disconnect()
-            void sharedProtocolClient.connect()
+            triggerImmediateReconnect('wake')
           }
         })
       }
@@ -1827,7 +2023,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', wake)
     }
-  }, [remote])
+  }, [remote, clearReconnectTimer, triggerImmediateReconnect])
 
   const resolveLocalImageUrl = useCallback(
     (localPath: string): string | null => {
@@ -1929,12 +2125,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setDetailsId(targetSessionId)
         return
       }
-      handleSelectSession(targetSessionId)
+      handleNavigateRelatedSession(targetSessionId)
     }
 
     const toMascotItem = (w: SessionRecord): ShellComposerPerchItem => {
       const wHost = resourceHost(w.sessionId)
       const wBot = w.botId ? botsById.get(w.botId) : undefined
+      const wWs = !w.botId ? workspacesById.get(w.workspaceId) : undefined
       const scopeKind: 'project' | 'bot' = w.botId ? 'bot' : 'project'
       let scopeLabel: string
       if (w.botId) {
@@ -1942,10 +2139,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         const showHost = Boolean((hasConfiguredPeers && wHost) || (wHost && wHost !== host))
         scopeLabel = showHost ? `${botName} · ${hostLabel(w.sessionId)}` : botName
       } else {
-        const wsName = workspacesById.get(w.workspaceId)?.name ?? t('tools.unavailableProject')
+        const wsName = wWs?.name ?? t('tools.unavailableProject')
         const showHost = Boolean(hasConfiguredPeers && wHost)
         scopeLabel = showHost ? `${wsName} · ${hostLabel(w.sessionId)}` : wsName
       }
+      const scopeIcon = w.botId ? wBot?.icon : wWs?.icon
+      const scopeSeed = w.botId
+        ? wBot
+          ? wBot.name || wBot.botId
+          : undefined
+        : wWs
+          ? wWs.name || wWs.workspaceId
+          : undefined
       return {
         sessionId: w.sessionId,
         title: w.title?.trim() || scopeLabel || w.sessionId,
@@ -1955,6 +2160,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         updatedAtMs: w.updatedAtMs || w.createdAtMs || 0,
         scopeKind,
         scopeLabel,
+        scopeIcon,
+        scopeSeed,
         agentKind: w.agentKind,
         relativeTime: formatRelativeTime(w.updatedAtMs || w.createdAtMs || 0, nowMs, locale),
         archived: w.management === 'archived'
@@ -2075,7 +2282,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         ) {
           return
         }
-        return () => (source.management === 'archived' ? setDetailsId(id) : handleSelectSession(id))
+        return () => (source.management === 'archived' ? setDetailsId(id) : handleNavigateRelatedSession(id))
       },
       onLaunchAgent: !offline ? () => { void handleNewBotChat(selectedBot.botId) } : undefined,
       emptyDescription: t('bot.emptyDesc'),
@@ -2092,9 +2299,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const openConnection = () => openSettings({ section: 'connection' })
   // Never mask a disconnected/failed connection as 'connected' (M3).
   const displayConn: ConnectionSnapshot = { ...conn, serverInfo: activeServerInfo }
+  const effectiveConn: ConnectionSnapshot =
+    !remote &&
+    autoReconnecting &&
+    displayConn.state !== 'connected' &&
+    !isUnrecoverableConnectionError(displayConn)
+      ? { ...displayConn, state: 'reconnecting' }
+      : displayConn
   useLayoutEffect(() => {
     publishConnectionRuntime({
-      conn: displayConn,
+      conn: effectiveConn,
       remote,
       canManageLan,
       multiHost,
@@ -2191,13 +2405,14 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         </header>
         <ShellBanners
           remote={remote}
-          conn={conn}
+          conn={effectiveConn}
           connectionKey={connectionKey}
           showReconnectNotice={showReconnectNotice}
           syncFailed={syncFailed}
           terminalError={terminalError}
           bulkFailure={bulkFailure}
           onOpenConnection={openConnection}
+          onReconnect={() => triggerImmediateReconnect('manual')}
           onClearTerminalError={clearTerminalError}
           onClearBulkFailure={() => setBulkFailure(0)}
         />
@@ -2449,7 +2664,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 if(!target)return
                 if(target.management==='archived')return setDetailsId(id)
                 setDetailsId(null)
-                handleSelectSession(id)
+                handleNavigateRelatedSession(id)
               }}
               origin={origLabel}
               workspace={
@@ -2474,7 +2689,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }}}><DefaultsContext.Provider value={defaults}><WorkbenchPluginActionsContext.Provider value={{ actions: tools.pluginActions, disabled: settingsDirty }}>
           <settingsPlugin.Center initial={settings} onLocation={openSettings} onDirtyChange={setSettingsDirty} sections={sections}
             workbenchActions={tools.workbenchActions}
-            conn={conn}
+            conn={effectiveConn}
             sources={{
               bot: { placeholder: 'prefs.chooseBot', current: activeBotId ?? undefined,
                 options: bots.map(b => ({ value: b.botId, label: hasConfiguredPeers ? b.name + ' · ' + hostLabel(b.botId) : b.name })) },

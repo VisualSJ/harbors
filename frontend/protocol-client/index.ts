@@ -47,6 +47,7 @@ export {
   readInitialConnectionConfig,
   readLocalBuildId,
   saveConnectionConfig,
+  type ConnectOptions,
   type ConnectionState,
   type ConnectionSnapshot,
   type HarborHostBridge,

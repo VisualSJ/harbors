@@ -16,7 +16,18 @@ export {
   type HostLabelProps,
   type HostTone
 } from './internal/Badge.js'
-export { StatusDot, StatusIcon, type StatusDotProps, type StatusDotTone } from './internal/StatusDot.js'
+export {
+  StatusDot,
+  StatusIcon,
+  type StatusDotProps,
+  type StatusDotTone,
+  type StatusIconProps
+} from './internal/StatusDot.js'
+export {
+  SessionKindIcon,
+  type SessionKind,
+  type SessionKindIconProps
+} from './internal/SessionKindIcon.js'
 export {
   Panel,
   PanelHeaderSlotContext,

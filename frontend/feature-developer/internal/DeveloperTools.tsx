@@ -10,6 +10,7 @@ interface Inspection {
 }
 interface Props {
   readonly visible: boolean
+  readonly connected?: boolean
   readonly connectionKey: string
   readonly host?: string
   readonly hosts?: readonly { readonly id: string; readonly name: string }[]
@@ -112,9 +113,10 @@ export function DeveloperTools(props: Props) {
   useLayoutEffect(() => { services.current = props })
 
   // An incremental read is the observation channel. At most one is in flight.
-  // Stop polling while hidden, including when another tab or host is selected.
+  // Stop polling while hidden, disconnected, or when another tab or host is selected.
+  const connected = props.connected ?? true
   useEffect(() => {
-    if (!props.visible || paused || !props.connectionKey) return
+    if (!props.visible || paused || !props.connectionKey || !connected) return
     const controller = new AbortController()
     const { signal } = controller
     let timer: ReturnType<typeof setTimeout>
@@ -147,7 +149,7 @@ export function DeveloperTools(props: Props) {
     }
     void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [props.visible, props.connectionKey, paused])
+  }, [props.visible, props.connectionKey, paused, connected])
 
   function clear() {
     cursor.current = { ...cursor.current, since: Date.now(), dropped: -1 }

@@ -1,8 +1,7 @@
-import { useLayoutEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { isRecurringSchedule, resourceHost, type TaskSessionMirror } from '@harbor/contracts'
 import {
-  BotIcon,
-  ChatIcon,
+  ArchiveIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -10,9 +9,9 @@ import {
   FlagIcon,
   PauseIcon,
   RepeatIcon,
+  SessionKindIcon,
   StatusDot,
   StatusIcon,
-  TerminalIcon,
   Tooltip,
   useI18n
 } from '../../design-system/index.js'
@@ -31,10 +30,9 @@ import {
   resolveLinkedSessions,
   sessionTargets,
   summarizeTaskSessions,
+  taskSessionIds,
   type TaskLinkedSessionOption
 } from './task-view.js'
-
-const FOLDED_PAGE_STEP = 10
 
 export function taskPath(rows: readonly HostedTask[], task: HostedTask) {
   const path = [task]
@@ -48,12 +46,6 @@ export function taskPath(rows: readonly HostedTask[], task: HostedTask) {
     id = parent.parent
   }
   return path
-}
-
-function sessionKindIcon(kind: TaskLinkedSessionOption['kind']) {
-  if (kind === 'bot') return <BotIcon size={13} aria-hidden />
-  if (kind === 'terminal') return <TerminalIcon size={13} aria-hidden />
-  return <ChatIcon size={13} aria-hidden />
 }
 
 export type TaskSortMode = 'smart' | 'priority' | 'due' | 'created'
@@ -182,7 +174,12 @@ export interface TaskTreeProps {
   readonly archivedRoots: readonly HostedTask[]
   readonly today: string
   readonly searching: boolean
-  readonly showArchived?: boolean
+  readonly matchedKeys?: ReadonlySet<string>
+  readonly archiveActive?: boolean
+  readonly closedUnarchivedRootCount?: number
+  readonly archivedRootCount?: number
+  readonly matchedArchiveCount?: number
+  readonly archiveReadOnly?: boolean
   readonly creatingDraftTitle?: string
   readonly busy?: boolean
   readonly relations: ReturnType<typeof taskRelations>
@@ -200,6 +197,8 @@ export interface TaskTreeProps {
   readonly onOpen: (task: HostedTask, sessionId?: string) => void
   readonly onComplete: (task: HostedTask) => void
   readonly onReopen: (task: HostedTask) => void
+  readonly onOpenArchiveView?: () => void
+  readonly onArchiveAllClosed?: () => void
 }
 
 export function TaskTree({
@@ -211,7 +210,12 @@ export function TaskTree({
   archivedRoots,
   today,
   searching,
-  showArchived = false,
+  matchedKeys,
+  archiveActive = false,
+  closedUnarchivedRootCount,
+  archivedRootCount,
+  matchedArchiveCount,
+  archiveReadOnly = false,
   creatingDraftTitle,
   busy,
   relations,
@@ -228,7 +232,9 @@ export function TaskTree({
   onFocusDraft,
   onOpen,
   onComplete,
-  onReopen
+  onReopen,
+  onOpenArchiveView,
+  onArchiveAllClosed
 }: TaskTreeProps) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -236,30 +242,35 @@ export function TaskTree({
   const [inProgressOpen, setInProgressOpen] = useState(true)
   const [upcomingOpen, setUpcomingOpen] = useState(true)
   const [todoOpen, setTodoOpen] = useState(true)
-  const [completedOpen, setCompletedOpen] = useState(false)
-  const [archivedOpen, setArchivedOpen] = useState(false)
-  const [completedLimit, setCompletedLimit] = useState(FOLDED_PAGE_STEP)
-  const [archivedLimit, setArchivedLimit] = useState(FOLDED_PAGE_STEP)
+  const [closedSubtaskOverrides, setClosedSubtaskOverrides] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map()
+  )
 
   const selectedTask =
-    selection && creatingDraftTitle === undefined
+    selection && creatingDraftTitle === undefined && !archiveActive
       ? allRows.find((r) => r.id === selection.id && (r.host ?? '') === selection.host)
       : undefined
+  const selectedTaskKey = selectedTask ? taskKey(selectedTask) : undefined
   const selectedPath = selectedTask ? taskPath(allRows, selectedTask) : []
   const selectedRoot = selectedPath[0]
 
-  useLayoutEffect(() => {
-    if (showArchived) setArchivedOpen(true)
-  }, [showArchived])
+  useEffect(() => {
+    setClosedSubtaskOverrides((prev) => {
+      if (prev.size === 0) return prev
+      const next = new Map<string, boolean>()
+      for (const [k, val] of prev) {
+        if (val) next.set(k, true)
+      }
+      return next.size === prev.size ? prev : next
+    })
+  }, [selectedTaskKey, searching])
 
-  // Auto-open any collapsed section when selection navigates to a task inside it
+  // Auto-open any collapsed open section when selection navigates to a task inside it
   useLayoutEffect(() => {
-    if (!selectedRoot) return
-    if (selectedRoot.archived) {
-      setArchivedOpen(true)
-    } else if (selectedRoot.status === 'done' || selectedRoot.status === 'cancelled') {
-      setCompletedOpen(true)
-    } else if (selectedRoot.status === 'in_progress') {
+    if (!selectedRoot || selectedRoot.archived || selectedRoot.status === 'done' || selectedRoot.status === 'cancelled') {
+      return
+    }
+    if (selectedRoot.status === 'in_progress') {
       setInProgressOpen(true)
     } else if (isUpcomingScheduledTask(selectedRoot)) {
       setUpcomingOpen(true)
@@ -283,20 +294,65 @@ export function TaskTree({
     childrenByParent.set(parentKey, group)
   }
 
-  function renderSessionLinks(owner: HostedTask) {
-    const resolved = resolveLinkedSessions(owner, { sessionsById, resolveMirror, botName, locale })
+  function subtreeIntersects(start: HostedTask, keys: ReadonlySet<string>): boolean {
+    const visited = new Set<string>()
+    const stack: HostedTask[] = [start]
+    while (stack.length > 0) {
+      const cur = stack.pop()!
+      const curKey = taskKey(cur)
+      if (visited.has(curKey)) continue
+      visited.add(curKey)
+      if (keys.has(curKey)) return true
+      for (const child of childrenByParent.get(curKey) ?? []) {
+        if (!child.archived) stack.push(child)
+      }
+    }
+    return false
+  }
+
+  function resolveActiveLinkedSessionId(owner: HostedTask): string | undefined {
+    if (
+      creatingDraftTitle !== undefined ||
+      archiveActive ||
+      selection?.id !== owner.id ||
+      (selection?.host ?? '') !== (owner.host ?? '') ||
+      !selection?.sessionId
+    ) {
+      return undefined
+    }
+    const linkedIds = new Set(taskSessionIds(owner))
+    const seen = new Set<string>()
+    let cur: string | undefined = selection.sessionId
+    while (cur && !seen.has(cur)) {
+      if (linkedIds.has(cur)) return cur
+      seen.add(cur)
+      cur = sessionsById.get(cur)?.parentSessionId
+    }
+    return undefined
+  }
+
+  function renderSessionLinks(owner: HostedTask, activeLinkedSessionId?: string) {
+    if (owner.archived || owner.status === 'done' || owner.status === 'cancelled') {
+      return { nodes: [] as ReactNode[], hasActiveSessionRow: false }
+    }
+    const resolved = resolveLinkedSessions(owner, { sessionsById, resolveMirror, botName, locale }).filter(
+      (item) => {
+        const isActive = activeLinkedSessionId === item.id
+        if (isActive) return true
+        const isClosedOrExited = (item.isClosed || item.mirror.state === 'exited') && !item.isLaunchFailed
+        return !isClosedOrExited
+      }
+    )
     const titleCounts = new Map<string, number>()
     for (const item of resolved) {
       const key = item.title.trim().toLowerCase()
       titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1)
     }
 
-    return resolved.map((item) => {
-      const isActive =
-        creatingDraftTitle === undefined &&
-        selection?.id === owner.id &&
-        (selection?.host ?? '') === (owner.host ?? '') &&
-        selection?.sessionId === item.id
+    let hasActiveSessionRow = false
+    const nodes = resolved.map((item) => {
+      const isActive = activeLinkedSessionId === item.id
+      if (isActive) hasActiveSessionRow = true
 
       const hasDuplicateTitle = (titleCounts.get(item.title.trim().toLowerCase()) ?? 0) > 1
       const isRemote = Boolean(resourceHost(item.id) || item.isRemoteOffline)
@@ -332,12 +388,13 @@ export function TaskTree({
           }}
         >
           <StatusIcon tone={item.tone} pulse={item.pulse} title={item.stateText}>
-            {sessionKindIcon(item.kind)}
+            <SessionKindIcon kind={item.kind} size={16} />
           </StatusIcon>
           <span className="task-tree__session-title">{displayLabel}</span>
         </button>
       )
     })
+    return { nodes, hasActiveSessionRow }
   }
 
   function renderTaskNode(
@@ -351,15 +408,28 @@ export function TaskTree({
     const nested = (childrenByParent.get(key) ?? []).filter(
       (c) => options.includeArchivedChildren || !c.archived
     )
-    const sessionNodes = renderSessionLinks(row)
-    const hasBranch = sessionNodes.length > 0 || nested.length > 0
+    const isClosed = row.status === 'done' || row.status === 'cancelled' || row.archived
+    const openNested = isClosed
+      ? nested
+      : nested.filter((c) => c.status !== 'done' && c.status !== 'cancelled')
+    const closedNested = isClosed
+      ? []
+      : nested.filter((c) => c.status === 'done' || c.status === 'cancelled')
+    const activeLinkedSessionId = resolveActiveLinkedSessionId(row)
+    const { nodes: sessionNodes, hasActiveSessionRow } = renderSessionLinks(row, activeLinkedSessionId)
+    const hasBranch = sessionNodes.length > 0 || openNested.length > 0 || closedNested.length > 0
+
+    const autoExpandClosed =
+      closedNested.length > 0 &&
+      ((searching && Boolean(matchedKeys && closedNested.some((c) => subtreeIntersects(c, matchedKeys)))) ||
+        Boolean(selectedTaskKey && closedNested.some((c) => subtreeIntersects(c, new Set([selectedTaskKey])))))
+    const isClosedSubtasksOpen = closedSubtaskOverrides.get(key) ?? autoExpandClosed
 
     const summary = summarizeTaskSessions(
       row,
       { sessionsById, resolveMirror, botName, locale },
       attention.get(key)
     )
-    const isClosed = row.status === 'done' || row.status === 'cancelled' || row.archived
     const hasLiveSession = !isClosed && Boolean(summary && (summary.heat !== 'cool' || summary.pulse))
 
     const waiting = relations.waiting.get(key)
@@ -370,10 +440,11 @@ export function TaskTree({
     const writable = canChange(row) && canEditTask(row)
     const canToggleCheck = row.status === 'done' || row.status === 'cancelled' ? writable : writable && !isBlocked
     const isSelected =
+      !archiveActive &&
       creatingDraftTitle === undefined &&
       selection?.id === row.id &&
       (selection?.host ?? '') === (row.host ?? '') &&
-      !selection?.sessionId
+      (!selection?.sessionId || !hasActiveSessionRow)
 
     const count = row.host ? progressByHost?.get(row.host)?.get(row.id) : progress.get(row.id)
     const dueInfo = row.due != null ? formatShortDue(row.due, today, locale) : undefined
@@ -493,7 +564,39 @@ export function TaskTree({
         {hasBranch && (
           <div className="task-tree__children">
             {sessionNodes}
-            {nested.map((child) => renderTaskNode(child, nextAncestors, options))}
+            {openNested.map((child) => renderTaskNode(child, nextAncestors, options))}
+            {closedNested.length > 0 && (
+              <div className="task-tree__closed-subtasks" data-parent-id={key}>
+                <button
+                  type="button"
+                  className="task-tree__closed-subtasks-toggle"
+                  aria-expanded={isClosedSubtasksOpen}
+                  onClick={() => {
+                    setClosedSubtaskOverrides((prev) => {
+                      const next = new Map(prev)
+                      next.set(key, !isClosedSubtasksOpen)
+                      return next
+                    })
+                  }}
+                >
+                  {isClosedSubtasksOpen ? (
+                    <ChevronDownIcon size={11} aria-hidden />
+                  ) : (
+                    <ChevronRightIcon size={11} aria-hidden />
+                  )}
+                  <span>
+                    {closedNested.every((c) => c.status === 'done')
+                      ? l(`已完成 ${closedNested.length} 项`, `${closedNested.length} completed`)
+                      : l(`已结束 ${closedNested.length} 项`, `${closedNested.length} closed`)}
+                  </span>
+                </button>
+                {isClosedSubtasksOpen && (
+                  <div className="task-tree__closed-subtasks-list">
+                    {closedNested.map((child) => renderTaskNode(child, nextAncestors, options))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -501,18 +604,17 @@ export function TaskTree({
   }
 
   const hasOpenTasks = inProgressRoots.length > 0 || upcomingRoots.length > 0 || todoRoots.length > 0
-  const hasAnyContent =
-    hasOpenTasks ||
-    closedRoots.length > 0 ||
-    archivedRoots.length > 0 ||
-    creatingDraftTitle !== undefined
+  const effectiveClosedCount = closedUnarchivedRootCount ?? closedRoots.length
+  const effectiveArchivedCount = archivedRootCount ?? archivedRoots.length
+  const totalArchiveCount = effectiveClosedCount + effectiveArchivedCount
+  const showArchiveBar = Boolean(
+    onOpenArchiveView &&
+      (totalArchiveCount > 0 || archiveActive || (searching && (matchedArchiveCount ?? 0) > 0))
+  )
 
-  const showArchivedGroup = archivedRoots.length > 0 && (showArchived || Boolean(selectedRoot?.archived))
   const isInProgressExpanded = searching || inProgressOpen
   const isUpcomingExpanded = searching || upcomingOpen
   const isTodoExpanded = searching || todoOpen
-  const isCompletedExpanded = searching || completedOpen
-  const isArchivedExpanded = searching || archivedOpen
 
   return (
     <nav className="task-tree" aria-label={l('任务与会话清单', 'Tasks and sessions')}>
@@ -528,7 +630,7 @@ export function TaskTree({
         </button>
       )}
 
-      {!hasAnyContent ? (
+      {!hasOpenTasks && creatingDraftTitle === undefined ? (
         <p className="task-tree__empty">{emptyText}</p>
       ) : (
         <>
@@ -580,75 +682,42 @@ export function TaskTree({
               {isTodoExpanded && todoRoots.map((row) => renderTaskNode(row, new Set()))}
             </div>
           )}
-
-          {(closedRoots.length > 0 || showArchivedGroup) && (
-            <div className="task-tree__folds">
-              {closedRoots.length > 0 && (
-                <div className="task-tree__fold-section" data-fold="completed">
-                  <div className="task-tree__fold-head">
-                    <button
-                      type="button"
-                      className="task-tree__fold-toggle task-tree__fold-toggle--quiet"
-                      aria-expanded={isCompletedExpanded}
-                      onClick={() => setCompletedOpen(!isCompletedExpanded)}
-                    >
-                      {isCompletedExpanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
-                      <span>{l('已完成', 'Completed')}</span>
-                    </button>
-                  </div>
-                  {isCompletedExpanded && (
-                    <div className="task-tree__fold-body">
-                      {closedRoots.slice(0, searching ? closedRoots.length : completedLimit).map((row) =>
-                        renderTaskNode(row, new Set())
-                      )}
-                      {!searching && closedRoots.length > completedLimit && (
-                        <button
-                          type="button"
-                          className="task-tree__more-btn"
-                          onClick={() => setCompletedLimit((n) => n + FOLDED_PAGE_STEP)}
-                        >
-                          {l('展开更多', 'Show more')}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {showArchivedGroup && (
-                <div className="task-tree__fold-section" data-fold="archived">
-                  <div className="task-tree__fold-head">
-                    <button
-                      type="button"
-                      className="task-tree__fold-toggle task-tree__fold-toggle--quiet"
-                      aria-expanded={isArchivedExpanded}
-                      onClick={() => setArchivedOpen(!isArchivedExpanded)}
-                    >
-                      {isArchivedExpanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
-                      <span>{l('已归档', 'Archived')}</span>
-                    </button>
-                  </div>
-                  {isArchivedExpanded && (
-                    <div className="task-tree__fold-body">
-                      {archivedRoots.slice(0, searching ? archivedRoots.length : archivedLimit).map((row) =>
-                        renderTaskNode(row, new Set(), { includeArchivedChildren: true })
-                      )}
-                      {!searching && archivedRoots.length > archivedLimit && (
-                        <button
-                          type="button"
-                          className="task-tree__more-btn"
-                          onClick={() => setArchivedLimit((n) => n + FOLDED_PAGE_STEP)}
-                        >
-                          {l('展开更多', 'Show more')}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
         </>
+      )}
+
+      {showArchiveBar && (
+        <div className="task-tree__archive-bar">
+          <button
+            type="button"
+            className="task-tree__archive-btn"
+            data-archive-entry="true"
+            data-active={archiveActive || undefined}
+            aria-current={archiveActive ? 'page' : undefined}
+            onClick={onOpenArchiveView}
+          >
+            <ArchiveIcon size={13} aria-hidden />
+            <span className="task-tree__archive-label">{l('已结束与归档', 'Closed & Archived')}</span>
+            {searching && (matchedArchiveCount ?? 0) > 0 ? (
+              <small className="task-tree__archive-match">
+                {l(`(匹配 ${matchedArchiveCount} 项)`, `(${matchedArchiveCount} matches)`)}
+              </small>
+            ) : (
+              <small className="task-tree__archive-count">{totalArchiveCount}</small>
+            )}
+          </button>
+          {effectiveClosedCount > 0 && onArchiveAllClosed && (
+            <button
+              type="button"
+              className="task-tree__archive-quick"
+              data-archive-quick="true"
+              disabled={Boolean(busy || archiveReadOnly)}
+              title={l('归档全部未归档的已结束任务', 'Archive all closed tasks')}
+              onClick={onArchiveAllClosed}
+            >
+              {l('一键归档', 'Archive all')}
+            </button>
+          )}
+        </div>
       )}
     </nav>
   )

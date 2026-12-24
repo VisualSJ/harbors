@@ -50,6 +50,7 @@ export function useTaskList(
   const [state, setState] = useState<{ rows: HostedTask[]; error?: string; synced?: number } | undefined>()
   const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)
   const seq = useRef(0)
+  const initialLoadedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     return client.onConnectionState((snap) => setConnState(snap.state))
@@ -72,8 +73,14 @@ export function useTaskList(
     }
   }
 
+  const isConnected = connState === 'connected'
+
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      initialLoadedKeyRef.current = null
+      return
+    }
+    const selectionKey = String(selected ?? '')
     let pending = false
     let dirty = false
     const trigger = () => {
@@ -90,6 +97,17 @@ export function useTaskList(
         }
       })
     }
+    if (!isConnected) {
+      if (initialLoadedKeyRef.current !== selectionKey) {
+        initialLoadedKeyRef.current = selectionKey
+        trigger()
+      }
+      return () => {
+        dirty = false
+        seq.current += 1
+      }
+    }
+    initialLoadedKeyRef.current = selectionKey
     trigger()
     const timer = setInterval(trigger, 4000)
     const unsubscribe = client.onServerEvent((event) => {
@@ -103,7 +121,7 @@ export function useTaskList(
       clearInterval(timer)
       seq.current += 1
     }
-  }, [active, selected])
+  }, [active, selected, isConnected])
 
   const rows = state?.rows ?? []
   const loadError = state?.error ?? ''

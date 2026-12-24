@@ -154,8 +154,20 @@ async function refresh() {
   }
 }
 
-export function startReleases(shared: Record<string, unknown>) {
+export interface ReleaseConnectionSource {
+  getConnectionSnapshot(): { readonly state: string }
+  onConnectionState(listener: (snapshot: { readonly state: string }) => void): () => void
+}
+
+let stopActiveReleasePolling: (() => void) | undefined
+
+export function startReleases(
+  shared: Record<string, unknown>,
+  connection?: ReleaseConnectionSource
+) {
   if (!document.querySelector('meta[name="harbor-local"]')) return false
+  stopActiveReleasePolling?.()
+  stopActiveReleasePolling = undefined
   Object.assign(host, {
     __harborSDK: Object.freeze({
       react: React,
@@ -165,11 +177,34 @@ export function startReleases(shared: Record<string, unknown>) {
       ...shared
     })
   })
+  const isConnected = () => !connection || connection.getConnectionSnapshot().state === 'connected'
+  const isVisible = () => typeof document === 'undefined' || !document.hidden
   const poll = () => {
-    if (sessionStorage.getItem('harbor.local')) void refresh()
+    if (sessionStorage.getItem('harbor.local') && isConnected() && isVisible()) {
+      void refresh()
+    }
   }
   poll()
-  window.setInterval(poll, 3000)
+  const timer = window.setInterval(poll, 3000)
+  let wasConnected = isConnected()
+  const unsubConn = connection?.onConnectionState((snap) => {
+    const nowConnected = snap.state === 'connected'
+    if (nowConnected && !wasConnected) {
+      wasConnected = true
+      poll()
+    } else if (!nowConnected) {
+      wasConnected = false
+    }
+  })
+  const onVisibility = () => {
+    if (isVisible() && isConnected()) poll()
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  stopActiveReleasePolling = () => {
+    window.clearInterval(timer)
+    unsubConn?.()
+    document.removeEventListener('visibilitychange', onVisibility)
+  }
   return true
 }
 

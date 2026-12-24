@@ -339,3 +339,33 @@ it('routes remote bot.createSession via node.call while keeping local task.chang
 
   client.disconnect()
 })
+
+it('emits reconnecting state during automatic reconnect and deduplicates concurrent in-flight connect calls unless forced or reconfigured', async () => {
+  vi.stubGlobal('WebSocket', Socket)
+  const client = createProtocolClient({ token: 'fixture' })
+  const states: string[] = []
+  client.onConnectionState((s) => states.push(s.state))
+
+  const first = client.connect({ reconnecting: true })
+  const initialSocket = Socket.active
+  const duplicate = client.connect({ reconnecting: true })
+  expect(Socket.active).toBe(initialSocket)
+  expect(initialSocket.readyState).toBe(Socket.OPEN)
+
+  const [res1, res2] = await Promise.all([first, duplicate])
+  expect(res1.ok).toBe(true)
+  expect(res2.ok).toBe(true)
+  expect(states).not.toContain('connecting')
+  expect(states).not.toContain('authenticating')
+  expect(states).toEqual(['disconnected', 'reconnecting', 'reconnecting', 'connected'])
+
+  // Forced reconnect replaces an in-flight socket even with unchanged config
+  client.disconnect()
+  const slow = client.connect({ reconnecting: true })
+  const slowSocket = Socket.active
+  const forced = client.connect({ reconnecting: true, force: true })
+  expect(Socket.active).not.toBe(slowSocket)
+  expect((await slow).ok).toBe(false)
+  expect((await forced).ok).toBe(true)
+  client.disconnect()
+})

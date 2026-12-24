@@ -46,17 +46,19 @@ async function manageRelease(host: string, params: Record<string, unknown>) {
   return result.value
 }
 
-const localReleases = startReleases({
-  'agent-ui': agentUi,
-  'state-agents': agents,
-  'state-bots': bots,
-  'state-connection': connection,
-  'state-settings': settingsState,
-  'state-tasks': tasks,
-  'state-terminals': terminals,
-  'state-workspaces': workspaces
-})
-
+const localReleases = startReleases(
+  {
+    'agent-ui': agentUi,
+    'state-agents': agents,
+    'state-bots': bots,
+    'state-connection': connection,
+    'state-settings': settingsState,
+    'state-tasks': tasks,
+    'state-terminals': terminals,
+    'state-workspaces': workspaces
+  },
+  sharedProtocolClient
+)
 const plugins: readonly ShellPlugin[] = [
   {
     id: 'harbor.releases',
@@ -113,12 +115,14 @@ const plugins: readonly ShellPlugin[] = [
         const { DeveloperTools } = await import('./feature-developer/index.js')
         return function DeveloperPanel({ visible, inspect, connectionKey }) {
           const hosts = connection.useWritableHostOptions()
+          const connected = connection.useConnectionSnapshot().state === 'connected'
           const [host, setHost] = useState('')
           const offline = Boolean(host && !hosts.some(item => item.id === host))
           return (
             <DeveloperTools
               key={host}
               visible={visible && !offline}
+              connected={connected}
               inspect={inspect}
               connectionKey={connectionKey}
               host={host}

@@ -220,6 +220,7 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
     expect(botsHtml).toContain(`data-host-tone="${macTone}" title="Mac">Mac</small>`)
     expect(botsHtml).toContain(`data-host-tone="${miniTone}" title="Mini">Mini</small>`)
     expect(botsHtml).toContain('data-offline="true" title="Studio">Studio</small>')
+    expect(projectsHtml).toContain('<span class="hb-project__meta">')
     expect(projectsHtml).toContain(`data-host-tone="${macTone}" title="Mac">Mac</small>`)
     expect(projectsHtml).toContain(`data-host-tone="${miniTone}" title="Mini">Mini</small>`)
   })

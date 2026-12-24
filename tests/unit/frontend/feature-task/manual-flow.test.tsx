@@ -149,12 +149,13 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
   expect(document.querySelector('.task-comment-inline')).toBeNull()
   expect(document.querySelector('.task-notes-section')?.textContent).toContain('progress note')
 
-  // Complete directly via left-tree checkbox -> moves into bottom Completed fold & shows Undo toast -> click Undo reopens task
+  // Complete directly via left-tree checkbox -> shows bottom Closed & Archived bar & Undo toast -> click Undo reopens task
   await act(async () => {
     document.querySelector<HTMLButtonElement>('.task-tree .task-checkbox')!.click()
   })
   expect(db.list()[0]?.status).toBe('done')
-  expect(document.querySelector('[data-fold="completed"]')).not.toBeNull()
+  expect(document.querySelector('[data-archive-entry="true"]')).not.toBeNull()
+  expect(document.querySelector('[data-archive-quick="true"]')).not.toBeNull()
   expect(document.querySelector('.task-entry .hb-badge')).toBeNull()
   expect(document.querySelector('.task-undo-toast')).not.toBeNull()
 

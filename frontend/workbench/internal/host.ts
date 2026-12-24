@@ -8,7 +8,6 @@ import { checkDeclarations, follow, MessageRouter, span, WorkbenchRequestError,
   type Binding, type MessageDeclarations, type WorkbenchMessages } from './messages.js'
 
 export interface ResourceStatusDot {
-  readonly icon?: 'chat' | 'terminal'
   readonly tone: StatusDotTone
   readonly pulse?: boolean
   readonly label?: string

@@ -7,7 +7,7 @@ import {
   CopyIcon,
   ChatIcon,
   Badge,
-  BotIcon,
+  DownloadIcon,
   Tooltip,
   Button,
   MoreIcon,
@@ -110,14 +110,14 @@ export function projectMenu(
     {
       id: 'agent',
       label: t('sidebar.addAgent'),
-      icon: <BotIcon size={14} />,
+      icon: <ChatIcon size={14} aria-hidden />,
       disabled: !actions.canCreateAgent,
       onSelect: () => actions.onAgent(id)
     },
     {
       id: 'terminal',
       label: t('sidebar.addTerm'),
-      icon: <TerminalIcon size={14} />,
+      icon: <TerminalIcon size={14} aria-hidden />,
       disabled: !actions.canCreateTerminal,
       onSelect: () => actions.onTerminal(id)
     }
@@ -126,7 +126,7 @@ export function projectMenu(
     items.push({
       id: 'import-external',
       label: t('sidebar.importExternal'),
-      icon: <ChatIcon size={14} />,
+      icon: <DownloadIcon size={14} aria-hidden />,
       disabled: !actions.canCreateAgent,
       onSelect: () => actions.onImportExternal!(id)
     })
@@ -282,6 +282,16 @@ export function ProjectRow({
   const t = useT()
   const more = t('sidebar.more', { name })
   const changeIconLabel = t('scopeIcon.changeAria', { name })
+  const isDisabled = !onSelect
+  const trimmedHost = host?.trim() || undefined
+  const rowTooltip = [
+    description || name,
+    trimmedHost && (!description || !description.split(' · ').includes(trimmedHost))
+      ? trimmedHost
+      : undefined
+  ]
+    .filter(Boolean)
+    .join(' · ')
   const glyph = <ScopeIcon kind="project" icon={icon} seed={name} size={15} />
   const hasAttention = Boolean(attention || (pending && pending > 0))
   const statusDot = hasAttention
@@ -293,7 +303,7 @@ export function ProjectRow({
         : {}
   const iconNode = (
     <StatusIcon {...statusDot}>
-      {onChangeIcon ? (
+      {onChangeIcon && !isDisabled ? (
         <ScopeIconPicker
           kind="project"
           value={icon}
@@ -330,32 +340,51 @@ export function ProjectRow({
           type="button"
           className="hb-sidebar__item hb-sidebar__item--with-avatar"
           aria-current={active || undefined}
-          title={description}
-          disabled={!onSelect}
+          title={rowTooltip || undefined}
+          disabled={isDisabled}
           onClick={onSelect}
         >
-          <span className="hb-sidebar__item-title">
-            {items.some((i) => i.id === 'unpin') && <PinIcon size={11} aria-hidden />} {name}
-          </span>
-          {!!pending && <Badge variant="warning" title={t('sidebar.attention', { count: pending })}>{pending}</Badge>}
-          {host && (
-            <HostLabel name={host} title={host} tone={hostTone} offline={hostOffline} />
-          )}
+          <div className="hb-sidebar__item-main">
+            <div className="hb-sidebar__item-text">
+              <span className="hb-sidebar__item-title-row hb-project__title-row">
+                <span className="hb-sidebar__item-title">
+                  {items.some((i) => i.id === 'unpin') && <PinIcon size={11} aria-hidden />} {name}
+                </span>
+                {!!pending && (
+                  <Badge variant="warning" title={t('sidebar.attention', { count: pending })}>
+                    {pending}
+                  </Badge>
+                )}
+              </span>
+              {trimmedHost ? (
+                <span className="hb-project__meta">
+                  <HostLabel
+                    name={trimmedHost}
+                    title={trimmedHost}
+                    tone={hostTone}
+                    offline={hostOffline}
+                  />
+                </span>
+              ) : null}
+            </div>
+          </div>
         </button>
-        <DropdownMenu
-          align="end"
-          items={items}
-          trigger={
-            <button
-              type="button"
-              className="hb-sidebar__remove-btn hb-sidebar__details"
-              aria-label={more}
-              title={more}
-            >
-              <MoreIcon size={15} aria-hidden />
-            </button>
-          }
-        />
+        {items.length > 0 && (
+          <DropdownMenu
+            align="end"
+            items={items}
+            trigger={
+              <button
+                type="button"
+                className="hb-sidebar__remove-btn hb-sidebar__details"
+                aria-label={more}
+                title={more}
+              >
+                <MoreIcon size={15} aria-hidden />
+              </button>
+            }
+          />
+        )}
       </div>
     </div>
   )

@@ -38,12 +38,14 @@ export interface PageAssigneeOption {
   readonly id: string
   readonly name: string
   readonly host: string
+  readonly icon?: string | null
 }
 
 export interface PageWorkspaceOption {
   readonly id: string
   readonly name: string
   readonly host: string
+  readonly icon?: string | null
 }
 
 export interface PageCreateSessionRequest {
@@ -61,6 +63,7 @@ export interface PageSessionOption {
   readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
   readonly updatedAtMs: number
   readonly mirror: TaskSessionMirror
+  readonly parentSessionId?: string
 }
 
 interface PageProps {

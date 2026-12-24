@@ -396,4 +396,40 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
     )
     expect(chatCss).toMatch(/\.hb-chat__dock\s*\{[^}]*z-index:\s*2;[^}]*overflow:\s*visible;/)
   })
+
+  it('renders custom ScopeIcon in WorkerMascotPerch secondary scope row when scopeIcon/scopeSeed is provided and falls back cleanly otherwise', () => {
+    const workers: WorkerMascotItem[] = [
+      makeWorker('custom-bot', {
+        title: 'Rocket Bot Worker',
+        scopeKind: 'bot',
+        scopeLabel: 'RocketBot',
+        scopeIcon: 'rocket',
+        scopeSeed: 'RocketBot'
+      }),
+      makeWorker('fallback-proj', {
+        title: 'Fallback Project Worker',
+        scopeKind: 'project',
+        scopeLabel: 'Unavailable'
+      })
+    ]
+
+    act(() => {
+      root.render(
+        <TooltipProvider>
+          <WorkerMascotPerch
+            workers={workers}
+            currentSessionId="parent-1"
+            onOpenSession={() => {}}
+          />
+        </TooltipProvider>
+      )
+    })
+
+    act(() => {
+      document.querySelector<HTMLButtonElement>('.hb-worker-perch')!.click()
+    })
+    const popover = document.querySelector('.hb-worker-popover')!
+    expect(popover.querySelector('.lucide-rocket')).not.toBeNull()
+    expect(popover.querySelector('.lucide-folder')).not.toBeNull()
+  })
 })

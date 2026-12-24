@@ -4,12 +4,14 @@ import type { AgentCatalogEntry, SessionRecord } from '@harbor/contracts'
 import { describe, expect, it } from 'vitest'
 import {
   canLaunchAgentSelection,
+  computeReconnectBackoffMs,
   computeTotalAttentionCount,
   deriveBotRailStatus,
   formatRelativeTime,
   formatSessionSubtitle,
   groupSessions,
   isInstallCommandHint,
+  isUnrecoverableConnectionError,
   resolveDefaultAgentMode
 } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 
@@ -187,7 +189,28 @@ describe('Bot sidebar status', () => {
           updatedAtMs: 2
         }
       ])
-    ).toEqual({ pending: true, running: false })
+    ).toEqual({ pending: true, running: false, error: false })
+    expect(
+      deriveBotRailStatus(
+        [],
+        [
+          {
+            sessionId: 'worker-err',
+            workspaceId: 'ws-1',
+            cwd: '/tmp',
+            title: 'Failed Worker',
+            agentMode: 'structured',
+            agentKind: 'codex',
+            status: 'exited',
+            dispatchStatus: 'failed',
+            cols: 80,
+            rows: 24,
+            createdAtMs: 1,
+            updatedAtMs: 2
+          }
+        ]
+      )
+    ).toEqual({ pending: false, running: false, error: true })
   })
 
   it('deduplicates parent execution.pendingApprovalCount against child Worker pendingApprovalCount (fixes LeftSidebarToggle double-count bug)', () => {
@@ -271,7 +294,51 @@ describe('Bot sidebar status', () => {
     }
     expect(deriveBotRailStatus([parentWaitingOnRunningWorker])).toEqual({
       pending: false,
-      running: true
+      running: true,
+      error: false
     })
+  })
+
+  it('computes exponential reconnect backoff (1s -> 2s -> 4s -> 8s -> 16s -> 30s) with ±20% jitter and detects unrecoverable errors', () => {
+    const mid = () => 0.5
+    expect([0, 1, 2, 3, 4, 5, 6].map((n) => computeReconnectBackoffMs(n, mid))).toEqual([
+      1_000,
+      2_000,
+      4_000,
+      8_000,
+      16_000,
+      30_000,
+      30_000
+    ])
+    expect(computeReconnectBackoffMs(0, () => 0)).toBe(800)
+    expect(computeReconnectBackoffMs(0, () => 1)).toBe(1_200)
+    expect(computeReconnectBackoffMs(5, () => 0)).toBe(24_000)
+    expect(computeReconnectBackoffMs(5, () => 1)).toBe(36_000)
+
+    const base = {
+      state: 'error' as const,
+      wsUrl: 'ws://127.0.0.1:4311/ws',
+      error: 'ECONNREFUSED',
+      serverInfo: null
+    }
+    expect(isUnrecoverableConnectionError(base)).toBe(false)
+    expect(isUnrecoverableConnectionError({ ...base, authFailed: true })).toBe(true)
+    expect(isUnrecoverableConnectionError({ ...base, versionMismatch: true })).toBe(true)
+    expect(isUnrecoverableConnectionError({ ...base, lanStopped: true })).toBe(true)
+    expect(isUnrecoverableConnectionError({ ...base, revoked: true })).toBe(true)
+    expect(isUnrecoverableConnectionError({ ...base, needsLaunch: true })).toBe(true)
+    expect(
+      isUnrecoverableConnectionError({
+        ...base,
+        compatError: {
+          code: 'COMPAT_STEP_MISSING',
+          layer: 'rpc',
+          localVersion: 1,
+          remoteVersion: 2,
+          upgradeTarget: 'frontend',
+          message: 'Upgrade required'
+        }
+      })
+    ).toBe(true)
   })
 })

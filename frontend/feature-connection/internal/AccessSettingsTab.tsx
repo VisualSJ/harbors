@@ -41,10 +41,18 @@ export function DaemonAutostartSection({
     conn.state === 'connecting' ||
     conn.state === 'authenticating' ||
     conn.state === 'reconnecting'
+  const isFatalConnError = Boolean(
+    conn.revoked ||
+      conn.authFailed ||
+      conn.versionMismatch ||
+      conn.compatError ||
+      conn.state === 'revoked' ||
+      conn.state === 'auth_failed'
+  )
   const connBadgeVariant: 'success' | 'warning' | 'danger' | 'neutral' =
     connected
       ? 'success'
-      : conn.state === 'error' || conn.state === 'revoked' || conn.state === 'auth_failed'
+      : isFatalConnError
         ? 'danger'
         : conn.state === 'unknown'
           ? 'neutral'
@@ -146,8 +154,16 @@ export function DaemonAutostartSection({
         <Badge variant={connBadgeVariant} data-testid="connection-state-badge">
           {connBadgeLabel}
         </Badge>
-        {!connected && !connBusy && conn.state !== 'revoked' && (
-          <Button size="sm" onClick={() => void connectionService.connect()}>
+        {!connected && !connBusy && !conn.revoked && conn.state !== 'revoked' && (
+          <Button
+            size="sm"
+            onClick={() =>
+              void connectionService.connect({
+                manual: true,
+                reconnecting: Boolean(conn.serverInfo)
+              })
+            }
+          >
             {t('conn.reconnect')}
           </Button>
         )}

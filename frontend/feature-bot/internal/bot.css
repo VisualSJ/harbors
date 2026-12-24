@@ -807,6 +807,19 @@
   font-weight: 600;
 }
 
+.hb-sidebar__row:is(:hover, .hb-sidebar__row--active) .hb-bot-avatar {
+  color: var(--text-primary);
+}
+
+.hb-status-icon[data-tint='true']:is(
+  [data-tone='running'],
+  [data-tone='warning'],
+  [data-tone='waiting'],
+  [data-tone='error']
+) .hb-bot-avatar {
+  color: inherit;
+}
+
 .hb-scope-name-field {
   display: flex;
   align-items: center;
