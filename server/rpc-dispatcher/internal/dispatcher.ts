@@ -933,9 +933,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         if (
           method === RPC_METHOD.AGENT_PLUGINS &&
-          (params.action === 'installLink' || params.action === 'uninstall')
+          (params.action === 'installLink' ||
+            params.action === 'installPackage' ||
+            params.action === 'uninstall' ||
+            params.action === 'checkUpdates' ||
+            params.action === 'installOnline' ||
+            params.action === 'reload')
         ) {
-          return deny('受管 Agent 进程无权挂载或卸载自定义 Agent 适配器')
+          return deny('受管 Agent 进程无权挂载、安装、热更、重载或卸载自定义 Agent 适配器')
         }
         if (
           method.startsWith('daemon.') ||

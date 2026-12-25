@@ -8,7 +8,6 @@ import {
 } from '../../design-system/index.js'
 import {
   BotExplorerAdapter,
-  liveView,
   useCollectionOrder,
   type SettingSection,
   type ShellBotEmptyStateContext,
@@ -33,21 +32,11 @@ import './bot.css'
 
 const group = { label: 'sidebar.bots', order: 20 } as const
 
-const LiveBotProfile = liveView('bot', 'BotProfile', BotProfile)
-const LiveBotSidebarSection = liveView('bot', 'BotSidebarSection', BotSidebarSection)
-const LiveCreateBotModal = liveView('bot', 'CreateBotModal', CreateBotModal)
-const LiveNewBotConversationModal = liveView(
-  'bot',
-  'NewBotConversationModal',
-  NewBotConversationModal
-)
-const LiveRemoveBotModal = liveView('bot', 'RemoveBotModal', RemoveBotModal)
-
 function BotExplorer({ ctx, select }: { ctx: SessionExplorerContext; select: (id: string) => void }) {
   const adapter = useContext(BotExplorerAdapter)!
   const order = useCollectionOrder('bot')
   return (
-    <LiveBotSidebarSection
+    <BotSidebarSection
       branch={ctx.branch}
       canMutate={ctx.canMutateHost}
       bots={adapter.bots}
@@ -145,7 +134,7 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
 
   return (
     <>
-      <LiveCreateBotModal
+      <CreateBotModal
         models={launchModels}
         host={creationHost}
         hostField={hostField}
@@ -159,7 +148,7 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
         }}
       />
 
-      <LiveRemoveBotModal
+      <RemoveBotModal
         bot={
           botToRemove
             ? {
@@ -180,7 +169,7 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
       />
 
       {conversationTargetBot && (
-        <LiveNewBotConversationModal
+        <NewBotConversationModal
           key={conversationTargetBot.botId}
           bot={{
             ...conversationTargetBot,
@@ -220,7 +209,7 @@ export const botPlugin = {
           { tab: 'memory', label: 'bot.memoryButton' }
         ]
       },
-      Page: LiveBotProfile,
+      Page: BotProfile,
       keywords: 'persona soul memory notes evolution 人格 记忆 资料 笔记'
     },
     {

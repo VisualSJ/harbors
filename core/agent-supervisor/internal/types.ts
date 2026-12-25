@@ -109,7 +109,7 @@ export interface IAgentSupervisor {
   refreshIdleTimer?(id:string):void
   hasPendingCreations(): boolean
   hasLiveSession(sessionId: SessionId): boolean
-  supportsResume(kind: AgentKind): boolean
+  supportsResume(kind: AgentKind, sessionId?: SessionId): boolean
   supportsInterrupt(kind: AgentKind, sessionId?: SessionId): boolean
   supportsConfigure(sessionId: SessionId, kind: AgentKind): boolean
   catalog(): Promise<readonly AgentCatalogEntry[]>
@@ -186,6 +186,11 @@ export interface PendingApprovalEntry {
 export interface ActiveStructuredHandle {
   appliedMode?: string
   sending?: boolean
+  draining?: boolean
+  readonly adapterInstance?: import('@harbor/contracts').IAgentAdapter
+  readonly adapterGeneration: number
+  readonly supportsInterrupt: boolean
+  readonly supportsResume: boolean
   readonly liveSession: IStructuredAgentSession
   readonly unsubscribe: () => void
   readonly approvals: Map<RequestId, PendingApprovalEntry>

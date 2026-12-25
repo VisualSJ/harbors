@@ -312,18 +312,32 @@ export function createAgentHandlers(
         (!conn.id.startsWith('peer-') || conn.fullTrust === true) &&
         !isManaged
 
-      if ((action === 'installLink' || action === 'uninstall') && !canManageLocal) {
+      if (isManaged && action !== 'list') {
+        return rpcErr(
+          id,
+          createHarborError('UNAUTHORIZED', '受管 Agent 进程无权管理或重载 Agent 适配器')
+        )
+      }
+
+      const requiresManage =
+        action === 'installLink' ||
+        action === 'installPackage' ||
+        action === 'uninstall' ||
+        action === 'checkUpdates' ||
+        action === 'installOnline'
+
+      if (requiresManage && !canManageLocal) {
         return rpcErr(
           id,
           createHarborError(
             'UNAUTHORIZED',
-            '请使用已确认完整信任的个人工作台管理适配器目录'
+            '请使用已确认完整信任的个人工作台管理适配器与插件热更'
           )
         )
       }
 
       if (!ctx.deps.manageAgentPlugins) {
-        if (action === 'installLink' || action === 'uninstall') {
+        if (requiresManage) {
           return rpcErr(id, createHarborError('UNAVAILABLE', 'Agent plugin manager unavailable'))
         }
         return rpcOk(id, {

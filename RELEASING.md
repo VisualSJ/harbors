@@ -18,7 +18,7 @@
 - `harbors-vX.Y.Z.manifest.json` + `.sig`
 - `SHA256SUMS`
 
-> 业务插件与内置适配器的热更新通道（`*.harbor`）与宿主发版解耦，按需通过 [插件发布与回滚指南](./docs/guides/usage/plugin-releases.md) 单独发布。
+> 内置 5 大 Agent 适配器（`antigravity`、`codex`、`claude`、`acp`、`generic`）的独立免重启热更新包（`<id>-<version>.harbor-agent` + 签名索引 `agents-index.json`）与宿主双包发版解耦，按需通过 `.github/workflows/plugin-release.yml` 与 `pnpm pack:agents`（`scripts/pack-online-agents.mjs`）单独发布，详见第 6 节与 [ADR-0023](./docs/adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)。
 
 ---
 
@@ -109,3 +109,28 @@ node scripts/verify-release-integrity.mjs \
 ```
 - **发布有问题时**：优先发布更高补丁版本（如 `vX.Y.(Z+1)`）修复，不要强删或覆盖已公开的 `vX.Y.Z` tag。
 - **密钥轮换时**：在 keyring 中并存新旧公钥并逐步废弃旧钥，确保过渡期可正常验签。
+
+---
+
+## 6. 内置 Agent 插件独立热更发布（`plugin-*` / `Agent Plugin Release`）
+
+当上游 CLI（如 Codex、Claude Code、Antigravity）协议变更需要紧急热修适配器，而无需发布完整宿主双包时：
+
+1. **本地打包与签名验证**：
+   ```bash
+   pnpm --filter @harbor/agent-adapters... build
+   node scripts/pack-online-agents.mjs \
+     --plugin all \
+     --version X.Y.Z \
+     --base-url https://itharbors.github.io/plugins \
+     --private-key harbor-release-priv.pem \
+     --out-dir dist-plugins
+   ```
+   产出 `<id>-<version>.harbor-agent`（单文件 Gzip JSON，压缩上限 `2 MiB` + Ed25519 签名）与经 `HARBOR_RELEASE_ED25519_KEY` 签名的 `agents-index.json`（公钥指纹须匹配 `contracts/wire` 内置官方公钥环 `OFFICIAL_AGENT_PLUGIN_PUBLIC_KEY_PEM`）。单引擎增量打包传入 `--existing-index <prev-agents-index.json>` 时，脚本会强制先校验 `AgentsIndexV1Schema` 与旧索引的官方 Ed25519 数字签名，验签通过后才会合并其它引擎条目并重签新索引。
+2. **CI 发布与滚动索引同步（`.github/workflows/plugin-release.yml`）**：
+   - **Tag 触发**：在 `upstream` 推送 `plugin-vX.Y.Z`（全部 5 个内置引擎，首次初始化索引必用 `all`）或 `plugin-<id>-vX.Y.Z`（单个引擎热修，如 `plugin-codex-v0.1.2`）：
+     - 自动跑通 `pnpm check` 门禁；
+     - 当 `PLUGIN != 'all'` 时自动从固定滚动 Release tag `agent-plugins`（或现网静态站 `https://itharbors.github.io/plugins/agents-index.json`）拉取旧 `agents-index.json` 并经 `--existing-index` 验签合并，杜绝单引擎发布覆盖丢失其余引擎条目；
+     - 发布不可变版本 Release `$TAG`，同时（非预发布版本）将合并后的 `agents-index.json` 与 `.harbor-agent` 自动同步至滚动 Release tag `agent-plugins`（若使用 `itharbors.github.io/plugins` 静态站托管默认源，将 `agent-plugins` 资产同步至静态站目录即可）。
+   - **手动演练（`workflow_dispatch`）**：在 Actions 选择 `Agent Plugin Release`，指定 `plugin`（`all` 或单个引擎 ID）、`version`、`base_url` 及可选 `existing_index_url` 生成签名 Artifact。
+3. **客户端按需零重启升级**：用户在「设置 → Agent → Agent 适配器」点击 `[检查线上更新]` → `[热更至 vX.Y.Z]`，或执行 `harbor agent update [id]`，即可免重启平滑升级（空闲会话即刻休眠切新版，运行中会话答完当前轮次后自动排空切换；随时可一键恢复编译期内置基线）。

@@ -1,4 +1,3 @@
-import { liveView } from '../plugin-api/index.js'
 import { lazy } from 'react'
 import { TaskEntry, TaskSearch } from './internal/TaskEntry.js'
 
@@ -8,8 +7,8 @@ const feature = {
   order: 0,
   children: ['task', 'structured', 'pty'],
   search: TaskSearch,
-  Entry: liveView('task', 'TaskEntry', TaskEntry),
-  View: liveView('task', 'TaskCenter', lazy(async () => ({ default: (await import('./internal/TaskCenter.js')).TaskCenter })))
+  Entry: TaskEntry,
+  View: lazy(async () => ({ default: (await import('./internal/TaskCenter.js')).TaskCenter }))
 } as const
 
 export const taskPlugin = {

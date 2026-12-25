@@ -16,6 +16,8 @@ export interface RuntimeRegistryDeps {
   readonly agentRegistry: IAgentRegistry
   readonly idleHibernateMs: number
   readonly hasQueuedWork?: (sessionId: SessionId) => boolean
+  readonly onHandleDetached?: (sessionId: SessionId, handle: ActiveStructuredHandle) => void
+  readonly onDrainReady?: (sessionId: SessionId, handle: ActiveStructuredHandle) => void
   readonly isDisposed: () => boolean
 }
 
@@ -23,12 +25,12 @@ export interface RuntimeRegistry {
   readonly activeStructured: Map<SessionId, ActiveStructuredHandle>
   pendingApprovals(id: SessionId): readonly PendingApprovalEntry[]
   pendingApprovalCount(id: SessionId): number
-  supportsResume(kind: AgentKind): boolean
-  supportsInterrupt(kind: AgentKind): boolean
+  supportsResume(kind: AgentKind, sessionId?: SessionId): boolean
+  supportsInterrupt(kind: AgentKind, sessionId?: SessionId): boolean
   canResume(session: SessionRecord): boolean
   supportsConfigure(sessionId: SessionId, kind: AgentKind): boolean
   clearIdleTimer(sessionId: SessionId): void
-  refreshIdleTimer(sessionId: SessionId): void
+  refreshIdleTimer(sessionId: SessionId, options?: { readonly skipDrainCheck?: boolean }): void
   detachActiveHandle(sessionId: SessionId): void
   stopHandle(sessionId: SessionId, handle: ActiveStructuredHandle): Promise<Result<void>>
   disposeAll(options?: { readonly preserveHosted?: boolean }): Promise<void>
@@ -48,12 +50,20 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     return pendingApprovals(id).length
   }
 
-  function supportsResume(kind: AgentKind): boolean {
+  function supportsResume(kind: AgentKind, sessionId?: SessionId): boolean {
+    if (sessionId !== undefined) {
+      const handle = activeStructured.get(sessionId)
+      if (handle) return handle.supportsResume
+    }
     const adapter = agentRegistry.getAdapter(kind)
     return !!adapter?.supportsStructured && adapter.manifest.supportsResume === true
   }
 
-  function supportsInterrupt(kind: AgentKind): boolean {
+  function supportsInterrupt(kind: AgentKind, sessionId?: SessionId): boolean {
+    if (sessionId !== undefined) {
+      const handle = activeStructured.get(sessionId)
+      if (handle) return handle.supportsInterrupt
+    }
     const adapter = agentRegistry.getAdapter(kind)
     return !!adapter?.supportsStructured && adapter.manifest.supportsInterrupt === true
   }
@@ -62,7 +72,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     return (
       session.agentMode === 'structured' &&
       !!session.agentKind &&
-      supportsResume(session.agentKind) &&
+      supportsResume(session.agentKind, session.sessionId) &&
       !!session.resumable &&
       !!session.externalSessionId?.trim()
     )
@@ -83,9 +93,23 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     }
   }
 
-  function refreshIdleTimer(sessionId: SessionId): void {
+  function refreshIdleTimer(
+    sessionId: SessionId,
+    options?: { readonly skipDrainCheck?: boolean }
+  ): void {
     clearIdleTimer(sessionId)
-    if (isDisposed() || idleHibernateMs <= 0) return
+    if (isDisposed()) return
+    if (!options?.skipDrainCheck) {
+      const activeHandle = activeStructured.get(sessionId)
+      if (activeHandle?.draining && !activeHandle.stopping) {
+        setImmediate(() => {
+          if (!isDisposed() && activeStructured.get(sessionId) === activeHandle) {
+            deps.onDrainReady?.(sessionId, activeHandle)
+          }
+        })
+      }
+    }
+    if (idleHibernateMs <= 0) return
     const session = sessionService.getSession(sessionId)
     if (
       !session ||
@@ -116,12 +140,12 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
           void sessionService
             .reclaimIdleRuntime(sessionId, () => stopHandle(sessionId, handle))
             .then((result) => {
-              if (!result.ok) refreshIdleTimer(sessionId)
+              if (!result.ok) refreshIdleTimer(sessionId, { skipDrainCheck: true })
             })
           return
         }
         void sessionService.hibernateSession(sessionId).then((result) => {
-          if (!result.ok) refreshIdleTimer(sessionId)
+          if (!result.ok) refreshIdleTimer(sessionId, { skipDrainCheck: true })
         })
       }
     }, session.createdByBotId ? Math.min(120_000,idleHibernateMs) : idleHibernateMs)
@@ -139,6 +163,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
       } catch (error) {
         console.error('Agent listener cleanup failed', error)
       }
+      deps.onHandleDetached?.(sessionId, handle)
     }
   }
 
@@ -158,7 +183,9 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
       return err(createHarborError('INTERNAL', 'Failed to stop agent: ' + String(error)))
     } finally {
       handle.stopping = false
-      if (activeStructured.get(sessionId) === handle) refreshIdleTimer(sessionId)
+      if (activeStructured.get(sessionId) === handle) {
+        refreshIdleTimer(sessionId, { skipDrainCheck: true })
+      }
     }
   }
 

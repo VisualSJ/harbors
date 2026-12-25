@@ -30,7 +30,7 @@
 | [Agent 派发](../../../server/rpc-dispatcher/internal/handlers-agent.ts)与[指令构建](../../../core/bot/internal/instruction-builder.ts) | 任务绑定、暂停检查、任务操作指引 | 派发入口解释任务绑定，Bot 内置任务创建、决策和交付规则 |
 | [服务端启动](../../../server/bootstrap/internal/bootstrap.ts) | 统一启动、恢复和定时调度 | 同一定时器直接调用任务调度和 Worker 通知，无法分别管理 |
 
-继续复用[工作台插件机制](../../adr/ADR-0006-workbench-plugins.md)和[签名发布与回滚](../../guides/usage/plugin-releases.md)。首期仅支持可信插件，不扩展第三方市场、动态 RPC 或进程级沙箱。
+继续复用[工作台插件机制](../../adr/ADR-0006-workbench-plugins.md)和签名发布与回滚（原 `docs/guides/usage/plugin-releases.md`，已由 [ADR-0023](../../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md) 退役）。首期仅支持可信插件，不扩展第三方市场、动态 RPC 或进程级沙箱。
 
 ## 3. 两个插件如何协作
 
@@ -140,7 +140,7 @@ interface ExecutionProvider {
 | 回报交接 | 新增集成测试（原 `tests/unit/server/bootstrap/task-worker-boundary.test.ts`）使用临时 SQLite、真实任务与 Worker 服务和通知队列，替代会话查询和发送。等待用户决定时完成，重开后仍有一条待回报。答复后仍只读，回报仅送原父会话一次，再次重开无重复。只驱动通知时钟 |
 | 调度与派发 | Task（原 `tests/unit/core/linked-work/service.test.ts`）覆盖繁忙时保存决定、等齐回报、确认中断只续一次、证据不足不重放和热交接。[派发](../../../tests/unit/core/worker/dispatch.test.ts) 与[恢复](../../../tests/unit/core/worker/recovery.test.ts) 覆盖请求去重及未确认发送的核对 |
 | 审核与交付 | 同一 Task 套件覆盖自定义阶段审核、返工、按版本验收、父会话收齐结果才允许交付。工作区保护（原 `tests/e2e/task-git.test.ts`）验证 Bot 只读和 Worker 写入范围 |
-| 兼容 | [CLI](../../../tests/unit/cli/entry/task-cli.test.ts) 和 [RPC](../../../tests/unit/server/rpc-dispatcher/dispatcher.test.ts) 沿用旧入口。[签名包](../../../tests/unit/server/plugin-runtime/releases.test.ts) 保持签名验证、回滚及既有拒绝策略，包括不兼容的 v1 Task |
+| 兼容 | [CLI](../../../tests/unit/cli/entry/task-cli.test.ts) 和 [RPC](../../../tests/unit/server/rpc-dispatcher/dispatcher.test.ts) 沿用旧入口。签名包（原 `tests/unit/server/plugin-runtime/releases.test.ts`）保持签名验证、回滚及既有拒绝策略，包括不兼容的 v1 Task |
 | 静态隔离 | [依赖配置](../../../.dependency-cruiser.cjs) 和[隔离样例](../../../tests/e2e/business-boundaries.test.ts) 检查类型引用、动态导入、聚合入口和前后端反向边，同时保留模块内正常导入 |
 
 **例外清单**。上述模块间没有需要放行的现存直接导入。静态分析不能识别经共享 DTO、函数注入、事件或 SQL 形成的语义依赖。第 2 节列出的存量路径只供过渡，禁止扩张。
@@ -180,7 +180,7 @@ interface ExecutionProvider {
 
 **下一步评审范围**
 
-1. 现有 [daemon.plugins](../../../server/rpc-dispatcher/internal/handlers-system.ts) 只允许本机 Unix CLI，[工具](../../../scripts/plugins.mjs)和[包状态](../../../contracts/wire/internal/plugins.ts)没有主机启停操作或状态。拟仅为本机管理增加按插件及期望版本设置启用状态的幂等动作。清单版本不隐含能力授权。客户端只读目标主机的有效状态，不能调用管理动作。旧客户端缺字段按旧模式展示，由目标主机最终拦截。未通过评审前不复用卸载、重启或隐藏页面表达停用。
+1. 现有 [daemon.plugins](../../../server/rpc-dispatcher/internal/handlers-system.ts) 只允许本机 Unix CLI，工具（原 `scripts/plugins.mjs`）和[包状态](../../../contracts/wire/internal/plugins.ts)没有主机启停操作或状态。拟仅为本机管理增加按插件及期望版本设置启用状态的幂等动作。清单版本不隐含能力授权。客户端只读目标主机的有效状态，不能调用管理动作。旧客户端缺字段按旧模式展示，由目标主机最终拦截。未通过评审前不复用卸载、重启或隐藏页面表达停用。
 2. 按第 3 节评审最小执行契约和权限。失败、断连与未收到确认分别报告。不可重发不确定请求，先对账。未获得接管证据时维持原运行者。主机选择独立于签名包，拒绝切换时磁盘和内存均保持原状态。回退到不认识停用设置的旧宿主前必须阻止原本禁用的作业自动启动。
 3. 确认负责人标识来源、读取范围与缺省值。拟保留原 Bot 为执行者，旧记录负责人缺失时解释为未分配。若需持久化，先只读统计历史关联、未完成派发及回报，离线备份后在副本演练校验与恢复。此候选没有迁移、删除或修改用户数据。
 
@@ -212,7 +212,7 @@ interface ExecutionProvider {
 | P3 | happy-dom 通过真实任务入口组件进入页面。通过替代传输连接临时 SQLite，验证创建、领取、交付、打回、再交付、二次确认验收。没有查询或推断人员身份 | 真浏览器、含远端的状态变化与执行能力切换 |
 | P4 | SDK 1 切换、本机网页只读状态、禁用卸载、崩溃窗口、降级检查及历史记录回读通过 | 完整进程与多节点矩阵、断连、实际掉电、Mac 合并和复测 |
 
-[本机管理](../../protocol/business-plugin-control.md)仅复用已有授权。旧宿主直接启动不会识别选择，必须遵循[降级预检](../../guides/usage/plugin-releases.md)。启停成功后使用既有 catalog 通知，不增加远端字段。无人员标识时未领取显示未分配，领取只证明有人接手。
+[本机管理](../../protocol/business-plugin-control.md)仅复用已有授权。旧宿主直接启动不会识别选择，必须遵循降级预检（原 `docs/guides/usage/plugin-releases.md`）。启停成功后使用既有 catalog 通知，不增加远端字段。无人员标识时未领取显示未分配，领取只证明有人接手。
 
 本轮前后端构建、测试类型检查和架构检查通过，410 个模块、1306 条依赖，23 个专项文件共 132 项通过。原始主线与候选先前全量检查均有 39 个同名失败，本轮 Unix socket 探测仍为 EPERM，未重复执行受阻矩阵。浏览器访问隔离端口被拒，未录制浏览器视频。无需真实用户数据即可复测。不得据此跳过全量门禁。
 

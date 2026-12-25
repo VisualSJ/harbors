@@ -23,6 +23,7 @@ import {
   createAgentRegistry
 } from '@harbor/agent-adapters'
 import {
+  defaultAttachmentCapabilities,
   onHostId,
   PROTOCOL_VERSION,
   resolveDefaults,
@@ -242,6 +243,7 @@ export async function startHarborDaemon(
     paths.harborHome,
     paths.runDir,
     paths.dataDir,
+    join(paths.dataDir, 'plugins'),
     paths.logsDir,
     paths.removalsDir,
     paths.configDir,
@@ -290,10 +292,13 @@ export async function startHarborDaemon(
 
   const ptyRuntime = createPtyRuntime({ processHost })
   const agentRegistry = createAgentRegistry()
+  // ADR-0023: Scan & activate hot-updated/installed Agent plugins BEFORE reattaching
+  // process-host live sessions so `attachHostedSession` binds using the latest adapter code.
   const agentPluginManager = createAgentPluginManager({
     registry: agentRegistry,
     agentsDir: paths.agentsConfigDir,
     linksFilePath: join(paths.configDir, 'agent-links.json'),
+    dataRootDir: join(paths.harborHome, 'data', 'plugins'),
     importModule: options.pluginImportModule,
     onLog(level, pluginId, message) {
       const safeId = sanitizeLogArg(pluginId)
@@ -375,6 +380,7 @@ export async function startHarborDaemon(
     supportsResume: agentSupervisor.supportsResume,
     supportsInterrupt: agentSupervisor.supportsInterrupt,
     supportsConfigure: agentSupervisor.supportsConfigure,
+    attachmentCapabilities: (kind) => agentRegistry.getAdapter(kind)?.manifest.attachmentCapabilities,
     hibernate: id => agentSupervisor.hibernate(id),
     stop: id => agentSupervisor.stop(id)
   })
@@ -653,6 +659,8 @@ export async function startHarborDaemon(
       send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
     }
   }, enabled), () => {
+    eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
+    eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'catalog' } })
     notifyNodes()
     void botSync.syncAllExistingBots()
   })
@@ -1004,6 +1012,26 @@ export async function startHarborDaemon(
       nodes.publish('catalog')
     }, 250)
   }
+  function notifyAgentPluginsChanged(affectedKind?: string) {
+    for (const existing of sessionService.listSessions()) {
+      if (existing.management === 'archived' || existing.agentMode !== 'structured' || !existing.agentKind) {
+        continue
+      }
+      if (affectedKind && existing.agentKind !== affectedKind) {
+        continue
+      }
+      const nextCaps = defaultAttachmentCapabilities(
+        existing.agentKind,
+        agentRegistry.getAdapter(existing.agentKind)?.manifest.attachmentCapabilities
+      )
+      sessionService.updateAgentState(existing.sessionId, {
+        attachmentCapabilities: nextCaps
+      })
+    }
+    eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
+    eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'catalog' } })
+    notifyNodes()
+  }
   function resolveAllResourceRoots(): string[] {
     const globalRow = storage.defaults.list().find((r) => r.scope === 'global' && r.id === '')
     return normalizeResourceRoots([
@@ -1187,18 +1215,34 @@ export async function startHarborDaemon(
       }
       if (action === 'reload') {
         const snap = await agentPluginManager.reloadSnapshot(canManageLocal)
-        notifyNodes()
+        notifyAgentPluginsChanged()
         return { ok: true, value: snap }
       }
       if (action === 'installLink') {
         const target = params.targetPath ?? params.dir ?? ''
         const res = await agentPluginManager.installLink(target, canManageLocal)
-        if (res.ok) notifyNodes()
+        if (res.ok) notifyAgentPluginsChanged()
+        return res
+      }
+      if (action === 'installPackage') {
+        const res = await agentPluginManager.installPackage(params.packageBase64 ?? '', canManageLocal)
+        if (res.ok) notifyAgentPluginsChanged()
+        return res
+      }
+      if (action === 'checkUpdates') {
+        return agentPluginManager.checkUpdates(canManageLocal, params.registryUrl)
+      }
+      if (action === 'installOnline') {
+        const targetId = params.pluginId ?? params.id ?? ''
+        const res = await agentPluginManager.installOnline(targetId, canManageLocal, params.registryUrl)
+        if (res.ok) notifyAgentPluginsChanged(targetId || undefined)
         return res
       }
       const targetId = params.pluginId ?? params.id ?? params.targetPath ?? params.dir ?? ''
-      const res = await agentPluginManager.uninstall(targetId, canManageLocal)
-      if (res.ok) notifyNodes()
+      const res = await agentPluginManager.uninstall(targetId, canManageLocal, {
+        purgeData: params.purgeData
+      })
+      if (res.ok) notifyAgentPluginsChanged()
       return res
     },
     tasks,

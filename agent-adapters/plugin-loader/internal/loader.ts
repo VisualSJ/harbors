@@ -1,24 +1,37 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { access, chmod, lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   ADAPTER_API_VERSION,
   AgentPluginManifestJsonSchema,
   createHarborError,
-  CUSTOM_ADAPTER_ID_REGEX,
   err,
   evaluateAdapterCompatibility,
   HARBOR_VERSION,
-  isBuiltinAgentKind,
+  isValidAdapterId,
   MIN_SUPPORTED_ADAPTER_API_MAJOR,
+  normalizePluginManifestJson,
   ok,
   type AgentAdapterManifest,
   type AgentAdapterPlugin,
+  type AgentKind,
   type AgentPluginDiagnostic,
-  type AgentPluginDriver,
   type AgentPluginSource,
   type IAgentAdapter,
   type Result
@@ -42,6 +55,8 @@ export interface AgentPluginLoadResult {
   readonly loaded: readonly IAgentAdapter[]
   readonly errors: readonly AgentPluginLoadError[]
   readonly rejected: readonly AgentPluginDiagnostic[]
+  readonly fingerprints?: ReadonlyMap<AgentKind, string>
+  readonly dirsByKind?: ReadonlyMap<AgentKind, string>
 }
 
 export interface AgentPluginDriverFactories {
@@ -49,28 +64,22 @@ export interface AgentPluginDriverFactories {
   readonly createPty?: (manifest: AgentAdapterManifest) => IAgentAdapter
 }
 
-export interface TrustedPluginEntry {
-  readonly sha256: string
-  readonly entrySha256?: string
-  readonly source?: AgentPluginSource
-  readonly trustedAt?: string
-}
-
-export interface TrustedPluginsFile {
-  readonly version: 1
-  readonly plugins: Readonly<Record<string, TrustedPluginEntry>>
+export interface ReusablePluginAdapterEntry {
+  readonly fingerprint: string
+  readonly adapter: IAgentAdapter
 }
 
 export interface LoadAgentPluginsOptions {
   readonly linkedDirs?: readonly string[]
   readonly linksFilePath?: string
-  readonly trustedPluginsPath?: string
-  readonly trustedPlugins?: Readonly<Record<string, TrustedPluginEntry>>
+  readonly dataRootDir?: string
+  readonly pluginDataRootDir?: string
   readonly hostApiVersion?: string
   readonly minSupportedMajor?: number
   readonly harborVersion?: string
   readonly reloadGen?: number
   readonly drivers?: AgentPluginDriverFactories
+  readonly reusableAdaptersByDir?: ReadonlyMap<string, ReusablePluginAdapterEntry>
   readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
   readonly onLog?: (level: 'info' | 'warn' | 'error', pluginId: string, message: string) => void
 }
@@ -88,17 +97,13 @@ export type ValidatePluginFolderResult =
 
 const TEST_FILE_PATTERN = /\.test\.[cm]?js$/i
 const MAX_MANIFEST_BYTES = 256 * 1024
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+const MAX_PLUGIN_TREE_ENTRIES = 2048
+const MAX_PLUGIN_TREE_DEPTH = 16
+const MAX_FINGERPRINT_HASH_BYTES = 4 * 1024 * 1024
 
 export async function computeFileSha256(filePath: string): Promise<string> {
   const bytes = await readFile(filePath)
   return createHash('sha256').update(bytes).digest('hex')
-}
-
-export function computeFolderPluginSha256(manifestRaw: string, entryBytes: Buffer): string {
-  const manifestHash = createHash('sha256').update(manifestRaw, 'utf8').digest('hex')
-  const entryHash = createHash('sha256').update(entryBytes).digest('hex')
-  return createHash('sha256').update(`${manifestHash}:${entryHash}`, 'utf8').digest('hex')
 }
 
 function checkPosixOwnerAndWriteBits(
@@ -117,19 +122,27 @@ function checkPosixOwnerAndWriteBits(
   return null
 }
 
-async function assertSafePluginDirectoryAndManifest(
+/**
+ * Recursively verifies the entire plugin directory tree via `lstat`:
+ * 1. Ignores `.git` metadata directories uniformly with `harbor agent validate`;
+ * 2. Forbids symlinks anywhere in the directory tree (giving an actionable `harbor agent pack` hint
+ *    when symlinks are inside `node_modules`);
+ * 3. Enforces POSIX `uid === process.getuid()` and no `0o022` group/world write bits on every directory and file;
+ * 4. Rejects special files (FIFOs, sockets, device nodes).
+ */
+async function assertSafePluginTree(
   resolvedDir: string,
   manifestPath: string
 ): Promise<string | null> {
-  const dirLst = await lstat(resolvedDir)
-  if (dirLst.isSymbolicLink()) {
+  const rootLst = await lstat(resolvedDir)
+  if (rootLst.isSymbolicLink()) {
     return `未加载：插件目录禁止为软链接：${resolvedDir}`
   }
-  if (!dirLst.isDirectory()) {
+  if (!rootLst.isDirectory()) {
     return `未加载：插件路径不是普通目录：${resolvedDir}`
   }
-  const dirPermErr = checkPosixOwnerAndWriteBits(resolvedDir, dirLst, '插件目录')
-  if (dirPermErr) return dirPermErr
+  const rootPermErr = checkPosixOwnerAndWriteBits(resolvedDir, rootLst, '插件目录')
+  if (rootPermErr) return rootPermErr
 
   const manifestLst = await lstat(manifestPath)
   if (manifestLst.isSymbolicLink()) {
@@ -140,80 +153,105 @@ async function assertSafePluginDirectoryAndManifest(
   }
   const manifestPermErr = checkPosixOwnerAndWriteBits(manifestPath, manifestLst, 'adapter.json ')
   if (manifestPermErr) return manifestPermErr
-  return null
-}
 
-export async function readTrustedPluginsFile(
-  trustedPluginsPath: string
-): Promise<{ readonly ok: true; readonly plugins: Record<string, TrustedPluginEntry> } | { readonly ok: false; readonly error: string }> {
-  let st: import('node:fs').Stats
-  try {
-    st = await lstat(trustedPluginsPath)
-  } catch (cause) {
-    const code = (cause as NodeJS.ErrnoException | undefined)?.code
-    if (code === 'ENOENT') {
-      return { ok: true, plugins: {} }
+  let visited = 0
+  const walk = async (
+    dirPath: string,
+    depth: number,
+    inNodeModules: boolean
+  ): Promise<string | null> => {
+    if (depth > MAX_PLUGIN_TREE_DEPTH) {
+      return `未加载：插件目录层级过深（超过 ${MAX_PLUGIN_TREE_DEPTH} 层）：${dirPath}`
     }
-    return {
-      ok: false,
-      error: `无法读取 trusted-plugins.json：${cause instanceof Error ? cause.message : String(cause)}`
-    }
-  }
-  if (st.isSymbolicLink() || !st.isFile()) {
-    return { ok: false, error: `trusted-plugins.json 禁止为软链接或非常规文件：${trustedPluginsPath}` }
-  }
-  const permErr = checkPosixOwnerAndWriteBits(trustedPluginsPath, st, 'trusted-plugins.json ')
-  if (permErr) {
-    return { ok: false, error: permErr }
-  }
-  try {
-    const parsed: unknown = JSON.parse(await readFile(trustedPluginsPath, 'utf8'))
-    if (!isRecord(parsed) || !isRecord(parsed.plugins)) {
-      return { ok: false, error: 'trusted-plugins.json 格式无效（缺少 plugins 对象）' }
-    }
-    const out: Record<string, TrustedPluginEntry> = {}
-    for (const [pluginId, rawEntry] of Object.entries(parsed.plugins)) {
-      if (!isRecord(rawEntry) || typeof rawEntry.sha256 !== 'string' || !SHA256_HEX_RE.test(rawEntry.sha256)) {
-        return { ok: false, error: `trusted-plugins.json 条目无效：${pluginId}` }
+    const children = await readdir(dirPath)
+    for (const childName of children) {
+      if (childName === '.git') continue
+      visited += 1
+      if (visited > MAX_PLUGIN_TREE_ENTRIES) {
+        return `未加载：插件目录文件数量超出安全上限（>${MAX_PLUGIN_TREE_ENTRIES}）：${resolvedDir}`
       }
-      out[pluginId] = {
-        sha256: rawEntry.sha256,
-        ...(typeof rawEntry.entrySha256 === 'string' && SHA256_HEX_RE.test(rawEntry.entrySha256)
-          ? { entrySha256: rawEntry.entrySha256 }
-          : {}),
-        ...(rawEntry.source === 'managed' || rawEntry.source === 'linked' || rawEntry.source === 'single-file'
-          ? { source: rawEntry.source }
-          : {}),
-        ...(typeof rawEntry.trustedAt === 'string' ? { trustedAt: rawEntry.trustedAt } : {})
+      const childPath = path.join(dirPath, childName)
+      const childInNodeModules = inNodeModules || childName === 'node_modules'
+      const childLst = await lstat(childPath)
+      if (childLst.isSymbolicLink()) {
+        if (childInNodeModules) {
+          return `未加载：插件目录 node_modules 内包含软链接（${childPath}）；请先执行 "harbor agent pack" 打包为单文件 .harbor-agent 后安装，勿直接加载含软链 node_modules 的目录`
+        }
+        return `未加载：插件目录内禁止包含软链接：${childPath}`
+      }
+      if (childLst.isDirectory()) {
+        const permErr = checkPosixOwnerAndWriteBits(childPath, childLst, '插件子目录 ')
+        if (permErr) return permErr
+        const subErr = await walk(childPath, depth + 1, childInNodeModules)
+        if (subErr) return subErr
+      } else if (childLst.isFile()) {
+        const permErr = checkPosixOwnerAndWriteBits(childPath, childLst, `插件文件 "${childName}" `)
+        if (permErr) return permErr
+      } else {
+        return `未加载：插件目录内包含非常规特殊文件：${childPath}`
       }
     }
-    return { ok: true, plugins: out }
-  } catch (cause) {
-    return {
-      ok: false,
-      error: `解析 trusted-plugins.json 失败：${cause instanceof Error ? cause.message : String(cause)}`
-    }
+    return null
   }
+
+  return walk(resolvedDir, 1, false)
 }
 
-export async function writeTrustedPluginsFileAtomic(
-  trustedPluginsPath: string,
-  plugins: Readonly<Record<string, TrustedPluginEntry>>
-): Promise<void> {
-  const parentDir = path.dirname(trustedPluginsPath)
-  await mkdir(parentDir, { recursive: true, mode: 0o700 })
-  const tempPath = path.join(parentDir, `.trusted-plugins-${randomBytes(6).toString('hex')}.tmp`)
-  const payload = `${JSON.stringify({ version: 1, plugins }, null, 2)}\n`
-  try {
-    await writeFile(tempPath, payload, { encoding: 'utf8', mode: 0o600 })
-    if (process.platform !== 'win32') {
-      await chmod(tempPath, 0o600)
-    }
-    await rename(tempPath, trustedPluginsPath)
-  } catch (cause) {
-    await unlink(tempPath).catch(() => {})
-    throw cause
+/**
+ * Resolves the root directory for per-plugin persistent `ctx.dataDir` (`<dataRootDir>/<pluginId>`).
+ * - Uses `explicitRoot` when provided (`options.dataRootDir ?? options.pluginDataRootDir`);
+ * - Otherwise derives `<harborHome>/data/plugins` ONLY when `agentsDir` matches `<harborHome>/config/agents`
+ *   (and `<harborHome>` is not the filesystem root `/`, preventing `/data` escape on Linux `/tmp/<single-level>`);
+ * - Otherwise safely falls back to `<agentsDir>/.plugin-data`.
+ */
+export function resolveDefaultPluginDataRootDir(
+  agentsDir: string,
+  explicitRoot?: string
+): string {
+  if (explicitRoot && explicitRoot.trim().length > 0) {
+    return path.resolve(explicitRoot)
   }
+  const resolvedAgentsDir = path.resolve(agentsDir)
+  const parentDir = path.dirname(resolvedAgentsDir)
+  const grandParentDir = path.dirname(parentDir)
+  if (
+    path.basename(resolvedAgentsDir) === 'agents' &&
+    path.basename(parentDir) === 'config' &&
+    grandParentDir !== path.parse(resolvedAgentsDir).root
+  ) {
+    return path.resolve(resolvedAgentsDir, '..', '..', 'data', 'plugins')
+  }
+  return path.join(resolvedAgentsDir, '.plugin-data')
+}
+
+function resolveStandaloneFolderDataRootDir(
+  resolvedPluginDir: string,
+  explicitRoot?: string
+): string {
+  if (explicitRoot && explicitRoot.trim().length > 0) {
+    return path.resolve(explicitRoot)
+  }
+  const parent = path.dirname(resolvedPluginDir)
+  const osTmp = path.resolve(tmpdir())
+  if (
+    parent === path.parse(resolvedPluginDir).root ||
+    parent === '/tmp' ||
+    parent === '/private/tmp' ||
+    parent === '/var/tmp' ||
+    parent === osTmp
+  ) {
+    return path.join(resolvedPluginDir, '.plugin-data')
+  }
+  return resolveDefaultPluginDataRootDir(parent)
+}
+
+async function ensurePluginDataDir(dataRootDir: string, pluginId: string): Promise<string> {
+  const dataDir = path.join(path.resolve(dataRootDir), pluginId)
+  await mkdir(dataDir, { recursive: true, mode: 0o700 })
+  if (process.platform !== 'win32') {
+    await chmod(dataDir, 0o700).catch(() => {})
+  }
+  return dataDir
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -343,36 +381,89 @@ export async function writeAgentLinksFileAtomic(
 
 async function statStamp(targetPath: string): Promise<string> {
   try {
-    const info = await stat(targetPath)
-    return `${Math.trunc(info.mtimeMs)}:${info.size}`
+    const lst = await lstat(targetPath)
+    if (lst.isSymbolicLink()) {
+      return `symlink:${Math.trunc(lst.mtimeMs)}:${lst.size}`
+    }
+    if (lst.isFile() && lst.size <= MAX_FINGERPRINT_HASH_BYTES) {
+      const hash = await computeFileSha256(targetPath)
+      return `${lst.mode}:${lst.uid}:${Math.trunc(lst.mtimeMs)}:${lst.size}:${hash}`
+    }
+    return `${lst.mode}:${lst.uid}:${Math.trunc(lst.mtimeMs)}:${lst.size}`
   } catch {
     return 'missing'
   }
 }
 
-async function folderFingerprint(folderPath: string): Promise<string> {
-  const manifestPath = path.join(folderPath, 'adapter.json')
-  const manifestStamp = await statStamp(manifestPath)
-  if (manifestStamp === 'missing') {
-    return `${folderPath}|manifest:missing`
-  }
-  let entryRel = './index.mjs'
+/**
+ * Computes a deterministic full-tree fingerprint for a single plugin directory
+ * (or single-file `.mjs` plugin), covering every file's `mtimeMs:size`, POSIX mode/uid,
+ * and SHA-256 content hash (skipping `.git`).
+ */
+export async function computeSinglePluginTreeFingerprint(targetPath: string): Promise<string> {
+  const resolved = path.resolve(targetPath)
+  let rootLst: import('node:fs').Stats
   try {
-    const raw = await readFile(manifestPath, 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    if (isRecord(parsed)) {
-      if (parsed.driver === 'acp' || parsed.driver === 'pty') {
-        return `${folderPath}|manifest:${manifestStamp}|driver:${String(parsed.driver)}`
+    rootLst = await lstat(resolved)
+  } catch {
+    return `${resolved}|missing`
+  }
+  if (rootLst.isSymbolicLink()) {
+    return `${resolved}|symlink:${Math.trunc(rootLst.mtimeMs)}`
+  }
+  if (rootLst.isFile()) {
+    return `${resolved}|file:${await statStamp(resolved)}`
+  }
+  if (!rootLst.isDirectory()) {
+    return `${resolved}|special:${rootLst.mode}`
+  }
+
+  const lines: string[] = [`root:${resolved}:${rootLst.mode}:${rootLst.uid}`]
+  let visited = 0
+
+  const walk = async (dirPath: string, relPrefix: string, depth: number): Promise<void> => {
+    if (depth > MAX_PLUGIN_TREE_DEPTH) {
+      lines.push(`depth-cap:${relPrefix}`)
+      return
+    }
+    let children: string[]
+    try {
+      children = (await readdir(dirPath)).sort((a, b) => a.localeCompare(b))
+    } catch {
+      lines.push(`unreadable:${relPrefix}`)
+      return
+    }
+    for (const childName of children) {
+      if (childName === '.git') continue
+      visited += 1
+      if (visited > MAX_PLUGIN_TREE_ENTRIES) {
+        lines.push('entries-cap')
+        return
       }
-      if (typeof parsed.entry === 'string' && parsed.entry.trim().length > 0) {
-        entryRel = parsed.entry.trim()
+      const childAbs = path.join(dirPath, childName)
+      const childRel = relPrefix ? `${relPrefix}/${childName}` : childName
+      let childLst: import('node:fs').Stats
+      try {
+        childLst = await lstat(childAbs)
+      } catch {
+        lines.push(`missing:${childRel}`)
+        continue
+      }
+      if (childLst.isSymbolicLink()) {
+        lines.push(`sym:${childRel}:${Math.trunc(childLst.mtimeMs)}:${childLst.size}`)
+      } else if (childLst.isDirectory()) {
+        lines.push(`dir:${childRel}:${childLst.mode}:${childLst.uid}`)
+        await walk(childAbs, childRel, depth + 1)
+      } else if (childLst.isFile()) {
+        lines.push(`file:${childRel}:${await statStamp(childAbs)}`)
+      } else {
+        lines.push(`special:${childRel}:${childLst.mode}`)
       }
     }
-  } catch {
-    return `${folderPath}|manifest:${manifestStamp}|invalid-json`
   }
-  const entryStamp = await statStamp(path.resolve(folderPath, entryRel))
-  return `${folderPath}|manifest:${manifestStamp}|entry:${entryRel}:${entryStamp}`
+
+  await walk(resolved, '', 1)
+  return createHash('sha256').update(lines.join('\n'), 'utf8').digest('hex')
 }
 
 export async function computeAgentPluginsFingerprint(
@@ -380,7 +471,14 @@ export async function computeAgentPluginsFingerprint(
   linksFilePath?: string
 ): Promise<string> {
   const parts: string[] = []
-  parts.push(`root:${await statStamp(agentsDir)}`)
+  try {
+    const rootLst = await lstat(agentsDir)
+    parts.push(
+      rootLst.isSymbolicLink() ? 'root:symlink' : `root:${rootLst.mode}:${rootLst.uid}`
+    )
+  } catch {
+    parts.push('root:missing')
+  }
   try {
     const entries = await readdir(agentsDir, { withFileTypes: true })
     const sorted = [...entries]
@@ -401,13 +499,13 @@ export async function computeAgentPluginsFingerprint(
         }
       }
       if (isDir) {
-        parts.push(`dir:${entry.name}:${await folderFingerprint(fullPath)}`)
+        parts.push(`dir:${entry.name}:${await computeSinglePluginTreeFingerprint(fullPath)}`)
       } else if (
         isFile &&
         (entry.name.endsWith('.mjs') || entry.name.endsWith('.js')) &&
         !TEST_FILE_PATTERN.test(entry.name)
       ) {
-        parts.push(`file:${entry.name}:${await statStamp(fullPath)}`)
+        parts.push(`file:${entry.name}:${await computeSinglePluginTreeFingerprint(fullPath)}`)
       }
     }
   } catch {
@@ -418,7 +516,7 @@ export async function computeAgentPluginsFingerprint(
     parts.push(`links-file:${await statStamp(linksFilePath)}`)
     const linked = await readAgentLinksFile(linksFilePath)
     for (const linkedDir of linked) {
-      parts.push(`link:${await folderFingerprint(linkedDir)}`)
+      parts.push(`link:${linkedDir}:${await computeSinglePluginTreeFingerprint(linkedDir)}`)
     }
   }
 
@@ -571,14 +669,43 @@ function createFallbackDriverAdapter(manifest: AgentAdapterManifest): IAgentAdap
   }
 }
 
+const CONTENT_HASHED_BUNDLE_RE = /^[0-9a-f]{64}\.mjs$/i
+let cachedNativeImporter: ((moduleUrl: string) => Promise<Record<string, unknown>>) | undefined
+
+function getNativeEsmImporter(): (moduleUrl: string) => Promise<Record<string, unknown>> {
+  if (!cachedNativeImporter) {
+    try {
+      const req = createRequire(import.meta.url)
+      const Mod = req('node:module') as {
+        new (id: string): { _compile(code: string, filename: string): void; exports: unknown }
+      }
+      const helper = new Mod('harbor-plugin-esm-loader.cjs')
+      helper._compile(
+        'module.exports = (u) => import(u)',
+        path.join(process.cwd(), 'harbor-plugin-esm-loader.cjs')
+      )
+      cachedNativeImporter = helper.exports as (
+        moduleUrl: string
+      ) => Promise<Record<string, unknown>>
+    } catch {
+      cachedNativeImporter = (u: string) => import(u) as Promise<Record<string, unknown>>
+    }
+  }
+  return cachedNativeImporter
+}
+
 const defaultImportModule = (moduleUrl: string): Promise<Record<string, unknown>> =>
-  import(moduleUrl) as Promise<Record<string, unknown>>
+  getNativeEsmImporter()(moduleUrl)
 
 async function importPluginFile(
   filePath: string,
   reloadGen = 0,
   importModule: (moduleUrl: string) => Promise<Record<string, unknown>> = defaultImportModule
 ): Promise<Record<string, unknown>> {
+  const baseHref = pathToFileURL(filePath).href
+  if (CONTENT_HASHED_BUNDLE_RE.test(path.basename(filePath))) {
+    return importModule(baseHref)
+  }
   let mtimeQuery = 0
   try {
     const info = await stat(filePath)
@@ -586,7 +713,6 @@ async function importPluginFile(
   } catch {
     // Keep 0 if stat unavailable
   }
-  const baseHref = pathToFileURL(filePath).href
   const moduleUrl = `${baseHref}?mtime=${mtimeQuery}&gen=${reloadGen}`
   return importModule(moduleUrl)
 }
@@ -600,14 +726,13 @@ export async function validateAgentPluginFolder(
   pluginDir: string,
   options?: {
     readonly pluginSource?: AgentPluginSource
+    readonly dataRootDir?: string
+    readonly pluginDataRootDir?: string
     readonly seenIds?: ReadonlySet<string>
     readonly hostApiVersion?: string
     readonly minSupportedMajor?: number
     readonly harborVersion?: string
     readonly executeEntry?: boolean
-    readonly trustedPluginsPath?: string
-    readonly trustedPlugins?: Readonly<Record<string, TrustedPluginEntry>>
-    readonly requireTrust?: boolean
     readonly reloadGen?: number
     readonly drivers?: AgentPluginDriverFactories
     readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
@@ -640,10 +765,10 @@ export async function validateAgentPluginFolder(
 
   let rawManifestText: string
   try {
-    const dirSafetyErr = await assertSafePluginDirectoryAndManifest(resolvedDir, manifestPath)
-    if (dirSafetyErr) {
-      options?.onLog?.('error', path.basename(resolvedDir), dirSafetyErr)
-      return reject('invalid_manifest', dirSafetyErr)
+    const treeSafetyErr = await assertSafePluginTree(resolvedDir, manifestPath)
+    if (treeSafetyErr) {
+      options?.onLog?.('error', path.basename(resolvedDir), treeSafetyErr)
+      return reject('invalid_manifest', treeSafetyErr)
     }
     const info = await stat(manifestPath)
     if (!info.isFile()) {
@@ -707,14 +832,7 @@ export async function validateAgentPluginFolder(
     adapterApiVersion: m.adapterApiVersion
   }
 
-  if (isBuiltinAgentKind(m.id)) {
-    return reject(
-      'invalid_manifest',
-      `未加载：清单配置无效（id "${m.id}" 与内置核心引擎冲突，禁止覆盖内置适配器）`
-    )
-  }
-
-  if (!CUSTOM_ADAPTER_ID_REGEX.test(m.id)) {
+  if (!isValidAdapterId(m.id)) {
     return reject(
       'invalid_manifest',
       `未加载：清单配置无效（id "${m.id}" 须匹配 /^[a-z0-9][a-z0-9-_]{1,47}$/）`
@@ -740,60 +858,14 @@ export async function validateAgentPluginFolder(
     return reject(compat.reason, compat.message)
   }
 
-  const driver: AgentPluginDriver = m.driver ?? 'custom'
-  const supportsStructured =
-    driver === 'pty' ? false : m.supportsStructured ?? true
-  const supportsPty = driver === 'pty' ? true : m.supportsPty ?? true
-
-  if (!supportsStructured && !supportsPty) {
-    return reject(
-      'invalid_manifest',
-      '未加载：清单配置无效（supportsStructured 与 supportsPty 不能同时为 false）'
-    )
-  }
-
-  const manifest: AgentAdapterManifest = {
-    kind: m.id,
-    displayName: m.displayName,
-    version: m.version,
-    adapterApiVersion: m.adapterApiVersion,
-    ...(m.minHarborVersion ? { minHarborVersion: m.minHarborVersion } : {}),
-    driver,
-    description: m.description,
-    ...(m.descriptionZh ? { descriptionZh: m.descriptionZh } : {}),
-    defaultCommand: m.defaultCommand,
-    ...(m.defaultArgs ? { defaultArgs: m.defaultArgs } : {}),
-    supportsStructured,
-    supportsPty,
-    ...(m.supportsResume !== undefined
-      ? { supportsResume: m.supportsResume }
-      : driver === 'acp'
-        ? { supportsResume: false }
-        : {}),
-    ...(m.supportsInterrupt !== undefined
-      ? { supportsInterrupt: m.supportsInterrupt }
-      : driver === 'acp'
-        ? { supportsInterrupt: true }
-        : {}),
-    ...(m.supportsConfig !== undefined
-      ? { supportsConfig: m.supportsConfig }
-      : driver === 'acp'
-        ? { supportsConfig: true }
-        : {}),
-    ...(m.supportsExternalDiscovery !== undefined
-      ? { supportsExternalDiscovery: m.supportsExternalDiscovery }
-      : {}),
-    ...(m.supportsQuota !== undefined ? { supportsQuota: m.supportsQuota } : {}),
-    ...(m.quotaMode ? { quotaMode: m.quotaMode } : {}),
-    ...(m.modelInput ? { modelInput: m.modelInput } : {}),
-    ...(m.icon ? { icon: m.icon } : {}),
-    ...(m.installHint ? { installHint: m.installHint } : {}),
-    ...(m.upgradeHint ? { upgradeHint: m.upgradeHint } : {}),
-    ...(m.homepage ? { homepage: m.homepage } : {}),
-    source: 'plugin',
+  const normalized = normalizePluginManifestJson(m, {
     pluginSource,
     pluginDir: resolvedDir
+  })
+  if (!normalized.ok) {
+    return reject('invalid_manifest', normalized.message)
   }
+  const { driver, supportsStructured, manifest } = normalized
 
   if (driver === 'acp') {
     const adapter = options?.drivers?.createAcp
@@ -841,12 +913,24 @@ export async function validateAgentPluginFolder(
 
   let entryRealPath: string
   try {
-    const entryInfo = await stat(candidateEntry)
-    if (!entryInfo.isFile()) {
+    const entryLst = await lstat(candidateEntry)
+    if (entryLst.isSymbolicLink()) {
+      return reject('invalid_manifest', `未加载：入口文件 "${entryRel}" 禁止为软链接`)
+    }
+    if (!entryLst.isFile()) {
       return reject(
         'invalid_manifest',
         `未加载：清单配置无效（入口文件 "${entryRel}" 不是普通文件）`
       )
+    }
+    const entryPermErr = checkPosixOwnerAndWriteBits(
+      candidateEntry,
+      entryLst,
+      `入口文件 "${entryRel}" `
+    )
+    if (entryPermErr) {
+      options?.onLog?.('error', m.id, entryPermErr)
+      return reject('invalid_manifest', entryPermErr)
     }
     entryRealPath = await realpath(candidateEntry)
   } catch {
@@ -868,60 +952,13 @@ export async function validateAgentPluginFolder(
     }
   }
 
-  // Check entry symlink/owner/write permissions and explicit trust BEFORE any import()!
-  let entryBytes: Buffer
-  let entryLst: import('node:fs').Stats
   try {
-    entryLst = await lstat(candidateEntry)
-    if (entryLst.isSymbolicLink()) {
-      return reject('invalid_manifest', `未加载：入口文件 "${entryRel}" 禁止为软链接`)
-    }
-    const entryPermErr = checkPosixOwnerAndWriteBits(candidateEntry, entryLst, `入口文件 "${entryRel}" `)
-    if (entryPermErr) {
-      options?.onLog?.('error', m.id, entryPermErr)
-      return reject('invalid_manifest', entryPermErr)
-    }
-    entryBytes = await readFile(entryRealPath)
-  } catch (cause) {
-    return reject(
-      'invalid_manifest',
-      `未加载：无法读取入口文件 "${entryRel}"（${cause instanceof Error ? cause.message : String(cause)}）`
+    const dataRootDir = resolveStandaloneFolderDataRootDir(
+      resolvedDir,
+      options?.dataRootDir ?? options?.pluginDataRootDir
     )
-  }
+    const dataDir = await ensurePluginDataDir(dataRootDir, m.id)
 
-  if (options?.requireTrust !== false) {
-    let trustedMap: Readonly<Record<string, TrustedPluginEntry>> = {}
-    if (options?.trustedPlugins) {
-      trustedMap = options.trustedPlugins
-    } else if (options?.trustedPluginsPath) {
-      const loadedTrust = await readTrustedPluginsFile(options.trustedPluginsPath)
-      if (!loadedTrust.ok) {
-        options?.onLog?.('error', m.id, loadedTrust.error)
-        return reject('load_error', `未加载：信任登记表校验失败（${loadedTrust.error}）`)
-      }
-      trustedMap = loadedTrust.plugins
-    }
-    const trustEntry = trustedMap[m.id]
-    const contentDigest = computeFolderPluginSha256(rawManifestText, entryBytes)
-    const entryDigest = createHash('sha256').update(entryBytes).digest('hex')
-    if (!trustEntry) {
-      const msg = `未加载：custom 适配器 "${m.id}" 未在 trusted-plugins.json 中显式授权信任（digest=${contentDigest}），已阻断 import()`
-      options?.onLog?.('warn', m.id, msg)
-      return reject('load_error', msg)
-    }
-    const digestMatches =
-      trustEntry.sha256 === contentDigest ||
-      trustEntry.sha256 === entryDigest ||
-      (trustEntry.entrySha256 !== undefined && trustEntry.entrySha256 === entryDigest)
-    if (!digestMatches) {
-      const msg = `未加载：custom 适配器 "${m.id}" 内容哈希已变更（可能被篡改），拒绝加载！expected=${trustEntry.sha256}, actual=${contentDigest}`
-      console.error(`[SECURITY ALERT][agent-plugin] ${msg}`)
-      options?.onLog?.('error', m.id, msg)
-      return reject('load_error', msg)
-    }
-  }
-
-  try {
     const mod = await importPluginFile(entryRealPath, options?.reloadGen ?? 0, options?.importModule)
     const defaultExport = mod.default
     const createFn =
@@ -943,6 +980,7 @@ export async function validateAgentPluginFolder(
       apiVersion: hostApiVersion,
       harborVersion,
       pluginDir: resolvedDir,
+      dataDir,
       pluginId: m.id,
       onLog: options?.onLog
     })
@@ -978,6 +1016,10 @@ export async function loadAgentPluginsFromDirectory(
   options?: LoadAgentPluginsOptions
 ): Promise<AgentPluginLoadResult> {
   const resolvedRoot = path.resolve(pluginDir)
+  const effectiveDataRootDir = resolveDefaultPluginDataRootDir(
+    resolvedRoot,
+    options?.dataRootDir ?? options?.pluginDataRootDir
+  )
   const hostApiVersion = options?.hostApiVersion ?? ADAPTER_API_VERSION
   const minSupportedMajor = options?.minSupportedMajor ?? MIN_SUPPORTED_ADAPTER_API_MAJOR
   const harborVersion = options?.harborVersion ?? HARBOR_VERSION
@@ -986,6 +1028,8 @@ export async function loadAgentPluginsFromDirectory(
   const loaded: IAgentAdapter[] = []
   const errors: AgentPluginLoadError[] = []
   const rejected: AgentPluginDiagnostic[] = []
+  const fingerprints = new Map<AgentKind, string>()
+  const dirsByKind = new Map<AgentKind, string>()
   const seenIds = new Set<string>()
   const scannedDirs = new Set<string>()
 
@@ -999,6 +1043,27 @@ export async function loadAgentPluginsFromDirectory(
 
   let entries: import('node:fs').Dirent[] = []
   try {
+    const rootLst = await lstat(resolvedRoot)
+    if (rootLst.isSymbolicLink()) {
+      recordRejection({
+        pluginDir: resolvedRoot,
+        pluginSource: 'managed',
+        reason: 'invalid_manifest',
+        message: `未加载：受管插件根目录禁止为软链接：${resolvedRoot}`
+      })
+      return { loaded, errors, rejected, fingerprints, dirsByKind }
+    }
+    const rootPermErr = checkPosixOwnerAndWriteBits(resolvedRoot, rootLst, '受管插件根目录 ')
+    if (rootPermErr) {
+      options?.onLog?.('error', 'agents-root', rootPermErr)
+      recordRejection({
+        pluginDir: resolvedRoot,
+        pluginSource: 'managed',
+        reason: 'invalid_manifest',
+        message: rootPermErr
+      })
+      return { loaded, errors, rejected, fingerprints, dirsByKind }
+    }
     entries = await readdir(resolvedRoot, { withFileTypes: true })
   } catch (cause) {
     const errObj = cause as NodeJS.ErrnoException
@@ -1045,36 +1110,51 @@ export async function loadAgentPluginsFromDirectory(
   folderNames.sort((a, b) => a.localeCompare(b))
   singleFileNames.sort((a, b) => a.localeCompare(b))
 
-  // Load explicit trust registry (default: <dirname(agentsDir)>/trusted-plugins.json)
-  const trustedPluginsPath =
-    options?.trustedPluginsPath ?? path.join(path.dirname(resolvedRoot), 'trusted-plugins.json')
-  let trustedPlugins: Readonly<Record<string, TrustedPluginEntry>> = {}
-  let trustFileError: string | undefined
-  if (options?.trustedPlugins) {
-    trustedPlugins = options.trustedPlugins
-  } else {
-    const loadedTrust = await readTrustedPluginsFile(trustedPluginsPath)
-    if (loadedTrust.ok) {
-      trustedPlugins = loadedTrust.plugins
-    } else {
-      trustFileError = loadedTrust.error
-      options?.onLog?.('error', 'trusted-plugins', loadedTrust.error)
-      console.error(`[SECURITY ALERT][agent-plugin] ${loadedTrust.error}`)
+  const tryReuseUnchangedAdapter = (
+    targetPath: string,
+    treeFp: string,
+    pluginSource: AgentPluginSource
+  ): boolean => {
+    const reusable = options?.reusableAdaptersByDir?.get(targetPath)
+    if (!reusable || reusable.fingerprint !== treeFp) {
+      return false
     }
+    const kind = reusable.adapter.kind
+    if (seenIds.has(kind)) {
+      recordRejection({
+        id: kind,
+        displayName: reusable.adapter.manifest.displayName,
+        version: reusable.adapter.manifest.version,
+        adapterApiVersion: reusable.adapter.manifest.adapterApiVersion,
+        pluginDir: targetPath,
+        pluginSource,
+        reason: 'invalid_manifest',
+        message: `未加载：清单配置无效（id "${kind}" 与已加载的同名适配器冲突）`
+      })
+      return true
+    }
+    seenIds.add(kind)
+    loaded.push(reusable.adapter)
+    fingerprints.set(kind, treeFp)
+    dirsByKind.set(kind, targetPath)
+    return true
   }
 
   // 1. Managed folder packages (<agentsDir>/<id>/adapter.json)
   for (const folderName of folderNames) {
     const folderPath = path.resolve(resolvedRoot, folderName)
     scannedDirs.add(folderPath)
+    const treeFp = await computeSinglePluginTreeFingerprint(folderPath)
+    if (tryReuseUnchangedAdapter(folderPath, treeFp, 'managed')) {
+      continue
+    }
     const validated = await validateAgentPluginFolder(folderPath, {
       pluginSource: 'managed',
+      dataRootDir: effectiveDataRootDir,
       seenIds,
       hostApiVersion,
       minSupportedMajor,
       harborVersion,
-      trustedPlugins,
-      trustedPluginsPath,
       reloadGen,
       drivers: options?.drivers,
       importModule: options?.importModule,
@@ -1086,13 +1166,19 @@ export async function loadAgentPluginsFromDirectory(
     }
     seenIds.add(validated.adapter.kind)
     loaded.push(validated.adapter)
+    fingerprints.set(validated.adapter.kind, treeFp)
+    dirsByKind.set(validated.adapter.kind, folderPath)
   }
 
   // 2. Backward-compatible single-file plugins (<agentsDir>/*.mjs | *.js)
   for (const fileName of singleFileNames) {
-    const filePath = path.join(resolvedRoot, fileName)
+    const filePath = path.resolve(resolvedRoot, fileName)
     const stemId = fileName.replace(/\.(?:mjs|js)$/i, '')
-    const migrationHint = `请迁移至目录型包 <agentsDir>/${stemId}/adapter.json 并在 trusted-plugins.json 中显式授权`
+    const migrationHint = `请迁移至目录型包 <agentsDir>/${stemId}/adapter.json 或 .harbor-agent 单文件包`
+    const fileFp = await computeSinglePluginTreeFingerprint(filePath)
+    if (tryReuseUnchangedAdapter(filePath, fileFp, 'single-file')) {
+      continue
+    }
     try {
       const fileLst = await lstat(filePath)
       if (fileLst.isSymbolicLink() || !fileLst.isFile()) {
@@ -1121,49 +1207,7 @@ export async function loadAgentPluginsFromDirectory(
         )
         continue
       }
-      if (trustFileError) {
-        recordRejection(
-          {
-            pluginDir: filePath,
-            pluginSource: 'single-file',
-            reason: 'load_error',
-            message: `未加载：信任登记表校验失败（${trustFileError}）。${migrationHint}`
-          },
-          filePath
-        )
-        continue
-      }
-      const fileDigest = await computeFileSha256(filePath)
-      const trustEntry = trustedPlugins[stemId] ?? trustedPlugins[fileName]
-      if (!trustEntry) {
-        const msg = `未加载：兼容单文件插件 "${fileName}" 未在 trusted-plugins.json 中显式授权（sha256=${fileDigest}），已阻断 import()。${migrationHint}`
-        options?.onLog?.('warn', stemId, msg)
-        recordRejection(
-          {
-            pluginDir: filePath,
-            pluginSource: 'single-file',
-            reason: 'load_error',
-            message: msg
-          },
-          filePath
-        )
-        continue
-      }
-      if (trustEntry.sha256 !== fileDigest) {
-        const msg = `未加载：兼容单文件插件 "${fileName}" 内容哈希已变更（可能被篡改），拒绝加载！expected=${trustEntry.sha256}, actual=${fileDigest}。${migrationHint}`
-        console.error(`[SECURITY ALERT][agent-plugin] ${msg}`)
-        options?.onLog?.('error', stemId, msg)
-        recordRejection(
-          {
-            pluginDir: filePath,
-            pluginSource: 'single-file',
-            reason: 'load_error',
-            message: msg
-          },
-          filePath
-        )
-        continue
-      }
+
       options?.onLog?.('warn', stemId, `单文件插件 "${fileName}" 为兼容模式，${migrationHint}`)
       const mod = await importPluginFile(filePath, reloadGen, options?.importModule)
       const exported = mod.default ?? mod.plugin
@@ -1183,7 +1227,7 @@ export async function loadAgentPluginsFromDirectory(
 
       const plugin = validated.value
       const kind = plugin.manifest.kind
-      if (isBuiltinAgentKind(kind)) {
+      if (!isValidAdapterId(kind)) {
         recordRejection(
           {
             id: kind,
@@ -1192,7 +1236,7 @@ export async function loadAgentPluginsFromDirectory(
             pluginDir: filePath,
             pluginSource: 'single-file',
             reason: 'invalid_manifest',
-            message: `未加载：清单配置无效（id "${kind}" 与内置核心引擎冲突，禁止覆盖内置适配器）`
+            message: `未加载：清单配置无效（id "${kind}" 须匹配 /^[a-z0-9][a-z0-9-_]{1,47}$/）`
           },
           filePath
         )
@@ -1214,10 +1258,12 @@ export async function loadAgentPluginsFromDirectory(
         continue
       }
 
+      const dataDir = await ensurePluginDataDir(effectiveDataRootDir, kind)
       const hostCtx = createAdapterHostContext({
         apiVersion: hostApiVersion,
         harborVersion,
         pluginDir: resolvedRoot,
+        dataDir,
         pluginId: kind,
         onLog: options?.onLog
       })
@@ -1248,7 +1294,7 @@ export async function loadAgentPluginsFromDirectory(
         pluginSource: 'single-file',
         pluginDir: filePath
       }
-      if (isBuiltinAgentKind(baseManifest.kind) || seenIds.has(baseManifest.kind)) {
+      if (!isValidAdapterId(baseManifest.kind) || seenIds.has(baseManifest.kind)) {
         recordRejection(
           {
             id: baseManifest.kind,
@@ -1257,7 +1303,7 @@ export async function loadAgentPluginsFromDirectory(
             pluginDir: filePath,
             pluginSource: 'single-file',
             reason: 'invalid_manifest',
-            message: `未加载：清单配置无效（id "${baseManifest.kind}" 与内置核心引擎或已加载适配器冲突）`
+            message: `未加载：清单配置无效（id "${baseManifest.kind}" 非法或与已加载适配器冲突）`
           },
           filePath
         )
@@ -1267,6 +1313,8 @@ export async function loadAgentPluginsFromDirectory(
       const wrapped = wrapCustomPluginAdapter(baseManifest, rawAdapter as unknown as Record<string, unknown>)
       seenIds.add(wrapped.kind)
       loaded.push(wrapped)
+      fingerprints.set(wrapped.kind, fileFp)
+      dirsByKind.set(wrapped.kind, filePath)
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
       recordRejection(
@@ -1291,14 +1339,17 @@ export async function loadAgentPluginsFromDirectory(
     const linkedPath = path.resolve(rawLinked)
     if (scannedDirs.has(linkedPath)) continue
     scannedDirs.add(linkedPath)
+    const treeFp = await computeSinglePluginTreeFingerprint(linkedPath)
+    if (tryReuseUnchangedAdapter(linkedPath, treeFp, 'linked')) {
+      continue
+    }
     const validated = await validateAgentPluginFolder(linkedPath, {
       pluginSource: 'linked',
+      dataRootDir: effectiveDataRootDir,
       seenIds,
       hostApiVersion,
       minSupportedMajor,
       harborVersion,
-      trustedPlugins,
-      trustedPluginsPath,
       reloadGen,
       drivers: options?.drivers,
       importModule: options?.importModule,
@@ -1310,7 +1361,9 @@ export async function loadAgentPluginsFromDirectory(
     }
     seenIds.add(validated.adapter.kind)
     loaded.push(validated.adapter)
+    fingerprints.set(validated.adapter.kind, treeFp)
+    dirsByKind.set(validated.adapter.kind, linkedPath)
   }
 
-  return { loaded, errors, rejected }
+  return { loaded, errors, rejected, fingerprints, dirsByKind }
 }

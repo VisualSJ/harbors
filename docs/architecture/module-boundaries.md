@@ -148,7 +148,6 @@ core/
 server/
 ├── auth/                # [Level 0] 本机 Token 与目录安全、Ed25519 节点/浏览设备公钥授权表及 SAS 核验
 ├── nodes/               # [Level 0] 内嵌 LAN Hub、外部连接、节点去重、路径选择与 E2EE 通道 -> contracts, hub
-├── plugin-runtime/      # [Level 0] 签名业务插件验签、版本切换与发布指针管理（仅由 bootstrap 装配）
 ├── socket-publisher/    # [Level 0] 原子 Unix Socket 发布 (bind .p -> link -> probe -> rename)
 ├── transport-common/    # [Level 0] 鉴权后帧路由、连接契约、回包编码与送达观察 -> contracts
 ├── process-host/        # [Level 1] Detached 子进程 Sidecar 与客户端（无业务状态，仅依赖 contracts/pty/auth/socket-publisher）
@@ -189,7 +188,6 @@ frontend/
 ├── state-bots/          # [Level 1] 多 Bot 实体与 SOUL.md/MEMORY.md 长期记忆 Store -> protocol-client
 ├── state-resources/     # [Level 1] 绑定来源主机的会话附件分块流式读取 -> protocol-client
 ├── agent-ui/            # [Level 2] Agent 选择、运行默认值表单与状态展示 -> state-agents, design-system
-├── plugin-runtime/      # [Level 2] 前端签名插件发布加载与扩展版本管理面板 -> design-system, plugin-api
 ├── workbench/           # [Level 2] 插件宿主、定向请求、订阅、实例表和布局恢复 -> design-system, plugin-api
 ├── feature-settings/    # [Level 2] 纯设置中心框架（导航、搜索、草稿守卫、多目标与多 Tab 承载）-> design-system, plugin-api
 ├── feature-terminal/    # [Level 2] xterm.js 终端视图与终端偏好设置 -> design-system, plugin-api, state-terminals
@@ -258,13 +256,11 @@ flowchart LR
 | `core-evolution-isolated`、`evolution-no-core-implementation` | 禁止 `core/evolution` 与 `core/` 其余子模块互引，所有读写与提取能力仅由 `server/bootstrap` 组合根注入 |
 | `task-ui-no-orchestration-implementation`、`frontend-task-composition-only` | 任务与聊天、Bot 的视图和状态不得相互导入 |
 
-## 业务插件运行时
+## 业务模块运行时与 Agent 插件边界
 
-- 服务端的 [业务运行时](../../server/bootstrap/internal/business-runtime.ts) 按主机隔离固定能力与作业，组合根提供唯一时钟。选择签名版本不隐含启用授权。可信工作台可管理目标主机启停，见[控制协议](../protocol/business-plugin-control.md)。
-
-- `frontend/main.tsx` 组合内置视图、共享状态和 `frontend/plugin-runtime`。后者在前端层内只依赖设计系统和 plugin-api。业务视图通过 plugin-api 使用宿主提供的状态保留能力。
-- `server/bootstrap` 是唯一接入 `server/plugin-runtime` 的服务端组合根。运行时负责验签、版本和发布指针，通过注入的预检函数准备实例，不引用 core 或 RPC 实现。调度、会话和连接由宿主持有。
-- 上述边界由 `pnpm check:arch` 检查。签名包入口、兼容要求与验证流程见[插件发布指南](../guides/usage/plugin-releases.md)。
+- 服务端的 [业务运行时](../../server/bootstrap/internal/business-runtime.ts) 按主机隔离内置 `task` 与 `bot` 模块的能力与后台作业，组合根提供唯一时钟，并通过 `config/business-v1.json` 持久化主机级启停开关。可信工作台与本机 CLI（`harbor daemon modules`）可管理目标主机启停，见[控制协议](../protocol/business-plugin-control.md)。
+- `frontend/main.tsx` 直接装配内置业务视图与共享状态；`AppShell` 根据目标主机 `daemon.plugins(status)` 与 WS 通知动态过滤激活的 `task` / `bot` 模块，停用后自动隐藏导航入口并停止轮询。
+- Agent 适配器的单文件打包（`.harbor-agent`）、零缓存落盘、内置覆盖/恢复与在线签名热更统一收敛在 `agent-adapters/` 与 `core/agent-supervisor`（详见 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)）。上述边界均由 `pnpm check:arch` 检查。
 
 ### 业务插件的执行事实和启动顺序
 

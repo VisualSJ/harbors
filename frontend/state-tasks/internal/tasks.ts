@@ -55,34 +55,42 @@ export function useTaskList(
     return client.onConnectionState((snap) => setConnState(snap.state))
   }, [])
 
+  const disabledOnHost = useRef(false)
+
   async function refresh(_host = '') {
     // A timer or write completion may run before React applies the disconnect.
     if (client.getConnectionSnapshot().state !== 'connected') return
     const n = ++seq.current
     const res = await tasks.list(selected, '')
     if (seq.current !== n) return
-    try {
-      if (!res.ok) throw Error(res.error.message)
-      const rows = res.value.map((t) => hostedTask('', { ...t, id: String(t.id) }))
-      setState({ rows, synced: Date.now() })
-    } catch (e) {
+    if (!res.ok) {
+      if (res.error.code === 'UNAVAILABLE' && res.error.message.includes('Task management is disabled')) {
+        disabledOnHost.current = true
+        setState({ rows: [], synced: Date.now() })
+        return
+      }
       setState((old) => ({
         rows: old?.rows ?? [],
         synced: old?.synced,
-        error: e instanceof Error ? e.message : '读取失败'
+        error: res.error.message || '读取失败'
       }))
+      return
     }
+    disabledOnHost.current = false
+    const rows = res.value.map((t) => hostedTask('', { ...t, id: String(t.id) }))
+    setState({ rows, synced: Date.now() })
   }
 
   const isConnected = connState === 'connected'
 
   useEffect(() => {
     if (!active || !isConnected) return
+    disabledOnHost.current = false
     let disposed = false
     let pending = false
     let dirty = false
-    const trigger = () => {
-      if (disposed) return
+    const trigger = (allowWhenDisabled = false) => {
+      if (disposed || (disabledOnHost.current && !allowWhenDisabled)) return
       if (pending) {
         dirty = true
         return
@@ -90,18 +98,24 @@ export function useTaskList(
       pending = true
       void refresh('').finally(() => {
         pending = false
-        if (dirty) {
+        if (dirty && !disabledOnHost.current) {
           dirty = false
           trigger()
+        } else {
+          dirty = false
         }
       })
     }
-    trigger()
-    const timer = setInterval(trigger, 4000)
+    trigger(true)
+    const timer = setInterval(() => trigger(false), 4000)
     const unsubscribe = client.onServerEvent((event) => {
+      if (event.kind === 'settings') {
+        trigger(true)
+        return
+      }
       if (event.kind !== 'node') return
       const { topic } = event.payload
-      if (!topic || topic === 'tasks') trigger()
+      if (!topic || topic === 'tasks' || topic === 'catalog') trigger(true)
     })
     return () => {
       disposed = true

@@ -1,6 +1,6 @@
 export { AppShell } from './internal/AppShell.js'
 export { SessionPresentation } from '../plugin-api/index.js'
-export { AppearancePage, workbenchPlugin } from './internal/workbench-plugin.js'
+export { AppearancePage, hostModulesPlugin, workbenchPlugin } from './internal/workbench-plugin.js'
 export type {
   ShellBotEmptyStateContext,
   ShellChromeWidget,

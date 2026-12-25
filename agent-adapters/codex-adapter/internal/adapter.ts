@@ -1,6 +1,9 @@
 import { codexConfig } from './config.js'
 import {
+  ADAPTER_API_VERSION,
+  HARBOR_VERSION,
   ok,
+  type AdapterHostContext,
   type AgentAdapterManifest,
   type ExternalAgentSessionSummary,
   type IAgentAdapter,
@@ -20,6 +23,9 @@ export interface CodexAdapterOptions {
 const CODEX_MANIFEST: AgentAdapterManifest = {
   kind: 'codex',
   displayName: 'Codex CLI',
+  version: HARBOR_VERSION,
+  adapterApiVersion: ADAPTER_API_VERSION,
+  driver: 'custom',
   descriptionZh: 'OpenAI 编程助手，可编辑代码并执行终端命令',
   description: 'OpenAI coding agent for autonomous code edits and shell commands',
   defaultCommand: 'codex',
@@ -32,6 +38,8 @@ const CODEX_MANIFEST: AgentAdapterManifest = {
   supportsExternalDiscovery: true,
   supportsQuota: true,
   quotaMode: 'active',
+  attachmentCapabilities: { images: true, files: true },
+  icon: 'code',
   installHint: 'npm install -g @openai/codex',
   source: 'builtin'
 }
@@ -62,4 +70,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): IAgentAda
       return ok(sessions)
     }
   }
+}
+
+export function createAdapter(_ctx?: AdapterHostContext): IAgentAdapter {
+  return createCodexAdapter()
 }

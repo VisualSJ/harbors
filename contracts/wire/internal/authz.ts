@@ -450,8 +450,7 @@ export const NON_RPC_AUTHZ_ACTIONS = {
   PTY_FLOW: 'pty.flow',
   EVENT_SUBSCRIBE: 'event.subscribe',
   PTY_DATA: 'pty.data',
-  HTTP_LOCAL_IMAGE: 'http.localImage',
-  HTTP_PLUGIN_ASSET: 'http.pluginAsset'
+  HTTP_LOCAL_IMAGE: 'http.localImage'
 } as const
 
 export type NonRpcAuthzAction =
@@ -533,8 +532,7 @@ export const NON_RPC_AUTHZ_RULES: Readonly<Record<NonRpcAuthzAction, AuthzAction
     [NON_RPC_AUTHZ_ACTIONS.PTY_DATA]: capRule('terminalRead', false, 'terminal', {
       anyOfCapabilities: ['terminalRead', 'terminalControl']
     }),
-    [NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE]: localOnlyRule(false, 'workspace'),
-    [NON_RPC_AUTHZ_ACTIONS.HTTP_PLUGIN_ASSET]: localOnlyRule(false, 'plugin')
+    [NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE]: localOnlyRule(false, 'workspace')
   })
 
 // ---------------------------------------------------------------------------
@@ -615,7 +613,10 @@ export const COMPOSITE_SUB_ACTION_RULES: Readonly<
     list: capRule('workspaceRead', false, 'plugin'),
     reload: capRule('adminSettings', true, 'plugin'),
     installLink: localOnlyRule(true, 'plugin'),
-    uninstall: localOnlyRule(true, 'plugin')
+    installPackage: localOnlyRule(true, 'plugin'),
+    uninstall: localOnlyRule(true, 'plugin'),
+    checkUpdates: localOnlyRule(true, 'plugin'),
+    installOnline: localOnlyRule(true, 'plugin')
   })
 })
 

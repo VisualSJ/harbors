@@ -43,6 +43,7 @@ export interface AgentAdapterManifest {
   readonly supportsExternalDiscovery?: boolean
   readonly supportsQuota?: boolean
   readonly quotaMode?: AgentQuotaMode
+  readonly attachmentCapabilities?: import('../../primitives/index.js').SessionAttachmentCapabilities
   readonly icon?: string
   readonly installHint?: string
   readonly upgradeHint?: string
@@ -55,6 +56,8 @@ export interface AgentAdapterManifest {
 export interface AgentCatalogEntry extends AgentAdapterManifest {
   readonly installed: boolean
   readonly resolvedBinaryPath: string | null
+  readonly builtinVersion?: string
+  readonly hasOverride?: boolean
   readonly supportedSafetyModes?: readonly import('./defaults.js').PermissionTier[]
   readonly nativeLaunchModes?: readonly import('./agent-events.js').AgentConfigChoice[]
 }

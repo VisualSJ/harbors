@@ -1,4 +1,4 @@
-export { createAcpAdapter } from './internal/adapter.js'
+export { createAcpAdapter, createAdapter } from './internal/adapter.js'
 export {
   createAcpProtocolState,
   parseAcpJsonRpcMessage,

@@ -33,6 +33,7 @@ export interface AgentQuotaTracker {
   ): AgentQuotaSnapshot
   peek(agentKind: AgentKind): AgentQuotaSnapshot | undefined
   query(input?: QueryAgentQuotaInput): Promise<readonly AgentQuotaSnapshot[]>
+  clearKind(agentKind: AgentKind): void
   clear(): void
 }
 
@@ -347,6 +348,10 @@ export function createAgentQuotaTracker(options: QuotaTrackerOptions): AgentQuot
       return cache.get(agentKind)?.snapshot
     },
     query,
+    clearKind(agentKind: AgentKind): void {
+      cache.delete(agentKind)
+      inFlight.delete(agentKind)
+    },
     clear(): void {
       cache.clear()
       inFlight.clear()

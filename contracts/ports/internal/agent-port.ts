@@ -84,6 +84,7 @@ export interface AdapterHostContext {
   readonly apiVersion: string
   readonly harborVersion: string
   readonly pluginDir: string
+  readonly dataDir: string
   createJsonlLineReader(
     onLine: (parsed: unknown) => void,
     onParseError?: (rawLine: string, err: unknown) => void
@@ -126,6 +127,7 @@ export interface IAgentAdapter {
     readonly env?: Readonly<Record<string, string>>
     readonly commandOverride?: string
   }): Promise<Result<readonly ExternalAgentSessionSummary[]>>
+  dispose?(): Promise<void> | void
 }
 
 export interface AgentDetectionResult {
@@ -149,8 +151,18 @@ export interface IHookBridge {
   parseHook(raw: AgentHookPayload): readonly AgentEvent[]
 }
 
+export interface AdapterChangeNotice {
+  readonly kind: AgentKind
+  readonly generation: number
+  readonly reason: 'registered' | 'updated' | 'unregistered' | 'restored_builtin'
+  readonly previousAdapter: IAgentAdapter | undefined
+  readonly nextAdapter: IAgentAdapter | undefined
+}
+
 export interface IAgentRegistry {
   getAdapter(kind: AgentKind): IAgentAdapter | undefined
+  getGeneration?(kind: AgentKind): number
+  onAdapterChanged?(listener: (change: AdapterChangeNotice) => void): () => void
   listKinds(): readonly AgentKind[]
   listManifests(): readonly AgentAdapterManifest[]
   catalog(): Promise<readonly AgentCatalogEntry[]>

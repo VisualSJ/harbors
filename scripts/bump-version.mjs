@@ -14,6 +14,14 @@ export const WORKSPACE_PACKAGES = Object.freeze([
   'frontend'
 ])
 
+export const BUILTIN_ADAPTER_MANIFESTS = Object.freeze([
+  'agent-adapters/antigravity-adapter/adapter.json',
+  'agent-adapters/codex-adapter/adapter.json',
+  'agent-adapters/claude-adapter/adapter.json',
+  'agent-adapters/acp-adapter/adapter.json',
+  'agent-adapters/generic-pty-adapter/adapter.json'
+])
+
 export const SEMVER_REGEX =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
 
@@ -31,7 +39,11 @@ export function readAllVersions(rootDir = process.cwd()) {
   const root = resolve(rootDir)
   const entries = []
 
-  for (const rel of ['package.json', ...WORKSPACE_PACKAGES.map(pkg => `${pkg}/package.json`)]) {
+  for (const rel of [
+    'package.json',
+    ...WORKSPACE_PACKAGES.map(pkg => `${pkg}/package.json`),
+    ...BUILTIN_ADAPTER_MANIFESTS
+  ]) {
     const abs = join(root, rel)
     const pkg = JSON.parse(readFileSync(abs, 'utf8'))
     entries.push({ file: rel, version: pkg.version })
@@ -77,7 +89,11 @@ export function bumpVersion(newVersion, rootDir = process.cwd()) {
   const root = resolve(rootDir)
   const updated = []
 
-  for (const rel of ['package.json', ...WORKSPACE_PACKAGES.map(pkg => `${pkg}/package.json`)]) {
+  for (const rel of [
+    'package.json',
+    ...WORKSPACE_PACKAGES.map(pkg => `${pkg}/package.json`),
+    ...BUILTIN_ADAPTER_MANIFESTS
+  ]) {
     const abs = join(root, rel)
     const raw = readFileSync(abs, 'utf8')
     const pkg = JSON.parse(raw)

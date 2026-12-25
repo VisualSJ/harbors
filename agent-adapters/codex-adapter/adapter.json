@@ -1,0 +1,27 @@
+{
+  "id": "codex",
+  "displayName": "Codex CLI",
+  "version": "0.1.0",
+  "adapterApiVersion": "1.0",
+  "minHarborVersion": "0.1.0",
+  "description": "OpenAI coding agent for autonomous code edits and shell commands",
+  "descriptionZh": "OpenAI 编程助手，可编辑代码并执行终端命令",
+  "driver": "custom",
+  "entry": "./index.ts",
+  "defaultCommand": "codex",
+  "modelInput": "catalog",
+  "supportsStructured": true,
+  "supportsPty": true,
+  "supportsResume": true,
+  "supportsConfig": true,
+  "supportsInterrupt": true,
+  "supportsExternalDiscovery": true,
+  "supportsQuota": true,
+  "quotaMode": "active",
+  "attachmentCapabilities": {
+    "images": true,
+    "files": true
+  },
+  "icon": "code",
+  "installHint": "npm install -g @openai/codex"
+}

@@ -27,20 +27,18 @@
 │   │   ├── identity.json              # 本机持久 Ed25519 身份密钥对 (0o600，禁软链 + O_NOFOLLOW，公钥 SHA-256 即 nodeId)
 │   │   ├── secrets.json               # 独立凭据文件：lanSecret 与 upstreams[].secret (0o600，禁软链 + O_NOFOLLOW + O_EXCL 原子替换)
 │   │   └── state.json                 # allowLan、默认关闭的 allowOfficial 开关、外部 Hub 元数据 (无密钥)、协作主机公钥及 syncTasks 状态 (0o600)
+│   ├── plugins/<plugin-id>/           # Agent 插件专属持久化数据目录 (ctx.dataDir, 0o700；跨热更与常规卸载保留，仅 --purge 删除)
 │   ├── removals/                      # 未完成 Worktree 删除意图记录（崩溃恢复用）
 │   └── logs/
 │       ├── daemon.log                 # 守护进程滚动日志（轮转限额管理）
 │       ├── security-audit.jsonl       # 结构化安全审计日志（父目录 0o700、文件 0o600、拒软链 + O_NOFOLLOW、串行锁、10MB×5 备份及 90 天轮转）
 │       └── sessions/<session-id>.log  # [规划态 / 未实现占位] 可选会话级审计日志，当前会话事件统一持久化于 state.db
 │
-├── config/                            # [配置态] 用户可版本化/备份的配置
+├── config/                            # [配置态] 权限 0o700，本机同 UID 私有配置目录
 │   ├── config.toml                    # [规划态 / 未实现占位] 全局静态配置文件，当前设置通过 RPC 持久化于 state.db
-│   ├── publisher.pem                  # 业务插件发布者 Ed25519 公钥（校验属主 UID、禁软链、禁 group/world 写；可配合 publishers.d/ 与 publisher-keyring.json 轮换）
-│   ├── revoked-versions.json          # [可选] 经发布者验签的业务插件吊销列表（install/重启/rollback 全路径阻断）
-│   ├── plugins-v1/                    # 已验签业务插件归档与 current/previous/superseded 指针 (0o700/0o600)
-│   ├── trusted-plugins.json           # Agent 适配器显式信任登记表（pluginId + 内容/入口 SHA-256，0o600，未授权 custom/单文件插件严禁 import()）
+│   ├── business-v1.json               # 主机级内置业务模块（task / bot）启停状态与防并发降级代数标记 (0o600)
 │   ├── agent-links.json               # 本机显式链接 (--link) 的外部自定义 Agent Adapter 开发目录列表 (0o600)
-│   └── agents/                        # 自定义 Agent Adapter 包目录 (<id>/adapter.json + index.mjs，兼容单文件 *.mjs 需显式信任并提示迁移)
+│   └── agents/                        # Agent 插件目录 (<id>/adapter.json + <bundleSha256>.mjs，支持覆盖内置 5 大引擎及卸载恢复基线；0o700/0o600，全树禁软链)
 │
 └── worktrees/                         # [隔离工作树] 与控制数据物理分离，便于空间管理
     └── <repo-slug>/

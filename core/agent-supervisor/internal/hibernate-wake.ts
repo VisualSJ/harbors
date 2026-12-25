@@ -28,6 +28,7 @@ export interface HibernateWakeDeps {
   readonly harborHome: string | undefined
   readonly harborBinDir: string | undefined
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
+  readonly acquireAdapterRef?: (adapter: import('@harbor/contracts').IAgentAdapter) => () => void
   readonly isDisposed: () => boolean
 }
 
@@ -102,48 +103,118 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     if (inflight) return inflight
 
     const existingHandle = registry.activeStructured.get(sessionId)
+    let drainingHandoverHandle: ActiveStructuredHandle | undefined
     if (existingHandle) {
-      return existingHandle.stopping
-        ? err(createHarborError('CONFLICT', 'Agent is stopping'))
-        : ok(existingHandle)
+      if (existingHandle.stopping) {
+        return err(createHarborError('CONFLICT', 'Agent is stopping'))
+      }
+      const cur = sessionService.getSession(sessionId)
+      if (
+        existingHandle.draining &&
+        !existingHandle.sending &&
+        !existingHandle.turn &&
+        existingHandle.approvals.size === 0 &&
+        cur &&
+        cur.management === 'active' &&
+        (cur.status === 'idle' || cur.status === 'error') &&
+        registry.canResume(cur)
+      ) {
+        drainingHandoverHandle = existingHandle
+      } else {
+        return ok(existingHandle)
+      }
     }
 
-    const session = sessionService.getSession(sessionId)
     const forRetry = wakeOptions?.forRetry === true
-    const fresh =
-      !session?.externalSessionId &&
-      !session?.resumable &&
-      (forRetry || Boolean(session?.capabilities?.includes('send')))
-    const wakeableStatus =
-      session?.status === 'dormant' ||
-      session?.status === 'error' ||
-      (forRetry && session?.status === 'running')
-    if (
-      !session ||
-      session.agentMode !== 'structured' ||
-      !session.agentKind ||
-      (!fresh && (!session.resumable || !session.externalSessionId)) ||
-      session.management === 'archived' ||
-      !wakeableStatus
-    ) {
-      return err(
-        createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
-      )
-    }
-
-    const adapter = agentRegistry.getAdapter(session.agentKind)
-    if (!adapter?.supportsStructured || (!fresh && !registry.supportsResume(session.agentKind))) {
-      return err(
-        createHarborError(
-          'UNAVAILABLE',
-          `Agent adapter "${session.agentKind}" is unavailable. Install or enable the adapter and retry.`
+    if (!drainingHandoverHandle) {
+      const preSession = sessionService.getSession(sessionId)
+      const preFresh =
+        !preSession?.externalSessionId &&
+        !preSession?.resumable &&
+        (forRetry || Boolean(preSession?.capabilities?.includes('send')))
+      const preWakeable =
+        preSession?.status === 'dormant' ||
+        preSession?.status === 'error' ||
+        (forRetry && preSession?.status === 'running')
+      if (
+        !preSession ||
+        preSession.agentMode !== 'structured' ||
+        !preSession.agentKind ||
+        (!preFresh && (!preSession.resumable || !preSession.externalSessionId)) ||
+        preSession.management === 'archived' ||
+        !preWakeable
+      ) {
+        return err(
+          createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
         )
-      )
+      }
+      const preAdapter = agentRegistry.getAdapter(preSession.agentKind)
+      if (
+        !preAdapter?.supportsStructured ||
+        (!preFresh && !registry.supportsResume(preSession.agentKind))
+      ) {
+        return err(
+          createHarborError(
+            'UNAVAILABLE',
+            `Agent adapter "${preSession.agentKind}" is unavailable. Install or enable the adapter and retry.`
+          )
+        )
+      }
     }
-
-    const externalId = session.externalSessionId
 
     const resumePromise = (async (): Promise<Result<ActiveStructuredHandle>> => {
+      if (drainingHandoverHandle) {
+        const beforeStatus = sessionService.getSession(sessionId)?.status
+        const stopped = await registry.stopHandle(sessionId, drainingHandoverHandle)
+        if (!stopped.ok) return stopped
+        const afterStop = sessionService.getSession(sessionId)
+        if (afterStop && beforeStatus === 'idle' && afterStop.status === 'idle') {
+          const recorded = eventBridge.recordAndPublishEvent(sessionId, afterStop.workspaceId, {
+            type: 'session.status',
+            status: 'dormant',
+            reason: 'Adapter updated; switching to new adapter generation'
+          })
+          if (!recorded.ok) return recorded
+        }
+      }
+
+      const session = sessionService.getSession(sessionId)
+      const fresh =
+        !session?.externalSessionId &&
+        !session?.resumable &&
+        (forRetry || Boolean(session?.capabilities?.includes('send')))
+      const wakeableStatus =
+        session?.status === 'dormant' ||
+        session?.status === 'error' ||
+        (forRetry && session?.status === 'running')
+      if (
+        !session ||
+        session.agentMode !== 'structured' ||
+        !session.agentKind ||
+        (!fresh && (!session.resumable || !session.externalSessionId)) ||
+        session.management === 'archived' ||
+        !wakeableStatus
+      ) {
+        return err(
+          createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
+        )
+      }
+
+      const adapter = agentRegistry.getAdapter(session.agentKind)
+      if (
+        !adapter?.supportsStructured ||
+        (!fresh && !registry.supportsResume(session.agentKind))
+      ) {
+        return err(
+          createHarborError(
+            'UNAVAILABLE',
+            `Agent adapter "${session.agentKind}" is unavailable. Install or enable the adapter and retry.`
+          )
+        )
+      }
+
+      const externalId = session.externalSessionId
+      const spawnGeneration = agentRegistry.getGeneration?.(session.agentKind) ?? 1
       // Snapshot previously selected config values before spawning the fresh process
       const priorConfigOptions = fresh ? [] : getSavedConfig(sessionId)
       const savedConfigSelections = new Map<string, string>()
@@ -174,55 +245,69 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           session.agentKind
         )
 
-      const spawned = await adapter.spawnStructured({
-        attachmentDir: deps.attachmentDir?.(sessionId),
-        sessionId,
-        workspaceId: session.workspaceId,
-        cwd: session.cwd,
-        ...(externalId && {resumeExternalSessionId: externalId, resumeMode: 'resume' as const}),
-        ...(fresh && session.launch
-          ? {
-              ...(session.launch.model ? { model: session.launch.model } : {}),
-              ...(session.launch.effort ? { effort: session.launch.effort } : {})
-            }
-          : {}),
-        ...(launchSafety ? { safetyMode: launchSafety } : {}),
-        ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
-        isBotHome: Boolean(session.botId),
-        processHost,
-        env: buildSessionEnv(
+      const releaseAdapterRef = deps.acquireAdapterRef?.(adapter)
+      let handle: ActiveStructuredHandle
+      try {
+        const spawned = await adapter.spawnStructured({
+          attachmentDir: deps.attachmentDir?.(sessionId),
           sessionId,
-          undefined,
-          session.botId,
-          harborHome,
-          harborBinDir,
-          session.createdByBotId,
-          session.delegatedFrom?.botId ?? null
-        )
-      })
-
-      if (!spawned.ok) {
-        if (!fresh && spawned.error.code === 'NOT_FOUND') {
-          eventBridge.recordAndPublishEvent(
+          workspaceId: session.workspaceId,
+          cwd: session.cwd,
+          ...(externalId && {resumeExternalSessionId: externalId, resumeMode: 'resume' as const}),
+          ...(fresh && session.launch
+            ? {
+                ...(session.launch.model ? { model: session.launch.model } : {}),
+                ...(session.launch.effort ? { effort: session.launch.effort } : {})
+              }
+            : {}),
+          ...(launchSafety ? { safetyMode: launchSafety } : {}),
+          ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
+          isBotHome: Boolean(session.botId),
+          processHost,
+          env: buildSessionEnv(
             sessionId,
-            session.workspaceId,
-            {
-              type: 'session.status',
-              status: 'exited',
-              reason: spawned.error.message
-            },
-            { permanentExit: true }
+            undefined,
+            session.botId,
+            harborHome,
+            harborBinDir,
+            session.createdByBotId,
+            session.delegatedFrom?.botId ?? null
           )
-        }
-        return spawned
-      }
+        })
 
-      const liveSession = spawned.value
-      if (isDisposed() || !sessionService.acceptsRuntimeInput(sessionId)) {
-        await liveSession.stop()
-        return err(createHarborError('CONFLICT', 'Resume is no longer current'))
+        if (!spawned.ok) {
+          if (!fresh && spawned.error.code === 'NOT_FOUND') {
+            eventBridge.recordAndPublishEvent(
+              sessionId,
+              session.workspaceId,
+              {
+                type: 'session.status',
+                status: 'exited',
+                reason: spawned.error.message
+              },
+              { permanentExit: true }
+            )
+          }
+          return spawned
+        }
+
+        const liveSession = spawned.value
+        if (isDisposed() || !sessionService.acceptsRuntimeInput(sessionId)) {
+          await liveSession.stop()
+          return err(createHarborError('CONFLICT', 'Resume is no longer current'))
+        }
+        handle = eventBridge.bindLiveSession(
+          sessionId,
+          liveSession,
+          session.workspaceId,
+          true,
+          [],
+          { adapter, generation: spawnGeneration }
+        )
+      } finally {
+        releaseAdapterRef?.()
       }
-      const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
+      const { liveSession } = handle
 
       if (mode || nativeLaunchMode) savedConfigSelections.delete('mode')
       else if (!fresh && session.launch?.safetyMode) savedConfigSelections.set('mode', session.launch.safetyMode)

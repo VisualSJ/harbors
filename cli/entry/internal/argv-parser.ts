@@ -39,6 +39,9 @@ const BOOLEAN_FLAGS = new Set([
   'all',
   'link',
   'reload',
+  'purge',
+  'check',
+  'exec-probe',
   'scheduled',
   'recurring',
   'end-recurrence'
@@ -90,6 +93,22 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
 
     if (token === '-v') {
       flags.version = true
+      continue
+    }
+
+    if (token === '-o') {
+      const next = argv[i + 1]
+      if (next !== undefined && !next.startsWith('-')) {
+        flags.out = next
+        i += 1
+      } else {
+        flags.out = true
+      }
+      continue
+    }
+
+    if (token.startsWith('-o=') && token.length > 3) {
+      flags.out = token.slice(3)
       continue
     }
 

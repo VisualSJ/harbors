@@ -46,8 +46,7 @@ const MANAGED_AGENT_ALWAYS_DENIED: ReadonlySet<string> = new Set([
   RPC_METHOD.NODE_CALL,
   RPC_METHOD.SESSION_DELETE,
   RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT,
-  'http.localImage',
-  'http.pluginAsset'
+  'http.localImage'
 ])
 
 const MANAGED_AGENT_BOT_ONLY_SESSION_OPS: ReadonlySet<string> = new Set([
@@ -338,9 +337,14 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
 
   if (
     action === RPC_METHOD.AGENT_PLUGINS &&
-    (params?.action === 'installLink' || params?.action === 'uninstall')
+    (params?.action === 'installLink' ||
+      params?.action === 'installPackage' ||
+      params?.action === 'uninstall' ||
+      params?.action === 'checkUpdates' ||
+      params?.action === 'installOnline' ||
+      params?.action === 'reload')
   ) {
-    return deny('MANAGED_AGENT_DENIED', 'Managed agent cannot install or uninstall agent plugins')
+    return deny('MANAGED_AGENT_DENIED', 'Managed agent cannot install, update, reload, or uninstall agent plugins')
   }
 
   if (effectiveRule.requestsBypass || isBypassRequestedByParams(action, params)) {

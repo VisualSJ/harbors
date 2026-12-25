@@ -1,0 +1,263 @@
+name: Agent Plugin Release
+
+on:
+  push:
+    tags:
+      - 'plugin-*'
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: 'Built-in Agent plugin to pack and release'
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - antigravity
+          - codex
+          - claude
+          - acp
+          - generic
+      version:
+        description: 'Plugin SemVer override (leave empty to use package.json / adapter.json version)'
+        required: false
+        type: string
+        default: ''
+      base_url:
+        description: 'Base download URL written into agents-index.json (defaults to GitHub Release asset URL or https://itharbors.github.io/plugins)'
+        required: false
+        type: string
+        default: ''
+      existing_index_url:
+        description: 'Existing online agents-index.json URL for single-plugin merge (defaults to rolling Release tag agent-plugins or https://itharbors.github.io/plugins/agents-index.json)'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Mark GitHub Release as prerelease'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Quality, Security & Compat Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run full check gate
+        run: pnpm check
+
+  pack-and-release:
+    name: Pack, Sign & Publish Agent Plugins
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build contracts & agent-adapters packaging modules
+        run: pnpm --filter @harbor/agent-adapters... build
+
+      - name: Resolve plugin release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          INPUT_PLUGIN: ${{ inputs.plugin }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BASE_URL: ${{ inputs.base_url }}
+          INPUT_EXISTING_INDEX_URL: ${{ inputs.existing_index_url }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            BODY="${TAG#plugin-}"
+            case "$BODY" in
+              antigravity-*|codex-*|claude-*|acp-*|generic-*|all-*)
+                PLUGIN="${BODY%%-*}"
+                RAW_VER="${BODY#*-}"
+                ;;
+              *)
+                PLUGIN="all"
+                RAW_VER="$BODY"
+                ;;
+            esac
+            VERSION="${RAW_VER#v}"
+            if echo "$VERSION" | grep -q '-'; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+          else
+            PLUGIN="${INPUT_PLUGIN:-all}"
+            RAW_VER="${INPUT_VERSION#v}"
+            VERSION="${RAW_VER:-$PKG_VER}"
+            TAG="plugin-${PLUGIN}-v${VERSION}"
+            PRERELEASE="${INPUT_PRERELEASE:-false}"
+          fi
+
+          if [ -n "$INPUT_BASE_URL" ]; then
+            BASE_URL="$INPUT_BASE_URL"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          else
+            BASE_URL="https://itharbors.github.io/plugins"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "plugin=$PLUGIN" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "base_url=$BASE_URL" >> "$GITHUB_OUTPUT"
+          echo "existing_index_url=$INPUT_EXISTING_INDEX_URL" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      # When releasing a single engine (PLUGIN != 'all'), fetch the live signed
+      # agents-index.json from either explicit existing_index_url, the rolling
+      # GitHub Release tag `agent-plugins`, or the official Pages URL so other
+      # built-in engines remain intact in the merged index. `pack-online-agents.mjs`
+      # strictly validates AgentsIndexV1Schema and verifies the Ed25519 signature
+      # before merging.
+      - name: Fetch existing signed agents-index.json for single-plugin merge
+        id: existing_index
+        if: steps.meta.outputs.plugin != 'all'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN: ${{ steps.meta.outputs.plugin }}
+          EXISTING_INDEX_URL: ${{ steps.meta.outputs.existing_index_url }}
+        run: |
+          DEST_DIR="$(mktemp -d)"
+          DEST_FILE="${DEST_DIR}/agents-index.json"
+          if [ -n "$EXISTING_INDEX_URL" ]; then
+            curl -fsSL "$EXISTING_INDEX_URL" -o "$DEST_FILE"
+          elif gh release download agent-plugins --pattern 'agents-index.json' --dir "$DEST_DIR" --clobber 2>/dev/null; then
+            echo "Downloaded existing agents-index.json from rolling GitHub Release tag 'agent-plugins'"
+          else
+            echo "Rolling release 'agent-plugins' not found; falling back to https://itharbors.github.io/plugins/agents-index.json"
+            if ! curl -fsSL "https://itharbors.github.io/plugins/agents-index.json" -o "$DEST_FILE"; then
+              echo "::error::Cannot release single plugin '${PLUGIN}' without an existing signed agents-index.json. Publish a full 'plugin-vX.Y.Z' (all) release first."
+              exit 1
+            fi
+          fi
+          echo "path=$DEST_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Ed25519 signing key
+        id: key
+        env:
+          RELEASE_KEY: ${{ secrets.HARBOR_RELEASE_ED25519_KEY }}
+        run: |
+          if [ -z "$RELEASE_KEY" ]; then
+            echo "::error::Missing secret HARBOR_RELEASE_ED25519_KEY in release environment"
+            exit 1
+          fi
+          KEY_FILE="$(mktemp)"
+          chmod 600 "$KEY_FILE"
+          if echo "$RELEASE_KEY" | grep -q 'BEGIN PRIVATE KEY'; then
+            printf '%s\n' "$RELEASE_KEY" > "$KEY_FILE"
+          else
+            printf '%s' "$RELEASE_KEY" | base64 --decode > "$KEY_FILE"
+          fi
+          echo "path=$KEY_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Pack & sign .harbor-agent bundles and agents-index.json
+        env:
+          PLUGIN: ${{ steps.meta.outputs.plugin }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BASE_URL: ${{ steps.meta.outputs.base_url }}
+          KEY_FILE: ${{ steps.key.outputs.path }}
+          EXISTING_INDEX_PATH: ${{ steps.existing_index.outputs.path }}
+        run: |
+          ARGS=(
+            --plugin "$PLUGIN"
+            --version "$VERSION"
+            --base-url "$BASE_URL"
+            --private-key "$KEY_FILE"
+            --out-dir dist-plugins
+          )
+          if [ -n "$EXISTING_INDEX_PATH" ]; then
+            ARGS+=(--existing-index "$EXISTING_INDEX_PATH")
+          fi
+          node scripts/pack-online-agents.mjs "${ARGS[@]}"
+
+      - name: Clean up signing key
+        if: always() && steps.key.outputs.path != ''
+        env:
+          KEY_FILE: ${{ steps.key.outputs.path }}
+        run: rm -f "$KEY_FILE"
+
+      - name: Upload signed plugin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-plugins-${{ steps.meta.outputs.tag }}
+          path: dist-plugins/*
+          if-no-files-found: error
+
+      # Publishes the immutable versioned Release tag (`plugin-*`) AND syncs the
+      # merged signed `agents-index.json` + `.harbor-agent` bundle(s) onto the
+      # rolling Release tag `agent-plugins` (for non-prerelease tags). If hosting
+      # a static mirror at https://itharbors.github.io/plugins, sync `dist-plugins/*`
+      # from `agent-plugins` to the static site repository after publishing.
+      - name: Publish GitHub Release & sync rolling agent-plugins index
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          FLAGS=(--title "$TAG" --generate-notes)
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "$TAG" dist-plugins/* "${FLAGS[@]}"
+
+          if [ "$PRERELEASE" != "true" ]; then
+            if gh release view agent-plugins >/dev/null 2>&1; then
+              gh release upload agent-plugins dist-plugins/* --clobber
+            else
+              gh release create agent-plugins dist-plugins/* \
+                --title "Harbors Agent Plugins (Rolling Index)" \
+                --notes "Rolling Ed25519-signed agents-index.json and .harbor-agent hot-update bundles (latest sync from ${TAG})."
+            fi
+          fi

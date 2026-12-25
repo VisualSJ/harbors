@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   createHarborError,
+  defaultAttachmentCapabilities,
   err,
   ok,
   type ExternalAgentSessionSummary,
@@ -29,6 +30,7 @@ export interface ExternalSessionsDeps {
   readonly registry: RuntimeRegistry
   readonly eventBridge: AgentEventBridge
   readonly pendingCreations: Set<SessionId>
+  readonly acquireAdapterRef?: (adapter: import('@harbor/contracts').IAgentAdapter) => () => void
   readonly isDisposed: () => boolean
 }
 
@@ -114,6 +116,8 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
     }
     pendingImports.add(importKey)
     pendingCreations.add(sessionId)
+    const spawnGeneration = agentRegistry.getGeneration?.(input.kind) ?? 1
+    const releaseAdapterRef = deps.acquireAdapterRef?.(adapter)
     try {
       const spawned = await adapter.spawnStructured({
         attachmentDir: deps.attachmentDir?.(sessionId),
@@ -150,17 +154,29 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
         title: input.title?.trim() || `${input.kind} (${extId.slice(0, 8)})`,
         agentMode: 'structured',
         agentKind: input.kind,
+        attachmentCapabilities: defaultAttachmentCapabilities(
+          input.kind,
+          adapter.manifest.attachmentCapabilities
+        ),
         status: 'idle',
         externalSessionId: extId,
         resumable: true
       })
 
-      eventBridge.bindLiveSession(sessionId, liveSession, input.workspaceId)
+      eventBridge.bindLiveSession(
+        sessionId,
+        liveSession,
+        input.workspaceId,
+        false,
+        [],
+        { adapter, generation: spawnGeneration }
+      )
       sessionService.updateAgentState(sessionId, {})
       registry.refreshIdleTimer(sessionId)
 
       return ok(sessionService.getSession(sessionId) ?? session)
     } finally {
+      releaseAdapterRef?.()
       pendingCreations.delete(sessionId)
       pendingImports.delete(importKey)
     }

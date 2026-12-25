@@ -19,9 +19,10 @@ export interface SessionRuntime {
   refreshIdleTimer?(id:string):void
   isLive(id: SessionId): boolean
   hasPending?(): boolean
-  supportsResume?(kind: AgentKind): boolean
+  supportsResume?(kind: AgentKind, id?: SessionId): boolean
   supportsInterrupt?(kind: AgentKind, id?: SessionId): boolean
   supportsConfigure?(id: SessionId, kind: AgentKind): boolean
+  attachmentCapabilities?(kind: AgentKind): SessionRecord['attachmentCapabilities']
   hibernate?(id: SessionId): Promise<Result<SessionRecord>>
   stop(id: SessionId, signal?: string): Promise<Result<void>>
 }
@@ -71,7 +72,7 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
   function canResume(s: SessionRecord) {
     const runtime = drivers.get(runtimeKindOf(s))
     return runtimeKindOf(s) === 'structured' && !!s.resumable && !!s.externalSessionId?.trim() &&
-      !!s.agentKind && !!runtime?.supportsResume?.(s.agentKind)
+      !!s.agentKind && !!runtime?.supportsResume?.(s.agentKind, s.sessionId)
   }
 
   function isRuntimeLive(s: SessionRecord): boolean {
@@ -124,8 +125,13 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
         capabilities.push('delete')
       }
     }
-    const attachmentCapabilities = runtimeKind === 'pty' ? defaultAttachmentCapabilities()
-      : s.attachmentCapabilities ?? defaultAttachmentCapabilities(s.agentKind)
+    const attachmentCapabilities = runtimeKind === 'pty'
+      ? defaultAttachmentCapabilities()
+      : s.attachmentCapabilities ??
+        defaultAttachmentCapabilities(
+          s.agentKind,
+          s.agentKind ? runtime?.attachmentCapabilities?.(s.agentKind) : undefined
+        )
     return { ...s, attachmentCapabilities, sessionKind, runtimeKind, runtimeState, management, activity, capabilities }
   }
 

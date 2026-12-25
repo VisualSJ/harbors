@@ -1,9 +1,12 @@
 import {
+  ADAPTER_API_VERSION,
   createHarborError,
   enginePermissionChoices,
   err,
+  HARBOR_VERSION,
   normalizePermissionTier,
   ok,
+  type AdapterHostContext,
   type AgentAdapterManifest,
   type AgentConfigOption,
   type AgentEvent,
@@ -687,6 +690,9 @@ function createClaudeSession(
 const CLAUDE_MANIFEST: AgentAdapterManifest = {
   kind: 'claude',
   displayName: 'Claude Code',
+  version: HARBOR_VERSION,
+  adapterApiVersion: ADAPTER_API_VERSION,
+  driver: 'custom',
   descriptionZh: 'Anthropic 编程助手，用于分析和修改代码',
   description: 'Anthropic coding agent for deep codebase reasoning and edits',
   defaultCommand: 'claude',
@@ -698,6 +704,8 @@ const CLAUDE_MANIFEST: AgentAdapterManifest = {
   supportsResume: true,
   supportsQuota: true,
   quotaMode: 'passive',
+  attachmentCapabilities: { images: true, files: true },
+  icon: 'brain',
   installHint: 'npm install -g @anthropic-ai/claude-code',
   source: 'builtin'
 }
@@ -795,4 +803,8 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
       )
     }
   }
+}
+
+export function createAdapter(_ctx?: AdapterHostContext): IAgentAdapter {
+  return createClaudeAdapter()
 }

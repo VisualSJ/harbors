@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentPluginsResult } from '@harbor/contracts'
 import { AgentPicker, formatRejectedAdapterOptions } from '../../../../frontend/agent-ui/index.js'
 import { t } from '../../../../frontend/design-system/index.js'
-import { AgentAdaptersPage } from '../../../../frontend/feature-agent/index.js'
+import { AgentAdaptersPage, joinBrowseChildPath } from '../../../../frontend/feature-agent/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
@@ -20,13 +20,34 @@ const SAMPLE_SNAPSHOT: AgentPluginsResult = {
     {
       kind: 'codex',
       displayName: 'Codex CLI',
+      version: '0.1.6',
+      builtinVersion: '0.1.0',
+      hasOverride: true,
+      icon: 'code',
       description: 'OpenAI Codex coding agent',
       defaultCommand: 'codex',
       supportsStructured: true,
       supportsPty: true,
       source: 'builtin',
+      pluginSource: 'managed',
+      pluginDir: '/Users/dev/.harbor/config/agents/codex',
       installed: true,
       resolvedBinaryPath: '/usr/local/bin/codex'
+    },
+    {
+      kind: 'claude',
+      displayName: 'Claude Code',
+      version: '0.1.0',
+      builtinVersion: '0.1.0',
+      hasOverride: false,
+      icon: 'unsafe-unknown-icon-name',
+      description: 'Anthropic Claude coding agent',
+      defaultCommand: 'claude',
+      supportsStructured: true,
+      supportsPty: true,
+      source: 'builtin',
+      installed: true,
+      resolvedBinaryPath: '/usr/local/bin/claude'
     },
     {
       kind: 'cursor-agent',
@@ -34,6 +55,7 @@ const SAMPLE_SNAPSHOT: AgentPluginsResult = {
       version: '0.3.1',
       adapterApiVersion: '1.0',
       driver: 'custom',
+      icon: 'sparkles',
       description: 'Cursor custom adapter',
       defaultCommand: 'cursor-agent',
       supportsStructured: true,
@@ -82,7 +104,7 @@ afterEach(() => {
 })
 
 describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
-  it('consumes unified target host without internal host dropdown, renders diagnostics, and requires secondary confirmation before unlinking/removing adapters', async () => {
+  it('consumes unified target host without internal host dropdown, renders hot-updated built-in version badges, and requires secondary confirmation with optional purgeData', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const reqSpy = vi
       .spyOn(sharedProtocolClient, 'request')
@@ -106,14 +128,16 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       const text = document.body.textContent ?? ''
       expect(reqSpy).toHaveBeenCalledWith('agent.plugins', { action: 'list' })
       expect(text).toContain('/Users/dev/.harbor/config/agents')
+      expect(text).toContain(
+        t('prefs.adaptersSourceHotUpdated', { version: '0.1.6', builtinVersion: '0.1.0' })
+      )
+      expect(text).toContain(t('prefs.adaptersSourceBuiltinVersion', { version: '0.1.0' }))
+      expect(text).toContain(t('prefs.adaptersRestoreBuiltin'))
       expect(text).toContain('Legacy Aider')
-      expect(text).toContain('git -C ~/.harbor/config/agents/legacy-aider pull')
       expect(text).toContain('NextGen Agent')
-      expect(text).toContain('brew upgrade harbors')
       expect(text).toContain('Cursor Agent')
-      expect(text).toContain('npm install -g @cursor/agent-cli')
 
-      // Click Unlink on Cursor Agent -> must open secondary confirmation dialog first
+      // Click Unlink on Cursor Agent -> opens secondary confirmation dialog; default purgeData=false
       const unlinkBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersUnlink'))
       )!
@@ -127,13 +151,132 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
         b.textContent?.includes(t('prefs.adaptersUnlink'))
       )!
       await act(async () => confirmBtn.click())
-      expect(uninstallSpy).toHaveBeenCalledWith('cursor-agent', '')
+      expect(uninstallSpy).toHaveBeenCalledWith('cursor-agent', '', { purgeData: false })
+
+      // Click Restore Built-in on Codex CLI with purge checkbox checked -> passes purgeData: true
+      const restoreBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersRestoreBuiltin'))
+      )!
+      await act(async () => restoreBtn.click())
+      const restoreDialog = document.querySelector('[role="dialog"]')!
+      expect(restoreDialog.textContent).toContain('0.1.0')
+      const checkbox = restoreDialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      await act(async () => checkbox.click())
+      const confirmRestoreBtn = [
+        ...restoreDialog.querySelectorAll<HTMLButtonElement>('button')
+      ].find((b) => b.textContent?.includes(t('prefs.adaptersRestoreBuiltin')))!
+      await act(async () => confirmRestoreBtn.click())
+      expect(uninstallSpy).toHaveBeenCalledWith('codex', '', { purgeData: true })
 
       // Switching unified Header target prop routes directly to remote host
       await act(async () => {
         root.render(<AgentAdaptersPage target="peer-1" close={() => {}} status={() => {}} />)
       })
       expect(callHostSpy).toHaveBeenCalledWith('peer-1', 'agent.plugins', { action: 'list' })
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('supports .harbor-agent package upload via installPackage and explicit online update check + one-click hot-update', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({
+      ok: true,
+      value: SAMPLE_SNAPSHOT
+    })
+
+    const installPkgSpy = vi
+      .spyOn(useAgentsStore.getState(), 'installPluginPackage')
+      .mockResolvedValue({ ok: true, value: SAMPLE_SNAPSHOT })
+
+    const snapshotWithUpdates: AgentPluginsResult = {
+      ...SAMPLE_SNAPSHOT,
+      updates: [
+        {
+          id: 'claude',
+          displayName: 'Claude Code',
+          description: 'Claude update',
+          localVersion: '0.1.0',
+          remoteVersion: '0.2.0',
+          adapterApiVersion: '1.0',
+          downloadUrl: 'https://itharbors.github.io/plugins/claude-0.2.0.harbor-agent',
+          sha256: 'a'.repeat(64),
+          size: 2048,
+          status: 'update_available'
+        },
+        {
+          id: 'codex',
+          displayName: 'Codex CLI',
+          description: 'Requires newer host',
+          localVersion: '0.1.6',
+          remoteVersion: '2.0.0',
+          adapterApiVersion: '2.0',
+          downloadUrl: 'https://itharbors.github.io/plugins/codex-2.0.0.harbor-agent',
+          sha256: 'b'.repeat(64),
+          size: 4096,
+          status: 'incompatible_host_too_old',
+          message: 'Requires Harbors >= 2.0.0'
+        }
+      ]
+    }
+
+    const checkUpdatesSpy = vi
+      .spyOn(useAgentsStore.getState(), 'checkPluginUpdates')
+      .mockImplementation(async () => {
+        useAgentsStore.setState((s) => ({
+          pluginsByHost: {
+            ...s.pluginsByHost,
+            '': { snapshot: snapshotWithUpdates, loading: false, error: null, fetchedAtMs: Date.now() }
+          }
+        }))
+        return { ok: true, value: snapshotWithUpdates }
+      })
+
+    const installOnlineSpy = vi
+      .spyOn(useAgentsStore.getState(), 'installOnlinePlugin')
+      .mockResolvedValue({ ok: true, value: snapshotWithUpdates })
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
+      })
+
+      // Zero-Egress: checkPluginUpdates MUST NOT be called automatically on mount!
+      expect(checkUpdatesSpy).not.toHaveBeenCalled()
+
+      // 1. Upload .harbor-agent package via hidden file input
+      const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]')!
+      expect(fileInput).not.toBeNull()
+      const pkgBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xaa, 0xbb])
+      const fakeFile = new File([pkgBytes], 'demo-0.1.0.harbor-agent', {
+        type: 'application/octet-stream'
+      })
+      Object.defineProperty(fileInput, 'files', { value: [fakeFile], configurable: true })
+      await act(async () => {
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+        await vi.waitFor(() => {
+          expect(installPkgSpy).toHaveBeenCalledWith(Buffer.from(pkgBytes).toString('base64'), '')
+        })
+      })
+
+      // 2. Click [Check online updates] -> renders [Hot-update to v0.2.0] on Claude & host upgrade warning on Codex
+      const checkBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersCheckUpdates'))
+      )!
+      await act(async () => checkBtn.click())
+      expect(checkUpdatesSpy).toHaveBeenCalledWith('')
+
+      const afterCheckText = document.body.textContent ?? ''
+      expect(afterCheckText).toContain(t('prefs.adaptersHotUpdateTo', { version: '0.2.0' }))
+      expect(afterCheckText).toContain('Requires Harbors >= 2.0.0')
+
+      // 3. Click [Hot-update to v0.2.0] -> triggers installOnlinePlugin('claude', '')
+      const hotUpdateBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersHotUpdateTo', { version: '0.2.0' }))
+      )!
+      await act(async () => hotUpdateBtn.click())
+      expect(installOnlineSpy).toHaveBeenCalledWith('claude', '')
     } finally {
       act(() => root.unmount())
     }
@@ -157,6 +300,8 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       expect(text).toContain('Legacy Aider')
       expect(text).toContain('NextGen Agent')
       expect(text).not.toContain(t('prefs.adaptersAddFolder'))
+      expect(text).not.toContain(t('prefs.adaptersInstallPackage'))
+      expect(text).not.toContain(t('prefs.adaptersCheckUpdates'))
       expect(text).not.toContain(t('prefs.adaptersUnlink'))
     } finally {
       act(() => root.unmount())
@@ -259,6 +404,56 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
         await Promise.resolve()
       })
       expect(input.value).toBe('/custom/my-adapter')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('P3-3: joins Windows backslash and POSIX slash remote directory paths accurately during directory browsing', async () => {
+    expect(joinBrowseChildPath('/Users/dev', 'Projects')).toBe('/Users/dev/Projects')
+    expect(joinBrowseChildPath('/', 'Users')).toBe('/Users')
+    expect(joinBrowseChildPath('C:\\', 'Users')).toBe('C:\\Users')
+    expect(joinBrowseChildPath('C:\\Users\\dev', 'Adapters')).toBe('C:\\Users\\dev\\Adapters')
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({
+      ok: true,
+      value: SAMPLE_SNAPSHOT
+    })
+    const listDirsSpy = vi
+      .spyOn(useWorkspacesStore.getState(), 'listDirectories')
+      .mockResolvedValue({
+        ok: true,
+        value: {
+          path: 'C:\\Users\\dev',
+          parent: 'C:\\Users',
+          directories: ['Adapters'],
+          nextOffset: null
+        }
+      })
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
+      })
+      const addBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersAddFolder'))
+      )!
+      await act(async () => addBtn.click())
+
+      const browseBtn = [
+        ...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box button')
+      ].find((b) => b.textContent?.includes(t('prefs.adaptersBrowse')))!
+      await act(async () => browseBtn.click())
+
+      const dirItem = document.querySelector<HTMLButtonElement>('.hb-adapters-browser__item')!
+      expect(dirItem).not.toBeNull()
+      await act(async () => dirItem.click())
+
+      expect(listDirsSpy).toHaveBeenLastCalledWith('C:\\Users\\dev\\Adapters', undefined, undefined, '')
+      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box input')!
+      expect(input.value).toBe('C:\\Users\\dev\\Adapters')
     } finally {
       act(() => root.unmount())
     }

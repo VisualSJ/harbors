@@ -13,9 +13,8 @@ import {
   RPC_METHOD,
   type RpcResponse
 } from '@harbor/contracts'
-import { execFileSync } from 'node:child_process'
 import { createBusinessControl } from '../../../../server/bootstrap/internal/business-control.js'
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -159,26 +158,18 @@ it('refuses to detach the current sender while its inert send is suspended', asy
   expect(send).toHaveBeenCalledTimes(1)
 })
 
-it('selects the builtin on uninstall without activating a disabled bot or its jobs', async () => {
-  const { host, releases, reports, dir, bots } = fixture(['task', 'bot'])
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
-  writeFileSync(join(dir, 'publisher.pem'), publicKey.export({ type: 'spki', format: 'pem' }))
-  const backend =
-    'export function createBotService(){return {' +
-    Object.keys(bots)
-      .map((key) => key + ':()=>["signed"]')
-      .join(',') +
-    '}}'
-  const payload = JSON.stringify({ sdk: 1, protocol: 1, id: 'bot', version: '1.0.0', backend })
-  const archive = JSON.stringify({
-    payload,
-    signature: sign(null, Buffer.from(payload), privateKey).toString('base64')
-  })
-  await releases.request({ action: 'install', archive })
-  expect(bots.list()).toEqual(['signed'])
+it('serves built-in task and bot slots and rejects retired dynamic code bundle install/rollback', async () => {
+  const { host, releases, reports } = fixture(['task', 'bot'])
+  const status = await releases.request({ action: 'status' })
+  expect(status).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'task', revision: 'builtin', rollback: false }),
+      expect.objectContaining({ id: 'bot', revision: 'builtin', rollback: false })
+    ])
+  )
+  await expect(releases.request({ action: 'install', archive: '{}' })).rejects.toThrow()
+  await expect(releases.request({ action: 'rollback', id: 'bot' })).rejects.toThrow()
   host.setEnabled('bot', false)
-  await releases.request({ action: 'uninstall', id: 'bot' })
-  expect(bots.list()).toEqual([])
   expect(host.available('bot')).toBe(false)
   host.tick()
   expect(reports).not.toHaveBeenCalled()
@@ -453,33 +444,21 @@ it('negotiates local control only, persists switches across boots and rejects st
   expect(service.runtime.available('bot')).toBe(true)
 })
 
-it('hands off real SDK 1 bundles without changing the enabled set or mutating tasks', async () => {
-  const { dir, host, releases, tasks, reports } = fixture(['task'])
-  const key = join(dir, 'test-key')
-  const run = (...args: string[]) => execFileSync(process.execPath, ['scripts/plugins.mjs', ...args])
-  run('keygen', key)
-  writeFileSync(join(dir, 'publisher.pem'), readFileSync(key + '.pub'))
+it('preserves task state and enabled set across built-in release status checks', async () => {
+  const { host, releases, tasks, reports } = fixture(['task'])
   const record = tasks.command({ action: 'create', fields: { title: 'Synthetic draft' } })
-  for (const id of ['bot', 'task'] as const) {
-    for (const [version, side] of [
-      ['1.0.0', 'both'],
-      ['1.0.1', 'frontend'],
-      ['1.0.2', 'backend']
-    ] as const) {
-      const out = join(dir, id + '-' + version + '.harbor')
-      run('build', id, version, side, '--key', key, '--out', out)
-      await releases.request({ action: 'install', archive: readFileSync(out, 'utf8') })
-      host.tick()
-      expect(host.available('bot')).toBe(false)
-      expect(tasks.list()).toMatchObject([{ id: record.id, version: record.version, status: 'todo' }])
-    }
-    await releases.request({ action: 'rollback', id })
-    await releases.request({ action: 'uninstall', id })
-    host.tick()
-    expect(tasks.list()).toMatchObject([{ id: record.id, version: record.version, status: 'todo' }])
-  }
+  await releases.restore()
+  expect(await releases.request({ action: 'status' })).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'task', revision: 'builtin' }),
+      expect.objectContaining({ id: 'bot', revision: 'builtin' })
+    ])
+  )
+  host.tick()
+  expect(host.available('bot')).toBe(false)
+  expect(tasks.list()).toMatchObject([{ id: record.id, version: record.version, status: 'todo' }])
   expect(reports).not.toHaveBeenCalled()
-}, 30000)
+})
 
 it('allows Worker activity and Bot sends completely untouched when Task plugin is disabled', () => {
   const { host, workers } = fixture(['task', 'bot'])

@@ -1,15 +1,45 @@
 export {
   createAgentPluginManager,
   createAgentRegistry,
+  createRegistryBoundDrivers,
   loadAgentPluginsIntoRegistry,
-  readModelOptions
+  readModelOptions,
+  type AgentPluginManagerOptions,
+  type AgentRegistryOptions,
+  type IAgentPluginManager
 } from './adapter-registry/index.js'
 export {
+  assertSafeRegistryUrl,
+  computeAgentPluginsFingerprint,
+  computeBufferSha256,
+  computeEd25519KeyFingerprint,
   computeFileSha256,
-  computeFolderPluginSha256,
+  computeHarborAgentPackageContentSha256,
+  computeSinglePluginTreeFingerprint,
   createJsonlLineReader,
+  decodeHarborAgentPackage,
+  DEFAULT_ONLINE_AGENTS_INDEX_URL,
+  downloadVerifiedOnlinePackage,
+  encodeHarborAgentPackage,
+  evaluateOnlineAgentUpdates,
+  fetchBoundedBytes,
+  fetchVerifiedAgentsIndex,
+  installHarborAgentPackageToDirectory,
   loadAgentPluginsFromDirectory,
   probeExecutableOnPath,
+  readAgentLinksFile,
+  resolveDefaultPluginDataRootDir,
+  resolveOfficialAgentKeyring,
+  resolveOnlineRegistryUrl,
   sanitizePluginAgentEvent,
-  writeTrustedPluginsFileAtomic
+  signAgentPayloadEd25519,
+  validateAgentPlugin,
+  validateAgentPluginFolder,
+  verifyAgentPayloadEd25519,
+  writeAgentLinksFileAtomic,
+  type AgentPluginDriverFactories,
+  type AgentPluginLoadError,
+  type AgentPluginLoadResult,
+  type LoadAgentPluginsOptions,
+  type ValidatePluginFolderResult
 } from './plugin-loader/index.js'

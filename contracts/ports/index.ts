@@ -28,6 +28,7 @@ export type {
   IAgentDetector,
   AgentHookPayload,
   IHookBridge,
+  AdapterChangeNotice,
   IAgentRegistry
 } from './internal/agent-port.js'
 export type {

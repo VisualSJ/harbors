@@ -16,6 +16,48 @@
   flex-wrap: wrap;
   min-width: 0;
 }
+.hb-adapters-file-input {
+  display: none;
+}
+.hb-adapter-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.hb-adapter-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.hb-adapter-card__compat-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--font-size-meta);
+  color: var(--warning-fg);
+}
+.hb-adapters-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hb-adapters-purge-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-control);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
 .hb-adapters-dir-pill {
   display: inline-flex;
   align-items: center;

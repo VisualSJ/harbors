@@ -1,0 +1,26 @@
+{
+  "id": "claude",
+  "displayName": "Claude Code",
+  "version": "0.1.0",
+  "adapterApiVersion": "1.0",
+  "minHarborVersion": "0.1.0",
+  "description": "Anthropic coding agent for deep codebase reasoning and edits",
+  "descriptionZh": "Anthropic 编程助手，用于分析和修改代码",
+  "driver": "custom",
+  "entry": "./index.ts",
+  "defaultCommand": "claude",
+  "modelInput": "text",
+  "supportsStructured": true,
+  "supportsPty": true,
+  "supportsConfig": true,
+  "supportsInterrupt": true,
+  "supportsResume": true,
+  "supportsQuota": true,
+  "quotaMode": "passive",
+  "attachmentCapabilities": {
+    "images": true,
+    "files": true
+  },
+  "icon": "brain",
+  "installHint": "npm install -g @anthropic-ai/claude-code"
+}

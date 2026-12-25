@@ -7,11 +7,20 @@ export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
   return {
     [RPC_METHOD.DAEMON_PLUGINS]: async ({ id, conn, params }) => {
       const cli = conn.transport === 'unix' && conn.clientKind === 'cli'
-      const trusted = conn.transport === 'ws' && conn.fullTrust === true && !!conn.deviceId &&
+      const trusted =
+        conn.transport === 'ws' &&
+        conn.fullTrust === true &&
+        !!conn.deviceId &&
         (conn.clientKind === 'remote' || conn.clientKind === 'frontend') &&
         !ctx.deps.securityAudit?.isDeviceRevoked(conn.deviceId)
-      if (!ctx.deps.plugins || conn.managedAgent || conn.managedSessionId || (!cli && !trusted))
+      if (
+        !ctx.deps.plugins ||
+        conn.managedAgent ||
+        conn.managedSessionId ||
+        (!cli && !trusted)
+      ) {
         return rpcErr(id, createHarborError('UNAUTHORIZED', 'Trusted workbench or local CLI required'))
+      }
       if (!cli && !WorkbenchReleaseRequest.safeParse(params).success)
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid workbench plugin operation'))
       const plugins = ctx.deps.plugins

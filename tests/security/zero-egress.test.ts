@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -11,8 +11,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { runWorkbench } from '../../cli/cmd-daemon/internal/workbench.js'
-import { servePlugins } from '../../cli/cmd-daemon/internal/plugin-assets.js'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
+import { AgentAdaptersPage } from '../../frontend/feature-agent/internal/AgentAdaptersPage.js'
 import {
   CLIENT_CAPABILITIES,
   COMPAT_PROTOCOL_TAG,
@@ -746,29 +746,13 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
     }
     expect(mdContainer.querySelectorAll('[data-external-image-blocked="true"]').length).toBe(2)
 
-    // Verify plugin endpoint only serves same-origin JS/status with Bearer auth
-    const pluginServer = createServer((req: IncomingMessage, res: ServerResponse) => {
-      const fakeRpc = {
-        call: async () => ({
-          ok: true,
-          value: { js: 'export const ok = true;', css: '' }
-        })
-      } as unknown as HarborRpcClient
-      void servePlugins(req, res, 'local-session', fakeRpc)
-    })
-    pluginServer.listen(0, '127.0.0.1')
-    await once(pluginServer, 'listening')
-    onTestFinished(() => {
-      pluginServer.close()
-      pluginServer.closeAllConnections()
-    })
-    const pluginPort = (pluginServer.address() as { port: number }).port
-    const pluginScriptRes = await guardedFetch(
-      `http://127.0.0.1:${pluginPort}/api/plugins/task/11111111-1111-1111-1111-111111111111.js`,
-      { headers: { Authorization: 'Bearer local-session' } }
+    // Verify AgentAdaptersPage renders with zero automatic external update checks (SEC-01 Zero-Egress)
+    const adaptersHtml = renderToStaticMarkup(
+      createElement(AgentAdaptersPage, { target: '', close: () => {}, status: () => {} })
     )
-    expect(pluginScriptRes.status).toBe(200)
-    expect(await pluginScriptRes.text()).not.toMatch(/https?:\/\//i)
+    expect(adaptersHtml.replaceAll('xmlns="http://www.w3.org/2000/svg"', '')).not.toMatch(
+      /https?:\/\//i
+    )
 
     // Zero unauthorized browser/SW requests during real rendering!
     expect(unauthorizedRequests).toEqual([])

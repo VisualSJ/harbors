@@ -26,7 +26,17 @@ export const CHAT_FILE_EXTENSIONS = [
   'java', 'kt', 'swift', 'cs', 'php', 'sh', 'sql', 'css', 'vue', 'scala', 'lua', 'dart'
 ] as const
 
-export function defaultAttachmentCapabilities(kind?: string | null): SessionAttachmentCapabilities {
+export function defaultAttachmentCapabilities(
+  kind?: string | null,
+  manifestCaps?: SessionAttachmentCapabilities | null
+): SessionAttachmentCapabilities {
+  if (
+    manifestCaps &&
+    typeof manifestCaps.images === 'boolean' &&
+    typeof manifestCaps.files === 'boolean'
+  ) {
+    return { images: manifestCaps.images, files: manifestCaps.files }
+  }
   const images = kind === 'codex' || kind === 'claude' || kind === 'antigravity'
   return { images, files: images || kind === 'acp' }
 }
