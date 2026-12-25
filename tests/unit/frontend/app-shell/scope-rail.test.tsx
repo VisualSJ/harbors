@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import type { BotRecord, WorkspaceInfo } from '@harbor/contracts'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { act } from 'react'
@@ -24,32 +23,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const bots: BotRecord[] = [
-  {
-    botId: 'bot-1',
-    name: 'Very Long Architecture Bot Name',
-    purpose: 'Arch',
-    icon: 'compass',
-    agentKind: 'codex',
-    homePath: '/bots/1',
-    createdAtMs: 1,
-    updatedAtMs: 1
-  }
-]
-
-const workspaces: WorkspaceInfo[] = [
-  {
-    workspaceId: 'ws-1',
-    repoPath: '/repos/harbors',
-    path: '/repos/harbors',
-    name: 'Super Long Project Workspace Name',
-    branch: 'main',
-    isMainWorktree: true,
-    icon: 'git-branch',
-    createdAtMs: 1
-  }
-]
-
 describe('ScopeRail and clickable scope row icons', () => {
   it('renders unified ~54px minimal rail without object text labels or add buttons', () => {
     const onExpandSidebar = vi.fn()
@@ -62,19 +35,13 @@ describe('ScopeRail and clickable scope row icons', () => {
       root.render(
         <TooltipProvider>
           <ScopeRail
-            bots={bots}
-            showBots
-            workspaces={workspaces}
-            activePageActive={false}
-            activeBotId="bot-1"
-            activeWorkspaceId={null}
-            getBotStatus={() => ({ pending: true })}
-            getWorkspaceStatus={() => ({ running: true })}
+            entries={[
+              { id: 'bot', label: 'Bots', icon: 'B', pending: true, count: 2, active: true, select: onSelectBot },
+              { id: 'project', label: 'Projects', icon: 'P', running: true, select: onSelectWorkspace }
+            ]}
             pluginEntries={<button type="button" data-task-entry="true">3</button>}
             onExpandSidebar={onExpandSidebar}
             onSearch={onSearch}
-            onSelectBot={onSelectBot}
-            onSelectWorkspace={onSelectWorkspace}
             onOpenSettings={onOpenSettings}
           />
         </TooltipProvider>
@@ -88,22 +55,19 @@ describe('ScopeRail and clickable scope row icons', () => {
     expect(rail.textContent).not.toContain('Very Long')
     expect(rail.textContent).not.toContain('Super Long')
 
-    const headings = [...rail.querySelectorAll('.hb-rail-heading')].map((el) => el.textContent)
-    expect(headings).toHaveLength(2)
-    expect(headings[0]).toBe('Bots')
-    expect(headings[1]).toMatch(/Projects|项目/)
-
+    expect(rail.querySelector('.hb-badge')?.textContent).toBe('2')
+    expect(rail.querySelectorAll('.hb-rail-scroll button')).toHaveLength(3)
     expect(rail.querySelector('[data-task-entry="true"]')).not.toBeNull()
     expect(rail.querySelector('[data-tone="warning"]')).not.toBeNull()
     expect(rail.querySelector('[data-tone="running"]')).not.toBeNull()
 
-    const botBtn = rail.querySelector<HTMLButtonElement>('button[aria-label="Very Long Architecture Bot Name"]')!
-    const wsBtn = rail.querySelector<HTMLButtonElement>('button[aria-label="Super Long Project Workspace Name"]')!
+    const botBtn = rail.querySelector<HTMLButtonElement>('button[aria-label="Bots"]')!
+    const wsBtn = rail.querySelector<HTMLButtonElement>('button[aria-label="Projects"]')!
     expect(botBtn.getAttribute('aria-current')).toBe('true')
     act(() => botBtn.click())
-    expect(onSelectBot).toHaveBeenCalledWith('bot-1', true)
+    expect(onSelectBot).toHaveBeenCalledTimes(1)
     act(() => wsBtn.click())
-    expect(onSelectWorkspace).toHaveBeenCalledWith('ws-1', false)
+    expect(onSelectWorkspace).toHaveBeenCalledTimes(1)
 
     const topButtons = rail.querySelectorAll<HTMLButtonElement>('.hb-scope-rail__top > button')
     expect(topButtons[0]!.classList.contains('hb-rail-brand-btn')).toBe(true)
@@ -180,21 +144,13 @@ describe('ScopeRail and clickable scope row icons', () => {
       root.render(
         <TooltipProvider>
           <ScopeRail
-            bots={[
-              bots[0]!,
-              { ...bots[0]!, botId: 'bot-idle', name: 'Idle Bot' }
+            entries={[
+              { id: 'bot', label: 'Bots', icon: 'B', error: true, select: vi.fn() },
+              { id: 'idle', label: 'Idle', icon: 'I', select: vi.fn() },
+              { id: 'project', label: 'Projects', icon: 'P', running: true, select: vi.fn() }
             ]}
-            showBots
-            workspaces={workspaces}
-            activePageActive={false}
-            activeBotId={null}
-            activeWorkspaceId={null}
-            getBotStatus={(id) => (id === 'bot-1' ? { error: true } : {})}
-            getWorkspaceStatus={() => ({ running: true })}
             onExpandSidebar={() => {}}
             onSearch={() => {}}
-            onSelectBot={() => {}}
-            onSelectWorkspace={() => {}}
             onOpenSettings={() => {}}
           />
         </TooltipProvider>
@@ -202,11 +158,11 @@ describe('ScopeRail and clickable scope row icons', () => {
     })
 
     const errBotBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Very Long Architecture Bot Name"]'
+      'button[aria-label="Bots"]'
     )!
-    const idleBotBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Idle Bot"]')!
+    const idleBotBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Idle"]')!
     const runWsBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Super Long Project Workspace Name"]'
+      'button[aria-label="Projects"]'
     )!
 
     expect(errBotBtn.querySelector('.hb-status-icon')?.getAttribute('data-tone')).toBe('error')

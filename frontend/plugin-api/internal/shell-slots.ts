@@ -33,14 +33,26 @@ export interface ShellWidgetContext {
 export interface ShellChromeWidget {
   readonly id: string
   readonly order: number
-  readonly area: 'footer' | 'topbar'
+  readonly purpose: 'global' | 'connection'
   readonly render: (ctx: ShellWidgetContext) => ReactNode
 }
 
-export interface ShellSidebarContext {
+export interface SessionExplorerContext {
+  readonly branch: ResourceBranch
+  readonly workspaces: readonly WorkspaceInfo[]
+  readonly activeWorkspaceId: string | null
+  readonly projectSessions: readonly SessionRecord[]
+  readonly supportsPty: boolean
+  readonly ptyFor: (id: string) => readonly AgentCatalogEntry[]
+  readonly onAddProject: () => void
+  readonly onSelectProject: (id: string) => void
+  readonly onRemoveProject: (workspace: WorkspaceInfo) => void
+  readonly onNewTerminal: (id: string) => void
+  readonly onNewProjectChat: (id: string) => void
+  readonly onImportExternal: (id: string) => void
+  readonly onPtyAgent: (id: string, entry: AgentCatalogEntry) => void
   readonly connectionKey: string
   readonly connected: boolean
-  readonly compact: boolean
   readonly bots: readonly BotRecord[]
   readonly activeBotId: string | null
   readonly supportsStructured: boolean
@@ -53,10 +65,23 @@ export interface ShellSidebarContext {
   readonly openSettings: (location: SettingsLocation) => void
 }
 
-export interface ShellSidebarSection {
-  readonly id: string
+export interface ResourceBranch {
+  readonly wrap: (id: string, name: string, row: ReactNode, create: ReactNode) => import('react').ReactElement
+  readonly status: (id: string) => { count: number; pending: boolean; running: boolean; error: boolean }
+}
+
+export interface SessionFeature {
+  readonly kind: 'sessions'
+  readonly root: 'bot' | 'project'
+  readonly children: readonly ('structured' | 'pty')[]
+  readonly label: I18nKey
+  readonly icon: ReactNode
   readonly order: number
-  readonly render: (ctx: ShellSidebarContext) => ReactNode
+  readonly create: {
+    readonly label: I18nKey
+    readonly run: (actions: { onAddProject: () => void }) => void
+  }
+  readonly Explorer: import('react').ComponentType<{ ctx: SessionExplorerContext }>
 }
 
 export interface ShellOverlayContext {

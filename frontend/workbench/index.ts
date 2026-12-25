@@ -3,3 +3,4 @@ export type { WorkbenchPlugin, PanelContext, Resource, PanelDefinition, Workbenc
 export { WorkbenchRequestError, type WorkbenchMessages, type Caller } from './internal/messages.js'
 export { layoutStorageKey, loadLayout } from './internal/persistence.js'
 export { useWorkbench } from './internal/use-workbench.js'
+export { FeatureView } from './internal/FeatureView.js'

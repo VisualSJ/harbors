@@ -262,7 +262,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
     ).toEqual(['remote-agent', 'claude'])
 
     const footerWidget = agentPlugin.chromeWidgets[0]!
-    expect(footerWidget.area).toBe('footer')
+    expect(footerWidget.purpose).toBe('global')
     expect(
       footerWidget.render({
         compact: true,
@@ -280,14 +280,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
       root.render(
         <TooltipProvider>
           <ScopeRail
-            bots={[]}
-            showBots={false}
-            workspaces={[]}
-            activePageActive={false}
-            activeBotId={null}
-            activeWorkspaceId={null}
-            getBotStatus={() => ({})}
-            getWorkspaceStatus={() => ({})}
+            entries={[]}
             extraFooterActions={footerWidget.render({
               compact: true,
               connected: true,
@@ -300,8 +293,6 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
             })}
             onExpandSidebar={() => {}}
             onSearch={() => {}}
-            onSelectBot={() => {}}
-            onSelectWorkspace={() => {}}
             onOpenSettings={() => {}}
           />
         </TooltipProvider>

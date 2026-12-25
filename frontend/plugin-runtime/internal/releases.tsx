@@ -173,7 +173,15 @@ export function startReleases(
       react: React,
       'react/jsx-runtime': jsx,
       'design-system': design,
-      'plugin-api': { useReleaseState: api.useReleaseState },
+      'plugin-api': Object.freeze({
+        useReleaseState: api.useReleaseState,
+        usePageShellSlots: api.usePageShellSlots,
+        PageSlotPortal: api.PageSlotPortal,
+        FeatureContent: api.FeatureContent,
+        StandardExplorer: api.StandardExplorer,
+        CollectionState: api.CollectionState,
+        CommandBar: api.CommandBar
+      }),
       ...shared
     })
   })

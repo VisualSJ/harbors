@@ -45,20 +45,20 @@ export const connectionPlugin = {
   chromeWidgets: [
     {
       id: 'connection.phone',
-      order: 20,
-      area: 'topbar',
+      order: 15,
+      purpose: 'global',
       render: (ctx) => <ConnectionTopbarPhoneWidget openSettings={ctx.openSettings} />
     },
     {
       id: 'connection.status',
       order: 30,
-      area: 'topbar',
+      purpose: 'connection',
       render: (ctx) => <ConnectionTopbarStatusWidget openSettings={ctx.openSettings} />
     },
     {
       id: 'connection.rail-status',
       order: 20,
-      area: 'footer',
+      purpose: 'global',
       render: (ctx) => (
         <ConnectionRailStatusWidget
           compact={ctx.compact}

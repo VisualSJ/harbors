@@ -1,4 +1,4 @@
-import { settingsRoute, type OpenSessionOutcome, type SettingSection } from '../../plugin-api/index.js'
+import { settingsRoute, type ObjectView, type OpenSessionOutcome, type SettingSection } from '../../plugin-api/index.js'
 import { randomUuid, type DiagnosticBuffer, type DiagnosticInput, type TraceContext } from '@harbor/contracts'
 import type { ComponentType, ReactNode } from 'react'
 import type { I18nKey, StatusDotTone } from '../../design-system/index.js'
@@ -63,6 +63,7 @@ export interface WorkbenchPlugin extends MessageDeclarations {
   readonly id: string
   readonly label: I18nKey
   readonly panels: readonly PanelDefinition[]
+  readonly objectViews?: readonly ObjectView[]
   readonly settings?: readonly SettingSection[]
   readonly required?: boolean
   readonly localOnly?: boolean
@@ -156,6 +157,7 @@ function ids(plugin: WorkbenchPlugin) {
       ...(s.aliases ?? []).map(a => 'settings/' + settingAliasId(a))
     ]),
     ...plugin.panels.flatMap(p => [p.id, p.commandId, p.menu.id]),
+    ...(plugin.objectViews ?? []).map(view => 'object-view/' + view.kind),
     ...extra
   ]
 }
@@ -297,6 +299,11 @@ export class WorkbenchHost {
         throw new WorkbenchRequestError('FORBIDDEN')
       }
       checkDeclarations(plugin)
+      for (const view of plugin.objectViews ?? []) {
+        if (!view.kind.trim() || !view.View || ['structured', 'pty'].includes(view.kind)) {
+          throw new Error('Invalid or reserved object kind')
+        }
+      }
       if (plugin.handlers?.[settingsRoute.method] && plugin.id !== settingsRoute.provider) {
         throw new WorkbenchRequestError('FORBIDDEN')
       }
@@ -563,11 +570,11 @@ export class WorkbenchHost {
     return { status: 'unavailable', reason: 'host_not_ready' }
   }
 
-  selectScope = (scope: string, preferred?: string) => {
+  selectScope = (scope: string, preferred?: string, priority?: string) => {
     if (!this.online) return
     this.selectedScope = scope
     const sessions = this.resources.filter(r => r.tabScope === scope && r.sessionId && !this.isDismissed(r.sessionId))
-    const choices = [this.lastSession.get(scope), preferred, ...sessions.map(r => r.sessionId)]
+    const choices = [priority, this.lastSession.get(scope), preferred, ...sessions.map(r => r.sessionId)]
     for (const id of new Set(choices)) {
       if (id && sessions.some(r => r.sessionId === id) && this.openSession(id)) return
     }

@@ -108,7 +108,7 @@ export const agentPlugin = {
     {
       id: 'agent.quota',
       order: 10,
-      area: 'footer',
+      purpose: 'global',
       render: (ctx) =>
         ctx.connectionKey ? (
           <QuotaMenu hosts={ctx.hosts} defaultHost={ctx.activeHost} compact={ctx.compact} />

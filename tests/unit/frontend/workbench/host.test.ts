@@ -244,6 +244,8 @@ it('remembers each scope, focuses existing Workers and parks unrelated tabs in e
   expect(visibleIds(host.getSnapshot().layout)).toEqual([])
   host.selectScope('bot:b', 'main')
   expect(visibleIds(host.getSnapshot().layout)).toEqual([selected])
+  host.selectScope('bot:b', 'second', 'main')
+  expect(visibleIds(host.getSnapshot().layout)).not.toEqual([selected])
   expect(host.getSnapshot().instances).toHaveLength(4)
   host.sync('daemon', [worker, other])
   expect(visibleIds(host.getSnapshot().layout)).toEqual([])
@@ -322,4 +324,18 @@ it('persists hidden lazy and mounted tabs across reloads and daemon restarts', (
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('owns object view types until disposal and reserves native sessions for panel commands', () => {
+  const host = new WorkbenchHost(vi.fn())
+  const object = (id: string, kind: string) => ({
+    ...plugin(id), objectViews: [{ kind, View: () => null }]
+  })
+  const dispose = host.start(object('notes', 'note'))!
+  expect(host.start(object('duplicates', 'note'))).toBeUndefined()
+  expect(host.start(object('reserved', 'pty'))).toBeUndefined()
+  expect(host.getSnapshot().owners).toHaveLength(1)
+  dispose()
+  expect(host.start(object('replacement', 'note'))).toBeTypeOf('function')
+  host.dispose()
 })

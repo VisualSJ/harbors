@@ -12,7 +12,7 @@ export type {
   ShellPlugin,
   ShellSessionDetailContext,
   ShellSessionDetailSection,
-  ShellSidebarContext,
-  ShellSidebarSection,
+  SessionExplorerContext,
+  SessionFeature,
   ShellWidgetContext
 } from './internal/PluginPage.js'

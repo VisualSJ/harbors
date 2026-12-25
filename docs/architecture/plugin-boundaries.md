@@ -5,10 +5,14 @@
 ## 工作台插件
 
 1. **组合根装配与双重隔离门禁**：在 `frontend/main.tsx` 注册内置清单。业务视图放在 `feature-*`，业务请求、订阅和轮询放在 `state-*`。禁止业务 `feature-*` 直接依赖协议客户端、宿主、页面壳或另一个 `feature-*`。`AppShell` 只负责导航、通用插件槽位承载、上下文和组合，**严禁静态导入任何业务 `feature-*` 插件**（`feature-agent`、`feature-agent-chat`、`feature-bot`、`feature-connection`、`feature-developer`、`feature-task`、`feature-terminal`，由 `.dependency-cruiser.cjs` 的 `frontend-shell-no-domain-features` 门禁强制阻断）；`feature-settings` 保持 100% 纯设置框架定位，仅依赖 `design-system` 与 `plugin-api`（由 `frontend-settings-framework-pure` 门禁强制守护）。
-2. **主区域面板与全屏页面槽位**：会话或工作区视图贡献 `panels`。独占主区域且需要跨标签保留草稿的页面贡献 `ShellPlugin.page`（可通过 `plugin-api` 公开槽位声明可选的标准第二栏二级导航视图与统一 `44px` 顶栏标题/操作区，由 `AppShell` 统一承载进标准第二栏、专注模式与 `≤ 960px` 双列同屏抽屉，保持跨模块外壳 100% 同构且零 feature 互引）。页面可通过 `PageShellSlots.navigation` 打开选中项或在保留第二栏时呈现原生会话。宿主只维护通用选中项历史和面板，页面负责对象关系与路径展示。URL 只携带临时视图标识，切换主控台或停用插件即失效。页面首次打开才加载，隐藏时停止轮询，停用或更换后端时释放实例和订阅。关闭本地页面不删除服务端数据。
-3. **外壳扩展槽位（`ShellPlugin` 四大标准槽位）**：工作台外壳周边的领域 UI 统一通过 `frontend/plugin-api` 定义的契约槽位由各业务插件自主贡献，禁止塞回 `app-shell`：
-   - `sidebar`（`ShellSidebarSection[]`）：左栏业务分组区（如 `harbor.bot` 贡献的 Bot 列表、置顶排序与快捷操作）；
-   - `chromeWidgets`（`ShellChromeWidget[]`，按 `area: 'topbar' | 'footer'` 投放）：顶栏右侧与左栏底栏/窄轨状态挂件（如 `harbor.connection` 贡献的配对入口、多机/远程主机状态菜单，以及 `harbor.agent` 贡献的订阅余量环状浮层）；
+2. **功能与对象**。插件声明功能、根对象类型、子对象关系、浏览方式和命令。框架选择布局，业务不能按物理栏位注册。契约在 [plugin-api](../../frontend/plugin-api/index.ts)，运行时沿用 WorkbenchHost 的注册、停用、命令和订阅机制。签名插件通过原有 SDK 获取同一份 React 上下文。
+   - **标准集合**。声明 `feature.kind = 'collection'`、图标、顺序、`root`、可选的 `children` 和 `useCollection`。提供 `items`、`empty`、可选的 `loading`、`error` 和 `commands`。同一功能内以主机和 ID 定位对象，`parent` 引用父对象。默认列表处理层次、状态、选中和打开。可单独替换 `Row` 或 `Toolbar`，也可提供完整 `Explorer`。
+   - **对象视图**。通过 `objectViews` 按类型声明视图，各入口共享启用插件的视图。同一类型重复注册会被宿主拒绝。无专属视图时显示标准标题和详情。`structured` 与 `pty` 由 `sessionView` 适配到已有 `panels`，保留命令 ID、懒加载、可见性、焦点和单写入者。对象指向会话时走 `openPageNavigation`，保留来源树。
+   - **内置功能**。Bot 和项目声明 `sessions` 功能。资源行用 `ResourceBranch` 提供独立的展开、选择和创建动作，按需嵌入共用的 `SessionPicker`。任务声明 `custom` 功能，用 `FeatureContent` 交付任务树、工具栏、对象标题与操作。旧页面仍可通过 `page` 接入。适配后共用 `usePageHistory`，扩展页 URL 只保存不透明视图标识，连接变化或插件停用会清理历史。
+   - **状态归属**。`useShellLayout` 管抽屉和桌面折叠，`ColumnResize` 管栏宽，`useExplorerState` 保存浏览位置和展开状态。选择对象才改变路由。`useSessionCommands` 统一资源行与任务的创建校验，异步完成时按连接、目标、挂载状态和请求序号判断是否仍应打开。`useSessionNavigation` 处理打开、等待、检查和不可用。草稿和进程仍归对应业务状态与面板实例管理。
+   - **接入验证**。在[外壳集成测试](../../tests/unit/frontend/app-shell/seamless-reconnect.test.tsx)中检索 `data-only feature`，可复验三个入口共用笔记视图、命令及浏览器返回。普通功能只需增加插件清单和实现，并在组合根装配。
+3. **全局贡献**。业务通过语义接口提供能力。
+   - `chromeWidgets` 以 `purpose` 区分全局部件与连接控制，宿主按连接状态和屏幕分配位置。
    - `overlays`（`ShellOverlay[]`）：全局模态弹窗浮层（如 `harbor.bot` 的创建/移除/新建会话弹窗与 `harbor.agent` 的外部 CLI 会话导入弹窗）；
    - `sessionDetails`（`ShellSessionDetailSection[]`）：会话详情弹窗扩展段（如 `harbor.bot` 的 Worker 派发历史与中断核实区）；另有会话级展示契约 `SessionPresentation` 及聊天区挂件钩子（`renderComposerPerch`、`renderBotEmptyState`）均在 `plugin-api` 中声明并经 `PluginBoundary` 隔离渲染。
 4. **设置中心贡献契约（`SettingSection`）**：所有业务设置均由所属插件通过 `SettingSection` 注册（ID 全局唯一），按需声明 `target: 'host' | 'bot'`、`navigation.tabs` 多子页、声明式 `aliases` 历史/快捷别名及插件自有搜索词 `keywords`（框架层绝不硬编码业务搜索词）。页面通过 `status(dirty, busy, dirtyTabs)` 汇报精确到子 Tab 的未保存草稿与提交态；提交草稿前保留原版本，冲突时保留用户输入，切换目标异步请求必须携带递增请求序号 `seqRef` 与目标一致性校验。两级运行默认值表单 `RunDefaultsForm` 与共用 Agent 选择/状态组件统一由 `agent-ui` 提供，分别在 `feature-agent`（主机全局默认）与 `feature-bot`（Bot 默认配置）中消费。禁止跨 feature 依赖内部样式。

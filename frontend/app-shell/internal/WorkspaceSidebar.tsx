@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { Button, CloseIcon, ColumnResize, useT } from '../../design-system/index.js'
+import { Button, CloseIcon, ColumnResize, Panel, useT } from '../../design-system/index.js'
 
 export function WorkspaceSidebar({
   open,
@@ -23,8 +23,29 @@ export function WorkspaceSidebar({
   const t = useT()
   const panel = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
-    if (open && window.innerWidth <= 960) panel.current?.focus({ preventScroll: true })
-  }, [open])
+    if (!open || !overlay) return
+    const previous = document.activeElement
+    const drawer = panel.current
+    drawer?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected &&
+          (drawer?.contains(document.activeElement) || document.activeElement === document.body)) {
+        previous.focus({ preventScroll: true })
+      }
+    }
+  }, [open, overlay])
+  const content = (
+    <Panel className={overlay ? 'hb-drawer-list' : 'hb-workspace-sidebar__inner'} header={
+      <header className="hb-workspace-sidebar__header">
+        <strong title={name}>{name}</strong>
+        {headerSlotRef && <div className="hb-workspace-sidebar__slot" ref={headerSlotRef} />}
+        {actions}
+        {overlay && <Button size="sm" variant="ghost" aria-label={t('common.close')} title={t('common.close')} onClick={toggle}>
+          <CloseIcon size={16} aria-hidden />
+        </Button>}
+      </header>
+    }>{children}</Panel>
+  )
   const state = open ? 'open' : 'closed'
   return <>
     <button
@@ -51,31 +72,7 @@ export function WorkspaceSidebar({
         if (e.key === 'Escape' && !e.defaultPrevented && window.innerWidth <= 960) toggle()
       }}
     >
-      {overlay ? (
-        <div className="hb-drawer-split">
-          {rail}
-          <div className="hb-drawer-list">
-            <header className="hb-workspace-sidebar__header">
-              <strong title={name}>{name}</strong>
-              {headerSlotRef ? <div className="hb-workspace-sidebar__slot" ref={headerSlotRef} /> : null}
-              {actions}
-              <Button size="sm" variant="ghost" aria-label={t('common.close')} title={t('common.close')} onClick={toggle}>
-                <CloseIcon size={16} aria-hidden />
-              </Button>
-            </header>
-            {children}
-          </div>
-        </div>
-      ) : (
-        <div className="hb-workspace-sidebar__inner">
-          <header className="hb-workspace-sidebar__header">
-            <strong title={name}>{name}</strong>
-            {headerSlotRef ? <div className="hb-workspace-sidebar__slot" ref={headerSlotRef} /> : null}
-            {actions}
-          </header>
-          {children}
-        </div>
-      )}
+      {overlay ? <div className="hb-drawer-split">{rail}{content}</div> : content}
     </aside>
     {open && !overlay && <ColumnResize name="sessions" label={t('tools.name')} min={236} max={380} initial={282} />}
   </>

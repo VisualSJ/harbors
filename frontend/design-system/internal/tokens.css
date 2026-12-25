@@ -934,3 +934,10 @@ body,
   --material-green: #107744;
   --material-red: #be2c29;
 }
+
+.hb-panel__footer {
+  flex: none;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}

@@ -13,11 +13,12 @@ import type {
   ShellOverlayContext,
   ShellSessionDetailContext,
   ShellSessionDetailSection,
-  ShellSidebarContext,
-  ShellSidebarSection,
+  SessionExplorerContext,
+  SessionFeature,
   ShellWidgetContext
 } from '../../plugin-api/index.js'
-import type { WorkbenchPlugin } from '../../workbench/index.js'
+import type { CollectionFeature, ObjectView } from '../../plugin-api/index.js'
+import { FeatureView, type WorkbenchPlugin } from '../../workbench/index.js'
 
 export type {
   ShellBotEmptyStateContext,
@@ -29,8 +30,8 @@ export type {
   ShellOverlayContext,
   ShellSessionDetailContext,
   ShellSessionDetailSection,
-  ShellSidebarContext,
-  ShellSidebarSection,
+  SessionExplorerContext,
+  SessionFeature,
   ShellWidgetContext
 }
 
@@ -67,6 +68,7 @@ export interface PageSessionOption {
 }
 
 interface PageProps {
+  views?: readonly ObjectView[]
   storageKey?: string
   active: boolean
   onAttentionChange?: (count: number) => void
@@ -104,7 +106,11 @@ export interface Page {
 
 export interface ShellPlugin extends WorkbenchPlugin {
   readonly page?: Page
-  readonly sidebar?: readonly ShellSidebarSection[]
+  readonly feature?: SessionFeature | CollectionFeature | (Page & {
+    readonly kind: 'custom'
+    readonly root: string
+    readonly children: readonly string[]
+  })
   readonly chromeWidgets?: readonly ShellChromeWidget[]
   readonly overlays?: readonly ShellOverlay[]
   readonly sessionDetails?: readonly ShellSessionDetailSection[]
@@ -141,4 +147,42 @@ export function PluginPage({ plugin, ...props }: { plugin: PagePlugin } & PagePr
       </Suspense>
     </PluginBoundary>
   )
+}
+
+// Adapt declarative features once per registration. Page identity owns history and drafts.
+const bound = new WeakMap<ShellPlugin, ShellPlugin>()
+export function bindFeature(plugin: ShellPlugin): ShellPlugin {
+  const existing = bound.get(plugin)
+  if (existing) return existing
+  const adapted = adaptFeature(plugin)
+  bound.set(plugin, adapted)
+  return adapted
+}
+
+function adaptFeature(plugin: ShellPlugin): ShellPlugin {
+  const feature = plugin.feature
+  if (!feature || feature.kind === 'sessions' || feature === plugin.page) return plugin
+  if (feature.kind === 'custom') return { ...plugin, page: feature }
+  return {
+    ...plugin,
+    page: {
+      Entry({ active, onSelect }) {
+        const t = useT()
+        return <button type="button" className="hb-rail-btn" title={t(plugin.label)}
+          aria-label={t(plugin.label)} aria-current={active || undefined} onClick={onSelect}>
+          {feature.icon}
+        </button>
+      },
+      View({ active, request, views = [] }) {
+        return <FeatureView feature={feature} views={views} active={active} request={request} />
+      },
+      search({ query, open }) {
+        const { items } = feature.useCollection()
+        return <>{items.filter(row => row.title.toLowerCase().includes(query)).map(row =>
+          <button key={JSON.stringify([row.host, row.id])} onClick={() => open(row.id, row.host)}>
+            {row.title}
+          </button>)}</>
+      }
+    }
+  }
 }

@@ -2,13 +2,20 @@ import { liveView } from '../plugin-api/index.js'
 import { lazy } from 'react'
 import { TaskEntry, TaskSearch } from './internal/TaskEntry.js'
 
+const feature = {
+  kind: 'custom',
+  root: 'task',
+  children: ['task', 'structured', 'pty'],
+  search: TaskSearch,
+  Entry: liveView('task', 'TaskEntry', TaskEntry),
+  View: liveView('task', 'TaskCenter', lazy(async () => ({ default: (await import('./internal/TaskCenter.js')).TaskCenter })))
+} as const
+
 export const taskPlugin = {
   id: 'harbor.tasks',
   label: 'nav.tasks',
   panels: [],
-  page: {
-    search: TaskSearch,
-    Entry: liveView('task', 'TaskEntry', TaskEntry),
-    View: liveView('task', 'TaskCenter', lazy(async () => ({ default: (await import('./internal/TaskCenter.js')).TaskCenter })))
-  }
+  feature,
+  // Existing standalone page consumers use this same declaration.
+  page: feature
 } as const

@@ -12,6 +12,8 @@ export interface PanelProps {
   readonly title?: ReactNode
   readonly subtitle?: ReactNode
   readonly actions?: ReactNode
+  readonly header?: ReactNode
+  readonly footer?: ReactNode
   readonly padded?: boolean
   readonly className?: string
   readonly children: ReactNode
@@ -21,6 +23,8 @@ export function Panel({
   title,
   subtitle,
   actions,
+  header,
+  footer,
   padded = false,
   className = '',
   children
@@ -33,7 +37,7 @@ export function Panel({
       {slot !== null && slot.active && slot.container && actions !== undefined
         ? createPortal(actions, slot.container)
         : null}
-      {hasHeader ? (
+      {header ?? (hasHeader ? (
         <header className="hb-panel__header">
           <div className="hb-panel__title-group">
             {title !== undefined ? <div className="hb-panel__title">{title}</div> : null}
@@ -41,8 +45,9 @@ export function Panel({
           </div>
           {actions !== undefined ? <div className="hb-panel__actions">{actions}</div> : null}
         </header>
-      ) : null}
+      ) : null)}
       <div className={`hb-panel__body${padded ? ' hb-panel__body--padded' : ''}`}>{children}</div>
+      {footer != null && <footer className="hb-panel__footer">{footer}</footer>}
     </section>
   )
 }

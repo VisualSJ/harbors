@@ -1,8 +1,7 @@
-import type { BotRecord, WorkspaceInfo } from '@harbor/contracts'
 import type { ReactNode } from 'react'
 import {
   ChevronRightIcon,
-  ScopeIcon,
+  Badge,
   SearchIcon,
   SettingsIcon,
   SidebarIcon,
@@ -28,47 +27,33 @@ function resolveRailStatusDot(
   return {}
 }
 
+export interface RailEntry extends ScopeRailItemStatus {
+  readonly id: string
+  readonly label: string
+  readonly icon: ReactNode
+  readonly count?: number
+  readonly active?: boolean
+  readonly select: () => void
+}
+
 export interface ScopeRailProps {
-  readonly bots: readonly BotRecord[]
-  readonly showBots: boolean
-  readonly workspaces: readonly WorkspaceInfo[]
-  readonly activePageActive: boolean
-  readonly activeBotId: string | null
-  readonly activeWorkspaceId: string | null
-  readonly hostLabel?: (id: string) => string
-  readonly getBotStatus: (botId: string) => ScopeRailItemStatus
-  readonly getWorkspaceStatus: (workspaceId: string) => ScopeRailItemStatus
+  readonly entries: readonly RailEntry[]
   readonly pluginEntries?: ReactNode
   readonly extraFooterActions?: ReactNode
   readonly onExpandSidebar: () => void
   readonly onSearch: () => void
-  readonly onSelectBot: (botId: string, alreadySelected: boolean) => void
-  readonly onSelectWorkspace: (workspaceId: string, alreadySelected: boolean) => void
   readonly onOpenSettings: () => void
 }
 
 export function ScopeRail({
-  bots,
-  showBots,
-  workspaces,
-  activePageActive,
-  activeBotId,
-  activeWorkspaceId,
-  hostLabel,
-  getBotStatus,
-  getWorkspaceStatus,
+  entries,
   pluginEntries,
   extraFooterActions,
   onExpandSidebar,
   onSearch,
-  onSelectBot,
-  onSelectWorkspace,
   onOpenSettings
 }: ScopeRailProps) {
   const { t } = useI18n()
-  const hasBots = showBots && bots.length > 0
-  const hasProjects = workspaces.length > 0
-
   return (
     <div className="hb-scope-rail" role="navigation" aria-label={t('nav.allScopes')}>
       <div className="hb-scope-rail__top">
@@ -100,67 +85,19 @@ export function ScopeRail({
             <SearchIcon size={17} strokeWidth={1.75} aria-hidden />
           </button>
         </Tooltip>
-        {pluginEntries}
       </div>
-
       <div className="hb-rail-scroll">
-        {hasBots && (
-          <div className="hb-rail-group">
-            <span className="hb-rail-heading">{t('sidebar.bots')}</span>
-            {bots.map((bot) => {
-              const isSelected = !activePageActive && activeBotId === bot.botId
-              const stat = getBotStatus(bot.botId)
-              const dot = resolveRailStatusDot(stat)
-              const host = hostLabel?.(bot.botId)
-              const tooltip = host ? `${bot.name} · ${host}` : bot.name
-              return (
-                <Tooltip key={bot.botId} content={tooltip} side="right">
-                  <button
-                    type="button"
-                    className="hb-rail-btn"
-                    aria-current={isSelected ? 'true' : undefined}
-                    aria-label={bot.name}
-                    onClick={() => onSelectBot(bot.botId, isSelected)}
-                  >
-                    <StatusIcon {...dot}>
-                      <ScopeIcon kind="bot" icon={bot.icon} seed={bot.name || bot.botId} size={17} />
-                    </StatusIcon>
-                  </button>
-                </Tooltip>
-              )
-            })}
-          </div>
-        )}
-
-        {hasBots && hasProjects && <div className="hb-rail-divider" />}
-
-        {hasProjects && (
-          <div className="hb-rail-group">
-            <span className="hb-rail-heading">{t('sidebar.projects')}</span>
-            {workspaces.map((ws) => {
-              const isSelected = !activePageActive && !activeBotId && activeWorkspaceId === ws.workspaceId
-              const stat = getWorkspaceStatus(ws.workspaceId)
-              const dot = resolveRailStatusDot(stat)
-              const host = hostLabel?.(ws.workspaceId)
-              const tooltip = host ? `${ws.name} · ${host}` : ws.name
-              return (
-                <Tooltip key={ws.workspaceId} content={tooltip} side="right">
-                  <button
-                    type="button"
-                    className="hb-rail-btn"
-                    aria-current={isSelected ? 'true' : undefined}
-                    aria-label={ws.name}
-                    onClick={() => onSelectWorkspace(ws.workspaceId, isSelected)}
-                  >
-                    <StatusIcon {...dot}>
-                      <ScopeIcon kind="project" icon={ws.icon} seed={ws.name || ws.workspaceId} size={17} />
-                    </StatusIcon>
-                  </button>
-                </Tooltip>
-              )
-            })}
-          </div>
-        )}
+        {entries.map(entry => {
+          const hint = entry.count ? entry.label + ' · ' + t('sidebar.attention', { count: entry.count }) : entry.label
+          return <Tooltip key={entry.id} content={hint} side="right">
+            <button type="button" className="hb-rail-btn" aria-current={entry.active || undefined}
+              aria-label={entry.label} title={hint} onClick={entry.select}>
+              <StatusIcon {...resolveRailStatusDot(entry)}>{entry.icon}</StatusIcon>
+              {!!entry.count && <Badge variant="warning">{entry.count}</Badge>}
+            </button>
+          </Tooltip>
+        })}
+        {pluginEntries}
       </div>
 
       <div className="hb-rail-footer">

@@ -1,3 +1,4 @@
+import type { ResourceBranch } from '../../plugin-api/index.js'
 import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { sessionAttentionCount } from '../../agent-ui/index.js'
 import { useMemo, useState, type ReactElement } from 'react'
@@ -40,6 +41,9 @@ export interface ProjectActions {
 }
 
 interface ProjectTreeProps extends ProjectActions {
+  readonly branch?: ResourceBranch
+  readonly canMutate?: (id: string) => boolean
+  readonly ptyFor?: (id: string) => readonly AgentCatalogEntry[]
   readonly sortRows: (rows: ReactElement[]) => ReactElement[]
   readonly pinItem: (id: string) => DropdownMenuItemSpec
   readonly hostLabel?: (id: string) => string
@@ -161,7 +165,7 @@ export function ProjectTree(props: ProjectTreeProps) {
   const [iconPickerWorkspaceId, setIconPickerWorkspaceId] = useState<string | null>(null)
   return (
     <section className="hb-sidebar__section hb-projects" data-collapsed={collapsed}>
-      <div className="hb-sidebar__header">
+      {!props.branch && <div className="hb-sidebar__header">
         <button
           type="button"
           className="hb-sidebar__heading"
@@ -177,7 +181,7 @@ export function ProjectTree(props: ProjectTreeProps) {
             <PlusIcon size={16} aria-hidden />
           </Button>
         </Tooltip>
-      </div>
+      </div>}
       <div className="hb-sidebar__list" hidden={collapsed}>
         {props.workspaces.length === 0 && (
           <EmptyState
@@ -190,8 +194,16 @@ export function ProjectTree(props: ProjectTreeProps) {
           props.workspaces.map((workspace) => {
             const { workspaceId: id, name } = workspace
             const rows = byWorkspace.get(id)
-            const items = projectMenu(id, props, t, workspace.path)
-            if (props.onChangeIcon) {
+            const stat = props.branch?.status(id)
+            const writable = props.canMutate?.(id) ?? true
+            const actions = {
+              ...props,
+              canCreateAgent: writable && props.canCreateAgent,
+              canCreateTerminal: writable && props.canCreateTerminal,
+              ptyOnlyAgents: props.ptyFor?.(id) ?? props.ptyOnlyAgents
+            }
+            const items = projectMenu(id, actions, t, workspace.path)
+            if (writable && props.onChangeIcon) {
               items.push({
                 id: 'change-icon',
                 label: t('scopeIcon.changeMenu'),
@@ -205,14 +217,16 @@ export function ProjectTree(props: ProjectTreeProps) {
               label: t('sidebar.removeProjectAria', { name }),
               icon: <FolderMinusIcon size={14} aria-hidden />,
               danger: true,
+              disabled: !writable,
               onSelect: () => props.onRemove(workspace)
             })
             const badge = props.hostBadge?.(id)
             const host = badge?.name ?? props.hostLabel?.(id)
-            return (
+            const row = (
               <ProjectRow
                 key={id}
                 name={name}
+                branch={workspace.branch}
                 icon={workspace.icon}
                 host={host}
                 hostTone={badge?.tone}
@@ -226,17 +240,23 @@ export function ProjectTree(props: ProjectTreeProps) {
                 ]
                   .filter(Boolean)
                   .join(' · ')}
-                running={rows?.running}
-                pending={rows?.pending}
-                attention={rows?.attention}
-                error={rows?.error}
+                running={stat?.running ?? rows?.running}
+                pending={stat?.count ?? rows?.pending}
+                attention={stat?.pending ?? rows?.attention}
+                error={stat?.error ?? rows?.error}
                 items={items}
                 iconPickerOpen={iconPickerWorkspaceId === id}
                 onIconPickerOpenChange={(open) => setIconPickerWorkspaceId(open ? id : null)}
-                onChangeIcon={props.onChangeIcon ? (nextIcon) => props.onChangeIcon!(workspace, nextIcon) : undefined}
+                onChangeIcon={writable && props.onChangeIcon ? (nextIcon) => props.onChangeIcon!(workspace, nextIcon) : undefined}
                 onSelect={() => props.onSelect(id)}
               />
             )
+            const label = t('sidebar.addAgent') + ' / ' + t('sidebar.addTerm')
+            const add = <Button variant="ghost" size="sm" title={label}
+              disabled={!actions.canCreateAgent && !actions.canCreateTerminal}
+              aria-label={label + ' · ' + name}><PlusIcon size={15} /></Button>
+            return props.branch?.wrap(id, name, row, writable
+              ? <DropdownMenu trigger={add} items={projectMenu(id, actions, t)} /> : add) ?? row
           })
         )}
       </div>
@@ -245,6 +265,7 @@ export function ProjectTree(props: ProjectTreeProps) {
 }
 
 export function ProjectRow({
+  branch,
   name,
   icon,
   host,
@@ -263,6 +284,7 @@ export function ProjectRow({
   onSelect
 }: {
   name: string
+  branch?: string
   icon?: string | null
   host?: string
   hostTone?: HostTone
@@ -356,6 +378,7 @@ export function ProjectRow({
                   </Badge>
                 )}
               </span>
+              {branch && <span className="hb-sidebar__item-sub">{branch}</span>}
               {trimmedHost ? (
                 <span className="hb-project__meta">
                   <HostLabel

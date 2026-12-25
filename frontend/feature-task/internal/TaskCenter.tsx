@@ -14,7 +14,7 @@ import {
   type TaskSessionMirror
 } from '@harbor/contracts'
 import {
-  PageSlotPortal,
+  FeatureContent,
   type OpenSessionOutcome,
   type OpenSessionUnavailableReason,
   type PageSelection,
@@ -2385,12 +2385,8 @@ export function TaskCenter({
         className="hb-tasks task-page"
       >
         {shellSlots && active ? (
-          <>
-            <PageSlotPortal slot={shellSlots.sidebarHeader}>{sidebarHeaderActions}</PageSlotPortal>
-            <PageSlotPortal slot={shellSlots.sidebarBody}>{sidebarBodyContent}</PageSlotPortal>
-            <PageSlotPortal slot={shellSlots.topbarTitle}>{topbarLeft}</PageSlotPortal>
-            <PageSlotPortal slot={shellSlots.topbarActions}>{topbarRight}</PageSlotPortal>
-          </>
+          <FeatureContent explorer={sidebarBodyContent} toolbar={sidebarHeaderActions}
+            title={topbarLeft} actions={topbarRight} />
         ) : (
           !shellSlots && sidebarBodyContent
         )}
