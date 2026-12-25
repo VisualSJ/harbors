@@ -10,7 +10,7 @@ import { TooltipProvider, setLocale } from '../../../../frontend/design-system/i
 import {
   QUOTA_RING_CIRCUMFERENCE,
   QuotaMenu,
-  agentPlugin,
+  usagePlugin,
   computeQuotaAlertTone,
   computeQuotaRingMetrics
 } from '../../../../frontend/feature-agent/index.js'
@@ -221,7 +221,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
     })
   })
 
-  it('mounts QuotaMenu via agentPlugin.chromeWidgets (footer) in ScopeRail and hides before authentication', async () => {
+  it('mounts QuotaMenu via usagePlugin.chromeWidgets (footer) in ScopeRail and hides before authentication', async () => {
     const callHostSpy = vi.spyOn(sharedProtocolClient, 'callHost').mockResolvedValue(
       ok({
         quotas: [
@@ -261,7 +261,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
       useAgentsStore.getState().quotasByHost['node-remote-1']?.items.map((i) => i.agentKind)
     ).toEqual(['remote-agent', 'claude'])
 
-    const footerWidget = agentPlugin.chromeWidgets[0]!
+    const footerWidget = usagePlugin.chromeWidgets[0]!
     expect(footerWidget.purpose).toBe('global')
     expect(
       footerWidget.render({
@@ -291,9 +291,6 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
               hosts: [{ id: '', name: '本机' }],
               openSettings: () => {}
             })}
-            onExpandSidebar={() => {}}
-            onSearch={() => {}}
-            onOpenSettings={() => {}}
           />
         </TooltipProvider>
       )

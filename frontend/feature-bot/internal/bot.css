@@ -53,6 +53,7 @@
   position: absolute;
   right: 20px;
   top: -23px;
+  -webkit-tap-highlight-color: transparent;
   z-index: 4;
   display: inline-flex;
   align-items: flex-end;

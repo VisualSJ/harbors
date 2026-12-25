@@ -1,5 +1,5 @@
 import type { ResourceBranch } from '../../plugin-api/index.js'
-import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { sessionAttentionCount } from '../../agent-ui/index.js'
 import { useMemo, useState, type ReactElement } from 'react'
 import {
@@ -8,7 +8,6 @@ import {
   CopyIcon,
   ChatIcon,
   Badge,
-  DownloadIcon,
   Tooltip,
   Button,
   MoreIcon,
@@ -33,17 +32,13 @@ import {
 export interface ProjectActions {
   readonly canCreateTerminal: boolean
   readonly canCreateAgent: boolean
-  readonly ptyOnlyAgents?: readonly AgentCatalogEntry[]
   readonly onTerminal: (workspaceId: string) => void
   readonly onAgent: (workspaceId: string) => void
-  readonly onImportExternal?: (workspaceId: string) => void
-  readonly onPtyAgent?: (workspaceId: string, entry: AgentCatalogEntry) => void
 }
 
 interface ProjectTreeProps extends ProjectActions {
   readonly branch?: ResourceBranch
   readonly canMutate?: (id: string) => boolean
-  readonly ptyFor?: (id: string) => readonly AgentCatalogEntry[]
   readonly sortRows: (rows: ReactElement[]) => ReactElement[]
   readonly pinItem: (id: string) => DropdownMenuItemSpec
   readonly hostLabel?: (id: string) => string
@@ -120,36 +115,16 @@ export function projectMenu(
     },
     {
       id: 'terminal',
-      label: t('sidebar.addTerm'),
+      label: t('chat.openTerminal'),
       icon: <TerminalIcon size={14} aria-hidden />,
       disabled: !actions.canCreateTerminal,
       onSelect: () => actions.onTerminal(id)
     }
   ]
-  if (actions.onImportExternal) {
-    items.push({
-      id: 'import-external',
-      label: t('sidebar.importExternal'),
-      icon: <DownloadIcon size={14} aria-hidden />,
-      disabled: !actions.canCreateAgent,
-      onSelect: () => actions.onImportExternal!(id)
-    })
-  }
-  if (actions.ptyOnlyAgents?.length && actions.onPtyAgent) {
-    for (const entry of actions.ptyOnlyAgents) {
-      items.push({
-        id: 'pty-' + entry.kind,
-        label: t('sidebar.openTuiTerminal', { name: entry.displayName }),
-        icon: <TerminalIcon size={14} />,
-        disabled: !actions.canCreateTerminal,
-        onSelect: () => actions.onPtyAgent!(id, entry)
-      })
-    }
-  }
   if (workspacePath) {
     items.push({
       id: 'copy-path',
-      label: t('sidebar.copyPath') + ' · ' + workspacePath,
+      label: t('sidebar.copyPath'),
       icon: <CopyIcon size={14} aria-hidden />,
       onSelect: () => { void navigator.clipboard?.writeText(workspacePath).catch(() => {}) }
     })
@@ -200,7 +175,6 @@ export function ProjectTree(props: ProjectTreeProps) {
               ...props,
               canCreateAgent: writable && props.canCreateAgent,
               canCreateTerminal: writable && props.canCreateTerminal,
-              ptyOnlyAgents: props.ptyFor?.(id) ?? props.ptyOnlyAgents
             }
             const items = projectMenu(id, actions, t, workspace.path)
             if (writable && props.onChangeIcon) {
@@ -251,12 +225,7 @@ export function ProjectTree(props: ProjectTreeProps) {
                 onSelect={() => props.onSelect(id)}
               />
             )
-            const label = t('sidebar.addAgent') + ' / ' + t('sidebar.addTerm')
-            const add = <Button variant="ghost" size="sm" title={label}
-              disabled={!actions.canCreateAgent && !actions.canCreateTerminal}
-              aria-label={label + ' · ' + name}><PlusIcon size={15} /></Button>
-            return props.branch?.wrap(id, name, row, writable
-              ? <DropdownMenu trigger={add} items={projectMenu(id, actions, t)} /> : add) ?? row
+            return props.branch?.wrap(id, name, row) ?? row
           })
         )}
       </div>

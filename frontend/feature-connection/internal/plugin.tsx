@@ -1,8 +1,6 @@
 import { ServerIcon } from '../../design-system/index.js'
 import type { SettingSection, ShellChromeWidget } from '../../plugin-api/index.js'
 import {
-  ConnectionRailStatusWidget,
-  ConnectionTopbarPhoneWidget,
   ConnectionTopbarStatusWidget
 } from './ChromeWidgets.js'
 import { ConnectionSettingsPage } from './ConnectionSettingsPage.js'
@@ -44,28 +42,10 @@ export const connectionPlugin = {
   ] satisfies SettingSection[],
   chromeWidgets: [
     {
-      id: 'connection.phone',
-      order: 15,
-      purpose: 'global',
-      render: (ctx) => <ConnectionTopbarPhoneWidget openSettings={ctx.openSettings} />
-    },
-    {
       id: 'connection.status',
       order: 30,
       purpose: 'connection',
       render: (ctx) => <ConnectionTopbarStatusWidget openSettings={ctx.openSettings} />
-    },
-    {
-      id: 'connection.rail-status',
-      order: 20,
-      purpose: 'global',
-      render: (ctx) => (
-        <ConnectionRailStatusWidget
-          compact={ctx.compact}
-          connectionKey={ctx.connectionKey}
-          openSettings={ctx.openSettings}
-        />
-      )
     }
   ] satisfies ShellChromeWidget[]
 } as const

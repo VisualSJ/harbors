@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
 import { ProjectTree } from './ProjectTree.js'
 import { HostModulesPage } from './HostModulesPage.js'
@@ -23,14 +23,11 @@ export function AppearancePage() {
 export const ProjectExplorerAdapter = createContext<{
   readonly workspaces: readonly WorkspaceInfo[]
   readonly projectSessions: readonly SessionRecord[]
-  readonly ptyFor: (id: string) => readonly AgentCatalogEntry[]
   readonly onAddProject: () => void
   readonly onSelectProject: (id: string) => void
   readonly onRemoveProject: (workspace: WorkspaceInfo) => void
   readonly onNewTerminal: (id: string) => void
   readonly onNewProjectChat: (id: string) => void
-  readonly onImportExternal: (id: string) => void
-  readonly onPtyAgent: (id: string, entry: AgentCatalogEntry) => void
 } | null>(null)
 
 function ProjectExplorer({ ctx, select }: { ctx: SessionExplorerContext; select: (id: string) => void }) {
@@ -40,7 +37,6 @@ function ProjectExplorer({ ctx, select }: { ctx: SessionExplorerContext; select:
     {...order}
     branch={ctx.branch}
     canMutate={ctx.canMutateHost}
-    ptyFor={project.ptyFor}
     workspaces={project.workspaces}
     hostLabel={ctx.hostLabel}
     hostBadge={ctx.hostBadge}
@@ -57,8 +53,6 @@ function ProjectExplorer({ ctx, select }: { ctx: SessionExplorerContext; select:
     onRemove={project.onRemoveProject}
     onTerminal={project.onNewTerminal}
     onAgent={project.onNewProjectChat}
-    onImportExternal={project.onImportExternal}
-    onPtyAgent={project.onPtyAgent}
   />
 }
 

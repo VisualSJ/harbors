@@ -59,7 +59,7 @@ export const BotExplorerAdapter = createContext<{
 } | null>(null)
 
 export interface ResourceBranch {
-  readonly wrap: (id: string, name: string, row: ReactNode, create: ReactNode) => import('react').ReactElement
+  readonly wrap: (id: string, name: string, row: ReactNode) => import('react').ReactElement
   readonly status: (id: string) => { count: number; pending: boolean; running: boolean; error: boolean }
 }
 

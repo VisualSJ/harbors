@@ -1,4 +1,4 @@
-import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { agentStatusIndicator, agentStatusLabel, groupWorkers } from '../../../../frontend/agent-ui/index.js'
@@ -143,7 +143,7 @@ describe('project session tree', () => {
     menuA.find(item => item.id === 'agent')!.onSelect()
     expect(actions.onTerminal.mock.calls).toEqual([['b']])
     expect(actions.onAgent.mock.calls).toEqual([['a']])
-    expect(menuA.find(item => item.id === 'copy-path')?.label).toContain('/Users/dev/alpha')
+    expect(menuA.find(item => item.id === 'copy-path')?.label).not.toContain('/Users/dev/alpha')
     expect(menuA.some(item => item.id === 'settings')).toBe(false)
     const disabled = projectMenu('b', { ...actions, canCreateAgent: false }, t)
     expect(disabled.find(item => item.id === 'agent')?.disabled).toBe(true)
@@ -196,34 +196,12 @@ describe('project session tree', () => {
     })
   })
 
-  it('includes on-demand CLI import and routes PTY-only plugins as terminal entries without mode jargon', () => {
-    const tuiPlugin: AgentCatalogEntry = {
-      kind: 'aider-tui',
-      displayName: 'Aider TUI',
-      description: 'Terminal pair programmer',
-      defaultCommand: 'aider',
-      resolvedBinaryPath: '/usr/local/bin/aider',
-      installed: true,
-      supportsStructured: false,
-      supportsPty: true,
-      source: 'plugin'
-    }
-    const onImportExternal = vi.fn()
-    const onPtyAgent = vi.fn()
+  it('offers a single project terminal entry alongside new chat', () => {
     const items = projectMenu('a', {
-      canCreateAgent: true,
-      canCreateTerminal: true,
-      ptyOnlyAgents: [tuiPlugin],
-      onAgent: vi.fn(),
-      onTerminal: vi.fn(),
-      onImportExternal,
-      onPtyAgent
+      canCreateAgent: true, canCreateTerminal: true, onAgent: vi.fn(), onTerminal: vi.fn()
     }, t)
-    expect(items.map(i => i.id)).toEqual(['agent', 'terminal', 'import-external', 'pty-aider-tui'])
-    items.find(i => i.id === 'import-external')!.onSelect()
-    items.find(i => i.id === 'pty-aider-tui')!.onSelect()
-    expect(onImportExternal).toHaveBeenCalledWith('a')
-    expect(onPtyAgent).toHaveBeenCalledWith('a', tuiPlugin)
+    expect(items.map(i => i.id)).toEqual(['agent', 'terminal'])
+    expect(items[1]!.label).toBe(t('chat.openTerminal'))
   })
 
   it('enforces 4-color × pulse/static status indicators (dormant muted static, waiting_input warning pulse) and shows passive detected CLI hints on terminal rows', () => {
@@ -354,7 +332,7 @@ describe('project session tree', () => {
       /\.hb-project__title-row\s+\.hb-sidebar__item-title\s*\{\s*flex:\s*1;\s*min-width:\s*0;\s*\}/
     )
 
-    // 4. Unified New Chat (ChatIcon) & Import CLI (DownloadIcon) across projectMenu and WorkspaceEmptyState
+    // 4. Unified New Chat (ChatIcon) across projectMenu and WorkspaceEmptyState
     const menuItems = projectMenu(
       'a',
       {
@@ -362,16 +340,11 @@ describe('project session tree', () => {
         canCreateTerminal: true,
         onAgent: vi.fn(),
         onTerminal: vi.fn(),
-        onImportExternal: vi.fn()
       },
       t
     )
     const agentIconHtml = renderToStaticMarkup(menuItems.find((i) => i.id === 'agent')!.icon as never)
-    const importIconHtml = renderToStaticMarkup(
-      menuItems.find((i) => i.id === 'import-external')!.icon as never
-    )
     expect(agentIconHtml).toContain('lucide-message-square')
-    expect(importIconHtml).toContain('lucide-download')
 
     const emptyWorkspaceHtml = renderToStaticMarkup(
       createElement(WorkspaceEmptyState, {

@@ -2287,11 +2287,12 @@ button.task-bot-pill[data-heat='danger']:hover {
 
 /* ---------- Live Task + Subtask + Session Tree ---------- */
 .task-tree {
-  --indent: var(--tree-step, 12px);
+  --indent: var(--tree-step, 24px);
+  --task-axis: var(--tree-axis, 19px);
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 6px 8px 16px;
+  padding: 6px 5px 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -2410,7 +2411,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   align-items: center;
   gap: 6px;
   min-height: 33px;
-  padding: 2px 6px 2px 10px;
+  padding: 2px 6px 2px calc(var(--task-axis) - 9px);
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   transition:
@@ -2653,7 +2654,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   content: '';
   position: absolute;
   inset-block: 0;
-  inset-inline-start: calc(18px - var(--indent));
+  inset-inline-start: calc(var(--task-axis) - var(--indent));
   border-inline-start: 1px solid var(--border-subtle);
   pointer-events: none;
 }
@@ -2664,7 +2665,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   gap: 8px;
   width: 100%;
   min-height: 28px;
-  padding: 3px 8px 3px 10px;
+  padding: 3px 8px 3px calc(var(--task-axis) - 9px);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;

@@ -9,15 +9,25 @@ import {
   PluginBoundary,
   Select,
   SettingsIcon,
+  Tooltip,
   useOverlayHistory,
   useT,
   type I18nKey
 } from '../../design-system/index.js'
-import type { SettingSection, SettingsLocation } from '../../plugin-api/index.js'
+import type { SettingSection, SettingsLocation, ShellChromeWidget } from '../../plugin-api/index.js'
 import { resolveSettingsLocation, settingsGroups, settingsLinks } from './navigation.js'
 import './settings.css'
 
 const EMPTY_TARGET_OPTION = '__hb_empty_target__'
+
+function SettingsButton({ open }: { open: () => void }) {
+  const t = useT()
+  return <Tooltip content={t('settings.title')} side="right">
+    <button type="button" className="hb-rail-btn" aria-label={t('settings.title')} onClick={open}>
+      <SettingsIcon size={17} strokeWidth={1.75} aria-hidden />
+    </button>
+  </Tooltip>
+}
 
 export const settingsPlugin = {
   id: 'harbor.settings',
@@ -25,6 +35,12 @@ export const settingsPlugin = {
   required: true,
   panels: [],
   settings: [] as readonly SettingSection[],
+  chromeWidgets: [{
+    id: 'settings.open',
+    order: 20,
+    purpose: 'global',
+    render: ctx => <SettingsButton open={() => ctx.openSettings({ section: 'appearance', browse: true })} />
+  }] satisfies ShellChromeWidget[],
   Center: SettingsCenter
 } as const
 

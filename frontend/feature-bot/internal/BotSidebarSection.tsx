@@ -154,11 +154,7 @@ export function BotSidebarSection({
                   pending={pending}
                 />
               )
-              return branch?.wrap(bot.botId, bot.name, row,
-                <Button variant="ghost" size="sm" disabled={!canCreate}
-                  title={t('bot.newChat')} aria-label={t('bot.newChat') + ' · ' + bot.name}
-                  onClick={() => onNewChat(bot.botId)}><PlusIcon size={15} /></Button>
-              ) ?? row
+              return branch?.wrap(bot.botId, bot.name, row) ?? row
             })
           )
         )}

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { BotRow } from '../../../../frontend/feature-bot/internal/BotRow.js'
 import { ProjectRow } from '../../../../frontend/app-shell/internal/ProjectTree.js'
+import { settingsPlugin } from '../../../../frontend/feature-settings/index.js'
 import { ScopeRail } from '../../../../frontend/app-shell/internal/ScopeRail.js'
 
 const mount = () => createRoot(document.body.appendChild(document.createElement('div')))
@@ -25,8 +26,6 @@ afterEach(() => {
 
 describe('ScopeRail and clickable scope row icons', () => {
   it('renders unified ~54px minimal rail without object text labels or add buttons', () => {
-    const onExpandSidebar = vi.fn()
-    const onSearch = vi.fn()
     const onSelectBot = vi.fn()
     const onSelectWorkspace = vi.fn()
     const onOpenSettings = vi.fn()
@@ -40,9 +39,10 @@ describe('ScopeRail and clickable scope row icons', () => {
               { id: 'project', order: 20, label: 'Projects', icon: 'P', running: true, select: onSelectWorkspace },
               { id: 'tasks', order: 0, content: <button type="button" data-task-entry="true">3</button> }
             ]}
-            onExpandSidebar={onExpandSidebar}
-            onSearch={onSearch}
-            onOpenSettings={onOpenSettings}
+            extraFooterActions={settingsPlugin.chromeWidgets[0]!.render({
+              compact: true, connected: true, connectionKey: 'boot', remote: false,
+              localName: 'Local', activeHost: '', hosts: [], openSettings: onOpenSettings
+            })}
           />
         </TooltipProvider>
       )
@@ -70,20 +70,11 @@ describe('ScopeRail and clickable scope row icons', () => {
     act(() => wsBtn.click())
     expect(onSelectWorkspace).toHaveBeenCalledTimes(1)
 
-    const topButtons = rail.querySelectorAll<HTMLButtonElement>('.hb-scope-rail__top > button')
-    expect(topButtons[0]!.classList.contains('hb-rail-brand-btn')).toBe(true)
-    expect(topButtons[0]!.getAttribute('aria-label')).toContain('Harbors')
-    expect(topButtons[0]!.querySelector('.hb-rail-brand-btn__logo svg')).not.toBeNull()
-    expect(topButtons[0]!.querySelector('.hb-rail-brand-btn__expand svg')).not.toBeNull()
-    expect(topButtons[0]!.querySelector('.hb-rail-brand-btn__touch-hint svg')).not.toBeNull()
-    act(() => topButtons[0]!.click())
-    act(() => topButtons[1]!.click())
-    expect(onExpandSidebar).toHaveBeenCalledTimes(1)
-    expect(onSearch).toHaveBeenCalledTimes(1)
-
+    expect(rail.querySelector('.hb-scope-rail__top button')).toBeNull()
+    expect(rail.querySelector('.hb-rail-brand[aria-label="Harbors"] svg')).not.toBeNull()
     const footerBtn = rail.querySelector<HTMLButtonElement>('.hb-rail-footer button')!
     act(() => footerBtn.click())
-    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    expect(onOpenSettings).toHaveBeenCalledWith({ section: 'appearance', browse: true })
   })
 
   it('keeps row icon trigger as a sibling button and avoids selecting the row on icon click', () => {
@@ -150,9 +141,6 @@ describe('ScopeRail and clickable scope row icons', () => {
               { id: 'idle', label: 'Idle', icon: 'I', select: vi.fn() },
               { id: 'project', order: 20, label: 'Projects', icon: 'P', running: true, select: vi.fn() }
             ]}
-            onExpandSidebar={() => {}}
-            onSearch={() => {}}
-            onOpenSettings={() => {}}
           />
         </TooltipProvider>
       )

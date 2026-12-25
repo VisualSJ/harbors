@@ -41,10 +41,10 @@ export function ResourceExplorer({ memory, id, children }: {
   return <div className="hb-explorer-list" ref={list}>{children}</div>
 }
 
-export function ResourceRow({ name, expanded, toggle, row, create, children, readOnly }: {
+export function ResourceRow({ name, expanded, toggle, row, children, readOnly }: {
   readOnly?: boolean
   name: string; expanded: boolean; toggle: () => void
-  row: ReactNode; create: ReactNode; children: ReactNode
+  row: ReactNode; children: ReactNode
 }) {
   const t = useT()
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon
@@ -53,7 +53,6 @@ export function ResourceRow({ name, expanded, toggle, row, create, children, rea
       <button type="button" aria-label={t(expanded ? 'tools.collapse' : 'tools.expand') + ' · ' + name}
         aria-expanded={expanded} onClick={toggle}><Chevron size={14} /></button>
       {row}
-      {create}
     </div>
     {readOnly && <small className="hb-sidebar__item-sub" title={t('nodes.readonlyHint')}>{t('nodes.readonlyBadge')}</small>}
     {expanded && <div className="hb-explorer-children">{children}</div>}
