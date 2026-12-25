@@ -234,7 +234,7 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
   const spy = vi.spyOn(network, 'createNodes').mockImplementation(options => {
     const nodes = create(options)
     const call = nodes.callPeer.bind(nodes)
-    const peer = vi.spyOn(nodes, 'callPeer').mockImplementation(async (host, input, options) => {
+    const peer = vi.spyOn(nodes, 'callPeer').mockImplementation(async (host, input) => {
       if (input.op === 'delegate') {
         if (disconnecting && input.action === 'status') throw Error('link down')
         if (dropRequest && input.action === 'send') {
@@ -242,7 +242,7 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
           throw Error('link lost before delivery')
         }
       }
-      const result = await call(host, input, options)
+      const result = await call(host, input)
       if (dropReply && input.op === 'delegate' && input.action === 'send') {
         dropReply = false
         disconnecting = true
@@ -275,28 +275,6 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
       await hostB.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
     })
     await pairPromise
-    await hostB.call<NodeStatus>('node.manage', {
-      action: 'authorize',
-      nodeId: nodeA,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: false,
-        terminalRead: false,
-        terminalControl: false,
-        adminSettings: false,
-        multiHost: false
-      }
-    })
-    await hostB.call(RPC_METHOD.NODE_MANAGE, { action: 'confirmFullTrust', nodeId: nodeA })
     await vi.waitFor(async () => {
       const st = await hostA.call<NodeStatus>('node.status')
       expect(st.peers.find((p) => p.nodeId === nodeB)?.workbench).toBe(true)
@@ -493,7 +471,6 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
       scope: 'global',
       id: '',
       version: 0,
-      confirmDangerousBypass: true,
       values: { safetyMode: 'bypass' }
     })
 
@@ -580,16 +557,14 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
       await host.rpc.call(RPC_METHOD.AGENT_SET_CONFIG, {
         sessionId: strictWorker.sessionId,
         configId: 'mode',
-        value: 'bypass',
-        confirmDangerousBypass: true
+        value: 'bypass'
       })
     ).toMatchObject({ ok: true })
     expect(
       await host.rpc.call(RPC_METHOD.AGENT_SET_CONFIG, {
         sessionId: strictChat.sessionId,
         configId: 'mode',
-        value: 'bypass',
-        confirmDangerousBypass: true
+        value: 'bypass'
       })
     ).toMatchObject({ ok: true })
 

@@ -70,7 +70,7 @@ afterEach(() => {
 it('does not send optional management requests over an older connection', async () => {
   const { client, ws } = await connected()
   expect((await client.call('daemon.plugins', { action: 'status' })).ok).toBe(false)
-  expect((await client.callHost('host', 'hub.manage', { action: 'confirmDeviceTrust' })).ok).toBe(false)
+  expect((await client.callHost('host', 'daemon.plugins', { action: 'status' })).ok).toBe(false)
   expect(ws.requests).toHaveLength(0)
   client.disconnect()
 })

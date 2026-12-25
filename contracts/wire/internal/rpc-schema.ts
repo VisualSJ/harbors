@@ -54,8 +54,7 @@ export const HelloResultSchema = CompatHelloSchema.extend({
   clientKind: z.enum(['cli', 'frontend', 'hook', 'remote']),
   buildIdMismatch: z.boolean().optional(),
   bootId: z.string().min(1).max(128).optional(),
-  chatAttachments: z.boolean().optional(),
-  canManageLan: z.boolean().optional()
+  chatAttachments: z.boolean().optional()
 })
 
 export type HelloResult = z.infer<typeof HelloResultSchema>
@@ -189,10 +188,8 @@ export function requiredRpcCapability(method: string, params?: unknown): ClientC
     const input = (params as { input?: { op?: string; method?: string; params?: unknown } })?.input
     if (input?.op !== 'workbench') return undefined
     method = input.method ?? ''
-    params = input.params
   }
-  if (method === RPC_METHOD.DAEMON_PLUGINS ||
-      (method === RPC_METHOD.HUB_MANAGE && (params as { action?: string })?.action === 'confirmDeviceTrust')) {
+  if (method === RPC_METHOD.DAEMON_PLUGINS) {
     return WORKBENCH_MANAGEMENT
   }
   if (method === RPC_METHOD.TERMINAL_ATTACH) return 'binary-frames'

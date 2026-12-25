@@ -1,4 +1,4 @@
-import type { ApprovalRiskLevel, SessionAttachmentCapabilities, ChatAttachmentMeta } from '../../primitives/index.js'
+import type { SessionAttachmentCapabilities, ChatAttachmentMeta } from '../../primitives/index.js'
 import type { AgentKind, RequestId, SessionId, TurnId, WorkspaceId } from '../../primitives/index.js'
 import type { AgentQuotaSnapshot } from './quota.js'
 
@@ -121,7 +121,6 @@ export type AgentEvent =
       readonly action: string
       readonly title: string
       readonly detail: unknown
-      readonly riskLevel?: ApprovalRiskLevel
     }
   | {
       readonly type: 'approval.resolved'

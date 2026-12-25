@@ -372,7 +372,6 @@ describe('contracts/wire HelloResultSchema and capability enums', () => {
       buildId: 'dev-build-1',
       bootId: '550e8400-e29b-41d4-a716-446655440000',
       chatAttachments: true,
-      canManageLan: true,
       futureOptionalField: 'ignored-safely'
     })
     expect(parsed.success).toBe(true)

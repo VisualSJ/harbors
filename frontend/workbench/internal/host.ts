@@ -66,7 +66,6 @@ export interface WorkbenchPlugin extends MessageDeclarations {
   readonly objectViews?: readonly ObjectView[]
   readonly settings?: readonly SettingSection[]
   readonly required?: boolean
-  readonly localOnly?: boolean
   readonly inspect?: boolean
   readonly activate?: (scope: Scope & { onFact(listener: (event: Fact) => void): void }) => void
 }
@@ -181,7 +180,6 @@ export class WorkbenchHost {
   private online = false
   private revision = 0
   private connection = new AbortController()
-  private trustedLocal = false
   private diagnostics?: DiagnosticBuffer
   private readonly router = new MessageRouter({
     settings: (source, target) => {
@@ -189,7 +187,7 @@ export class WorkbenchHost {
       const section = plugin?.settings?.find(
         s => s.id === target.section || s.aliases?.some(a => settingAliasId(a) === target.section)
       )
-      return !!section && (!section.localOnly || this.trustedLocal) && (!!section.offline || this.online)
+      return !!section && (!!section.offline || this.online)
     },
     connection: () => this.online ? this.connection.signal : undefined,
     active: binding => binding.caller.instanceId ?
@@ -205,12 +203,8 @@ export class WorkbenchHost {
 
   constructor(private readonly observe: (event: Diagnostic) => void = defaultObserver) {}
 
-  configure(trustedLocal: boolean, diagnostics?: DiagnosticBuffer) {
-    this.trustedLocal = trustedLocal
+  configure(diagnostics?: DiagnosticBuffer) {
     this.diagnostics = diagnostics
-    if (!trustedLocal) {
-      for (const owner of this.snapshot.owners) if (owner.plugin.localOnly) this.stop(owner)
-    }
   }
 
   private record(event: DiagnosticInput) {
@@ -295,7 +289,7 @@ export class WorkbenchHost {
     const binding = { caller: Object.freeze({ pluginId: plugin.id }), manifest: plugin, signal: lifetime.controller.signal }
     const owner: Owner = { plugin, lifetime, binding, facts: 0 }
     try {
-      if ((plugin.localOnly && !this.trustedLocal) || (plugin.inspect && !plugin.localOnly)) {
+      if (plugin.inspect && plugin.panels.some(p => p.kind !== 'workbench')) {
         throw new WorkbenchRequestError('FORBIDDEN')
       }
       checkDeclarations(plugin)
@@ -430,7 +424,7 @@ export class WorkbenchHost {
   }
 
   private inspect(binding: Binding): WorkbenchInspection {
-    if (binding.signal.aborted || !this.trustedLocal || !this.online ||
+    if (binding.signal.aborted || !this.online ||
         !this.snapshot.instances.some(item => item.binding === binding && item.owner.plugin.inspect)) {
       throw new WorkbenchRequestError('FORBIDDEN')
     }

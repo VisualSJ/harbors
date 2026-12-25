@@ -19,7 +19,6 @@ export {
 export * from './internal/chat-attachments.js'
 export * from './internal/scope-icons.js'
 export * from './internal/memory-checkbox.js'
-export * from './internal/approval-risk.js'
 export {
   escapeLogControlChars,
   redactAuditValue,
@@ -66,6 +65,7 @@ export {
   type ResourceErrorCode,
   type ResourceLineRange,
   type ResourceMediaKind,
+  type SensitiveResourceOptions,
   type ToolCallFileTarget
 } from './internal/resource-links.js'
 export {

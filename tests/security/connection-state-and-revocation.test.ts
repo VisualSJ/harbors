@@ -8,8 +8,6 @@ import {
   CLIENT_CONNECTION_STATES,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
-  DEFAULT_DEVICE_CAPABILITIES,
-  FULL_DEVICE_CAPABILITIES,
   HUB_CAPABILITIES,
   HUB_LINK_STATES,
   PEER_LINK_STATES,
@@ -18,7 +16,6 @@ import {
   generateEd25519KeyPair,
   nodeIdFromPublicKey,
   type AgentEvent,
-  type DeviceCapabilities,
   type HubServerMessage,
   type SecurityAuditPort,
   type SecurityAuditStatus
@@ -282,19 +279,12 @@ describe('SEC-02: in-flight re-authorization and live revocation', () => {
       })
     )
 
-    const deviceCaps: DeviceCapabilities = {
-      ...DEFAULT_DEVICE_CAPABILITIES,
-      workspaceRead: true,
-      agentChat: true,
-      approvalStandard: true,
-      approvalHighRisk: true
-    }
     const connA = {
       id: 'conn-dev-a',
       transport: 'ws' as const,
       clientKind: 'remote' as const,
       deviceId: 'dev-a',
-      deviceCapabilities: { ...deviceCaps },
+      trusted: true as boolean,
       capabilities: [],
       sendFrame: () => true,
       sendEvent: () => true,
@@ -309,8 +299,8 @@ describe('SEC-02: in-flight re-authorization and live revocation', () => {
       params: { sessionId: sess.sessionId, requestId: 'req_1', decision: 'allow' }
     })
 
-    // Downgrade and revoke Device A while audit write is in flight.
-    connA.deviceCapabilities = { ...DEFAULT_DEVICE_CAPABILITIES, approvalStandard: false, approvalHighRisk: false }
+    // Revoke Device A while audit write is in flight.
+    connA.trusted = false
     baseAudit.markDeviceRevoked('dev-a')
     releaseAudit()
 
@@ -327,7 +317,7 @@ describe('SEC-02: in-flight re-authorization and live revocation', () => {
       id: 'conn-1',
       deviceId: 'dev-x',
       clientKind: 'remote',
-      deviceCapabilities: { ...FULL_DEVICE_CAPABILITIES }
+      trusted: true
     }
     expect(recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, { decision: 'allow' }, { securityAudit: audit })).toBeUndefined()
 
@@ -335,7 +325,7 @@ describe('SEC-02: in-flight re-authorization and live revocation', () => {
     expect(recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, { decision: 'allow' }, { securityAudit: audit })?.code).toBe('UNAUTHORIZED')
   })
 
-  it('node-workbench aborts in-flight RPC when peer grant is revoked mid-call', async () => {
+  it('node-workbench aborts in-flight RPC when peer trust is revoked mid-call', async () => {
     let releaseRpc!: () => void
     const rpcGate = new Promise<void>((resolve) => {
       releaseRpc = resolve
@@ -357,40 +347,16 @@ describe('SEC-02: in-flight re-authorization and live revocation', () => {
       hexId('a'),
       () => {},
       { isActive: () => false, read: () => undefined, save: () => undefined } as never,
-      false,
-      {
-        pairingVersion: 3,
-        peerGrant: {
-          grant: 'write',
-          workbench: true,
-          taskRead: true,
-          taskWrite: true,
-          taskExecute: true,
-          syncTasks: false,
-          delegatedCapCeiling: { ...FULL_DEVICE_CAPABILITIES, multiHost: false }
-        },
-        delegatedCapabilities: { ...FULL_DEVICE_CAPABILITIES, multiHost: false }
-      }
+      { trusted: true }
     )
 
     const callPromise = wb.call({
       op: 'workbench',
       method: 'workspace.list',
-      params: {},
-      delegatedCapabilities: { workspaceRead: true }
+      params: {}
     })
 
-    wb.updateAuthz({
-      peerGrant: {
-        grant: 'none',
-        workbench: false,
-        taskRead: false,
-        taskWrite: false,
-        taskExecute: false,
-        syncTasks: false,
-        delegatedCapCeiling: { ...DEFAULT_DEVICE_CAPABILITIES, workspaceRead: false }
-      }
-    })
+    wb.updateAuthz({ trusted: false })
     releaseRpc()
 
     const reply = await callPromise
@@ -436,19 +402,12 @@ describe('SEC-11: revoking device A preserves session approval queue for device 
       })
     )
 
-    const caps: DeviceCapabilities = {
-      ...DEFAULT_DEVICE_CAPABILITIES,
-      workspaceRead: true,
-      agentChat: true,
-      approvalStandard: true,
-      approvalHighRisk: true
-    }
     const devA = {
       id: 'c-dev-a',
       transport: 'ws' as const,
       clientKind: 'remote' as const,
       deviceId: 'dev-a',
-      deviceCapabilities: { ...caps },
+      trusted: true as boolean,
       capabilities: [],
       sendFrame: () => true,
       sendEvent: () => true,
@@ -460,7 +419,7 @@ describe('SEC-11: revoking device A preserves session approval queue for device 
       transport: 'ws' as const,
       clientKind: 'remote' as const,
       deviceId: 'dev-b',
-      deviceCapabilities: { ...caps },
+      trusted: true,
       capabilities: [],
       sendFrame: () => true,
       sendEvent: () => true,
@@ -483,7 +442,7 @@ describe('SEC-11: revoking device A preserves session approval queue for device 
 
     // Revoke Device A only.
     audit.markDeviceRevoked('dev-a')
-    devA.deviceCapabilities = { ...DEFAULT_DEVICE_CAPABILITIES, workspaceRead: false, agentChat: false, approvalStandard: false, approvalHighRisk: false }
+    devA.trusted = false
     dispatcher.handler.onPermissionsChanged?.(devA)
     dispatcher.handler.onDisconnect(devA)
 

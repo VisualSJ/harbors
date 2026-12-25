@@ -4,17 +4,14 @@ import {
   createHarborError, decodeJsonPayload, decodePtyFencedWritePayload, decodePtyFlowPayload,
   decodePtyWritePayload, encodeFrame, encodeJsonFrame, encodePtyDataPayload,
   runCompatDown, runCompatUp,
-  type AuthzContext, type AuthzPort, type CompatStep, type DeviceCapability, type FrameKind, type HarborError, type HelloParams, type RpcResponse, type SecurityAuditPort, type ServerEvent, type SessionId, type WireFrame
+  type AuthzContext, type AuthzPort, type CompatStep, type FrameKind, type HarborError, type HelloParams, type RpcResponse, type SecurityAuditPort, type ServerEvent, type SessionId, type WireFrame
 } from '@harbor/contracts'
 import { dispatchRpcRequest, type RpcDeliveryObserver, type RpcReceiver } from './response.js'
 
 export interface TransportConnection {
   /** Assigned by the authenticated gateway, never copied from HELLO. */
   readonly deviceId?: string
-  readonly fullTrust?: boolean
-  readonly multiHost?: boolean
-  /** Optional explicit 11-capability grant for remote devices (persisted in M2.3). */
-  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
+  readonly trusted?: boolean
   /** Cooperative session provenance declared over local Unix socket HELLO. */
   readonly managedSessionId?: string
   readonly managedAgent?: boolean

@@ -4,11 +4,10 @@ import { tmpdir } from 'node:os'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
-import type { AgentEventEnvelope, SessionRecord } from '@harbor/contracts'
+import { isSensitiveResourcePath, type AgentEventEnvelope, type SessionRecord } from '@harbor/contracts'
 import {
   createResources,
   normalizeResourceRoots,
-  parseEnvResourceRoots,
   type ResourceError
 } from '../../../../server/bootstrap/internal/resources.js'
 
@@ -201,38 +200,114 @@ it('uses the same boundaries for localized paths, titles, code and local actions
   await expect(reader.localFile({...query, path:'./unmentioned.txt'}, 'reveal')).rejects.toThrow(/引用/)
 })
 
-it('keeps external URLs out of the resource quota and reports directory restrictions', async () => {
-  const {cwd, set, load} = fixture()
-  writeFileSync(join(cwd,'ok.txt'), 'ok')
-  set(Array.from({length: 260}, (_, i) => '[site](https://example.com/' + i + ') ').join('') + './ok.txt /Volumes/ExampleAssets/sample.glb')
+it('keeps external URLs out of the resource quota, blocks zero-click autoInline outside workspace, and allows explicit click preview without snapshotting', async () => {
+  const { root, cwd, set, load, reader } = fixture()
+  const outsideDir = join(root, 'outside-media')
+  mkdirSync(outsideDir, { recursive: true })
+  const outsideFile = join(outsideDir, 'sample.md')
+  writeFileSync(join(cwd, 'ok.txt'), 'ok')
+  writeFileSync(outsideFile, '# outside-content')
+  set(Array.from({ length: 260 }, (_, i) => '[site](https://example.com/' + i + ') ').join('') + `./ok.txt ${outsideFile}`)
   expect((await load('./ok.txt')).size).toBe(2)
-  await expect(load('/Volumes/ExampleAssets/sample.glb')).rejects.toThrow(/目录未授权/)
+
+  // Zero-click inline load outside workspace is blocked with OUTSIDE_WORKSPACE
+  await expect(
+    reader.load({ sessionId: 's', turnId: 't', path: outsideFile, offset: 0, autoInline: true })
+  ).rejects.toMatchObject({
+    name: 'ResourceError',
+    resourceCode: 'OUTSIDE_WORKSPACE'
+  })
+
+  // Background observe() does NOT snapshot outside-workspace files into conversation-assets
+  reader.observe({
+    sessionId: 's',
+    workspaceId: 'ws',
+    seq: 1,
+    timestampMs: 1,
+    event: { type: 'message.delta', turnId: 't', messageId: 'm', role: 'assistant', delta: outsideFile }
+  })
+  reader.observe({
+    sessionId: 's',
+    workspaceId: 'ws',
+    seq: 2,
+    timestampMs: 2,
+    event: { type: 'turn.finished', turnId: 't', outcome: 'completed' }
+  })
+  await new Promise((r) => setImmediate(r))
+
+  // Explicit user click preview succeeds directly without configuring resourceRoots
+  const loaded = await load(outsideFile)
+  expect(Buffer.from(loaded.data, 'base64').toString()).toBe('# outside-content')
+
+  // Deleting the outside file proves no background snapshot was copied
+  rmSync(outsideFile)
+  await expect(load(outsideFile)).rejects.toThrow(/ENOENT/)
 })
 
-it('normalizes and expands resource roots from settings and HARBOR_RESOURCE_ROOTS', () => {
+it('normalizes and expands workspace roots while hardening harborHome and system keychain sensitive paths', () => {
   const home = '/Users/tester'
+  const harborHome = '/Users/tester/.harbor-custom'
   expect(
     normalizeResourceRoots(['  ~/assets ', '/opt/media/', '~/assets/', 'relative/bad', '', '/', '/opt/media'], home)
   ).toEqual(['/Users/tester/assets', '/opt/media'])
-  expect(parseEnvResourceRoots(' ~/a : /tmp/b : relative : ~/a ', home)).toEqual(['/Users/tester/a', '/tmp/b'])
+
+  // Hardened Harbor internal state & system keychains MUST be blocked
+  for (const blocked of [
+    `${harborHome}/config/hub.json`,
+    `${harborHome}/run/daemon.token`,
+    `${harborHome}/data/devices.db`,
+    `${harborHome}/data/state.db`,
+    `${harborHome}/data/nodes/state.json`,
+    `${harborHome}/secrets.json`,
+    `${harborHome}/bots/helper/.env`,
+    `${home}/.harbor/data/devices.db`,
+    `${home}/Library/Keychains/login.keychain-db`,
+    `${home}/.local/share/keyrings/login.keyring`
+  ]) {
+    expect(isSensitiveResourcePath(blocked, { harborHome })).toBe(true)
+  }
+
+  // Non-sensitive Harbor workspace/bot/chat-asset paths remain readable
+  for (const allowed of [
+    `${harborHome}/bots/helper/README.md`,
+    `${harborHome}/worktrees/wt-1/notes.md`,
+    `${harborHome}/data/chat-inputs/s1/diagram.png`,
+    `${harborHome}/data/chat-attachments/s1/photo.png`,
+    `${harborHome}/data/conversation-assets/s1/snap.png`
+  ]) {
+    expect(isSensitiveResourcePath(allowed, { harborHome })).toBe(false)
+  }
 })
 
-it('authorizes session cwd (e.g. independent worktree) per-session while isolating other sessions', async () => {
+it('distinguishes per-session cwd for zero-click autoInline while allowing explicit click on referenced files and blocking harborHome internal files', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hb-res-cwd-'))
   onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const harborHome = join(root, 'harbor-home')
   const projectDir = join(root, 'main-project')
   const worktreeDir = join(root, 'harbors-bot-empty-alignment')
   const outsideDir = join(root, 'unrelated')
-  for (const dir of [projectDir, join(worktreeDir, 'screenshots'), outsideDir]) {
+  for (const dir of [
+    join(harborHome, 'config'),
+    join(harborHome, 'data'),
+    join(harborHome, 'bots', 'steward'),
+    projectDir,
+    join(worktreeDir, 'screenshots'),
+    outsideDir
+  ]) {
     mkdirSync(dir, { recursive: true })
   }
   const shot = join(worktreeDir, 'screenshots', 'before.png')
   const other = join(outsideDir, 'clip.mp4')
+  const internalDb = join(harborHome, 'data', 'devices.db')
+  const botDoc = join(harborHome, 'bots', 'steward', 'guide.md')
   writeFileSync(shot, 'png-bytes')
   writeFileSync(other, 'mp4-bytes')
+  writeFileSync(internalDb, 'sqlite-secret')
+  writeFileSync(botDoc, '# Bot Guide')
 
   const reader = createResources({
-    dir: join(root, 'data'),
+    dir: join(harborHome, 'data'),
+    harborHome,
     roots: () => [projectDir],
     session: (id) =>
       id === 's-wt'
@@ -248,25 +323,41 @@ it('authorizes session cwd (e.g. independent worktree) per-session while isolati
           turnId: 't',
           messageId: 'm',
           role: 'assistant',
-          delta: `${shot} ${other}`
+          delta: `${shot} ${other} ${internalDb} ${botDoc}`
         }
       } as AgentEventEnvelope
     ]
   })
 
-  // Worktree session can read its own cwd screenshot even though worktreeDir is not in roots()
-  expect((await reader.load({ sessionId: 's-wt', turnId: 't', path: shot, offset: 0 })).mime).toBe('image/png')
-  // Another session running in projectDir cannot read worktreeDir
-  await expect(reader.load({ sessionId: 's-main', turnId: 't', path: shot, offset: 0 })).rejects.toMatchObject({
+  // Worktree session can zero-click autoInline its own cwd screenshot
+  expect(
+    (await reader.load({ sessionId: 's-wt', turnId: 't', path: shot, offset: 0, autoInline: true })).mime
+  ).toBe('image/png')
+  // Another session running in projectDir is blocked from zero-click autoInline on worktreeDir
+  await expect(
+    reader.load({ sessionId: 's-main', turnId: 't', path: shot, offset: 0, autoInline: true })
+  ).rejects.toMatchObject({
     name: 'ResourceError',
-    resourceCode: 'UNAUTHORIZED_ROOT',
-    details: { resourceCode: 'UNAUTHORIZED_ROOT', suggestedRoot: join(worktreeDir, 'screenshots') }
+    resourceCode: 'OUTSIDE_WORKSPACE'
   })
-  // Unrelated directory still fails with UNAUTHORIZED_ROOT and suggestedRoot
-  await expect(reader.load({ sessionId: 's-wt', turnId: 't', path: other, offset: 0 })).rejects.toMatchObject({
+  // Outside directory is blocked from zero-click autoInline, but succeeds on explicit user click
+  await expect(
+    reader.load({ sessionId: 's-wt', turnId: 't', path: other, offset: 0, autoInline: true })
+  ).rejects.toMatchObject({
     name: 'ResourceError',
-    resourceCode: 'UNAUTHORIZED_ROOT',
-    details: { resourceCode: 'UNAUTHORIZED_ROOT', suggestedRoot: outsideDir }
+    resourceCode: 'OUTSIDE_WORKSPACE'
+  })
+  expect((await reader.load({ sessionId: 's-wt', turnId: 't', path: other, offset: 0 })).mime).toBe('video/mp4')
+
+  // Bot home docs under harborHome are inherent safe roots, whereas harborHome/data/devices.db is SENSITIVE_FILE
+  expect(
+    (await reader.load({ sessionId: 's-main', turnId: 't', path: botDoc, offset: 0, autoInline: true })).kind
+  ).toBe('text')
+  await expect(
+    reader.load({ sessionId: 's-main', turnId: 't', path: internalDb, offset: 0 })
+  ).rejects.toMatchObject({
+    name: 'ResourceError',
+    resourceCode: 'SENSITIVE_FILE'
   })
 })
 
@@ -415,8 +506,11 @@ it('decouples local reveal/open from roots() while blocking executables, app bun
   })
   const q = (p: string) => ({ sessionId: 's', turnId: 't', path: p, offset: 0 })
 
-  // Remote/preview read is still rejected because outside is not in roots()
-  await expect(reader.load(q(externalVideo))).rejects.toMatchObject({ resourceCode: 'UNAUTHORIZED_ROOT' })
+  // Zero-click autoInline on outside directory is rejected, while explicit user click preview succeeds
+  await expect(reader.load({ ...q(externalVideo), autoInline: true })).rejects.toMatchObject({
+    resourceCode: 'OUTSIDE_WORKSPACE'
+  })
+  expect((await reader.load(q(externalVideo))).mime).toBe('video/mp4')
 
   // Local reveal & safe open succeed even though outside is not in roots()
   expect(await reader.localFile(q(externalVideo), 'reveal')).toBe(externalVideo)

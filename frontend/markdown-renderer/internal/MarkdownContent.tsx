@@ -58,12 +58,6 @@ export interface MarkdownContentProps {
   readonly loadLocalImageUrl?: LoadLocalImageFn
 }
 
-function parentDirOf(filePath: string): string {
-  const clean = filePath.replace(/\/+$/, '')
-  const idx = clean.lastIndexOf('/')
-  return idx > 0 ? clean.slice(0, idx) : ''
-}
-
 function useResolvedImageSource(
   rawSrc: string,
   resolveLocalImageUrl?: (localPath: string) => string | null,
@@ -76,7 +70,6 @@ function useResolvedImageSource(
   readonly failed: boolean
   readonly reason?: string
   readonly errorCode?: string
-  readonly suggestedRoot?: string
 } {
   const loadLocalImageUrl = useContext(LocalImageLoader)
   const imageLoadingEnabled = useContext(ImageLoading)
@@ -99,7 +92,6 @@ function useResolvedImageSource(
     readonly failed: boolean
     readonly reason?: string
     readonly errorCode?: string
-    readonly suggestedRoot?: string
   }>({ key: '', url: null, loading: false, failed: false })
 
   useEffect(() => {
@@ -134,8 +126,7 @@ function useResolvedImageSource(
             loading: false,
             failed: true,
             reason: meta.message,
-            errorCode: meta.code,
-            suggestedRoot: meta.suggestedRoot
+            errorCode: meta.code
           })
         }
       })
@@ -164,7 +155,6 @@ function useResolvedImageSource(
     loading: asyncState.loading,
     reason: asyncState.reason,
     errorCode: asyncState.errorCode,
-    suggestedRoot: asyncState.suggestedRoot,
     failed: asyncState.failed
   }
 }
@@ -245,8 +235,6 @@ function ImagePreviewCard({
   const zh = locale === 'zh'
   const [attempt, setAttempt] = useState(0)
   const [imgError, setImgError] = useState(false)
-  const [authorizing, setAuthorizing] = useState(false)
-  const [authError, setAuthError] = useState('')
   const reader = useContext(ResourceContext)
   const parentFile = useContext(ParentFile)
   const loadLocalImageUrl = useContext(LocalImageLoader)
@@ -255,81 +243,15 @@ function ImagePreviewCard({
   const readerRef = useRef(reader)
   readerRef.current = reader
 
-  const { url, localPath, pathLabel, loading, failed, reason, errorCode, suggestedRoot } =
+  const { url, localPath, pathLabel, loading, failed, reason, errorCode } =
     useResolvedImageSource(image.src, resolveLocalImageUrl, attempt)
 
   useEffect(() => {
     setImgError(false)
-    setAuthError('')
   }, [url])
 
   if (!enabled) return null
   const displayName = image.alt || pathLabel.split('/').pop() || 'image'
-
-  if (loading) {
-    return (
-      <div className="hb-md__img-fallback" role="status">
-        {t('chat.imagePreviewLoading')}
-      </div>
-    )
-  }
-
-  if (!url || failed || imgError) {
-    const targetDir = suggestedRoot || (localPath?.startsWith('/') ? parentDirOf(localPath) : '')
-    const canAuthorize =
-      !reader?.forward && !!reader?.authorizeRoot && errorCode === 'UNAUTHORIZED_ROOT' && !!targetDir
-    return (
-      <div className="hb-md__img-fallback" role="status">
-        <div>{reason || t('chat.imagePreviewError', { path: pathLabel })}</div>
-        {authError && <small role="alert">{authError}</small>}
-        {localPath && reader && (
-          <div className="hb-md__error-actions">
-            {canAuthorize && (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={authorizing}
-                title={targetDir}
-                onClick={() => {
-                  if (!reader.authorizeRoot || !targetDir) return
-                  setAuthorizing(true)
-                  setAuthError('')
-                  void reader
-                    .authorizeRoot(targetDir)
-                    .then(() => {
-                      setImgError(false)
-                      setAttempt((n) => n + 1)
-                    })
-                    .catch((e) =>
-                      setAuthError(
-                        readResourceErrorMeta(
-                          e,
-                          zh ? '授权目录失败' : 'Failed to authorize folder'
-                        ).message
-                      )
-                    )
-                    .finally(() => setAuthorizing(false))
-                }}
-              >
-                {zh ? '授权此目录并重试' : 'Authorize folder & retry'}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              disabled={authorizing}
-              onClick={() => {
-                setImgError(false)
-                setAttempt((n) => n + 1)
-              }}
-            >
-              {t('workbench.retry')}
-            </Button>
-            <FileActions path={localPath} parentFile={parentFile} reader={reader} />
-          </div>
-        )}
-      </div>
-    )
-  }
 
   const openInLightbox = () => {
     if (!preview) return
@@ -340,11 +262,48 @@ function ImagePreviewCard({
       parentFile,
       reader: readerRef.current,
       getReader: () => readerRef.current,
-      ...(localPath === null ? { directUrl: url } : {}),
+      ...(localPath === null && url ? { directUrl: url } : {}),
       resolveLocalImageUrl,
       loadLocalImageUrl
     }
     preview.openPreview(target)
+  }
+
+  if (loading) {
+    return (
+      <div className="hb-md__img-fallback" role="status">
+        {t('chat.imagePreviewLoading')}
+      </div>
+    )
+  }
+
+  if (!url || failed || imgError) {
+    const canDirectPreview = errorCode === 'OUTSIDE_WORKSPACE' && Boolean(preview)
+    return (
+      <div className="hb-md__img-fallback" role="status">
+        <div>{reason || t('chat.imagePreviewError', { path: pathLabel })}</div>
+        {localPath && reader && (
+          <div className="hb-md__error-actions">
+            {canDirectPreview ? (
+              <Button size="sm" variant="primary" onClick={openInLightbox}>
+                {zh ? '点击预览图片' : 'Click to preview'}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setImgError(false)
+                  setAttempt((n) => n + 1)
+                }}
+              >
+                {t('workbench.retry')}
+              </Button>
+            )}
+            <FileActions path={localPath} parentFile={parentFile} reader={reader} />
+          </div>
+        )}
+      </div>
+    )
   }
 
   return (
@@ -768,11 +727,19 @@ export function MarkdownContent({
     if (!reader) return loadLegacy
     return async (path, signal) => {
       try {
-        const { blob } = await reader.load(path, signal, parentFile)
+        const { blob } = await reader.load(path, signal, parentFile, undefined, undefined, {
+          autoInline: true
+        })
         if (!blob.type.startsWith('image/')) return null
         return URL.createObjectURL(blob)
       } catch (error) {
-        if (!reader.forward && path.startsWith('/') && loadLegacy && !signal.aborted) {
+        const errCode = (error as { code?: string })?.code
+        const isSecurityBlock =
+          errCode === 'OUTSIDE_WORKSPACE' ||
+          errCode === 'SENSITIVE_FILE' ||
+          errCode === 'UNREFERENCED' ||
+          errCode === 'SYMLINK_ESCAPE'
+        if (!isSecurityBlock && !reader.forward && path.startsWith('/') && loadLegacy && !signal.aborted) {
           const fallbackUrl = await loadLegacy(path, signal)
           if (fallbackUrl) return fallbackUrl
         }

@@ -209,8 +209,7 @@ export interface AgentsState extends AgentHistoryActions {
   setConfigOption: (
     sessionId: SessionId,
     configId: string,
-    value: string,
-    options?: { readonly confirmDangerousBypass?: boolean }
+    value: string
   ) => Promise<boolean>
   hibernateSession: (sessionId: SessionId) => Promise<boolean>
   clearSessionError: (sessionId: SessionId) => void
@@ -1025,7 +1024,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     return res.ok
   },
 
-  setConfigOption: async (sessionId, configId, value, options) => {
+  setConfigOption: async (sessionId, configId, value) => {
     if (removed.has(sessionId)) return false
     const current = generation
     const previousOptions = get().bySession[sessionId]?.configOptions
@@ -1040,8 +1039,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     }>(RPC_METHOD.AGENT_SET_CONFIG, {
       sessionId,
       configId,
-      value,
-      ...(options?.confirmDangerousBypass === true ? { confirmDangerousBypass: true } : {})
+      value
     })
     if (generation !== current || removed.has(sessionId)) return false
     if (!res.ok) {

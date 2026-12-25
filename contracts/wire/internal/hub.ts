@@ -5,7 +5,6 @@ import {
   type ProtocolCompatError
 } from '../../compat/index.js'
 import type { HubLinkState } from '../../events/index.js'
-import { DeviceCapabilitiesSchema, type DeviceCapabilities } from './authz.js'
 
 export const MAX_HUB_FRAME_BYTES = 4 * 1024 * 1024
 export const HUB_SECRET_MIN_LENGTH = 24
@@ -264,7 +263,6 @@ export interface HubPendingPairing {
 export interface HubAuthorizedDevice {
   readonly deviceId: string
   readonly publicKey?: string
-  readonly fullTrust?: boolean
   readonly name: string
   readonly hubId?: string
   readonly canonicalHubKey?: string
@@ -273,10 +271,6 @@ export interface HubAuthorizedDevice {
   readonly approvedAtMs: number
   readonly lastSeenAtMs?: number
   readonly expiresAtMs: number
-  readonly maxExpiresAtMs?: number
-  readonly graceExpiresAtMs?: number
-  readonly multiHost?: boolean
-  readonly capabilities?: DeviceCapabilities
 }
 
 export interface HubInviteResult {
@@ -399,32 +393,8 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       action: z.literal('decidePairing'),
       requestId: z.string().trim().min(1).max(128),
       allow: z.boolean(),
-      fullTrust: z.boolean().optional(),
-      expiresInDays: z.number().int().min(1).max(3650).optional(),
-      multiHost: z.boolean().optional(),
-      capabilities: DeviceCapabilitiesSchema.optional()
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('setDeviceMultiHost'),
-      deviceId: z.string().trim().min(1).max(128),
-      enabled: z.boolean()
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('setDeviceCapabilities'),
-      deviceId: z.string().trim().min(1).max(128),
-      capabilities: DeviceCapabilitiesSchema
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal('confirmDeviceTrust'),
-      deviceId: z.string().regex(/^[a-f0-9]{64}$/),
-      approvedAtMs: z.number().int().nonnegative(),
-      fullTrust: z.literal(true)
+      fullTrust: z.literal(true).optional(),
+      expiresInDays: z.number().int().min(1).max(3650).optional()
     })
     .strict(),
   z

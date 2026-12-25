@@ -440,7 +440,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
           !d ||
           d.dispatchId !== params.dispatchId ||
           source ||
-          ((call.remote || conn.clientKind !== 'frontend') && !conn.multiHost) ||
+          (conn.transport !== 'ws' ||
+            (conn.clientKind !== 'frontend' && conn.clientKind !== 'remote') ||
+            conn.trusted === false) ||
           params.confirm !== true ||
           !workers.resolve(d.dispatchId)
         ) {
@@ -589,7 +591,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         !d ||
         d.dispatchId !== params.dispatchId ||
         source ||
-        ((call.remote || conn.clientKind !== 'frontend') && !conn.multiHost) ||
+        (conn.transport !== 'ws' ||
+          (conn.clientKind !== 'frontend' && conn.clientKind !== 'remote') ||
+          conn.trusted === false) ||
         params.confirm !== true ||
         session.activity !== 'idle' ||
         !workers.resolve(d.dispatchId)

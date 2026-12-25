@@ -158,7 +158,7 @@ it('allows an explicitly authorized personal task to use its selected engine mod
     agentSupervisor: { createStructuredAgent }
   } as unknown as Parameters<typeof nodeResources>[0])
   await run({ op: 'delegate', action: 'start', botId: 'B', prompt: 'test', safetyMode: 'bypass',
-    origin: { sessionId: 'task', botId: 'harbor-task' } }, { nodeId: 'host', fullTrust: true })
+    origin: { sessionId: 'task', botId: 'harbor-task' } }, { nodeId: 'host', trusted: true })
   expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'bypass' }))
 })
 
@@ -307,8 +307,9 @@ it('returns a ledger delta and wakes local Bot scheduling after commit on the ow
   const run = nodeResources({ tasks: target, onTaskSynced } as unknown as Parameters<typeof nodeResources>[0])
   const delta = source.exportSyncDelta({}, 500)
   const request = { op: 'taskSync', versionVector: delta.versionVector, mutations: delta.mutations } as const
-  const caller = { nodeId: from, peerGrant: { grant: 'write', syncTasks: true } } as const
-  await expect(run(request, { nodeId: from, peerGrant: { grant: 'write' } })).rejects.toThrow('未开启')
+  const caller = { nodeId: from, trusted: true, syncTasks: true } as const
+  await expect(run(request, { nodeId: from, trusted: true, syncTasks: false })).rejects.toThrow('未开启')
+  await expect(run(request, { nodeId: from, trusted: false, syncTasks: true })).rejects.toThrow('未授权')
   await expect(run(request, caller)).resolves.toMatchObject({ versionVector: delta.versionVector, mutations: [] })
   await run(request, caller)
   expect(onTaskSynced).toHaveBeenCalledOnce()

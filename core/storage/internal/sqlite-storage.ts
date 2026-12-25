@@ -176,10 +176,16 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     PRIMARY KEY(scope, id)
   )`)
   const defaults: DefaultsStore = {
-    list: () => db.prepare("SELECT * FROM run_defaults WHERE scope IN ('global', 'bot')").all().map(row => ({
-      scope: row.scope as DefaultScope, id: String(row.id),
-      version: Number(row.version), values: JSON.parse(String(row.data))
-    })),
+    list: () => db.prepare("SELECT * FROM run_defaults WHERE scope IN ('global', 'bot')").all().map(row => {
+      const parsed = JSON.parse(String(row.data)) as Record<string, unknown>
+      if (parsed && typeof parsed === 'object' && 'resourceRoots' in parsed) {
+        delete parsed.resourceRoots
+      }
+      return {
+        scope: row.scope as DefaultScope, id: String(row.id),
+        version: Number(row.version), values: parsed as import('@harbor/contracts').RunDefaults
+      }
+    }),
     save({ scope, id, version, values }) {
       const data = JSON.stringify(values)
       const result = version === 0

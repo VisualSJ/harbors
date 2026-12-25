@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
 import { connectRpcClient } from '../../../../cli/rpc-client/index.js'
-import { DEFAULT_DEVICE_CAPABILITIES, RPC_METHOD, type AgentPluginsResult } from '../../../../contracts/index.js'
+import { RPC_METHOD, type AgentPluginsResult } from '../../../../contracts/index.js'
 import { createRpcDispatcher } from '../../../../server/rpc-dispatcher/index.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../../../server/index.js'
 import { nativeEsmImport } from '../../agent-adapters/plugin-loader/native-esm-import.js'
@@ -253,13 +253,24 @@ describe('P-013 harbor agent CLI toolchain & agent.plugins RPC authorization', (
       close: () => {}
     }
 
-    const peerConn = { ...baseConn, id: 'peer-abcdef123456-1', clientKind: 'frontend' as const }
+    const peerConn = { ...baseConn, id: 'peer-abcdef123456-1', clientKind: 'frontend' as const, trusted: true }
     const phoneConn = {
       ...baseConn,
       id: 'ws-phone-1',
       clientKind: 'remote' as const,
       deviceId: 'dev-1',
-      deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, adminSettings: true }
+      trusted: true
+    }
+    const revokedConn = {
+      ...phoneConn,
+      id: 'ws-revoked-1',
+      trusted: false
+    }
+    const hookConn = {
+      ...baseConn,
+      id: 'unix-hook-1',
+      transport: 'unix' as const,
+      clientKind: 'hook' as const
     }
     const managedConn = {
       ...baseConn,
@@ -269,23 +280,37 @@ describe('P-013 harbor agent CLI toolchain & agent.plugins RPC authorization', (
       managedAgent: true
     }
 
-    // Cross-node workbench & phone can list/reload with canManageLocal=false
+    // Paired personal peer & remote phone workbenches can manage plugins (canManageLocal=true)
     const peerList = await dispatcher.handler.onRpcRequest(peerConn, {
       id: '1',
       method: RPC_METHOD.AGENT_PLUGINS,
       params: { action: 'list' }
     })
-    expect((peerList.result as AgentPluginsResult).canManageLocal).toBe(false)
+    expect((peerList.result as AgentPluginsResult).canManageLocal).toBe(true)
 
     const phoneReload = await dispatcher.handler.onRpcRequest(phoneConn, {
       id: '2',
       method: RPC_METHOD.AGENT_PLUGINS,
       params: { action: 'reload' }
     })
-    expect((phoneReload.result as AgentPluginsResult).canManageLocal).toBe(false)
+    expect((phoneReload.result as AgentPluginsResult).canManageLocal).toBe(true)
 
-    // Cross-node workbench, phone, and managed agents are all blocked from installLink & uninstall
-    for (const [idx, conn] of [peerConn, phoneConn, managedConn].entries()) {
+    // Managed agents can list with canManageLocal=false, while managed/revoked/hook callers are blocked from mutation
+    const managedList = await dispatcher.handler.onRpcRequest(managedConn, {
+      id: '3',
+      method: RPC_METHOD.AGENT_PLUGINS,
+      params: { action: 'list' }
+    })
+    expect((managedList.result as AgentPluginsResult).canManageLocal).toBe(false)
+
+    for (const [idx, conn] of [managedConn, revokedConn, hookConn].entries()) {
+      const reloadAttempt = await dispatcher.handler.onRpcRequest(conn, {
+        id: `r-${idx}`,
+        method: RPC_METHOD.AGENT_PLUGINS,
+        params: { action: 'reload' }
+      })
+      expect(reloadAttempt.error?.code).toBe('UNAUTHORIZED')
+
       const linkAttempt = await dispatcher.handler.onRpcRequest(conn, {
         id: `m-${idx}`,
         method: RPC_METHOD.AGENT_PLUGINS,

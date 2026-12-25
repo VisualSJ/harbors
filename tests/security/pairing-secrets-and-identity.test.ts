@@ -472,7 +472,7 @@ describe('M4 Pairing security, canonicalHubKey, and E2EE v2 transcript', () => {
 
       // Expire before approve()
       nowMs = queued[0]!.expiresAtMs + 500
-      expect(queued[0]!.approve(false)).toBe(false)
+      expect(queued[0]!.approve()).toBe(false)
       expect(devices.listHubDevices()).toHaveLength(0)
     }
 

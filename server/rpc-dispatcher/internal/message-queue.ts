@@ -9,10 +9,8 @@ import {
   type TraceContext
 } from '@harbor/contracts'
 import type { StoredQueue } from '@harbor/core'
-import { endpoint } from './requests.js'
 import {
   asNonEmptyString,
-  resolveEffectiveSessionTier,
   rpcErr,
   rpcOk,
   type DispatcherContext,
@@ -290,7 +288,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
   }):
     | { readonly ok: true; readonly snapshot: SessionQueueSnapshot; readonly duplicate: boolean }
     | { readonly ok: false; readonly response: RpcResponse } {
-    const { id, sessionId: sid, conn } = input
+    const { id, sessionId: sid } = input
     const conflict = (message: string) => ({
       ok: false as const,
       response: rpcErr(id, createHarborError('CONFLICT', message))
@@ -299,20 +297,6 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
     const session = sessionService.getSession(sid)
     if (!session || session.agentMode !== 'structured' || session.management === 'archived') {
       return conflict('Session unavailable')
-    }
-    if (
-      conn &&
-      endpoint(conn) === 'device' &&
-      !conn.fullTrust &&
-      resolveEffectiveSessionTier(session, ctx.deps).tier === 'bypass'
-    ) {
-      return {
-        ok: false,
-        response: rpcErr(
-          id,
-          createHarborError('UNAUTHORIZED', 'Remote devices cannot send instructions to bypass sessions')
-        )
-      }
     }
     const sendableError = session.status === 'error' && Boolean(session.capabilities?.includes('send'))
     if (
@@ -392,7 +376,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
       !queueTurn ||
       typeof sid !== 'string' ||
       conn.transport !== 'ws' ||
-      !(conn.clientKind === 'frontend' || conn.clientKind === 'remote' || conn.multiHost)
+      !(conn.clientKind === 'frontend' || conn.clientKind === 'remote')
     ) {
       return error('Queue unavailable')
     }
@@ -403,17 +387,6 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
     const q = queues.get(sid)
     const reply = (snap: SessionQueueSnapshot = snapshotOf(sid, q)) => rpcOk(id, snap)
     if (p.action === 'list') return reply()
-
-    if (
-      endpoint(conn) === 'device' &&
-      !conn.fullTrust &&
-      resolveEffectiveSessionTier(session, ctx.deps).tier === 'bypass'
-    ) {
-      return rpcErr(
-        id,
-        createHarborError('UNAUTHORIZED', 'Remote devices cannot send instructions to bypass sessions')
-      )
-    }
 
     const action = String(p.action)
     const clientMessageId = asNonEmptyString(p.clientMessageId)

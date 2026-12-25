@@ -56,7 +56,7 @@ async function editParent({ supervisor, dispatcher, ui }: Harness, parentId: str
   for (const change of [
     { configId: 'model', value: 'opus' },
     { configId: 'thought_level', value: 'high' },
-    { configId: 'mode', value: 'bypass', confirmDangerousBypass: true }
+    { configId: 'mode', value: 'bypass' }
   ]) {
     const response = await dispatcher.handler.onRpcRequest(ui, {
       id: 'parent-' + change.configId,
@@ -114,7 +114,7 @@ it('keeps project edits out of global defaults and fresh chats', async () => {
   await dispatcher.handler.onRpcRequest(ui, {
     id: 'p1-mode',
     method: RPC_METHOD.AGENT_SET_CONFIG,
-    params: { sessionId: proj1.sessionId, configId: 'mode', value: 'bypass', confirmDangerousBypass: true }
+    params: { sessionId: proj1.sessionId, configId: 'mode', value: 'bypass' }
   })
   expect(sessionService.getSession(proj1.sessionId)?.launch).toEqual({
     model: 'opus',

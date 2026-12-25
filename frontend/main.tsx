@@ -26,7 +26,7 @@ import {
   initTheme
 } from './design-system/index.js'
 import { RPC_METHOD, type DiagnosticsSnapshot } from '@harbor/contracts'
-import { isLanClient, clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
+import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
 import { taskPlugin } from './feature-task/index.js'
 
 function resetClientStores() {
@@ -75,8 +75,7 @@ const plugins: readonly ShellPlugin[] = [
   {
     id: 'harbor.developer',
     label: 'dev.title',
-    localOnly: !isLanClient(),
-    inspect: !isLanClient(),
+    inspect: true,
     panels: [
       {
         id: 'developer.viewer',

@@ -2,7 +2,6 @@ import { createQueueHandler } from './message-queue.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
-  DENY_ALL_DEVICE_CAPABILITIES,
   formatTaskSessionAuthor,
   hostKey,
   NON_RPC_AUTHZ_ACTIONS,
@@ -146,7 +145,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     if (conn.managedAgent === true || conn.managedSessionId !== undefined) {
       return false
     }
-    if (conn.deviceCapabilities && conn.deviceCapabilities.terminalControl !== true) {
+    if (conn.trusted === false) {
       return false
     }
     return control.canWrite(conn, sessionId) && sessionService.acceptsRuntimeInput(sessionId)
@@ -628,8 +627,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       return {
         kind: 'remote_device',
         deviceId: conn.deviceId ?? conn.id,
-        fullTrust: conn.fullTrust === true,
-        capabilities: conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
+        trusted: conn.trusted !== false && (!conn.deviceId || !deps.securityAudit?.isDeviceRevoked(conn.deviceId))
       }
     }
     return {
@@ -639,12 +637,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   }
 
   /**
-   * Unified push/subscription filter cutpoint for real-time downgrade/revocation (M2.3/M2.5).
+   * Unified push/subscription filter cutpoint for real-time revocation.
    */
   function canReceivePtyData(conn: DispatcherConnection, sessionId: SessionId): boolean {
-    if (conn.deviceCapabilities && endpoint(conn) !== 'device') {
-      return conn.deviceCapabilities.terminalRead === true || conn.deviceCapabilities.terminalControl === true
-    }
+    if (conn.trusted === false) return false
     return authz.authorize({
       subject: subjectForConnection(conn),
       action: NON_RPC_AUTHZ_ACTIONS.PTY_DATA,
@@ -653,39 +649,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   }
 
   /**
-   * Unified event subscription filter cutpoint for real-time downgrade/revocation (M2.3/M2.5).
+   * Unified event subscription filter cutpoint for real-time revocation.
    */
   function canReceiveEvent(conn: DispatcherConnection, event: ServerEvent): boolean {
-    if (conn.clientKind === 'hook') return false
-    const eventKind = (event as { readonly kind: string }).kind
-    if (eventKind === 'task' || eventKind === 'task.changed') {
-      if (endpoint(conn) === 'device' || conn.deviceCapabilities) {
-        return conn.deviceCapabilities?.taskRead === true
-      }
-      return true
-    }
-    if (conn.deviceCapabilities && endpoint(conn) !== 'device') {
-      if (eventKind === 'agent' || eventKind === 'agent.historyGap' || eventKind === 'session' || eventKind === 'queue' || eventKind === 'bot' || eventKind === 'workspace' || eventKind === 'quota') {
-        if (conn.deviceCapabilities.workspaceRead !== true) return false
-      }
-      if (eventKind === 'terminal') {
-        if (conn.deviceCapabilities.terminalRead !== true && conn.deviceCapabilities.terminalControl !== true) {
-          return false
-        }
-      }
-    }
-    if (event.kind === 'hub' || event.kind === 'node') {
-      if (endpoint(conn) === 'device') {
-        if (!(event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote')) {
-          return false
-        }
-        if (event.kind === 'node' && event.payload.topic === 'tasks') {
-          if (conn.deviceCapabilities?.taskRead !== true) {
-            return false
-          }
-        }
-      }
-    }
+    if (conn.clientKind === 'hook' || conn.trusted === false) return false
     return authz.authorize({
       subject: subjectForConnection(conn),
       action: NON_RPC_AUTHZ_ACTIONS.EVENT_SUBSCRIBE,
@@ -1028,16 +995,27 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
 
       if (method.startsWith('node.') && deps.onNodeRequest) {
-        if ((remote && !conn.fullTrust && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请使用已确认完整信任的个人工作台管理主机'))
+        if ((remote && conn.trusted === false) || conn.clientKind === 'hook') {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '设备授权已失效或已被吊销'))
+        }
         const onNodeRequest = deps.onNodeRequest
         return rpcTry(id, 'UNAVAILABLE', '节点请求失败', () => onNodeRequest(method, params, conn))
       }
 
       if (method.startsWith('hub.') && deps.onHubRequest) {
-        if ((remote && !conn.fullTrust) || conn.clientKind === 'hook') {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '请使用已确认完整信任的个人工作台管理连接与设备授权'))
+        if ((remote && conn.trusted === false) || conn.clientKind === 'hook') {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '设备授权已失效或已被吊销'))
         }
-        return fromResult(id, await deps.onHubRequest(method, params, () => !remote || (conn.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))))
+        return fromResult(
+          id,
+          await deps.onHubRequest(
+            method,
+            params,
+            () =>
+              !remote ||
+              (conn.trusted !== false && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))
+          )
+        )
       }
 
       const routeHandler = Object.prototype.hasOwnProperty.call(methods, method)
@@ -1090,10 +1068,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     },
 
     onPtyFlow(conn: DispatcherConnection, sessionId: SessionId, action: 'pause' | 'resume'): void {
-      if (conn.managedAgent === true || conn.managedSessionId !== undefined) {
-        return
-      }
-      if (conn.deviceCapabilities && conn.deviceCapabilities.terminalRead !== true && conn.deviceCapabilities.terminalControl !== true) {
+      if (conn.managedAgent === true || conn.managedSessionId !== undefined || conn.trusted === false) {
         return
       }
       if (!control.canWrite(conn, sessionId)) return
@@ -1113,23 +1088,15 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     onPermissionsChanged(conn: DispatcherConnection): void {
       const state = connections.get(conn.id)
       if (!state) return
-      const caps = conn.deviceCapabilities
-      const canControlTerminal = !caps || caps.terminalControl === true
-      const canReadTerminal = !caps || caps.terminalRead === true || caps.terminalControl === true
-      const canReadWorkspace = !caps || caps.workspaceRead === true
-      if (!canControlTerminal) {
+      if (conn.trusted === false) {
         control.revoke(conn)
         for (const [sid, holder] of [...paused]) {
           if (holder === conn) releaseFlow(sid)
         }
-      }
-      if (!canReadTerminal) {
         for (const sessionId of [...state.attachedPtySessions]) {
           state.attachedPtySessions.delete(sessionId)
           detach(conn, sessionId)
         }
-      }
-      if (!canReadWorkspace) {
         state.agentSubscriptions.clear()
       }
     }

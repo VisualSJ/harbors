@@ -489,8 +489,8 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
           throw new Error('unused')
         },
         authorizePublicKey: () => undefined,
-        multiHost: () => false,
-        setMultiHost: () => false,
+        setDeviceExpiry: () => false,
+        touchActiveDevice: () => false,
         revoke: () => false,
         sweep: () => {}
       },
@@ -552,8 +552,8 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
         allowedDeviceIds: () => [],
         approvePublicKey: () => { throw new Error('unused') },
         authorizePublicKey: () => undefined,
-        multiHost: () => false,
-        setMultiHost: () => false,
+        setDeviceExpiry: () => false,
+        touchActiveDevice: () => false,
         revoke: () => false,
         sweep: () => {}
       },

@@ -238,13 +238,11 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 会话创建时保存解析后的启动选择。底栏通过 `agent.setConfig` 更新该会话，运行时由 `agent.subscribe` 与 `config.updated` 同步。认证暂不可用返回 `UNAVAILABLE`，恢复时保留原外部会话关联。
 
 
-`settings.read` 返回两级运行默认配置 `rows`（仅包含 `scope: 'global' | 'bot'`，平滑忽略旧库遗留的 `workspace` / `worker` 行；`values` 支持 `agent`、`modelAgent`、`model`、`effort` 与目标引擎支持的原厂权限模式 `safetyMode`）、`codex` 与可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save` 接受 `scope: 'global' | 'bot'`（本机桌面、已配对手机与已配对的跨机工作台均可修改 `global` 与 `bot` 范围，仅受管 Agent 子进程禁止调用），版本 CAS 检查不变；两级默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
-
-`values.resourceRoots?: string[]` 仅适用于 `global`，最多 64 项，每项最多 4096 字符。接受非文件系统根目录的绝对路径、`~` 和 `~/` 开头的路径，去除首尾空白并去重。错误作用域或无效路径返回 `INVALID_ARGUMENT`，受限设备修改目录返回 `UNAUTHORIZED`。见[设置处理器](../../server/rpc-dispatcher/internal/handlers-settings.ts)和[资源访问边界](../security/permission-matrix.md)。
+`settings.read` 返回两级运行默认配置 `rows`（仅包含 `scope: 'global' | 'bot'`，平滑忽略旧库遗留的 `workspace` / `worker` 行；`values` 支持 `agent`、`modelAgent`、`model`、`effort`、`safetyMode` 与 `nativeLaunchMode`）、`codex` 与可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save` 接受 `scope: 'global' | 'bot'`（本机桌面、已配对手机与已配对的跨机工作台均可修改 `global` 与 `bot` 范围，仅受管 Agent 子进程禁止调用），版本 CAS 检查不变；两级默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
 
 ## daemon.plugins
 
-远程工作台调用 `daemon.plugins` 或 `hub.manage.confirmDeviceTrust` 前须协商 `workbench-management-v1`。跨机中转逐段检查能力交集，缺少能力时仅拒绝相应操作。能力不代表授权，目标主机仍校验实时信任状态。现有 CLI 与本机后台使用同包入口。
+远程工作台调用 `daemon.plugins` 前须协商 `workbench-management-v1`。跨机中转逐段检查协议能力交集，缺少能力时仅拒绝相应操作。协议能力不代表授权，目标主机仍校验实时配对信任状态。现有 CLI 与本机后台使用同包入口。
 
 根据 [ADR-0020](../adr/ADR-0020-two-package-protocol-compatibility.md) 与 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)，早期 `plugins-v1` 前后端动态 `<script>` 热补丁与 `/api/plugins` HTTP 脚本路由已退役（请求 `/api/plugins*` 固定返回 `404`）；`daemon.plugins` 完整保留 V1 RPC 协议兼容外壳，专门用于本机或全信任工作台查询与切换内置业务模块（`task`、`bot`）的主机级启停状态（持久化于 `config/business-v1.json`），所有入口严格拒绝受管 Agent 子进程：
 
@@ -316,10 +314,10 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 | 调用 | 输入与返回 | [访问策略](../../contracts/wire/internal/policies.ts) |
 | --- | --- | --- |
 | `agent.hook` | `{ sessionId, agentKind, hookName, payload? }` 交给监督器处理，缺少前三项任一项返回 `INVALID_ARGUMENT` | 仅本机 |
-| `agent.quota` | `{ agentKind?, refresh? }` → `{ quotas }`，未提供查询能力时为空数组。增量更新见[事件说明](agent-event-schema.md) | `workspaceRead` |
-| `evolution.status` | `{ bot }` → Bot 演进状态快照 | `workspaceRead` |
-| `evolution.dismiss` | `{ bot, text, signature? }` → 忽略候选后的状态快照 | `adminSettings` |
-| `evolution.run` | `{ bot, resume?, force? }` → 本次执行结果，两个布尔开关默认关闭 | `adminSettings` |
+| `agent.quota` | `{ agentKind?, refresh? }` → `{ quotas }`，未提供查询能力时为空数组。增量更新见[事件说明](agent-event-schema.md) | 个人工作台 |
+| `evolution.status` | `{ bot }` → Bot 演进状态快照 | 个人工作台 |
+| `evolution.dismiss` | `{ bot, text, signature? }` → 忽略候选后的状态快照 | 个人工作台 |
+| `evolution.run` | `{ bot, resume?, force? }` → 本次执行结果，两个布尔开关默认关闭 | 个人工作台 |
 
 演进服务缺席时返回 `UNAVAILABLE`。参数与错误处理见[分发器](../../server/rpc-dispatcher/internal/dispatcher.ts)，候选与长期记忆的关系见[操作指南](../guides/usage/bot-memory.md)。
 
@@ -329,9 +327,9 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 ### 跨主机资源读取
 
-- 浏览器通过 `resource.read` 从原主机读取会话关联资源。远程请求沿已授权的工作台通道发送，手机跨主机仍需完整工作台授权。传入 `sessionId`、`turnId`、`path` 与字节 `offset`，报告内的引用另传 `parent`，可选传入 `metaOnly: true` 仅校验并返回元信息（`data` 为空串，零正文读取）。返回 `name`、`mime`（含 `application/pdf` 与 `audio/*`）、`kind`（`image | video | audio | pdf | text | binary`）、`size`、`revision` 和 Base64 `data`。文件按 192 KiB 分片，后续请求必须带首片 `revision`。总大小上限为 128 MiB。
-- 服务端从该轮存档的助手回复、用户提问及文件类工具调用参数核实引用（自动剥离尾部行号定位后缀），按[资源访问边界](../security/permission-matrix.md)检查原文件，只读取会话工作目录、已登记工作区、设置授权目录和 Antigravity 会话输出目录内允许的格式。`resource.read` 要求 WebSocket 上的 `frontend` 或 `remote` 客户端。禁止目录越界、敏感凭证配置、软链接逃逸和多重硬链接。相对路径以会话目录、项目目录或所属父文档为基准。
-- 新回复结束时尝试在原主机保存最多 24 个图片和 Markdown 引用，每个副本上限 16 MiB。历史会话首次查看时按需保存。副本按会话和轮次隔离，随会话删除而清除。没有副本的源码和下载文件按访问时的版本读取。
+- 浏览器通过 `resource.read` 从原主机读取会话关联资源。远程请求沿已配对的工作台通道发送。传入 `sessionId`、`turnId`、`path` 与字节 `offset`，报告内的引用另传 `parent`，可选传入 `metaOnly: true` 仅校验并返回元信息（`data` 为空串，零正文读取），Markdown 内联图片自动加载另传 `autoInline: true`。返回 `name`、`mime`（含 `application/pdf` 与 `audio/*`）、`kind`（`image | video | audio | pdf | text | binary`）、`size`、`revision` 和 Base64 `data`。文件按 192 KiB 分片，后续请求必须带首片 `revision`。总大小上限为 128 MiB。
+- 服务端从该轮存档的助手回复、用户提问及文件类工具调用参数核实引用（自动剥离尾部行号定位后缀），按[资源访问边界](../security/permission-matrix.md)检查原文件：零点击自动快照与 `autoInline: true` 仅放行固有安全根（已登记工作区、活跃会话工作目录、Bot 主目录、工作树与聊天输入/附件/会话资产目录、Antigravity 会话输出目录及系统临时目录），工作区外路径返回 `OUTSIDE_WORKSPACE`；用户主动点击打开灯箱（不带 `autoInline`）时在通过引用锚点、类型白名单、敏感路径硬黑名单（含 `~/.harbor` / `HARBOR_HOME` 内部敏感文件与系统钥匙串目录）、禁软链接和单硬链接（`nlink === 1`）校验后直接读取，不拷贝会话快照。`resource.read` 要求 WebSocket 上的 `frontend` 或 `remote` 客户端。相对路径不得越出所属会话目录或父文档所在目录。
+- 新回复结束时仅对固有安全根内最多 24 个图片和 Markdown 引用保存会话快照副本，每个副本上限 16 MiB。副本按会话和轮次隔离，随会话删除而清除。没有副本的源码、下载文件和工作区外文件按主动访问时的原件读取。
 - 用户点击本地 HTTP 预览链接后，原主机读取指定页面和有限数量的同源静态依赖。禁止自动重定向和转发凭据，不增开监听端口。客户端在隔离的 iframe 中展示，禁用表单提交、外部接口和实时连接。该预览不保证依赖后端或开发服务器热更新的页面完整运行。
 
 ### 会话消息队列

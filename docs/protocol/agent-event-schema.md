@@ -32,7 +32,7 @@
 | `message.delta` | `turnId: TurnId`、`messageId: string`、`role: 'assistant' \| 'thinking' \| 'system'`、`delta: string` |
 | `tool.started` | `turnId: TurnId`、`toolCallId: string`、`toolName: string`、`toolKind?: string`、`input: unknown` |
 | `tool.finished` | `turnId: TurnId`、`toolCallId: string`、`ok: boolean`、`outputSummary: string`、`durationMs?: number` |
-| `approval.requested` | `requestId: RequestId`、`turnId?: TurnId`、`action: string`、`title: string`、`detail: unknown`、`riskLevel?: ApprovalRiskLevel` |
+| `approval.requested` | `requestId: RequestId`、`turnId?: TurnId`、`action: string`、`title: string`、`detail: unknown` |
 | `approval.resolved` | `requestId: RequestId`、`decision: 'allow' \| 'deny'`、`resolvedBy: 'user' \| 'policy' \| 'timeout'` |
 | `turn.finished` | `turnId: TurnId`、`outcome: 'completed' \| 'interrupted' \| 'failed'`、`errorMessage?: string`、`suggestedPrompt?: string`、`usage?: { readonly inputTokens: number, readonly outputTokens: number, readonly cacheReadTokens?: number }` |
 | `config.updated` | `options: readonly AgentConfigOption[]` |

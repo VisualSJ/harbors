@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { createHarborError, DEFAULT_DEVICE_CAPABILITIES, err, ok, RPC_METHOD } from '@harbor/contracts'
+import { createHarborError, err, ok, RPC_METHOD } from '@harbor/contracts'
 import type {
   AgentEventEnvelope,
   AgentHistoryPage,
@@ -105,7 +105,13 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
   const remote = {
     ...createConnection('phone'),
     deviceId: 'approved',
-    deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, adminSettings: true },
+    trusted: true,
+    sendEvent: vi.fn(() => true)
+  }
+  const revoked = {
+    ...createConnection('revoked'),
+    deviceId: 'revoked-dev',
+    trusted: false,
     sendEvent: vi.fn(() => true)
   }
   try {
@@ -120,12 +126,17 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
     }
     expect((await update({ ...edit, botId: 'missing' })).error?.code).toBe('NOT_FOUND')
     expect((await update({ ...edit, safetyMode: 'always' })).error?.code).toBe('INVALID_ARGUMENT')
-    // M2.1: remote devices cannot escalate Bot safetyMode to bypass.
-    expect((await update({ ...edit, safetyMode: 'bypass' })).error?.code).toBe('UNAUTHORIZED')
-    const reply = await dispatcher.handler.onRpcRequest(local, {
+    expect(
+      (await dispatcher.handler.onRpcRequest(revoked, {
+        id: 'edit-revoked',
+        method: RPC_METHOD.BOT_UPDATE,
+        params: { ...edit, safetyMode: 'bypass' }
+      })).error?.code
+    ).toBe('UNAUTHORIZED')
+    const reply = await dispatcher.handler.onRpcRequest(remote, {
       id: 'edit',
       method: RPC_METHOD.BOT_UPDATE,
-      params: { ...edit, safetyMode: 'bypass', confirmDangerousBypass: true, mainSessionId: 'other', homePath: '/other', agentKind: 'codex' }
+      params: { ...edit, safetyMode: 'bypass', mainSessionId: 'other', homePath: '/other', agentKind: 'codex' }
     })
     const stored = storage.getBot!(original.botId)
     expect(reply).toMatchObject({ id: 'edit', result: stored })
@@ -297,7 +308,7 @@ describe('rpc-dispatcher LAN terminal ownership', () => {
       const phone = {
         ...createConnection('phone'),
         deviceId: 'phone',
-        deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, terminalRead: true, terminalControl: true }
+        trusted: true
       }
       const tab = { ...phone, id: 'tab' }
       const events = vi.spyOn(computer, 'sendEvent')
@@ -426,13 +437,13 @@ it('routes live events per connection, keeps paging read-only, and publishes onl
   const first = {
     ...createConnection('a'),
     deviceId: 'first',
-    deviceCapabilities: DEFAULT_DEVICE_CAPABILITIES,
+    trusted: true,
     sendEvent: vi.fn(() => true)
   }
   const second = {
     ...createConnection('b'),
     deviceId: 'second',
-    deviceCapabilities: DEFAULT_DEVICE_CAPABILITIES,
+    trusted: true,
     sendEvent: vi.fn(() => true)
   }
   const session: SessionRecord = {

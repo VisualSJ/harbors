@@ -47,7 +47,6 @@ export interface SettingSection {
     tabs?: readonly { tab: string; label: I18nKey }[]
   }
   visible?: (context: SettingsContext) => boolean
-  localOnly?: boolean
   offline?: boolean
   Page?: ComponentType<SettingsPageProps>
   useFields?: () => SettingField[]

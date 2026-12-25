@@ -20,14 +20,19 @@ afterEach(() => {
   call.mockClear()
 })
 
-it('requires explicit full trust for CLI approvals and keeps denials separate', async () => {
+it('allows CLI pairing approvals directly without --full-trust, tolerates legacy --full-trust, and keeps denials separate', async () => {
   const decide = (flags: Record<string, boolean>) =>
     runHubCommand({ subcommand: 'decide', flags, json: true, positionals: ['request'] })
-  expect((await decide({ allow: true })).exitCode).toBe(2)
+  expect((await decide({})).exitCode).toBe(2)
+  expect((await decide({ allow: true, deny: true })).exitCode).toBe(2)
   expect(call).not.toHaveBeenCalled()
-  expect((await decide({ allow: true, 'full-trust': true })).exitCode).toBe(0)
+  expect((await decide({ allow: true })).exitCode).toBe(0)
   expect(call).toHaveBeenCalledWith('hub.manage', {
-    action: 'decidePairing', requestId: 'request', allow: true, fullTrust: true
+    action: 'decidePairing', requestId: 'request', allow: true
+  })
+  expect((await decide({ allow: true, 'full-trust': true })).exitCode).toBe(0)
+  expect(call).toHaveBeenLastCalledWith('hub.manage', {
+    action: 'decidePairing', requestId: 'request', allow: true
   })
   await decide({ deny: true })
   expect(call).toHaveBeenLastCalledWith('hub.manage', {

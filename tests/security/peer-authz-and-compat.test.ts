@@ -1,40 +1,50 @@
-import { loadOrCreateNodeIdentity } from '../../server/nodes/internal/identity.js'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WebSocket } from 'ws'
 import {
+  CLIENT_CAPABILITIES,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
-  computeEffectiveCapabilities,
+  computeE2eeTranscriptHash,
   createE2eeChannel,
-  DEFAULT_PEER_WRITE_CAP_CEILING,
-  DENY_ALL_DEVICE_CAPABILITIES,
-  FULL_DEVICE_CAPABILITIES,
+  deriveE2eeSessionKeys,
+  encodeJsonFrame,
+  FRAME_KIND,
   generateEd25519KeyPair,
   generateX25519KeyPair,
   NODE_CAPABILITIES,
   nodeIdFromPublicKey,
-  peerGrantToCapabilities,
-  READ_ONLY_PEER_CAP_CEILING,
+  PROTOCOL_VERSION,
   RPC_METHOD,
-  computeE2eeTranscriptHash,
   signE2eeTranscript,
-  deriveE2eeSessionKeys,
   type HubEnvelopePayload,
-  type PeerEffectiveGrant,
   type SecurityAuditPort,
   type ServerEvent
 } from '@harbor/contracts'
 import type { ChatAttachmentStore } from '@harbor/core'
-import { createDefaultAuthzPort } from '../../server/auth/index.js'
+import {
+  createDefaultAuthzPort,
+  createDeviceRegistry,
+  createSecurityAuditLogger
+} from '../../server/auth/index.js'
 import { nodeResources } from '../../server/bootstrap/internal/node-resources.js'
 import { openNodeWorkbench } from '../../server/bootstrap/internal/node-workbench.js'
+import { createBrowserE2eeManager } from '../../server/nodes/internal/browser-e2ee.js'
+import { loadOrCreateNodeIdentity } from '../../server/nodes/internal/identity.js'
 import { createNodes } from '../../server/nodes/internal/nodes.js'
-import { createPeerHandshakeManager, type PeerPermissionsPayload, type PeerRouteLink } from '../../server/nodes/internal/peer-e2ee.js'
-import { createTerminalControl } from '../../server/rpc-dispatcher/internal/terminal-control.js'
+import {
+  createPeerHandshakeManager,
+  type PeerPermissionsPayload,
+  type PeerRouteLink
+} from '../../server/nodes/internal/peer-e2ee.js'
+import { createRpcDispatcher, type DispatcherConnection, type DispatcherTransportHandler } from '../../server/rpc-dispatcher/index.js'
 import { createAgentSubscriptions } from '../../server/rpc-dispatcher/internal/agent-history.js'
-import type { DispatcherConnection, DispatcherTransportHandler } from '../../server/rpc-dispatcher/index.js'
+import { recheckAuthorization } from '../../server/rpc-dispatcher/internal/requests.js'
+import { createTerminalControl } from '../../server/rpc-dispatcher/internal/terminal-control.js'
+import { bindWsConnection } from '../../server/transport-ws/internal/ws-transport.js'
 
 const tempDirs: string[] = []
 
@@ -117,12 +127,10 @@ function establishHandshake(
     recvKey: derived.value.recvKey
   })
 
-  const sentFrames: Array<{ seq: number; data: string }> = []
   return {
     e2ee,
     sendWire(msg: unknown) {
       const sealed = e2ee.seal(new TextEncoder().encode(JSON.stringify(msg)))
-      sentFrames.push(sealed)
       mgr.handleRelay('lan', peerIdentity.nodeId, channelId, {
         kind: 'e2ee.frame',
         seq: sealed.seq,
@@ -139,27 +147,20 @@ function establishHandshake(
         }
       }
       return out
-    },
-    sentFrames
+    }
   }
 }
 
-describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege escalation', () => {
-  it('clamps legacy v2 hello/changed frames conservatively even if write fields are forged', () => {
-    const hostId = makeTestIdentity('HostV3')
-    const peerId = makeTestIdentity('PeerV2')
+describe('SEC-05: Personal peer E2EE permissions negotiation & untrusted peer rejection', () => {
+  it('exchanges workbench + syncTasks cleanly on paired peers while ignoring legacy extra wire fields', () => {
+    const hostId = makeTestIdentity('HostA')
+    const peerId = makeTestIdentity('PeerB')
     const relays: Array<{ hubId: string; toId: string; channelId: string; payload: HubEnvelopePayload }> = []
     let latestRoute: PeerRouteLink | undefined
     const hostPerms: PeerPermissionsPayload = {
-      name: 'HostV3',
-      pairingVersion: 3,
-      grant: 'read',
+      name: 'HostA',
       workbench: true,
-      taskRead: true,
-      taskWrite: false,
-      taskExecute: false,
-      syncTasks: false,
-      delegatedCapCeiling: READ_ONLY_PEER_CAP_CEILING
+      syncTasks: false
     }
 
     const mgr = createPeerHandshakeManager({
@@ -170,7 +171,7 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
       },
       getKnownPeer: (nodeId) =>
         nodeId === peerId.nodeId
-          ? { nodeId, publicKey: peerId.publicKey, paused: false, allowWorkbench: true, syncTasks: false }
+          ? { nodeId, publicKey: peerId.publicKey, paused: false, fullTrust: true, allowWorkbench: true, syncTasks: false }
           : undefined,
       getLocalPermissions: () => hostPerms,
       verifyAndConsumeInvite: () => false,
@@ -192,92 +193,36 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
     const outgoing = peer.readOutgoingMessages()
     expect(outgoing[0]).toMatchObject({
       type: 'hello',
-      pairingVersion: 3,
-      grant: 'read',
+      name: 'HostA',
       workbench: true,
-      taskRead: true,
-      taskWrite: false,
-      taskExecute: false,
       syncTasks: false
     })
 
-    // Legacy v2 peer sends hello missing task*/delegatedCapCeiling and attempting to claim grant: 'write'
+    // Peer sends hello (including legacy extra fields on the wire which are tolerated harmlessly)
     peer.sendWire({
       type: 'hello',
-      name: 'PeerV2',
+      name: 'PeerB',
       pairingVersion: 2,
       grant: 'write',
       workbench: true,
-      syncTasks: false
+      syncTasks: true
     })
 
     expect(latestRoute).toBeDefined()
-    expect(latestRoute!.pairingVersion).toBe(2)
-    expect(latestRoute!.grant).toBe('none')
-    expect(latestRoute!.taskRead).toBe(false)
-    expect(latestRoute!.taskWrite).toBe(false)
-    expect(latestRoute!.taskExecute).toBe(false)
-    expect(latestRoute!.delegatedCapCeiling).toEqual(DENY_ALL_DEVICE_CAPABILITIES)
+    expect(latestRoute!.workbench).toBe(true)
+    expect(latestRoute!.syncTasks).toBe(true)
 
-    // Legacy v2 peer declaring grant: 'read' stays strictly read-only with no elevated caps
-    peer.sendWire({
-      type: 'changed',
-      name: 'PeerV2',
-      pairingVersion: 2,
-      grant: 'read',
-      workbench: true,
-      syncTasks: false
-    })
-    expect(latestRoute!.grant).toBe('read')
-    expect(latestRoute!.taskRead).toBe(false)
-    expect(latestRoute!.taskWrite).toBe(false)
-    expect(latestRoute!.taskExecute).toBe(false)
-    expect(latestRoute!.delegatedCapCeiling.terminalControl).toBe(false)
-    expect(latestRoute!.delegatedCapCeiling.adminSettings).toBe(false)
-    expect(latestRoute!.delegatedCapCeiling.agentChat).toBe(false)
-    expect(latestRoute!.delegatedCapCeiling.multiHost).toBe(false)
-
-    // Ensure v3 hello/changed also preserves backward-compatible workbench & syncTasks fields
-    expect(latestRoute!.sendPermissions('changed', hostPerms)).toBe(true)
+    expect(latestRoute!.sendPermissions('changed', { ...hostPerms, syncTasks: true })).toBe(true)
     const after = peer.readOutgoingMessages()
-    expect(after[after.length - 1]).toMatchObject({
+    expect(after.at(-1)).toMatchObject({
       type: 'changed',
-      pairingVersion: 3,
       workbench: true,
-      syncTasks: false
+      syncTasks: true
     })
+    mgr.closeAll()
   })
 
-  it('requires both target confirmation and trusted source delegation for peer management', async () => {
-    const grant: PeerEffectiveGrant = { grant: 'write', workbench: true, taskRead: true, taskWrite: true,
-      taskExecute: true, syncTasks: false, delegatedCapCeiling: FULL_DEVICE_CAPABILITIES }
-    const handler: DispatcherTransportHandler = {
-      onConnect: vi.fn(), onDisconnect: vi.fn(),
-      onRpcRequest: vi.fn(async (_conn, req) => ({ id: req.id, result: true })),
-      onPtyWrite: vi.fn(), onPtyFencedWrite: vi.fn(), onPtyFlow: vi.fn()
-    }
-    const wb = openNodeWorkbench(handler, 'peer', () => {},
-      { isActive: () => false, read: () => null, save: () => null } as unknown as ChatAttachmentStore,
-      true, { authz: createDefaultAuthzPort(), peerGrant: grant, fullTrust: true, pairingVersion: 3 })
-    const request = { op: 'workbench' as const, method: 'hub.status' as const, params: {} }
-    expect(await wb.call({ ...request, delegatedCapabilities: { ...FULL_DEVICE_CAPABILITIES, multiHost: false } })).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
-    expect(await wb.call({ ...request, delegatedCapabilities: FULL_DEVICE_CAPABILITIES })).toMatchObject({ result: true })
-    wb.updateAuthz({ peerGrant: grant, fullTrust: false })
-    expect(await wb.call({ ...request, delegatedCapabilities: FULL_DEVICE_CAPABILITIES })).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
-    wb.close()
-  })
-
-  it('denies v2 requests lacking delegatedCapabilities in both node-workbench and node-resources', async () => {
-    const writePeerGrant: PeerEffectiveGrant = {
-      grant: 'write',
-      workbench: true,
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      syncTasks: true,
-      delegatedCapCeiling: FULL_DEVICE_CAPABILITIES
-    }
-
+  it('rejects unpaired or untrusted peers across node-workbench and node-resources', async () => {
     const handler: DispatcherTransportHandler = {
       onConnect: vi.fn(),
       onDisconnect: vi.fn(),
@@ -288,15 +233,14 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
     }
     const wb = openNodeWorkbench(
       handler,
-      'peer-v2-node',
+      'peer-untrusted',
       () => {},
       { isActive: () => true, read: () => null, save: () => ({ id: 'a1' }) } as unknown as ChatAttachmentStore,
-      false,
-      { authz: createDefaultAuthzPort(), peerGrant: writePeerGrant, pairingVersion: 2 }
+      { authz: createDefaultAuthzPort(), trusted: false }
     )
 
-    // Missing delegatedCapabilities MUST fail closed on write/privileged/execute/terminal/admin ops
     for (const method of [
+      'workspace.list',
       'agent.sendTurn',
       'task.change',
       'terminal.create',
@@ -311,7 +255,6 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
     expect(handler.onPtyWrite).not.toHaveBeenCalled()
     wb.close()
 
-    // nodeResources also denies write/execute/task when delegatedCapabilities is missing
     const runResources = nodeResources({
       tasks: { list: () => [{ id: 't1', title: 'Secret', status: 'todo', version: 1, archived: false, description: '' }], command: vi.fn() },
       workspaceService: { list: () => [] },
@@ -320,16 +263,12 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
       agentSupervisor: { sendTurn: vi.fn(), createStructuredAgent: vi.fn() }
     } as unknown as Parameters<typeof nodeResources>[0])
 
-    const v2Caller = {
-      nodeId: 'peer-v2-node',
-      peerGrant: writePeerGrant,
-      pairingVersion: 2 as const,
-      delegatedCapabilities: undefined
-    }
-    await expect(runResources({ op: 'send', sessionId: 's1', text: 'hi' }, v2Caller)).rejects.toThrow()
+    const untrustedCaller = { nodeId: 'peer-untrusted', trusted: false, syncTasks: true }
+    await expect(runResources({ op: 'list' }, untrustedCaller)).rejects.toThrow('未授权')
+    await expect(runResources({ op: 'send', sessionId: 's1', text: 'hi' }, untrustedCaller)).rejects.toThrow('未授权')
     await expect(
-      runResources({ op: 'task', command: { action: 'create', fields: { title: 'x' } } }, v2Caller)
-    ).rejects.toThrow()
+      runResources({ op: 'task', command: { action: 'create', fields: { title: 'x' } } }, untrustedCaller)
+    ).rejects.toThrow('未授权')
     await expect(
       runResources(
         {
@@ -339,17 +278,14 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
           prompt: 'run',
           origin: { botId: 'b0', sessionId: 's0' }
         },
-        v2Caller
+        untrustedCaller
       )
-    ).rejects.toThrow()
-    // Read-only list conservatively hides tasks when delegatedCapabilities is missing
-    const listRes = (await runResources({ op: 'list' }, v2Caller)) as { tasks: unknown[] }
-    expect(listRes.tasks).toEqual([])
+    ).rejects.toThrow('未授权')
   })
 })
 
-describe('SEC-06: Live downgrade & revocation on active open peer connection', () => {
-  it('revokes terminal-control lock, clears subscriptions/uploads, and blocks writes immediately on same connection when downgraded write -> read -> none', async () => {
+describe('SEC-06: Live pause / revocation on active open peer connection', () => {
+  it('revokes terminal-control lock, clears subscriptions/uploads, and blocks all actions immediately when peer trust is revoked', async () => {
     const controlEvents: ServerEvent[] = []
     const viewerConn: DispatcherConnection = {
       id: 'local-viewer',
@@ -373,7 +309,6 @@ describe('SEC-06: Live downgrade & revocation on active open peer connection', (
       { getSession: () => ({ sessionId: 'sess-1' }), listSessions: () => [{ sessionId: 'sess-1' }] } as never
     )
     const ptyWrites: Uint8Array[] = []
-    const rpcCalls: string[] = []
     let peerConnRef: DispatcherConnection | undefined
 
     const handler: DispatcherTransportHandler = {
@@ -385,41 +320,22 @@ describe('SEC-06: Live downgrade & revocation on active open peer connection', (
         subs.clear()
       },
       async onRpcRequest(_conn, req) {
-        rpcCalls.push(req.method)
         return { id: req.id, result: { ok: true, method: req.method } }
       },
       onPtyWrite(conn, sessionId, data) {
-        if (!conn.deviceCapabilities?.terminalControl || !control.canWrite(conn, sessionId)) return
+        if (!control.canWrite(conn, sessionId)) return
         ptyWrites.push(data)
       },
       onPtyFencedWrite(conn, sessionId, _fg, data) {
-        if (!conn.deviceCapabilities?.terminalControl || !control.canWrite(conn, sessionId)) return
+        if (!control.canWrite(conn, sessionId)) return
         ptyWrites.push(data)
       },
       onPtyFlow() {},
       onPermissionsChanged(conn) {
-        if (conn.deviceCapabilities?.terminalControl !== true) {
+        if (conn.trusted === false) {
           control.revoke(conn)
-        }
-        if (conn.deviceCapabilities?.workspaceRead !== true) {
           subs.clear()
         }
-      }
-    }
-
-    const fullWriteGrant: PeerEffectiveGrant = {
-      grant: 'write',
-      workbench: true,
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      syncTasks: true,
-      delegatedCapCeiling: {
-        ...DEFAULT_PEER_WRITE_CAP_CEILING,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        terminalControl: true
       }
     }
 
@@ -429,35 +345,27 @@ describe('SEC-06: Live downgrade & revocation on active open peer connection', (
       'peer-sec06',
       () => {},
       { isActive: () => true, read: () => null, save: saveMock } as unknown as ChatAttachmentStore,
-      true,
       {
         authz: createDefaultAuthzPort(),
-        peerGrant: fullWriteGrant,
-        delegatedCapabilities: FULL_DEVICE_CAPABILITIES,
-        pairingVersion: 3
+        trusted: true
       }
     )
 
-    // Attach local viewer and peer connection; peer takes terminal control lock and starts chunked upload
     expect(peerConnRef).toBeDefined()
     control.attach(viewerConn, 'term-1')
     control.attach(peerConnRef!, 'term-1')
-    const takeRes = control.change(peerConnRef!, 'term-1', 'take')
-    expect(takeRes.ok).toBe(true)
-    if (takeRes.ok) expect(takeRes.value.remoteControlled).toBe(true)
+    expect(control.change(peerConnRef!, 'term-1', 'take').ok).toBe(true)
     expect(control.canWrite(peerConnRef!, 'term-1')).toBe(true)
     subs.handle('sub-1', RPC_METHOD.AGENT_SUBSCRIBE, { sessionId: 'sess-1', liveOnly: true }, true)
     expect(subs.includes('sess-1')).toBe(true)
 
-    // Start chunked attachment upload while write is allowed
     const uploadChunk0 = (await wb.call({
       op: 'workbench',
       method: 'attachment.upload',
       params: { sessionId: 'sess-1', id: 'up-1', offset: 0, data: Buffer.from('hello').toString('base64'), final: false }
-    })) as { result?: unknown; error?: unknown }
+    })) as { error?: unknown }
     expect(uploadChunk0.error).toBeUndefined()
 
-    // While write, PTY write works
     await wb.call({
       op: 'workbench',
       method: 'pty.write',
@@ -465,20 +373,11 @@ describe('SEC-06: Live downgrade & revocation on active open peer connection', (
     })
     expect(ptyWrites).toHaveLength(1)
 
-    // Live downgrade: write -> read (same open connection!)
-    const readOnlyGrant: PeerEffectiveGrant = {
-      grant: 'read',
-      workbench: true,
-      taskRead: true,
-      taskWrite: false,
-      taskExecute: false,
-      syncTasks: false,
-      delegatedCapCeiling: READ_ONLY_PEER_CAP_CEILING
-    }
-    wb.updateAuthz({ peerGrant: readOnlyGrant })
+    // Live pause/revoke on the same open connection
+    wb.updateAuthz({ trusted: false })
 
-    // Terminal control lock MUST be immediately revoked and viewer notified!
     expect(control.canWrite(peerConnRef!, 'term-1')).toBe(false)
+    expect(subs.includes('sess-1')).toBe(false)
     expect(
       controlEvents.some(
         (e) =>
@@ -488,177 +387,41 @@ describe('SEC-06: Live downgrade & revocation on active open peer connection', (
       )
     ).toBe(true)
 
-    // Same open connection immediately rejects write RPC, pty.write, pty.fencedWrite, and final attachment.upload!
-    const deniedSend = (await wb.call({
-      op: 'workbench',
-      method: 'agent.sendTurn',
-      params: { sessionId: 'sess-1', content: 'should fail' }
-    })) as { error?: { code: string } }
-    expect(deniedSend.error?.code).toBe('UNAUTHORIZED')
-
-    const deniedTask = (await wb.call({
-      op: 'workbench',
-      method: 'task.change',
-      params: { action: 'create', fields: { title: 'forbidden' } }
-    })) as { error?: { code: string } }
-    expect(deniedTask.error?.code).toBe('UNAUTHORIZED')
-
-    const deniedPty = (await wb.call({
-      op: 'workbench',
-      method: 'pty.write',
-      params: { sessionId: 'term-1', data: Buffer.from('rm -rf /\n').toString('base64') }
-    })) as { error?: { code: string } }
-    expect(deniedPty.error?.code).toBe('UNAUTHORIZED')
-
-    const deniedFencedPty = (await wb.call({
-      op: 'workbench',
-      method: 'pty.fencedWrite',
-      params: { sessionId: 'term-1', expectedFgPgid: 123, data: Buffer.from('x').toString('base64') }
-    })) as { error?: { code: string } }
-    expect(deniedFencedPty.error?.code).toBe('UNAUTHORIZED')
-
-    const deniedUpload = (await wb.call({
-      op: 'workbench',
-      method: 'attachment.upload',
-      params: {
-        sessionId: 'sess-1',
-        id: 'up-1',
-        offset: 5,
-        data: Buffer.from('world').toString('base64'),
-        final: true,
-        name: 'a.txt',
-        mimeType: 'text/plain'
+    for (const deniedCall of [
+      { method: 'workspace.list' as const, params: {} },
+      { method: 'agent.sendTurn' as const, params: { sessionId: 'sess-1', content: 'should fail' } },
+      { method: 'pty.write' as const, params: { sessionId: 'term-1', data: Buffer.from('rm -rf /\n').toString('base64') } },
+      {
+        method: 'attachment.upload' as const,
+        params: {
+          sessionId: 'sess-1',
+          id: 'up-1',
+          offset: 5,
+          data: Buffer.from('world').toString('base64'),
+          final: true,
+          name: 'a.txt',
+          mimeType: 'text/plain'
+        }
       }
-    })) as { error?: { code: string } }
-    expect(deniedUpload.error?.code).toBe('UNAUTHORIZED')
+    ]) {
+      const res = (await wb.call({ op: 'workbench', ...deniedCall })) as { error?: { code: string } }
+      expect(res.error?.code).toBe('UNAUTHORIZED')
+    }
     expect(saveMock).not.toHaveBeenCalled()
     expect(ptyWrites).toHaveLength(1)
-
-    // Read-only RPC still succeeds on the same read-only connection
-    const readRes = (await wb.call({
-      op: 'workbench',
-      method: 'workspace.list',
-      params: {}
-    })) as { result?: unknown; error?: unknown }
-    expect(readRes.error).toBeUndefined()
-    expect(rpcCalls).toEqual(['workspace.list'])
-
-    // Live downgrade: read -> none (subscription cleared, reads also denied)
-    wb.updateAuthz({
-      peerGrant: {
-        grant: 'none',
-        workbench: false,
-        taskRead: false,
-        taskWrite: false,
-        taskExecute: false,
-        syncTasks: false,
-        delegatedCapCeiling: DENY_ALL_DEVICE_CAPABILITIES
-      }
-    })
-    expect(subs.includes('sess-1')).toBe(false)
-    const deniedRead = (await wb.call({
-      op: 'workbench',
-      method: 'workspace.list',
-      params: {}
-    })) as { error?: { code: string } }
-    expect(deniedRead.error?.code).toBe('UNAUTHORIZED')
-
     wb.close()
   })
 })
 
-describe('Four-layer intersection monotonicity & state.json restore() semantics', () => {
-  it('denies write whenever ANY of the four layers drops the capability', () => {
-    const allTrue = FULL_DEVICE_CAPABILITIES
-    const fullPeerGrant: PeerEffectiveGrant = {
-      grant: 'write',
-      workbench: true,
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      syncTasks: true,
-      delegatedCapCeiling: allTrue
-    }
-
-    // Baseline: all 4 layers allow agentChat
-    expect(
-      computeEffectiveCapabilities({
-        deviceGrant: allTrue,
-        sourceForwardPolicy: allTrue,
-        targetPeerGrant: peerGrantToCapabilities(fullPeerGrant),
-        targetResourcePolicy: allTrue
-      }).agentChat
-    ).toBe(true)
-
-    // Layer 1 missing/false
-    expect(
-      computeEffectiveCapabilities({
-        deviceGrant: { ...allTrue, agentChat: false },
-        sourceForwardPolicy: allTrue,
-        targetPeerGrant: peerGrantToCapabilities(fullPeerGrant),
-        targetResourcePolicy: allTrue
-      }).agentChat
-    ).toBe(false)
-
-    // Layer 2 missing/false
-    expect(
-      computeEffectiveCapabilities({
-        deviceGrant: allTrue,
-        sourceForwardPolicy: { ...allTrue, agentChat: false },
-        targetPeerGrant: peerGrantToCapabilities(fullPeerGrant),
-        targetResourcePolicy: allTrue
-      }).agentChat
-    ).toBe(false)
-
-    // Layer 3 (grant: 'read' or ceiling false)
-    expect(
-      computeEffectiveCapabilities({
-        deviceGrant: allTrue,
-        sourceForwardPolicy: allTrue,
-        targetPeerGrant: peerGrantToCapabilities({ ...fullPeerGrant, grant: 'read' }),
-        targetResourcePolicy: allTrue
-      }).agentChat
-    ).toBe(false)
-
-    // Layer 4 missing/false
-    expect(
-      computeEffectiveCapabilities({
-        deviceGrant: allTrue,
-        sourceForwardPolicy: allTrue,
-        targetPeerGrant: peerGrantToCapabilities(fullPeerGrant),
-        targetResourcePolicy: { ...allTrue, agentChat: false }
-      }).agentChat
-    ).toBe(false)
-
-    // viaPhone blocks adminSettings and bypass unconditionally
-    const authz = createDefaultAuthzPort()
-    expect(
-      authz.authorize({
-        subject: {
-          kind: 'peer_node',
-          nodeId: 'p-phone',
-          viaPhone: true,
-          peerGrant: fullPeerGrant,
-          delegatedCapabilities: allTrue,
-          sourceForwardPolicy: allTrue,
-          targetResourcePolicy: { ...allTrue, adminSettings: false },
-          confirmDangerousBypass: true
-        },
-        action: RPC_METHOD.SETTINGS_SAVE,
-        params: { values: { safetyMode: 'bypass' } },
-        viaPhone: true,
-        confirmDangerousBypass: true
-      }).allowed
-    ).toBe(false)
-  })
-
-  it('preserves grant: "read" across state.json restore() and never widens legacy v2 records', async () => {
+describe('state.json restore() migration & audit triage', () => {
+  it('purges legacy half-trusted peers without silent promotion and enforces audit triage on pause/revoke vs syncTasks', async () => {
     const dataDir = makeTempDir('hb-peer-restore-')
     const nodesDir = join(dataDir, 'nodes')
     mkdirSync(nodesDir, { recursive: true, mode: 0o700 })
     loadOrCreateNodeIdentity(nodesDir)
-    const peerReadId = '1'.repeat(64)
-    const peerLegacyWriteId = '2'.repeat(64)
+    const trustedPeerId = '1'.repeat(64)
+    const legacyReadPeerId = '2'.repeat(64)
+    const legacyV2PeerId = '3'.repeat(64)
 
     writeFileSync(
       join(nodesDir, 'state.json'),
@@ -671,22 +434,23 @@ describe('Four-layer intersection monotonicity & state.json restore() semantics'
           port: 0,
           peers: [
             {
-              nodeId: peerReadId,
-              name: 'ReadOnlyLaptop',
-              grant: 'read',
-              allowWorkbench: true,
-              taskRead: true,
-              taskWrite: true,
-              taskExecute: true,
-              syncTasks: true,
-              delegatedCapCeiling: FULL_DEVICE_CAPABILITIES
+              nodeId: trustedPeerId,
+              name: 'PersonalDesktop',
+              fullTrust: true,
+              syncTasks: false
             },
             {
-              nodeId: peerLegacyWriteId,
+              nodeId: legacyReadPeerId,
+              name: 'LegacyReadOnlyLaptop',
+              fullTrust: false,
+              grant: 'read',
+              allowWorkbench: true
+            },
+            {
+              nodeId: legacyV2PeerId,
               name: 'LegacyV2Peer',
               grant: 'write',
-              allowWorkbench: true,
-              syncTasks: true
+              allowWorkbench: true
             }
           ]
         },
@@ -745,51 +509,54 @@ describe('Four-layer intersection monotonicity & state.json restore() semantics'
     })
     await nodes.restore()
     try {
+      // Historical fullTrust !== true peers MUST NOT be promoted to personal hosts!
       const status = nodes.nodeStatus()
-      expect(status?.pairingVersion).toBe(3)
+      expect(status.peers.map((p) => p.nodeId)).toEqual([trustedPeerId])
+      expect(status.peers[0]).toMatchObject({
+        nodeId: trustedPeerId,
+        allowWorkbench: true,
+        paused: false,
+        syncTasks: false
+      })
 
-      const readPeer = status?.peers.find((p) => p.nodeId === peerReadId)
-      expect(readPeer?.grant).toBe('read')
-      expect(readPeer?.allowWorkbench).toBe(false)
-      expect(readPeer?.taskRead).toBe(false)
-      expect(readPeer?.taskWrite).toBe(false)
-      expect(readPeer?.taskExecute).toBe(false)
-      expect(readPeer?.syncTasks).toBe(false)
-      expect(readPeer?.delegatedCapCeiling?.workspaceRead).toBe(false)
-      expect(readPeer?.delegatedCapCeiling?.agentChat).toBe(false)
-      expect(readPeer?.delegatedCapCeiling?.terminalControl).toBe(false)
-      expect(readPeer?.delegatedCapCeiling?.adminSettings).toBe(false)
-
-      const legacyPeer = status?.peers.find((p) => p.nodeId === peerLegacyWriteId)
-      expect(legacyPeer?.grant).toBe('write')
-      // Legacy v2 upgrade MUST NOT widen missing task*/ceiling fields!
-      expect(legacyPeer?.taskRead).toBe(false)
-      expect(legacyPeer?.taskWrite).toBe(false)
-      expect(legacyPeer?.taskExecute).toBe(false)
-      expect(legacyPeer?.delegatedCapCeiling?.agentChat).toBe(false)
-      expect(legacyPeer?.delegatedCapCeiling?.terminalControl).toBe(false)
-      expect(legacyPeer?.delegatedCapCeiling?.adminSettings).toBe(false)
-      expect(legacyPeer?.delegatedCapCeiling?.multiHost).toBe(false)
-
-      // Audit failure on privilege_increase -> FAIL-CLOSED!
+      // Audit failure on privilege_increase (syncTasks: true) -> FAIL-CLOSED!
       failAudit = true
+      const fakeRoute: PeerRouteLink = {
+        hubId: 'lan',
+        channelId: 'ch-restore-1',
+        peerNodeId: trustedPeerId,
+        peerPublicKey: 'a'.repeat(64),
+        workbench: true,
+        supportsControl: true,
+        syncTasks: false,
+        isReady: () => true,
+        sendPermissions: () => true,
+        sendStream: () => true,
+        sendRelease: () => true,
+        call: async () => ({}),
+        close() {}
+      }
+      void fakeRoute
       await expect(
         nodes.request(
           'node.manage',
-          { action: 'authorize', nodeId: peerReadId, grant: 'write', taskExecute: true },
+          { action: 'pause', nodeId: trustedPeerId, paused: true },
           { id: 'local', sendEvent: () => true, sendPtyData: () => true }
         )
-      ).rejects.toThrow(/请确认两台设备均已更新并在线/)
-      expect(nodes.nodeStatus()?.peers.find((p) => p.nodeId === peerReadId)?.grant).toBe('read')
-
-      // Audit failure on privilege_reduction -> STILL TAKES EFFECT IMMEDIATELY IN MEMORY!
-      const downgraded = (await nodes.request(
-        'node.manage',
-        { action: 'deauthorize', nodeId: peerLegacyWriteId },
-        { id: 'local', sendEvent: () => true, sendPtyData: () => true }
-      )) as ReturnType<typeof nodes.nodeStatus>
-      expect(downgraded?.peers.find((p) => p.nodeId === peerLegacyWriteId)?.grant).toBe('none')
+      ).resolves.toMatchObject({
+        peers: [expect.objectContaining({ nodeId: trustedPeerId, paused: true })]
+      })
       expect(auditEvents.some((e) => e.actionClass === 'privilege_reduction')).toBe(true)
+
+      // Resuming a paused peer is a privilege_increase -> MUST fail closed while audit fails!
+      await expect(
+        nodes.request(
+          'node.manage',
+          { action: 'pause', nodeId: trustedPeerId, paused: false },
+          { id: 'local', sendEvent: () => true, sendPtyData: () => true }
+        )
+      ).rejects.toThrow(/安全审计写入失败/)
+      expect(nodes.nodeStatus().peers[0]?.paused).toBe(true)
     } finally {
       await nodes.close()
     }
@@ -816,12 +583,7 @@ describe('Static audit: legacyCompatibilityBridge completely removed from server
 })
 
 describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee and LAN WS', () => {
-  it('blocks direct restricted peer workbench revocation/downgrade mid-audit before committing approval or bypass', async () => {
-    const { createSecurityAuditLogger } = await import('../../server/auth/index.js')
-    const { createAgentHandlers } = await import('../../server/rpc-dispatcher/internal/handlers-agent.js')
-    const { createSettingsHandlers } = await import('../../server/rpc-dispatcher/internal/handlers-settings.js')
-    const { createRpcDispatcher } = await import('../../server/rpc-dispatcher/index.js')
-
+  it('blocks peer workbench revocation/pause mid-audit before committing approval or bypass', async () => {
     const root = makeTempDir('hb-peer-toctou-')
     let onAuditEntered: (() => void) | undefined
     let releaseAudit: (() => void) | undefined
@@ -851,7 +613,16 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
       securityAudit: audit,
       defaults: { list: () => [], save: defaultsSaveSpy },
       eventBus: { publish: vi.fn(), subscribe: () => () => {} },
-      ptyRuntime: { onData: () => () => {}, onExit: () => () => {}, attach: vi.fn(), detach: vi.fn(), write: vi.fn(), fencedWrite: vi.fn(), resize: vi.fn(), flow: vi.fn() },
+      ptyRuntime: {
+        onData: () => () => {},
+        onExit: () => () => {},
+        attach: vi.fn(),
+        detach: vi.fn(),
+        write: vi.fn(),
+        fencedWrite: vi.fn(),
+        resize: vi.fn(),
+        flow: vi.fn()
+      },
       workspaceService: { list: () => [], get: () => undefined },
       sessionService: {
         listSessions: () => [],
@@ -883,55 +654,20 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
         approve: approveSpy,
         setConfigOption: setConfigSpy,
         pendingApprovalCount: () => 1,
-        hasLiveSession: () => false,
-        getPendingApproval: (_sid: string, reqId: string) => ({
-          event: {
-            type: 'approval.requested',
-            requestId: reqId,
-            action: reqId === 'req_high' ? 'shell' : 'read',
-            title: reqId === 'req_high' ? 'Run rm -rf /' : 'Read README',
-            detail: reqId === 'req_high' ? { command: 'rm -rf /' } : { path: '/tmp/ws/README.md' }
-          }
-        })
+        hasLiveSession: () => false
       }
     } as unknown as Parameters<typeof createRpcDispatcher>[0])
 
-    // Direct (non-viaPhone) restricted (non-fullTrust) peer with approvalStandard and agentChat.
     const peerNodeId = 'd'.repeat(64)
-    const grant: PeerEffectiveGrant = {
-      grant: 'write',
-      workbench: true,
-      taskRead: true,
-      taskWrite: false,
-      taskExecute: false,
-      syncTasks: false,
-      delegatedCapCeiling: {
-        ...DEFAULT_PEER_WRITE_CAP_CEILING,
-        agentChat: true,
-        approvalStandard: true,
-        approvalHighRisk: false
-      }
-    }
     const wb = openNodeWorkbench(
       dispatcher.handler,
       peerNodeId,
       () => {},
       { isActive: () => false, read: () => null, save: () => null } as unknown as ChatAttachmentStore,
-      false,
-      { authz, peerGrant: grant, fullTrust: false, pairingVersion: 3 }
+      { authz, trusted: true }
     )
 
-    // 1) High-risk tool approval is denied BEFORE audit/commit even for direct peer.
-    const highRiskRes = await wb.call({
-      op: 'workbench',
-      method: 'agent.approve',
-      delegatedCapabilities: { ...DEFAULT_PEER_WRITE_CAP_CEILING, approvalStandard: true, approvalHighRisk: false },
-      params: { sessionId: 'sess_peer_1', requestId: 'req_high', decision: 'allow' }
-    })
-    expect(highRiskRes).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
-    expect(approveSpy).not.toHaveBeenCalled()
-
-    // 2) Standard tool approval enters async audit; peer is revoked mid-flight -> MUST NOT commit!
+    // 1) Tool approval enters async audit; peer is revoked mid-flight -> MUST NOT commit!
     let enteredResolve!: () => void
     const entered = new Promise<void>((r) => {
       enteredResolve = r
@@ -942,22 +678,20 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
     const pendingApprove = wb.call({
       op: 'workbench',
       method: 'agent.approve',
-      delegatedCapabilities: { ...DEFAULT_PEER_WRITE_CAP_CEILING, approvalStandard: true },
-      params: { sessionId: 'sess_peer_1', requestId: 'req_low', decision: 'allow' }
+      params: { sessionId: 'sess_peer_1', requestId: 'req_1', decision: 'allow' }
     })
     await entered
-    // Revoke peer while audit write is in flight.
     audit.markPeerRevoked(peerNodeId)
-    wb.updateAuthz({ peerGrant: null })
+    wb.updateAuthz({ trusted: false })
     releaseAudit()
 
     const approveRes = await pendingApprove
     expect(approveRes).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
     expect(approveSpy).not.toHaveBeenCalled()
 
-    // 3) Direct peer agent.setConfig(bypass) with confirmDangerousBypass downgraded mid-audit -> MUST NOT apply!
+    // 2) Peer agent.setConfig(bypass) paused mid-audit -> MUST NOT apply!
     audit.clearPeerRevoked(peerNodeId)
-    wb.updateAuthz({ peerGrant: grant })
+    wb.updateAuthz({ trusted: true })
     let enteredBypassResolve!: () => void
     const enteredBypass = new Promise<void>((r) => {
       enteredBypassResolve = r
@@ -968,16 +702,14 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
     const pendingBypass = wb.call({
       op: 'workbench',
       method: 'agent.setConfig',
-      delegatedCapabilities: { ...DEFAULT_PEER_WRITE_CAP_CEILING, agentChat: true },
       params: {
         sessionId: 'sess_peer_1',
         configId: 'mode',
-        value: 'bypass',
-        confirmDangerousBypass: true
+        value: 'bypass'
       }
     })
     await enteredBypass
-    wb.updateAuthz({ peerGrant: { ...grant, grant: 'read', delegatedCapCeiling: READ_ONLY_PEER_CAP_CEILING } })
+    wb.updateAuthz({ trusted: false })
     releaseAudit()
 
     const bypassRes = await pendingBypass
@@ -985,20 +717,10 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
     expect(setConfigSpy).not.toHaveBeenCalled()
     expect(defaultsSaveSpy).not.toHaveBeenCalled()
     wb.close()
-    // Keep unused helper references validated by TypeScript.
-    expect(typeof createAgentHandlers).toBe('function')
-    expect(typeof createSettingsHandlers).toBe('function')
+    dispatcher.dispose()
   })
 
-  it('recheckAuthorization rejects expired browser-e2ee devices, disconnects on setDeviceExpiry, and enforces live LAN WS device checks', async () => {
-    const { createDeviceRegistry } = await import('../../server/auth/index.js')
-    const { createBrowserE2eeManager } = await import('../../server/nodes/internal/browser-e2ee.js')
-    const { recheckAuthorization } = await import('../../server/rpc-dispatcher/internal/requests.js')
-    const { bindWsConnection } = await import('../../server/transport-ws/internal/ws-transport.js')
-    const { EventEmitter } = await import('node:events')
-    const { WebSocket } = await import('ws')
-    const { CLIENT_CAPABILITIES, encodeJsonFrame, FRAME_KIND, PROTOCOL_VERSION } = await import('@harbor/contracts')
-
+  it('recheckAuthorization rejects expired browser-e2ee devices, rejects expired setDeviceExpiry, and enforces live LAN WS device checks', async () => {
     // 1) browser-e2ee: device expires while session is active -> conn.recheckAuthorization denies & destroys session.
     const dir = makeTempDir('hb-e2ee-expiry-')
     let nowMs = Date.UTC(2026, 11, 20, 12)
@@ -1010,10 +732,7 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
       name: 'Phone',
       hubId: 'lan',
       hubName: 'LAN',
-      fullTrust: true,
-      expiresInDays: 1,
-      multiHost: true,
-      capabilities: FULL_DEVICE_CAPABILITIES
+      expiresInDays: 1
     })
 
     let capturedConn: DispatcherConnection | undefined
@@ -1046,7 +765,6 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
       onAuthPolicyChanged() {}
     })
 
-    // Complete handshake for already-trusted device.
     const eph = generateX25519KeyPair()
     const nonce = 'bb'.repeat(32)
     const channelId = 'br_chan_expiry'
@@ -1133,8 +851,9 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
     })
     expect(expiredErr?.code).toBe('UNAUTHORIZED')
     expect(relays.some((r) => r.payload.kind === 'e2ee.close' && r.payload.code === 4003)).toBe(true)
+    devices.close()
 
-    // 2) hub.manage(setDeviceExpiry) shortening to expired disconnects active device.
+    // 2) hub.manage(setDeviceExpiry) on an already-expired device returns CONFLICT cleanly.
     const nodesDir = makeTempDir('hb-nodes-expiry-')
     let nodeNow = Date.UTC(2026, 11, 20, 12)
     const nodesDevices = createDeviceRegistry(join(nodesDir, 'devices.db'), () => {}, () => {}, () => nodeNow)
@@ -1143,10 +862,7 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
       name: 'Phone2',
       hubId: 'lan',
       hubName: 'LAN',
-      fullTrust: true,
-      expiresInDays: 5,
-      multiHost: true,
-      capabilities: FULL_DEVICE_CAPABILITIES
+      expiresInDays: 5
     })
     const nodes = createNodes({
       dataDir: nodesDir,
@@ -1159,7 +875,6 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
     })
     await nodes.restore()
     try {
-      // Advance clock so device is expired when setDeviceExpiry runs -> returns CONFLICT cleanly.
       nodeNow += 10 * 86_400_000
       const expiryRes = await nodes.manageHub({
         action: 'setDeviceExpiry',
@@ -1169,9 +884,10 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
       expect(expiryRes.ok).toBe(false)
     } finally {
       await nodes.close()
+      nodesDevices.close()
     }
 
-    // 3) LAN WS bindWsConnection: device.authorized() becoming false or liveCapabilities dropping approvalStandard fails recheckAuthorization.
+    // 3) LAN WS bindWsConnection: device.authorized() becoming false fails recheckAuthorization and closes WS with 4003.
     const fakeWs = Object.assign(new EventEmitter(), {
       readyState: WebSocket.OPEN,
       bufferedAmount: 0,
@@ -1181,7 +897,6 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
       ping: vi.fn()
     })
     let wsAuthorized = true
-    let wsCaps = { ...DEFAULT_PEER_WRITE_CAP_CEILING, approvalStandard: true }
     let wsConn: DispatcherConnection | undefined
     bindWsConnection(
       fakeWs as unknown as InstanceType<typeof WebSocket>,
@@ -1197,8 +912,6 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
       },
       {
         id: 'lan_dev_1',
-        capabilities: wsCaps,
-        liveCapabilities: () => wsCaps,
         authorized: () => wsAuthorized
       }
     )
@@ -1217,7 +930,6 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
     fakeWs.emit('message', Buffer.from(wsHello.value))
     expect(wsConn).toBeDefined()
 
-    // Allowed while authorized and holding approvalStandard.
     expect(
       recheckAuthorization(wsConn!, RPC_METHOD.AGENT_APPROVE, {
         sessionId: 's1',
@@ -1226,18 +938,6 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
       })
     ).toBeUndefined()
 
-    // Live capability downgrade immediately blocks approval on recheckAuthorization.
-    wsCaps = { ...wsCaps, approvalStandard: false }
-    expect(
-      recheckAuthorization(wsConn!, RPC_METHOD.AGENT_APPROVE, {
-        sessionId: 's1',
-        requestId: 'r1',
-        decision: 'allow'
-      })?.code
-    ).toBe('UNAUTHORIZED')
-
-    // Device expiry/revocation (authorized() === false) blocks and closes WS with 4003.
-    wsCaps = { ...wsCaps, approvalStandard: true }
     wsAuthorized = false
     expect(
       recheckAuthorization(wsConn!, RPC_METHOD.AGENT_APPROVE, {

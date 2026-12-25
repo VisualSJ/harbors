@@ -60,10 +60,6 @@ export function connected(p: NodePeer): boolean {
   return isOnline && !p.paused && p.supportsControl && p.workbench === true
 }
 
-export function isPeerReadOnly(p: NodePeer): boolean {
-  return p.peerGrant === 'read'
-}
-
 export function retainedOffline(p: NodePeer): boolean {
   return !p.online && !p.paused && p.workbench === true
 }
@@ -335,11 +331,11 @@ export function useNodeCatalog(
 
   useEffect(() => {
     const allowed =
-      connection && status?.enabled && (status.pairingVersion === 2 || status.pairingVersion === 3)
+      connection && status?.enabled && status.pairingVersion === 3
         ? status.peers.filter(connected)
         : []
     const retained = new Set(
-      (connection && status?.enabled && (status.pairingVersion === 2 || status.pairingVersion === 3)
+      (connection && status?.enabled && status.pairingVersion === 3
         ? status.peers
         : []
       )

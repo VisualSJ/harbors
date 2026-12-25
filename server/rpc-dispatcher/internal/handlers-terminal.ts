@@ -31,11 +31,11 @@ export function createTerminalHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       let cwd = asNonEmptyString(params.cwd) ?? ws!.path
 
-      // Remote terminal creation requires terminalControl and strictly bounds cwd to the registered workspace tree.
+      // Remote terminal creation strictly bounds cwd to the registered workspace tree.
       // Note: cwd restriction does NOT constitute an OS filesystem sandbox.
       if (endpoint(conn) === 'device') {
-        if (conn.deviceCapabilities?.terminalControl !== true) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Missing required capability: terminalControl'))
+        if (conn.trusted === false) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Device authorization revoked'))
         }
         let realWs: string
         let realCwd: string
@@ -124,8 +124,8 @@ export function createTerminalHandlers(ctx: DispatcherContext): RpcMethodTable {
           createHarborError('INVALID_ARGUMENT', 'Expected sessionId and take or release')
         )
       }
-      if (action === 'take' && endpoint(conn) === 'device' && conn.deviceCapabilities?.terminalControl !== true) {
-        return rpcErr(id, createHarborError('UNAUTHORIZED', 'Missing required capability: terminalControl'))
+      if (action === 'take' && endpoint(conn) === 'device' && conn.trusted === false) {
+        return rpcErr(id, createHarborError('UNAUTHORIZED', 'Device authorization revoked'))
       }
       const result = control.change(conn, sessionId, action)
       if (result.ok) releaseFlow(sessionId)

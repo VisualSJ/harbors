@@ -56,7 +56,7 @@
 | 方法 | 输入与结果 |
 | --- | --- |
 | `hub.status` | 返回本机统一连接枢纽状态 `HubStatus`：含本机 `nodeId`、展示名称、内置入口 `allowLan` 状态与局域网可达 URL、**官方云端中继状态**（`allowOfficial`、`officialUrl` 固定 `wss://relay.itharbors.com/ws`、`officialWebUrl` 固定 `https://relay.itharbors.com`、`officialOnline`、`officialRttMs?`、`officialLastError?`、`officialInviteUrl?`、`officialInviteExpiresAtMs?`）、所有自定义外部 `upstreams[]`（`hubId`、`name`、`url`、`visibility`、`online`、`rttMs`、`lastError?`）、待人工核对 6 位 SAS 的接入申请 `pending[]` 以及已授权浏览设备列表 `devices[]`（`deviceId`、`name`、`hubName`、`approvedAtMs`、可选 `expiresAtMs`） |
-| `hub.manage` | 本人经任一可信工作台调用：`action` 支持 `setLan`（`enabled: boolean`，一键开关本机局域网共享 Hub）、`setOfficial`（`enabled: boolean`，一键开关官方云端中继 `relay.itharbors.com`）、`addUpstream`（`{ name, url, secret?, visibility? }`，`secret` 留空或省略表示连接 `--public` 公共 Hub）、`updateUpstream`（`{ hubId, name?, url?, secret?, enabled?, visibility? }`）、`removeUpstream`（`{ hubId }`）、`createInvite`（`{ hubId?: 'local' \| 'official' \| string }`，生成 120 秒单次有效 `#pair` 零知识网页链接与二维码数据）、`decidePairing`（`{ requestId, allow: boolean, fullTrust?: true, expiresInDays?: number }`，核对 6 位 SAS 后批准或拒绝，批准完整信任需显式确认）、`confirmDeviceTrust`（`{ deviceId, approvedAtMs, fullTrust: true }`，仅升级仍有效的同一条浏览器授权，核对原批准时间，审计后复查调用者权限并保留有效期）、`revokeDevice`（`{ deviceId }`，立即吊销公钥并以 `4003` 断开该浏览设备全部 E2EE 连接）。所有变更触发本机 `hub.changed` 事件 |
+| `hub.manage` | 本人经任一可信工作台调用：`action` 支持 `setLan`（`enabled: boolean`，一键开关本机局域网共享 Hub）、`setOfficial`（`enabled: boolean`，一键开关官方云端中继 `relay.itharbors.com`）、`addUpstream`（`{ name, url, secret?, visibility? }`，`secret` 留空或省略表示连接 `--public` 公共 Hub）、`updateUpstream`（`{ hubId, name?, url?, secret?, enabled?, visibility? }`）、`removeUpstream`（`{ hubId }`）、`createInvite`（`{ hubId?: 'local' \| 'official' \| string }`，生成 120 秒单次有效 `#pair` 零知识网页链接与二维码数据）、`decidePairing`（`{ requestId, allow: boolean, expiresInDays?: number }`，核对 6 位 SAS 后批准本人设备/协作主机配对或拒绝）、`setDeviceExpiry`（`{ deviceId, expiresInDays? }`，调整浏览设备有效期）、`revokeDevice`（`{ deviceId }`，立即吊销公钥并以 `4003` 断开该浏览设备全部 E2EE 连接）。所有变更触发本机 `hub.changed` 事件 |
 | `node.status` | 返回按 `nodeId` 全局唯一归并后的协作主机状态 `NodeStatus`：含本机身份、已配对协作主机列表（`online`、`activeHubId`、`activeHubName`、`rttMs`、`candidateHubCount`、`syncTasks` / `peerSyncTasks` 是否已双向开启「共享个人任务账本」）以及同 Hub 可发现的未配对候选主机 |
 | `node.manage` | 本人经任一可信工作台调用：`action` 为 `requestPeer`（向同 Hub 可发现主机或凭 `#pair` 邀请发起主机间 E2EE 协同申请）、`syncTasks`（`nodeId` 与 `enabled: boolean`，显式开关与该节点的个人任务账本对等同步）、`rename`（本机 `name`）、`defaultHost`（`nodeId`，空串表示当前电脑）、`pause`（`nodeId` 和 `paused`）、`revoke`（`nodeId`） |
 | `node.call` | 按目标 `nodeId` 路由，资源 ID 在目标主机解释。入口、返回值和重试条件见下表。 |
@@ -66,22 +66,21 @@
 
 | 调用者与目标 | 允许范围与拒绝条件 | 返回与断线处理 |
 | --- | --- | --- |
-| 已授权浏览设备 → 远端 | 须完整信任或具备多主机能力。仅 `workbench`，拒绝本机、`device.rename` 和白名单外方法（含嵌套 `node.call`） | 保留目标 RPC 的 `result` 或 `error`。重连恢复查询与订阅，写入先核实 |
-| 本机认证的非受管客户端 → 本机或远端 | 本机直接执行资源操作，`workbench` 需要远端独立通道。远端须在线且授权工作台。两种目标都拒绝 `taskSync` | 查询与委派按下表返回，`task` 和 `send` 成功为 `true`。本机 RPC `task.change` 单独返回 `TaskRecord` |
+| 已配对浏览设备或本机认证非受管客户端 → 本机或已配对远端 | 本机直接执行资源操作；远端须在线、未暂停且已通过 SAS 配对（单跳直达，拒绝 `peer-` 通道再次嵌套发起 `node.call` 与外部调用 `taskSync`） | 保留目标 RPC 的 `result` 或 `error`；查询与委派按下表返回，`task` 和 `send` 成功为 `true`。重连恢复查询与订阅，写入先核实 |
 | 受管 Agent → 任意目标 | 禁止 `node.call` | 拒绝，不重试 |
 
-嵌套方法以 [NodeOperation 的 workbench.method 枚举](../../contracts/wire/internal/nodes.ts) 为完整白名单。通道能力和目标权限另行检查，不能凭方法入表提升权限。操作完成后复核路由与工作台授权。
+嵌套方法以 [NodeOperation 的 workbench.method 枚举](../../contracts/wire/internal/nodes.ts) 为完整白名单。通道协议能力和目标配对信任状态另行检查，操作完成后复核路由与实时配对状态。
 
 ### 内部节点操作
 
 | 操作 | 调用者、目标与授权 | 成功返回与重试 |
 | --- | --- | --- |
-| `list`、`progress` | 来源节点 → 资源主机，需工作区读权限，任务列表另验任务读权限 | `NodeSnapshot`、`NodeProgress`，可重查 |
-| `send` | 来源节点 → 可写会话，写授权及 `agentChat` | `true`，不盲重发 |
-| `delegate` | 来源节点 → Bot 主机，写授权及 `taskExecute`，状态查询也可凭写授权与 `workspaceRead` | `NodeDelegateResult`，只重试查询 |
-| `task` | 来源节点 → 任务主机，写授权及 `taskWrite`，另传执行能力给领域层 | 单项命令成功为 `true`，结果未知先查 |
-| `taskSync` | 仅内部 `callPeer`，双方写授权和双向共享账本。传 `versionVector` 及可选 `mutations`，每批最多 500 条 | `TaskSyncDelta` 含版本向量、增量、可选 `hasMore` 和 `clockDriftMs`。按向量续传，接收方事务提交 HLC 变更和回滚前像后触发调度 |
-| `workbench` | 来源节点 → 目标独立授权通道，逐方法校验 | 转发 RPC 响应，读可恢复，写先核实 |
+| `list`、`progress` | 已配对且未暂停的本人主机 → 资源主机 | `NodeSnapshot`、`NodeProgress`，可重查 |
+| `send` | 已配对且未暂停的本人主机 → 可写会话 | `true`，不盲重发 |
+| `delegate` | 已配对且未暂停的本人主机 → Bot 主机 | `NodeDelegateResult`，只重试查询 |
+| `task` | 已配对且未暂停的本人主机 → 任务主机 | 单项命令成功为 `true`，结果未知先查 |
+| `taskSync` | 仅内部 `callPeer`，要求双方已配对且双向开启 `syncTasks`。传 `versionVector` 及可选 `mutations`，每批最多 500 条 | `TaskSyncDelta` 含版本向量、增量、可选 `hasMore` 和 `clockDriftMs`。按向量续传，接收方事务提交 HLC 变更和回滚前像后触发调度 |
+| `workbench` | 已配对且未暂停的本人主机 → 目标独立工作台通道，逐方法校验并禁止多跳 `node.call` | 转发 RPC 响应，读可恢复，写先核实 |
 
 ### 跨主机委派启动
 

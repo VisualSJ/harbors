@@ -18,7 +18,6 @@ import {
 import type { SettingsLocation } from '../../plugin-api/index.js'
 import {
   connected,
-  isPeerReadOnly,
   peerName,
   useConnectionRuntime,
   useHubStatusController,
@@ -228,11 +227,6 @@ export function NodeStatusMenu({
                 tone={resolveHostTone(p.nodeId, toneMap)}
                 offline={!peerOnline}
               />
-              {isPeerReadOnly(p) && (
-                <Badge variant="neutral" data-testid="peer-readonly-badge">
-                  {t('nodes.readonlyBadge')}
-                </Badge>
-              )}
               <span className="hb-node-grant">{connectionLabel(p, t)}</span>
               {peerOnline && <small>{catalogSummary(items[p.nodeId], t) ?? t('nodes.loading')}</small>}
             </div>
@@ -358,12 +352,8 @@ export function ConnectionTopbarPhoneWidget({
 }: {
   readonly openSettings: (location: SettingsLocation) => void
 }) {
-  const { conn, remote } = useConnectionRuntime()
-  const isConnected = conn.state === 'connected'
-  const canShowPhone =
-    isConnected &&
-    (remote ? conn.serverInfo?.multiHost : conn.serverInfo?.canManageLan) === true
-  if (!canShowPhone) return null
+  const { conn } = useConnectionRuntime()
+  if (conn.state !== 'connected') return null
   return <PhonePairingButton onOpen={openSettings} />
 }
 

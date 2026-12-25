@@ -95,7 +95,6 @@ export function PendingSasSection({
                           action: 'decidePairing',
                           requestId: req.requestId,
                           allow: true,
-                          fullTrust: true,
                           ...(parsedExpiry !== undefined ? { expiresInDays: parsedExpiry } : {})
                         })
                       }
@@ -111,8 +110,7 @@ export function PendingSasSection({
                         void runManage({
                           action: 'decidePairing',
                           requestId: req.requestId,
-                          allow: true,
-                          fullTrust: true
+                          allow: true
                         })
                       }
                     >
@@ -151,7 +149,6 @@ export function AuthorizedBrowsersSection({
   const t = useT()
   const { status, busy, runManage } = controller
   const devices = status?.devices ?? []
-  const [confirmTrust, setConfirmTrust] = useState<{ node: string; id: string; approved: number }>()
   const [confirmRevoke, setConfirmRevoke] = useState<{
     deviceId: string
     name: string
@@ -168,16 +165,11 @@ export function AuthorizedBrowsersSection({
       ) : (
         <div className="hb-pref-section">
           {devices.map((device) => {
-            const graceDays =
-              device.graceExpiresAtMs !== undefined
-                ? Math.max(0, Math.ceil((device.graceExpiresAtMs - nowMs) / 86_400_000))
-                : undefined
-            const effectiveMax = Math.min(
-              device.expiresAtMs,
-              device.graceExpiresAtMs ?? device.maxExpiresAtMs ?? Infinity
-            )
-            const remainingDays = Math.max(0, Math.ceil((effectiveMax - nowMs) / 86_400_000))
-            const showExpiryWarn = graceDays === undefined && remainingDays <= 7
+            const remainingDays =
+              device.expiresAtMs >= 8_640_000_000_000_000
+                ? Infinity
+                : Math.max(0, Math.ceil((device.expiresAtMs - nowMs) / 86_400_000))
+            const showExpiryWarn = remainingDays <= 7
             const rawExpiry = expiryEdits[device.deviceId] ?? ''
             const expiryValid = isValidExpiryDaysInput(rawExpiry)
             const parsedExpiry = expiryValid ? parseExpiryDaysInput(rawExpiry) : undefined
@@ -190,11 +182,6 @@ export function AuthorizedBrowsersSection({
                       <bdi>{device.name}</bdi>
                     </span>
                     <Badge variant="neutral">{t('hub.viaRoute', { hub: device.hubName })}</Badge>
-                    {graceDays !== undefined && (
-                      <Badge variant="danger" data-testid="device-grace-badge">
-                        {t('hub.graceBadge', { days: graceDays })}
-                      </Badge>
-                    )}
                     {showExpiryWarn && (
                       <Badge variant="warning" data-testid="device-expiry-warn-badge">
                         {t('hub.expirySoonBadge', { days: remainingDays })}
@@ -219,48 +206,6 @@ export function AuthorizedBrowsersSection({
                     </Button>
                   </div>
                 </div>
-                {!device.fullTrust && status && (
-                  <>
-                    <p>{t('hub.legacyTrustHint')}</p>
-                    <Button
-                      size="sm"
-                      disabled={busy}
-                      onClick={() =>
-                        setConfirmTrust({
-                          node: status.nodeId,
-                          id: device.deviceId,
-                          approved: device.approvedAtMs
-                        })
-                      }
-                    >
-                      {t('nodes.confirmTrust')}
-                    </Button>
-                    {confirmTrust?.node === status.nodeId &&
-                      confirmTrust.id === device.deviceId &&
-                      confirmTrust.approved === device.approvedAtMs && (
-                        <ConfirmDialog
-                          title={t('nodes.confirmTrust')}
-                          confirmLabel={t('nodes.confirmTrust')}
-                          onClose={() => setConfirmTrust(undefined)}
-                          onConfirm={() => {
-                            setConfirmTrust(undefined)
-                            void runManage({
-                              action: 'confirmDeviceTrust',
-                              deviceId: device.deviceId,
-                              approvedAtMs: device.approvedAtMs,
-                              fullTrust: true
-                            })
-                          }}
-                        >
-                          <p>
-                            {status.name} · <bdi>{device.name}</bdi> · {device.hubName} ·{' '}
-                            {device.deviceId.slice(0, 16)}
-                          </p>
-                          <p>{t('hub.fullTrustHint')}</p>
-                        </ConfirmDialog>
-                      )}
-                  </>
-                )}
                 <div className="hb-lan-row">
                   <label className="hb-expiry-field">
                     <span>{t('hub.trustExpiryDays')}</span>

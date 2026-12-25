@@ -14,9 +14,9 @@
 
 ## 会话资源访问
 
-- **预览与下载**。来源主机核对会话、轮次和消息引用。可用根目录包括已登记工作区、Bot 主目录、聊天附件与会话资源目录，以及该会话的绝对工作目录。持久化授权与 `HARBOR_RESOURCE_ROOTS` 合并生效。移除一项授权后，若其他来源仍覆盖同一路径，文件仍可能可读。目录授权不免除文件类型和路径安全检查。
-- **更改授权**。仅主机全局设置可持久化目录。受管进程不能保存设置，未获完整信任的设备不能更改授权目录。增加目录会扩大有权访问相关会话的客户端可读取的范围，应选择满足需要的最小目录。
-- **本机定位与打开**。直连本机 macOS 的访达操作不要求先下载文件，也不使用远程读取的根目录白名单。仍需核实消息引用、原件存在性、符号链接与打开类型。远端不能据此启动来源主机的应用。
+- **零点击安全根与主动点击零配置直读**。来源主机始终核对会话、轮次与消息/工具调用引用锚点（`UNREFERENCED`），校验允许预览的文件扩展名白名单与 `O_NOFOLLOW` 禁软硬链越界。已登记工作区、活跃会话 `cwd`、Bot 主目录、工作树与聊天输入/附件/会话资产目录、Antigravity 会话输出目录及系统临时目录构成**固有安全根**：仅固有安全根内的图片与 Markdown 引用支持后台 `observe()` 自动快照及 Markdown `<img>`（含 `/api/local-image` 与 `resource.read` `autoInline: true`）零点击自动内联渲染；固有安全根之外的常规本机路径（如 `~/Documents`、`~/Desktop`）**严格禁止后台自动快照与零点击自动内联加载**（防 Prompt 注入零点击偷图），用户在前端主动点击链接或点击图片预览卡片打开灯箱时（显式调用 `resource.read`）无需配置授权目录白名单即可直读。
+- **敏感路径硬黑名单**。无论是否位于工作区内，`isSensitiveResourcePath()` 统一拦截 `.ssh`、`.gnupg`、`.aws`、`.kube`、`.git/(config|credentials|hooks)`、`.env*`、私钥/密钥/Token 凭证文件名、系统钥匙串目录（如 `Library/Keychains`、`*.keychain*`、`.local/share/keyrings`）以及 **`~/.harbor`（含当前 `HARBOR_HOME`）下的内部敏感路径**（`config/`、`run/`、`bin/`、`data/devices.db`、`data/state.db`、`data/nodes/`、`secrets.json` 等，仅放行 `bots/`、`worktrees/` 与聊天输入/附件/会话资产子目录）。
+- **本机定位与打开**。直连本机 macOS 的访达操作不要求先下载文件，仍需核实消息引用、原件存在性、非符号链接、敏感路径黑名单与可执行文件拦截规则。远端连接不调用来源主机的本机应用。
 
 见[资源实现](../../server/bootstrap/internal/resources.ts)、[主机目录来源](../../server/bootstrap/internal/bootstrap.ts)及[读取协议](../protocol/wire-protocol.md#跨主机资源读取)。
 

@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FULL_DEVICE_CAPABILITIES } from '@harbor/contracts'
 import { expect, it, vi } from 'vitest'
 import { createNodes } from '../../../../server/nodes/index.js'
 import * as peer from '../../../../server/nodes/internal/peer-e2ee.js'
@@ -21,13 +20,11 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     const callbacks = manager.mock.calls[0]![0]
     const id = '1'.repeat(64)
     const key = '2'.repeat(64)
-    callbacks.onAutoPairWithInvite(id, key, 'peer', true)
+    callbacks.onAutoPairWithInvite(id, key, 'peer')
     function newRoute(channelId: string): peer.PeerRouteLink {
       return {
         hubId: 'lan', channelId, peerNodeId: id, peerPublicKey: key,
-        grant: 'write', workbench: true, supportsControl: true, pairingVersion: 3,
-        taskRead: true, taskWrite: true, taskExecute: true, syncTasks: false,
-        delegatedCapCeiling: FULL_DEVICE_CAPABILITIES,
+        workbench: true, supportsControl: true, syncTasks: false,
         isReady: () => true, sendPermissions: () => true, sendStream: () => true,
         sendRelease: () => true, call: async () => ({ result: channelId }),
         close() { callbacks.onRouteClosed(this) }
@@ -49,7 +46,7 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     expect(close).not.toHaveBeenCalled()
 
     const local = { id: 'local', sendEvent: () => true, sendPtyData: () => true }
-    const browser = { ...local, deviceId: 'phone', multiHost: true }
+    const browser = { ...local, deviceId: 'phone' }
     const sync = { op: 'taskSync', versionVector: {} } as const
     for (const nodeId of [id, nodes.nodeStatus().nodeId]) {
       await expect(nodes.request('node.call', { nodeId, input: sync }, local)).rejects.toThrow('仅限内部')
@@ -57,10 +54,11 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     }
     await expect(nodes.callPeer(id, sync)).rejects.toThrow('未开启')
     const task = { op: 'task', command: { action: 'create', fields: { title: 'Test' } } }
-    await expect(nodes.request('node.call', { nodeId: id, input: task }, browser)).rejects.toThrow('远程工作台')
+    await expect(nodes.request('node.call', { nodeId: id, input: task }, browser)).resolves.toBe(true)
     await expect(nodes.request('node.call', { nodeId: id, input: task }, local)).resolves.toBe(true)
     await expect(nodes.request('node.call', { nodeId: id, input: request }, browser)).resolves.toEqual({ result: 'new' })
-    for (const method of ['device.rename', 'node.call']) {
+    await expect(nodes.request('node.call', { nodeId: id, input: { ...request, method: 'device.rename' } }, browser)).resolves.toEqual({ result: 'new' })
+    for (const method of ['daemon.shutdown', 'node.call']) {
       await expect(nodes.request('node.call', { nodeId: id, input: { ...request, method } }, browser)).rejects.toThrow()
     }
 

@@ -1,12 +1,19 @@
-import { createHarborError, err, ok, type DeviceCapability, type Result, type ServerEvent, type SessionId, type TerminalControlState } from '@harbor/contracts'
+import {
+  createHarborError,
+  err,
+  ok,
+  type Result,
+  type ServerEvent,
+  type SessionId,
+  type TerminalControlState
+} from '@harbor/contracts'
 
 interface Peer {
   readonly deviceId?: string
-  readonly fullTrust?: boolean
+  readonly trusted?: boolean
   readonly clientKind?: string
   readonly managedAgent?: boolean
   readonly managedSessionId?: string
-  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   sendEvent(event: ServerEvent): boolean
 }
 
@@ -27,14 +34,16 @@ function local(conn: Peer) {
 
 // The authenticated transport assigns deviceId. Each socket, including a second
 // tab on one phone, must claim control separately after attaching.
-export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => void =
-  (peer, event) => { peer.sendEvent(event) }
+export function createTerminalControl(
+  send: (peer: Peer, event: ServerEvent) => void = (peer, event) => {
+    peer.sendEvent(event)
+  }
 ) {
   const terminals = new Map<SessionId, Control>()
   let revision = 0
 
   function canWrite(conn: Peer, id: SessionId) {
-    if (conn.deviceCapabilities && conn.deviceCapabilities.terminalControl !== true) {
+    if (conn.trusted === false) {
       return false
     }
     const owner = terminals.get(id)?.owner
@@ -52,7 +61,7 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
 
   function transfer(id: SessionId, control: Control, owner?: Peer) {
     // On disconnect or release only one local viewer resumes input.
-    owner ??= [...control.viewers].find(viewer => local(viewer) && viewer !== control.owner)
+    owner ??= [...control.viewers].find((viewer) => local(viewer) && viewer !== control.owner)
     if (control.owner === owner) return
     control.owner = owner
     control.revision = ++revision
@@ -80,6 +89,9 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
       else if (control.owner === conn) transfer(id, control)
     },
     change(conn: Peer, id: SessionId, action: 'take' | 'release'): Result<TerminalControlState> {
+      if (conn.trusted === false) {
+        return err(createHarborError('UNAUTHORIZED', 'Device authorization revoked'))
+      }
       const control = terminals.get(id)
       if (!control?.viewers.has(conn)) {
         return err(createHarborError('CONFLICT', 'Attach the terminal before taking control'))
@@ -87,12 +99,7 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
       if (action === 'release') {
         if (control.owner !== conn) return err(createHarborError('CONFLICT', 'Only the controller can release control'))
         transfer(id, control)
-      } else if (local(conn) || conn.fullTrust === true) {
-        transfer(id, control, conn)
       } else {
-        if (control.owner && !local(control.owner) && control.owner !== conn) {
-          return err(createHarborError('CONFLICT', 'Another remote view controls this terminal'))
-        }
         transfer(id, control, conn)
       }
       return ok(state(conn, id, control))

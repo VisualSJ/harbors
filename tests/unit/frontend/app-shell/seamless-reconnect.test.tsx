@@ -362,7 +362,7 @@ describe('AppShell seamless reconnect', () => {
         emitSnapshot({
           ...sharedProtocolClient.getConnectionSnapshot(),
           state: 'connected',
-          serverInfo: { authenticated: true, bootId: BOOT_1, canManageLan: true }
+          serverInfo: { authenticated: true, bootId: BOOT_1 }
         })
       })
       expect(rpc).toHaveBeenCalledExactlyOnceWith('', RPC_METHOD.TASK_LIST, { compact: true, selected: 'latest' })
@@ -417,7 +417,7 @@ describe('AppShell seamless reconnect', () => {
           state: 'connected',
           wsUrl: 'ws://127.0.0.1:4311/ws',
           error: null,
-          serverInfo: { authenticated: true, bootId: BOOT_1, canManageLan: true }
+          serverInfo: { authenticated: true, bootId: BOOT_1 }
         })
         await Promise.resolve()
         await Promise.resolve()
@@ -535,7 +535,7 @@ describe('AppShell seamless reconnect', () => {
           state: 'connected',
           wsUrl: 'ws://127.0.0.1:4311/ws',
           error: null,
-          serverInfo: { authenticated: true, bootId: BOOT_1, canManageLan: true }
+          serverInfo: { authenticated: true, bootId: BOOT_1 }
         })
         await vi.advanceTimersByTimeAsync(1_500)
       })
@@ -563,7 +563,7 @@ describe('AppShell seamless reconnect', () => {
           state: 'connected',
           wsUrl: 'ws://127.0.0.1:4311/ws',
           error: null,
-          serverInfo: { authenticated: true, bootId: BOOT_1, canManageLan: true }
+          serverInfo: { authenticated: true, bootId: BOOT_1 }
         })
         await vi.advanceTimersByTimeAsync(3_000)
       })

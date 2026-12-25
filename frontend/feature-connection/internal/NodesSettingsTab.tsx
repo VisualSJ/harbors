@@ -22,7 +22,6 @@ import {
   connected,
   connectionService,
   defaultHostStorageKey,
-  isPeerReadOnly,
   short,
   useConnectionRuntime,
   useNodes,
@@ -75,7 +74,6 @@ export function NodePanel({
     name: string
     localTaskCount: number
   } | null>(null)
-  const [confirmTrustPeer, setConfirmTrustPeer] = useState(false)
   const [confirmDiscovery, setConfirmDiscovery] = useState<{ nodeId: string; hubId: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
@@ -239,7 +237,7 @@ export function NodePanel({
     useRefreshAndCopy(refreshNodeInviteUrl)
 
   if (!status) return <p>{loadError || error || t('nodes.loading')}</p>
-  if (status.pairingVersion !== 2 && status.pairingVersion !== 3) return <p>{t('nodes.version')}</p>
+  if (status.pairingVersion !== 3) return <p>{t('nodes.version')}</p>
   const { enabled, peers, nodeId, hosts, discovery, discoverable = [] } = status
   const device = peers.find((p) => p.nodeId === selected)
 
@@ -352,11 +350,6 @@ export function NodePanel({
                 {p.online && (p.candidateHubCount ?? 0) > 1 && (
                   <Badge variant="neutral">{t('hub.backupRoutes', { count: p.candidateHubCount ?? 0 })}</Badge>
                 )}
-                {isPeerReadOnly(p) && (
-                  <Badge variant="neutral" data-testid="peer-readonly-badge">
-                    {t('nodes.readonlyBadge')}
-                  </Badge>
-                )}
                 <StatusDot
                   tone={
                     p.linkState === 'auth_failed'
@@ -425,7 +418,7 @@ export function NodePanel({
               onConfirm={() => {
                 const target = confirmDiscovery
                 setConfirmDiscovery(null)
-                void manage('requestPeer', { ...target, fullTrust: true })
+                void manage('requestPeer', target)
               }}
             >
               <p className="hb-confirm-copy">{t('nodes.fullTrustHint')}</p>
@@ -473,7 +466,6 @@ export function NodePanel({
               <Input
                 aria-label={t('nodes.deviceName')}
                 maxLength={48}
-                disabled={isPeerReadOnly(device)}
                 value={peerName}
                 onChange={(e) => setPeerName(e.target.value)}
               />
@@ -483,24 +475,14 @@ export function NodePanel({
                 disabled={
                   busy ||
                   Boolean(targetHost) ||
-                  isPeerReadOnly(device) ||
                   !peerName.trim() ||
                   peerName.trim() === device.name
                 }
               >
                 {t('nodes.saveName')}
               </Button>
-              {isPeerReadOnly(device) ? (
-                <Badge variant="neutral" data-testid="peer-readonly-badge">
-                  {t('nodes.readonlyBadge')}
-                </Badge>
-              ) : (
-                <small>{t('nodes.renameHint')}</small>
-              )}
+              <small>{t('nodes.renameHint')}</small>
             </div>
-          )}
-          {connected(device) && isPeerReadOnly(device) && (
-            <Banner variant="info">{t('nodes.readonlyHint')}</Banner>
           )}
           <Disclosure summary={t('nodes.connectionInfo')}>
             <p>
@@ -526,46 +508,7 @@ export function NodePanel({
               </p>
             )}
           </section>
-          {(device.allowWorkbench || (device.online && device.supportsControl)) && (
-            <section className="hb-nodes-settings" data-testid="peer-grant-section">
-              <strong>
-                {device.allowWorkbench
-                  ? device.grant === 'read'
-                    ? t('nodes.grantRead')
-                    : t('nodes.allowed')
-                  : device.address || connected(device)
-                    ? t('nodes.reverse')
-                    : t('nodes.request')}
-              </strong>
-              <p>{t('nodes.trustHint')}</p>
-              <p>
-                {t('nodes.verifyPeer')}　<strong>{short(device.nodeId)}</strong>
-              </p>
-              {!device.fullTrust && <p>{t('nodes.legacyTrustHint')}</p>}
-              <div className="hb-nodes-row">
-                {!device.fullTrust && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={busy || !device.online}
-                    onClick={() => setConfirmTrustPeer(true)}
-                  >
-                    {t('nodes.confirmTrust')}
-                  </Button>
-                )}
-                {device.allowWorkbench && (
-                  <Button
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void manage('deauthorize', { nodeId: device.nodeId })}
-                  >
-                    {t('nodes.revoke')}
-                  </Button>
-                )}
-              </div>
-            </section>
-          )}
-          {device.allowWorkbench && device.grant === 'write' && (
+          {(device.allowWorkbench || connected(device)) && (
             <section className="hb-nodes-settings">
               <strong>{t('nodes.syncTasks')}</strong>
               <p>{t('nodes.syncTasksHint')}</p>
@@ -610,19 +553,6 @@ export function NodePanel({
                 </Button>
               )}
             </section>
-          )}
-          {confirmTrustPeer && (
-            <ConfirmDialog
-              title={t('nodes.confirmTrust')}
-              confirmLabel={t('nodes.confirmTrust')}
-              onClose={() => setConfirmTrustPeer(false)}
-              onConfirm={() => {
-                setConfirmTrustPeer(false)
-                void manage('confirmFullTrust', { nodeId: device.nodeId })
-              }}
-            >
-              <p className="hb-confirm-copy">{t('nodes.fullTrustHint')}</p>
-            </ConfirmDialog>
           )}
           {confirmSyncPeer && (
             <ConfirmDialog
@@ -801,7 +731,7 @@ export function NodePanel({
               size="sm"
               variant="primary"
               disabled={busy || !link.trim()}
-              onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined, fullTrust: true })}
+              onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined })}
             >
               {t('nodes.connect')}
             </Button>

@@ -13,8 +13,6 @@ import {
   decodePtyFencedWritePayload,
   decodePtyFlowPayload,
   decodePtyWritePayload,
-  DEFAULT_DEVICE_CAPABILITIES,
-  DENY_ALL_DEVICE_CAPABILITIES,
   deriveE2eeSessionKeys,
   encodeFrame,
   encodeJsonFrame,
@@ -23,10 +21,11 @@ import {
   FrameDecoder,
   generateX25519KeyPair,
   HelloParamsSchema,
-  MAX_HUB_FRAME_BYTES, fitsRelayFrame, requiredRpcCapability,
+  MAX_HUB_FRAME_BYTES,
+  fitsRelayFrame,
+  requiredRpcCapability,
   negotiateProtocol,
   nodeIdFromPublicKey,
-  normalizeDeviceCapabilities,
   parseCompatHello,
   randomHex,
   RPC_METHOD,
@@ -40,8 +39,6 @@ import {
   type AuthzPort,
   type CompatSecurityFloor,
   type CompatStep,
-  type DeviceCapabilities,
-  type DeviceCapability,
   type E2eeChannel,
   type HarborError,
   type HubAuthorizedDevice,
@@ -63,10 +60,7 @@ export interface HubDeviceStorePort {
     readonly hubId: string
     readonly canonicalHubKey?: string
     readonly hubName: string
-    readonly fullTrust?: boolean
     readonly expiresInDays?: number
-    readonly multiHost?: boolean
-    readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
   }): HubAuthorizedDevice
   authorizePublicKey(publicKey: string): {
     readonly deviceId: string
@@ -74,26 +68,10 @@ export interface HubDeviceStorePort {
     readonly name: string
     readonly hubId?: string
     readonly hubName: string
-    readonly multiHost: boolean
-    readonly fullTrust?: boolean
-    readonly capabilities?: DeviceCapabilities
-    readonly maxExpiresAtMs?: number
-    readonly graceExpiresAtMs?: number
+    readonly expiresAtMs?: number
   } | undefined
   touchActiveDevice?(deviceId: string, throttleMs?: number): boolean
-  capabilities?(id: string): DeviceCapabilities
-  setDeviceCapabilities?(id: string, caps: Partial<Record<DeviceCapability, boolean>>): boolean
-  confirmDeviceTrust?(id: string, approvedAtMs: number): boolean
   setDeviceExpiry?(id: string, expiresInDays?: number): boolean
-  multiHost(id: string): boolean
-  setMultiHost(id: string, enabled: boolean): boolean
-  decide?(
-    id: string,
-    allow: boolean,
-    multiHost?: boolean,
-    capabilities?: Partial<Record<DeviceCapability, boolean>>
-  ): boolean
-  confirmDeviceTrust?(id: string, approvedAtMs: number): boolean
   revoke(id: string): boolean
   sweep(): void
 }
@@ -103,9 +81,7 @@ export interface BrowserVirtualConnection {
   readonly transport: 'ws'
   readonly clientKind: 'remote'
   readonly deviceId: string
-  multiHost?: boolean
-  fullTrust?: boolean
-  deviceCapabilities?: DeviceCapabilities
+  trusted: boolean
   capabilities: readonly string[]
   readonly recheckAuthorization?: () => HarborError | undefined
   sendFrame(kind: import('@harbor/contracts').FrameKind, payload: Uint8Array): boolean
@@ -142,7 +118,7 @@ export interface PendingDeviceSasApproval {
   readonly channelId: string
   readonly code: string
   readonly expiresAtMs: number
-  approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>, fullTrust?: boolean, expiresInDays?: number): boolean
+  approve(expiresInDays?: number): boolean
   deny(): void
 }
 
@@ -273,17 +249,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     }
   }
 
-  function resolveLiveDeviceCapabilities(
-    deviceId: string,
-    fallbackMultiHost: boolean
-  ): DeviceCapabilities {
-    if (deps.devices.capabilities) {
-      return normalizeDeviceCapabilities(deps.devices.capabilities(deviceId))
-    }
-    return normalizeDeviceCapabilities({
-      ...DENY_ALL_DEVICE_CAPABILITIES,
-      multiHost: fallbackMultiHost
-    })
+  function isLiveTrustedDevice(
+    rec: ReturnType<HubDeviceStorePort['authorizePublicKey']>,
+    deviceId: string
+  ): boolean {
+    if (!rec) return false
+    if ((rec as { readonly fullTrust?: boolean }).fullTrust === false) return false
+    if (deps.securityAudit?.isDeviceRevoked(deviceId)) return false
+    return true
   }
 
   function authorizeRemote(
@@ -295,8 +268,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       subject: {
         kind: 'remote_device',
         deviceId: session.deviceId,
-        fullTrust: session.conn.fullTrust === true,
-        capabilities: session.conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
+        trusted: session.conn.trusted && !session.closed
       },
       action,
       params
@@ -308,8 +280,6 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     channelId: string,
     deviceId: string,
     publicKey: string,
-    initialCaps: DeviceCapabilities,
-    fullTrust: boolean,
     e2ee: E2eeChannel,
     negotiation: E2eeChannelNegotiation
   ): ActiveBrowserSession {
@@ -322,9 +292,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     function sendWireBytes(rawFrame: Uint8Array): boolean {
       if (session.closed) return false
       const live = deps.devices.authorizePublicKey(publicKey)
-      if (!live || live.fullTrust !== true) {
-        session.conn.fullTrust = false
-        session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+      if (!isLiveTrustedDevice(live, deviceId)) {
+        session.conn.trusted = false
         session.destroy(true, 4003, 'Device trust expired or revoked')
         return false
       }
@@ -342,34 +311,23 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       transport: 'ws',
       clientKind: 'remote',
       deviceId,
-      fullTrust,
-      ...(initialCaps.multiHost ? { multiHost: true } : {}),
-      deviceCapabilities: initialCaps,
+      trusted: true,
       capabilities: negotiation.effectiveCapabilities,
       recheckAuthorization() {
         if (session.closed) {
           return createHarborError('UNAUTHORIZED', 'Device session closed')
         }
         if (deps.securityAudit?.isDeviceRevoked(deviceId)) {
-          session.conn.fullTrust = false
-          session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
-          session.conn.multiHost = undefined
+          session.conn.trusted = false
           return createHarborError('UNAUTHORIZED', 'Device authorization revoked')
         }
         const live = deps.devices.authorizePublicKey(publicKey)
-        if (!live || live.fullTrust !== true) {
-          session.conn.fullTrust = false
-          session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
-          session.conn.multiHost = undefined
+        if (!isLiveTrustedDevice(live, deviceId)) {
+          session.conn.trusted = false
           session.destroy(true, 4003, 'Device trust expired or revoked')
           return createHarborError('UNAUTHORIZED', 'Device trust expired or revoked')
         }
-        const liveCaps = live.capabilities
-          ? normalizeDeviceCapabilities(live.capabilities)
-          : resolveLiveDeviceCapabilities(deviceId, live.multiHost)
-        session.conn.fullTrust = live.fullTrust === true
-        session.conn.deviceCapabilities = liveCaps
-        session.conn.multiHost = liveCaps.multiHost ? true : undefined
+        session.conn.trusted = true
         return undefined
       },
       sendFrame(kind, payload) {
@@ -422,6 +380,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       destroy(notifyRemote: boolean, code = 1000, reason = 'Closed', compatError?: ProtocolCompatError) {
         if (session.closed) return
         session.closed = true
+        session.conn.trusted = false
         activeSessions.delete(mapKey)
         if (session.helloCompleted) {
           deps.bridge.onDisconnect(conn)
@@ -482,14 +441,32 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               return
             }
             let encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, outgoing)
-            if (!encoded.ok || !fitsRelayFrame(encoded.value.length, session.channelId,
-              session.e2ee.lastSentSeq() + 1, session.negotiation.maxFrameBytes)) {
-              const fallback = applyOutboundCompat({
-                id: res.id, error: createHarborError('BACKPRESSURE', 'Response exceeds relay frame limit')
-              }, session.negotiation)
+            if (
+              !encoded.ok ||
+              !fitsRelayFrame(
+                encoded.value.length,
+                session.channelId,
+                session.e2ee.lastSentSeq() + 1,
+                session.negotiation.maxFrameBytes
+              )
+            ) {
+              const fallback = applyOutboundCompat(
+                {
+                  id: res.id,
+                  error: createHarborError('BACKPRESSURE', 'Response exceeds relay frame limit')
+                },
+                session.negotiation
+              )
               encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, fallback)
-              if (!encoded.ok || !fitsRelayFrame(encoded.value.length, session.channelId,
-                session.e2ee.lastSentSeq() + 1, session.negotiation.maxFrameBytes)) {
+              if (
+                !encoded.ok ||
+                !fitsRelayFrame(
+                  encoded.value.length,
+                  session.channelId,
+                  session.e2ee.lastSentSeq() + 1,
+                  session.negotiation.maxFrameBytes
+                )
+              ) {
                 session.destroy(true, 4002, 'relay frame limit too small')
                 return
               }
@@ -504,234 +481,212 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             }
           }
 
-        if (req.method === RPC_METHOD.HELLO) {
-          const hello = HelloParamsSchema.safeParse(req.params)
-          if (!hello.success || !hello.data.token) {
-            sendReply({
-              id: req.id,
-              error: createHarborError('INVALID_ARGUMENT', 'Invalid hello parameters')
-            })
-            session.destroy(true, 4002, 'invalid hello')
-            return
-          }
-          const compatHello = parseCompatHello(
-            {
-              compatTag: hello.data.compatTag,
-              protocolVersion: hello.data.protocolVersion,
-              capabilities: hello.data.capabilities
-            },
-            { layer: 'rpc', localVersion: session.negotiation.localVersion }
-          )
-          if (!compatHello.ok) {
-            const compatError: ProtocolCompatError = {
-              ...compatHello.error,
-              upgradeTarget: compatHello.error.code === 'LEGACY_PRE_BASELINE' ? 'frontend' : compatHello.error.upgradeTarget
+          if (req.method === RPC_METHOD.HELLO) {
+            const hello = HelloParamsSchema.safeParse(req.params)
+            if (!hello.success || !hello.data.token) {
+              sendReply({
+                id: req.id,
+                error: createHarborError('INVALID_ARGUMENT', 'Invalid hello parameters')
+              })
+              session.destroy(true, 4002, 'invalid hello')
+              return
             }
-            sendReply({
-              id: req.id,
-              error: createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })
-            })
-            session.destroy(true, 4002, compatError.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible', compatError)
-            return
-          }
-          const rpcNeg = negotiateProtocol({
-            layer: 'rpc',
-            localVersion: session.negotiation.localVersion,
-            remoteVersion: compatHello.value.protocolVersion,
-            localCapabilities: session.negotiation.effectiveCapabilities,
-            remoteCapabilities: compatHello.value.capabilities,
-            securityFloor: deps.securityFloor
-          })
-          if (!rpcNeg.ok) {
-            sendReply({
-              id: req.id,
-              error: createHarborError('INVALID_ARGUMENT', rpcNeg.error.message, { compatError: rpcNeg.error })
-            })
-            session.destroy(true, 4002, 'protocol incompatible', rpcNeg.error)
-            return
-          }
-          if (deps.securityAudit?.isDeviceRevoked(session.deviceId)) {
-            sendReply({
-              id: req.id,
-              error: createHarborError('UNAUTHORIZED', '浏览设备授权已失效或已被撤销')
-            })
-            session.destroy(true, 4003, 'Device revoked')
-            return
-          }
-          const currentAuth = deps.devices.authorizePublicKey(session.publicKey)
-          if (!currentAuth || currentAuth.fullTrust !== true) {
-            sendReply({
-              id: req.id,
-              error: createHarborError('UNAUTHORIZED', '浏览设备授权已失效或已被撤销')
-            })
-            session.destroy(true, 4003, 'Device revoked')
-            return
-          }
-          const liveCaps = currentAuth.capabilities
-            ? normalizeDeviceCapabilities(currentAuth.capabilities)
-            : resolveLiveDeviceCapabilities(session.deviceId, currentAuth.multiHost)
-          session.conn.fullTrust = currentAuth.fullTrust === true
-          session.conn.deviceCapabilities = liveCaps
-          session.conn.multiHost = liveCaps.multiHost ? true : undefined
-          if (session.helloCompleted || rpcNeg.value.wireVersion !== session.negotiation.wireVersion) {
-            sendReply({ id: req.id, error: createHarborError('INVALID_ARGUMENT', 'Inconsistent or repeated RPC hello') })
-            session.destroy(true, 4002, 'invalid hello')
-            return
-          }
-          session.conn.capabilities = rpcNeg.value.effectiveCapabilities
-          session.helloCompleted = true
-          deps.bridge.onConnect(session.conn)
-          sendReply({
-            id: req.id,
-            result: {
-              compatTag: COMPAT_PROTOCOL_TAG,
-              protocolVersion: session.negotiation.localVersion,
-              wireVersion: session.negotiation.wireVersion,
-              capabilities: [...session.conn.capabilities],
-              maxFrameBytes: session.negotiation.maxFrameBytes,
-              authenticated: true,
-              clientKind: 'remote',
-              deviceId: session.deviceId,
-              ...(liveCaps.multiHost ? { multiHost: true } : {}),
-              bootId: deps.bridge.bootId,
-              ...(session.conn.capabilities.includes('chat-attachments') ? { chatAttachments: true } : {}),
-              serverTimeMs: now()
+            const compatHello = parseCompatHello(
+              {
+                compatTag: hello.data.compatTag,
+                protocolVersion: hello.data.protocolVersion,
+                capabilities: hello.data.capabilities
+              },
+              { layer: 'rpc', localVersion: session.negotiation.localVersion }
+            )
+            if (!compatHello.ok) {
+              const compatError: ProtocolCompatError = {
+                ...compatHello.error,
+                upgradeTarget:
+                  compatHello.error.code === 'LEGACY_PRE_BASELINE' ? 'frontend' : compatHello.error.upgradeTarget
+              }
+              sendReply({
+                id: req.id,
+                error: createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })
+              })
+              session.destroy(
+                true,
+                4002,
+                compatError.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible',
+                compatError
+              )
+              return
             }
-          })
-          continue
-        }
-
-        if (!session.helloCompleted) {
-          sendReply({
-            id: req.id,
-            error: createHarborError('UNAUTHORIZED', 'Handshake hello required first')
-          })
-          continue
-        }
-
-        const liveAuth = deps.devices.authorizePublicKey(session.publicKey)
-        if (!liveAuth || liveAuth.fullTrust !== true) {
-          session.conn.fullTrust = false
-          session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
-          session.destroy(true, 4003, 'Device revoked')
-          continue
-        }
-        session.conn.fullTrust = liveAuth.fullTrust === true
-
-        // Slide 30-day expiry forward (throttled in device registry) while the paired session stays active
-        deps.devices.touchActiveDevice?.(session.deviceId)
-
-        // Refresh live persisted capabilities in case host changed or tightened them
-        const refreshedCaps = deps.devices.capabilities
-          ? normalizeDeviceCapabilities(deps.devices.capabilities(session.deviceId))
-          : normalizeDeviceCapabilities({
-              ...(session.conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES),
-              multiHost: deps.devices.multiHost(session.deviceId)
+            const rpcNeg = negotiateProtocol({
+              layer: 'rpc',
+              localVersion: session.negotiation.localVersion,
+              remoteVersion: compatHello.value.protocolVersion,
+              localCapabilities: session.negotiation.effectiveCapabilities,
+              remoteCapabilities: compatHello.value.capabilities,
+              securityFloor: deps.securityFloor
             })
-        session.conn.deviceCapabilities = refreshedCaps
-        session.conn.multiHost = refreshedCaps.multiHost ? true : undefined
-
-        const required = requiredRpcCapability(req.method, req.params)
-        if (required && !session.conn.capabilities.includes(required)) {
-          sendReply({ id: req.id, error: createHarborError('UNAVAILABLE', 'RPC capability not negotiated') })
-          continue
-        }
-
-        // Chunked chat attachment upload/read over E2EE channel (zero plaintext on Hub!)
-        if (
-          (req.method === 'attachment.upload' || req.method === 'attachment.read') &&
-          deps.bridge.transferAttachment
-        ) {
-          const params =
-            req.params && typeof req.params === 'object' && !Array.isArray(req.params)
-              ? (req.params as Record<string, unknown>)
-              : {}
-          const attachDecision = authorizeRemote(session, req.method, params)
-          if (!attachDecision.allowed) {
+            if (!rpcNeg.ok) {
+              sendReply({
+                id: req.id,
+                error: createHarborError('INVALID_ARGUMENT', rpcNeg.error.message, { compatError: rpcNeg.error })
+              })
+              session.destroy(true, 4002, 'protocol incompatible', rpcNeg.error)
+              return
+            }
+            const currentAuth = deps.devices.authorizePublicKey(session.publicKey)
+            if (!isLiveTrustedDevice(currentAuth, session.deviceId)) {
+              sendReply({
+                id: req.id,
+                error: createHarborError('UNAUTHORIZED', '浏览设备授权已失效或已被撤销')
+              })
+              session.destroy(true, 4003, 'Device revoked')
+              return
+            }
+            session.conn.trusted = true
+            if (session.helloCompleted || rpcNeg.value.wireVersion !== session.negotiation.wireVersion) {
+              sendReply({
+                id: req.id,
+                error: createHarborError('INVALID_ARGUMENT', 'Inconsistent or repeated RPC hello')
+              })
+              session.destroy(true, 4002, 'invalid hello')
+              return
+            }
+            session.conn.capabilities = rpcNeg.value.effectiveCapabilities
+            session.helloCompleted = true
+            deps.bridge.onConnect(session.conn)
             sendReply({
               id: req.id,
-              error: createHarborError('UNAUTHORIZED', '无权访问或上传该附件')
+              result: {
+                compatTag: COMPAT_PROTOCOL_TAG,
+                protocolVersion: session.negotiation.localVersion,
+                wireVersion: session.negotiation.wireVersion,
+                capabilities: [...session.conn.capabilities],
+                maxFrameBytes: session.negotiation.maxFrameBytes,
+                authenticated: true,
+                clientKind: 'remote',
+                deviceId: session.deviceId,
+                bootId: deps.bridge.bootId,
+                ...(session.conn.capabilities.includes('chat-attachments') ? { chatAttachments: true } : {}),
+                serverTimeMs: now()
+              }
             })
             continue
           }
-          try {
-            const result = deps.bridge.transferAttachment(session.conn.id, req.method, params)
-            sendReply({ id: req.id, result })
-          } catch {
+
+          if (!session.helloCompleted) {
             sendReply({
               id: req.id,
-              error: createHarborError('INVALID_ARGUMENT', '附件分块传输失败')
+              error: createHarborError('UNAUTHORIZED', 'Handshake hello required first')
             })
+            continue
           }
+
+          const liveAuth = deps.devices.authorizePublicKey(session.publicKey)
+          if (!isLiveTrustedDevice(liveAuth, session.deviceId)) {
+            session.conn.trusted = false
+            session.destroy(true, 4003, 'Device revoked')
+            continue
+          }
+          session.conn.trusted = true
+          deps.devices.touchActiveDevice?.(session.deviceId)
+
+          const required = requiredRpcCapability(req.method, req.params)
+          if (required && !session.conn.capabilities.includes(required)) {
+            sendReply({ id: req.id, error: createHarborError('UNAVAILABLE', 'RPC capability not negotiated') })
+            continue
+          }
+
+          // Chunked chat attachment upload/read over E2EE channel (zero plaintext on Hub!)
+          if (
+            (req.method === 'attachment.upload' || req.method === 'attachment.read') &&
+            deps.bridge.transferAttachment
+          ) {
+            const params =
+              req.params && typeof req.params === 'object' && !Array.isArray(req.params)
+                ? (req.params as Record<string, unknown>)
+                : {}
+            const attachDecision = authorizeRemote(session, req.method, params)
+            if (!attachDecision.allowed) {
+              sendReply({
+                id: req.id,
+                error: createHarborError('UNAUTHORIZED', '无权访问或上传该附件')
+              })
+              continue
+            }
+            try {
+              const result = deps.bridge.transferAttachment(session.conn.id, req.method, params)
+              sendReply({ id: req.id, result })
+            } catch {
+              sendReply({
+                id: req.id,
+                error: createHarborError('INVALID_ARGUMENT', '附件分块传输失败')
+              })
+            }
+            continue
+          }
+
+          // Enforce unified fail-closed authorization for remote E2EE browsers!
+          const rpcParams =
+            req.params && typeof req.params === 'object' && !Array.isArray(req.params)
+              ? (req.params as Record<string, unknown>)
+              : undefined
+          const decision = authorizeRemote(session, req.method, rpcParams)
+          if (!decision.allowed) {
+            sendReply({
+              id: req.id,
+              error: createHarborError(
+                'UNAUTHORIZED',
+                decision.code === 'POLICY_MISSING'
+                  ? '未知或未声明权限策略的请求已被拒绝'
+                  : decision.code === 'LOCAL_ONLY'
+                    ? 'Local access required'
+                    : '设备授权已失效或被吊销，请重新配对'
+              )
+            })
+            continue
+          }
+
+          const response = await deps.bridge.onRpcRequest(session.conn, req)
+          sendReply(response)
           continue
         }
 
-        // Enforce unified fail-closed authorization for remote E2EE browsers!
-        const rpcParams =
-          req.params && typeof req.params === 'object' && !Array.isArray(req.params)
-            ? (req.params as Record<string, unknown>)
-            : undefined
-        const decision = authorizeRemote(session, req.method, rpcParams)
-        if (!decision.allowed) {
-          sendReply({
-            id: req.id,
-            error: createHarborError(
-              'UNAUTHORIZED',
-              decision.code === 'POLICY_MISSING'
-                ? '未知或未声明权限策略的请求已被拒绝'
-                : '请使用已确认完整信任的个人工作台执行该管理操作'
+        if (!session.helloCompleted || !session.conn.capabilities.includes('binary-frames')) continue
+        if (frame.kind === FRAME_KIND.PTY_FENCED_WRITE && !session.conn.capabilities.includes('fenced-write')) continue
+
+        const liveFrameAuth = deps.devices.authorizePublicKey(session.publicKey)
+        if (!isLiveTrustedDevice(liveFrameAuth, session.deviceId)) {
+          session.conn.trusted = false
+          session.destroy(true, 4003, 'Device trust expired or revoked')
+          continue
+        }
+        session.conn.trusted = true
+        deps.devices.touchActiveDevice?.(session.deviceId)
+
+        if (frame.kind === FRAME_KIND.PTY_WRITE) {
+          const decoded = decodePtyWritePayload(frame.payload)
+          if (decoded.ok && authorizeRemote(session, 'pty.write', { sessionId: decoded.value.sessionId }).allowed) {
+            deps.bridge.onPtyWrite(session.conn, decoded.value.sessionId, decoded.value.data)
+          }
+        } else if (frame.kind === FRAME_KIND.PTY_FENCED_WRITE) {
+          const decoded = decodePtyFencedWritePayload(frame.payload)
+          if (
+            decoded.ok &&
+            authorizeRemote(session, 'pty.fencedWrite', { sessionId: decoded.value.sessionId }).allowed
+          ) {
+            deps.bridge.onPtyFencedWrite(
+              session.conn,
+              decoded.value.sessionId,
+              decoded.value.expectedFgPgid,
+              decoded.value.data
             )
-          })
-          continue
+          }
+        } else if (frame.kind === FRAME_KIND.PTY_FLOW) {
+          const decoded = decodePtyFlowPayload(frame.payload)
+          if (decoded.ok && authorizeRemote(session, 'pty.flow', { sessionId: decoded.value.sessionId }).allowed) {
+            deps.bridge.onPtyFlow(session.conn, decoded.value.sessionId, decoded.value.action)
+          }
         }
-
-        const response = await deps.bridge.onRpcRequest(session.conn, req)
-        sendReply(response)
-        continue
-      }
-
-      if (!session.helloCompleted || !session.conn.capabilities.includes('binary-frames')) continue
-      if (frame.kind === FRAME_KIND.PTY_FENCED_WRITE && !session.conn.capabilities.includes('fenced-write')) continue
-
-      const liveFrameAuth = deps.devices.authorizePublicKey(session.publicKey)
-      if (!liveFrameAuth || liveFrameAuth.fullTrust !== true) {
-        session.conn.fullTrust = false
-        session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
-        session.destroy(true, 4003, 'Device trust expired or revoked')
-        continue
-      }
-      deps.devices.touchActiveDevice?.(session.deviceId)
-
-      const frameCaps = deps.devices.capabilities
-        ? normalizeDeviceCapabilities(deps.devices.capabilities(session.deviceId))
-        : normalizeDeviceCapabilities({
-            ...(session.conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES),
-            multiHost: deps.devices.multiHost(session.deviceId)
-          })
-      session.conn.deviceCapabilities = frameCaps
-      session.conn.multiHost = frameCaps.multiHost ? true : undefined
-
-      if (frame.kind === FRAME_KIND.PTY_WRITE) {
-        const decoded = decodePtyWritePayload(frame.payload)
-        if (decoded.ok && authorizeRemote(session, 'pty.write', { sessionId: decoded.value.sessionId }).allowed) {
-          deps.bridge.onPtyWrite(session.conn, decoded.value.sessionId, decoded.value.data)
-        }
-      } else if (frame.kind === FRAME_KIND.PTY_FENCED_WRITE) {
-        const decoded = decodePtyFencedWritePayload(frame.payload)
-        if (decoded.ok && authorizeRemote(session, 'pty.fencedWrite', { sessionId: decoded.value.sessionId }).allowed) {
-          deps.bridge.onPtyFencedWrite(
-            session.conn,
-            decoded.value.sessionId,
-            decoded.value.expectedFgPgid,
-            decoded.value.data
-          )
-        }
-      } else if (frame.kind === FRAME_KIND.PTY_FLOW) {
-        const decoded = decodePtyFlowPayload(frame.payload)
-        if (decoded.ok && authorizeRemote(session, 'pty.flow', { sessionId: decoded.value.sessionId }).allowed) {
-          deps.bridge.onPtyFlow(session.conn, decoded.value.sessionId, decoded.value.action)
-        }
-      }
       }
     } catch (error) {
       if (!session.closed) {
@@ -792,14 +747,16 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           {
             compatTag: payload.compatTag,
             protocolVersion: payload.protocolVersion,
-            capabilities: payload.capabilities ?? [], maxFrameBytes: payload.maxFrameBytes
+            capabilities: payload.capabilities ?? [],
+            maxFrameBytes: payload.maxFrameBytes
           },
           { layer: 'e2ee', localVersion }
         )
         if (!parsedCompat.ok) {
           const compatError: ProtocolCompatError = {
             ...parsedCompat.error,
-            upgradeTarget: parsedCompat.error.code === 'LEGACY_PRE_BASELINE' ? 'frontend' : parsedCompat.error.upgradeTarget
+            upgradeTarget:
+              parsedCompat.error.code === 'LEGACY_PRE_BASELINE' ? 'frontend' : parsedCompat.error.upgradeTarget
           }
           deps.sendRelay(hubId, deviceId, channelId, {
             kind: 'e2ee.close',
@@ -1010,22 +967,16 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           return true
         }
         const existingDevice = deps.devices.authorizePublicKey(hs.publicKey)
-        if (existingDevice?.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(hs.deviceId)) {
-          const existingCaps = existingDevice.capabilities
-            ? normalizeDeviceCapabilities(existingDevice.capabilities)
-            : resolveLiveDeviceCapabilities(hs.deviceId, existingDevice.multiHost)
+        if (isLiveTrustedDevice(existingDevice, hs.deviceId)) {
           deps.sendRelay(hubId, fromId, channelId, {
             kind: 'e2ee.state',
-            state: 'authorized',
-            multiHost: existingCaps.multiHost
+            state: 'authorized'
           })
           openAuthorizedSession(
             hubId,
             channelId,
             hs.deviceId,
             hs.publicKey,
-            existingCaps,
-            existingDevice.fullTrust === true,
             e2ee,
             hs.negotiation
           )
@@ -1122,7 +1073,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           channelId,
           code: sasCode,
           expiresAtMs,
-          approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>, fullTrust?: boolean, expiresInDays?: number): boolean {
+          approve(expiresInDays?: number): boolean {
             const pendingEntry = awaitingApproval.get(mapKey)
             awaitingApproval.delete(mapKey)
             if (!pendingEntry || pendingEntry.requestId !== requestId || now() > expiresAtMs) {
@@ -1135,12 +1086,6 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               return false
             }
             recentDenied.delete(hs.deviceId)
-            const approvedCaps = capabilities !== undefined
-              ? normalizeDeviceCapabilities(capabilities)
-              : normalizeDeviceCapabilities({
-                  ...DEFAULT_DEVICE_CAPABILITIES,
-                  multiHost
-                })
             // Register device in allowedClients BEFORE consuming the one-time invite so
             // hub/router syncNodePolicy does not evict this client with 4003 during promotion.
             deps.devices.approvePublicKey({
@@ -1149,18 +1094,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               hubId,
               canonicalHubKey: hs.canonicalHubKey,
               hubName,
-              fullTrust: fullTrust === true,
-              ...(expiresInDays !== undefined ? { expiresInDays } : {}),
-              multiHost: approvedCaps.multiHost,
-              capabilities: approvedCaps
+              ...(expiresInDays !== undefined ? { expiresInDays } : {})
             })
             deps.consumeInvite(boundInviteId)
             deps.onAuthPolicyChanged()
-            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, approvedCaps, fullTrust === true, e2ee, hs.negotiation)
+            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, e2ee, hs.negotiation)
             deps.sendRelay(hubId, fromId, channelId, {
               kind: 'e2ee.state',
-              state: 'authorized',
-              multiHost: approvedCaps.multiHost
+              state: 'authorized'
             })
             return true
           },
@@ -1192,6 +1133,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         const session = activeSessions.get(mapKey)
         if (!session) return false
         if (deps.securityAudit?.isDeviceRevoked(session.deviceId)) {
+          session.conn.trusted = false
           session.destroy(true, 4003, 'Device authorization revoked')
           return true
         }
@@ -1253,25 +1195,12 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       }
     },
 
-    syncDeviceCapabilities(deviceId: string, _nextCaps: DeviceCapabilities): void {
-      for (const session of [...activeSessions.values()]) {
-        if (session.deviceId !== deviceId || session.closed) continue
-        session.conn.fullTrust = false
-        session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
-        session.conn.multiHost = undefined
-        deps.bridge.onPermissionsChanged?.(session.conn)
-        session.destroy(true, 4003, 'Device trust requires reconfirmation')
-      }
-    },
-
     disconnectDevice(deviceId: string, closeCode = 4003): void {
       for (const [, session] of [...activeSessions]) {
         if (session.deviceId === deviceId) {
-          // Immediately clear in-memory capabilities so any in-flight async RPC
+          // Immediately clear in-memory trust so any in-flight async RPC
           // fails closed on recheck before the socket close finishes (SEC-02).
-          session.conn.fullTrust = false
-          session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
-          session.conn.multiHost = undefined
+          session.conn.trusted = false
           deps.bridge.onPermissionsChanged?.(session.conn)
           session.destroy(true, closeCode, 'Device authorization revoked')
         }

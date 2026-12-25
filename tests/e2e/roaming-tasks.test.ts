@@ -46,48 +46,6 @@ async function pairAndAuthorize(
     await left.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
   })
   await pairPromise
-  await left.manage('authorize', {
-    nodeId: right.nodeId,
-    grant: 'write',
-    taskRead: true,
-    taskWrite: true,
-    taskExecute: true,
-    delegatedCapCeiling: {
-      workspaceRead: true,
-      agentChat: true,
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      approvalStandard: true,
-      approvalHighRisk: false,
-      terminalRead: false,
-      terminalControl: false,
-      adminSettings: false,
-      multiHost: false
-    }
-  })
-  await right.manage('authorize', {
-    nodeId: left.nodeId,
-    grant: 'write',
-    taskRead: true,
-    taskWrite: true,
-    taskExecute: true,
-    delegatedCapCeiling: {
-      workspaceRead: true,
-      agentChat: true,
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      approvalStandard: true,
-      approvalHighRisk: false,
-      terminalRead: false,
-      terminalControl: false,
-      adminSettings: false,
-      multiHost: false
-    }
-  })
-  await left.manage('confirmFullTrust', { nodeId: right.nodeId })
-  await right.manage('confirmFullTrust', { nodeId: left.nodeId })
   await vi.waitFor(
     async () => {
       const sl = (await left.status()).peers.find((p) => p.nodeId === right.nodeId)

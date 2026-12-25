@@ -41,7 +41,7 @@ export type {
   BotEvent,
   ServerEvent
 } from './internal/domain-events.js'
-export type { LanAccess, LanRequest, LanDevice } from './internal/lan.js'
+export type { LanAccess } from './internal/lan.js'
 export {
   HUB_LINK_STATES,
   PEER_LINK_STATES,

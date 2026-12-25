@@ -5,8 +5,6 @@ import type { ConnectionPeerHost, NodeCatalogEntry, NodesController } from './no
 export interface ConnectionRuntimeSnapshot {
   readonly conn: ConnectionSnapshot
   readonly remote: boolean
-  readonly canManageLan: boolean
-  readonly multiHost: boolean
   readonly connectionKey: string
   readonly localName: string
   readonly writableHosts: readonly ConnectionPeerHost[]
@@ -20,8 +18,6 @@ function createInitialRuntimeSnapshot(): ConnectionRuntimeSnapshot {
   return {
     conn,
     remote,
-    canManageLan: conn.serverInfo?.canManageLan === true,
-    multiHost: remote && conn.serverInfo?.multiHost === true,
     connectionKey: '',
     localName: 'Local',
     writableHosts: [],
@@ -48,8 +44,6 @@ export function publishConnectionRuntime(next: ConnectionRuntimeSnapshot): void 
   if (
     currentSnapshot.conn === next.conn &&
     currentSnapshot.remote === next.remote &&
-    currentSnapshot.canManageLan === next.canManageLan &&
-    currentSnapshot.multiHost === next.multiHost &&
     currentSnapshot.connectionKey === next.connectionKey &&
     currentSnapshot.localName === next.localName &&
     currentSnapshot.writableHosts === next.writableHosts &&

@@ -19,11 +19,13 @@ describe('SEC-11 Local Surface & HTTP Security Hardening (M1)', () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'hb-sec11-img-'))
     onTestFinished(() => rmSync(tempDir, { recursive: true, force: true }))
 
+    const harborHome = path.join(tempDir, 'harbor-home')
     const workspaceDir = path.join(tempDir, 'workspace')
-    const attachmentsDir = path.join(tempDir, 'chat-attachments')
-    const assetsDir = path.join(tempDir, 'conversation-assets')
+    const attachmentsDir = path.join(harborHome, 'data', 'chat-attachments')
+    const assetsDir = path.join(harborHome, 'data', 'conversation-assets')
+    const harborConfigDir = path.join(harborHome, 'config')
     const outsideDir = path.join(tempDir, 'outside')
-    for (const dir of [workspaceDir, attachmentsDir, assetsDir, outsideDir]) {
+    for (const dir of [workspaceDir, attachmentsDir, assetsDir, harborConfigDir, outsideDir]) {
       mkdirSync(dir, { recursive: true })
     }
 
@@ -31,6 +33,7 @@ describe('SEC-11 Local Surface & HTTP Security Hardening (M1)', () => {
     const wsSvg = path.join(workspaceDir, 'vector.svg')
     const attPng = path.join(attachmentsDir, 'att.png')
     const convPng = path.join(assetsDir, 'conv.png')
+    const internalHarborPng = path.join(harborConfigDir, 'internal.png')
     const secretPng = path.join(outsideDir, 'secret.png')
     const symlinkEscape = path.join(workspaceDir, 'symlink-escape.png')
 
@@ -38,6 +41,7 @@ describe('SEC-11 Local Surface & HTTP Security Hardening (M1)', () => {
     writeFileSync(wsSvg, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
     writeFileSync(attPng, TINY_PNG)
     writeFileSync(convPng, TINY_PNG)
+    writeFileSync(internalHarborPng, TINY_PNG)
     writeFileSync(secretPng, TINY_PNG)
     symlinkSync(secretPng, symlinkEscape)
 
@@ -46,7 +50,8 @@ describe('SEC-11 Local Surface & HTTP Security Hardening (M1)', () => {
       host: '127.0.0.1',
       port: 0,
       token,
-      getLocalImageRoots: () => [workspaceDir, attachmentsDir, assetsDir],
+      harborHome,
+      getLocalImageRoots: () => [workspaceDir, attachmentsDir, assetsDir, harborConfigDir],
       handler: { onRpcRequest: async (_c, req) => ({ id: req.id, result: {} }) }
     })
     expect(started.ok).toBe(true)
@@ -73,9 +78,10 @@ describe('SEC-11 Local Surface & HTTP Security Hardening (M1)', () => {
       expect(res.headers.get('x-content-type-options')).toBe('nosniff')
     }
 
-    // Blocks outside directory, .. traversal, and symlink escape
+    // Blocks outside directory, harborHome internal sensitive directory, .. traversal, and symlink escape
     for (const blockedFile of [
       secretPng,
+      internalHarborPng,
       path.join(workspaceDir, '..', 'outside', 'secret.png'),
       symlinkEscape
     ]) {

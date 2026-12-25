@@ -3,7 +3,6 @@ import {
   RPC_METHOD,
   parseResourceRef,
   resourceHost,
-  type DefaultsRow,
   type RequestResults,
   type ResourceMediaKind
 } from '@harbor/contracts'
@@ -11,7 +10,6 @@ import { isLanClient, sharedProtocolClient as client } from '../protocol-client/
 
 type Scope = { sessionId?: string; turnId?: string; host?: string }
 type Part = RequestResults['resource.read']
-type SettingsSnapshot = RequestResults['settings.read']
 
 export interface ResourceProbeMeta {
   readonly size: number
@@ -22,45 +20,11 @@ export interface ResourceProbeMeta {
   readonly initialChunk?: Uint8Array<ArrayBuffer>
 }
 
-async function appendLocalResourceRoot(dir: string): Promise<void> {
-  const trimmed = dir.trim()
-  if (!trimmed) throw Error('目录路径不能为空')
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const readRes = await client.request('settings.read', {})
-    if (!readRes.ok) throw Error(readRes.error.message)
-    const snapshot = readRes.value as SettingsSnapshot
-    const existing: DefaultsRow =
-      snapshot.rows.find((row) => row.scope === 'global' && row.id === '') ?? {
-        scope: 'global',
-        id: '',
-        version: 0,
-        values: {}
-      }
-    const currentRoots = existing.values.resourceRoots ?? []
-    if (currentRoots.includes(trimmed)) return
-    const nextRow: DefaultsRow = {
-      ...existing,
-      values: {
-        ...existing.values,
-        resourceRoots: [...currentRoots, trimmed]
-      }
-    }
-    const saveRes = await client.request('settings.save', nextRow)
-    if (saveRes.ok) return
-    if (saveRes.error.code === 'CONFLICT' && attempt === 0) continue
-    throw Error(saveRes.error.message)
-  }
-}
-
 function toResourceError(resError: { readonly message: string; readonly details?: Record<string, unknown> }): Error {
   return Object.assign(Error(resError.message), {
     code:
       typeof resError.details?.resourceCode === 'string'
         ? resError.details.resourceCode
-        : undefined,
-    suggestedRoot:
-      typeof resError.details?.suggestedRoot === 'string'
-        ? resError.details.suggestedRoot
         : undefined
   })
 }
@@ -90,7 +54,6 @@ export function useResources({
                 parent: parent ? parseResourceRef(parent).path : ''
               })
           : undefined,
-      authorizeRoot: !forward ? appendLocalResourceRoot : undefined,
       async probe(rawPath: string, signal: AbortSignal, rawParent?: string): Promise<ResourceProbeMeta> {
         if (!sessionId || !turnId) throw Error('Not an available resource')
         const path = parseResourceRef(rawPath).path
@@ -142,7 +105,8 @@ export function useResources({
         signal: AbortSignal,
         rawParent?: string,
         onProgress?: (loaded: number, total: number) => void,
-        seed?: ResourceProbeMeta
+        seed?: ResourceProbeMeta,
+        options?: { readonly autoInline?: boolean }
       ) {
         if (!sessionId || !turnId) throw Error('Not an available resource')
         const path = parseResourceRef(rawPath).path
@@ -173,7 +137,8 @@ export function useResources({
               path,
               parent,
               offset,
-              revision
+              revision,
+              ...(options?.autoInline ? { autoInline: true } : {})
             },
             undefined,
             { signal }

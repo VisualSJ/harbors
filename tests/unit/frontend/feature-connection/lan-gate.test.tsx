@@ -610,7 +610,7 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
                 type: 'hub.relay',
                 fromId: targetNodeId,
                 toId: this.clientId,
-                payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false },
+                payload: { kind: 'e2ee.state', state: 'authorized' },
                 channelId
               })
             })

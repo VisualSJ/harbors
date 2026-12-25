@@ -4,17 +4,14 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
-  arbitrateTaskSafetyMode,
   buildTaskPromptContext,
   createHarborError,
-  DEFAULT_DEVICE_CAPABILITIES,
   err,
   formatTaskPrompt,
   ok,
   RPC_METHOD,
   type AgentEvent,
   type BotRecord,
-  type DeviceCapabilities,
   type IAgentAdapter,
   type IAgentRegistry,
   type IPtyRuntime,
@@ -71,9 +68,7 @@ function makeFakeConn(
   opts: {
     clientKind: 'frontend' | 'remote'
     deviceId?: string
-    multiHost?: boolean
-    deviceCapabilities?: DeviceCapabilities
-    fullTrust?: boolean
+    trusted?: boolean
   }
 ): { conn: DispatcherConnection; sentEvents: ServerEvent[] } {
   const sentEvents: ServerEvent[] = []
@@ -82,9 +77,7 @@ function makeFakeConn(
     transport: 'ws',
     clientKind: opts.clientKind,
     deviceId: opts.deviceId,
-    multiHost: opts.multiHost,
-    deviceCapabilities: opts.deviceCapabilities,
-    fullTrust: opts.fullTrust,
+    trusted: opts.trusted,
     capabilities: [],
     sendFrame: () => true,
     sendEvent: (ev) => {
@@ -191,66 +184,44 @@ it('persists native recurring modes and honors per-run launch overrides cleanly'
 })
 
 describe('Device revocation lifecycle hooks in createNodes', () => {
-
-  it('wires device revocation callback in createNodes to revoke grants on revokeDevice and taskExecute downgrade', async () => {
+  it('wires device revocation callback in createNodes to notify onDeviceRevoked on revokeDevice', async () => {
     const dir = makeTempDir('hb-m24-nodes-revoke-')
     const onDeviceRevoked = vi.fn()
-    const onDeviceTaskExecuteRevoked = vi.fn()
-    const capsByDevice = new Map<string, DeviceCapabilities>([
-      [
-        DEVICE_1,
-        {
-          ...DEFAULT_DEVICE_CAPABILITIES,
-          taskExecute: true
-        }
-      ]
-    ])
+    const activeDevices = new Set<string>([DEVICE_1])
     const nodes = createNodes({
       dataDir: dir,
       loopbackOnly: true,
       lanLoopbackOnly: true,
       devices: {
-        listHubDevices: () => [
-          {
-            deviceId: DEVICE_1,
-            name: 'Phone',
-            hubName: 'Local',
-            approvedAtMs: Date.now(),
-            expiresAtMs: Date.now() + 86_400_000,
-            multiHost: false,
-            capabilities: capsByDevice.get(DEVICE_1)
-          }
-        ],
-        allowedDeviceIds: () => [DEVICE_1],
+        listHubDevices: () =>
+          activeDevices.has(DEVICE_1)
+            ? [
+                {
+                  deviceId: DEVICE_1,
+                  name: 'Phone',
+                  hubName: 'Local',
+                  approvedAtMs: Date.now(),
+                  lastSeenAtMs: Date.now(),
+                  expiresAtMs: Date.now() + 86_400_000
+                }
+              ]
+            : [],
+        allowedDeviceIds: () => [...activeDevices],
         approvePublicKey: () => {
           throw Error('unused')
         },
         authorizePublicKey: () => undefined,
-        capabilities: (id) => capsByDevice.get(id) ?? { ...DEFAULT_DEVICE_CAPABILITIES, taskExecute: false },
-        setDeviceCapabilities: (id, next) => {
-          capsByDevice.set(id, { ...DEFAULT_DEVICE_CAPABILITIES, ...next })
-          return true
-        },
-        multiHost: () => false,
-        setMultiHost: () => true,
-        revoke: (id) => capsByDevice.delete(id),
+        setDeviceExpiry: () => false,
+        touchActiveDevice: () => false,
+        revoke: (id) => activeDevices.delete(id),
         sweep: () => {}
       },
       onDeviceRevoked,
-      onDeviceTaskExecuteRevoked,
       execute: async () => true,
       changed: () => {},
       openWorkbench: () => ({ call: async () => ({}), close: () => {} })
     })
     onTestFinished(() => nodes.close())
-
-    const downgraded = await nodes.manageHub({
-      action: 'setDeviceCapabilities',
-      deviceId: DEVICE_1,
-      capabilities: { ...DEFAULT_DEVICE_CAPABILITIES, taskExecute: false }
-    })
-    expect(downgraded.ok).toBe(true)
-    expect(onDeviceTaskExecuteRevoked).toHaveBeenCalledWith(DEVICE_1)
 
     const revoked = await nodes.manageHub({ action: 'revokeDevice', deviceId: DEVICE_1 })
     expect(revoked.ok).toBe(true)
@@ -258,8 +229,8 @@ describe('Device revocation lifecycle hooks in createNodes', () => {
   })
 })
 
-describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redaction', () => {
-  it('filters tasks while keeping workspaces/bots/sessions when taskRead=false, blocks taskSync independently, and filters task events & task counts', async () => {
+describe('Personal task access, syncTasks isolation & cross-host prompt redaction', () => {
+  it('grants paired personal devices full task access, rejects untrusted devices, and keeps syncTasks=false independently closed', async () => {
     const tasks = createTaskService(':memory:', { nodeId: HOST_A })
     onTestFinished(() => tasks.close())
     tasks.command({ action: 'create', fields: { title: 'Secret roadmap item', description: 'Top secret body' } })
@@ -285,18 +256,18 @@ describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redactio
       agentSupervisor: {}
     } as unknown as Parameters<typeof nodeResources>[0])
 
-    const filtered = (await run({ op: 'list' }, { nodeId: HOST_B, taskRead: false })) as {
+    const pairedList = (await run({ op: 'list' }, { nodeId: HOST_B, trusted: true })) as {
       workspaces?: unknown[]
       bots: unknown[]
       sessions: unknown[]
       tasks: unknown[]
     }
-    expect(filtered.workspaces).toHaveLength(1)
-    expect(filtered.bots).toHaveLength(1)
-    expect(filtered.sessions).toHaveLength(1)
-    expect(filtered.tasks).toEqual([])
+    expect(pairedList.workspaces).toHaveLength(1)
+    expect(pairedList.bots).toHaveLength(1)
+    expect(pairedList.sessions).toHaveLength(1)
+    expect(pairedList.tasks).toHaveLength(1)
+    await expect(run({ op: 'list' }, { nodeId: HOST_B, trusted: false })).rejects.toThrow('未授权')
 
-    // Dispatcher filters task.list, task.syncLog, task.unmergePreview, and task change events for taskRead=false
     const storage = createSqliteStorage(':memory:')
     onTestFinished(() => storage.close())
     const eventBus = createEventBus()
@@ -318,6 +289,20 @@ describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redactio
       }
     })
     onTestFinished(() => agentSupervisor.dispose())
+
+    const dir = makeTempDir('hb-m24-node-status-')
+    const nodes = createNodes({
+      dataDir: dir,
+      loopbackOnly: true,
+      lanLoopbackOnly: true,
+      getLocalTaskCount: () => tasks.list().length,
+      execute: async () => {
+        throw Error('should not execute')
+      },
+      changed: () => {},
+      openWorkbench: () => ({ call: async () => ({}), close: () => {} })
+    })
+    onTestFinished(() => nodes.close())
 
     const dispatcher = createRpcDispatcher({
       tasks,
@@ -352,72 +337,46 @@ describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redactio
     })
     onTestFinished(() => dispatcher.dispose())
 
-    const dir = makeTempDir('hb-m24-node-status-')
-    const nodes = createNodes({
-      dataDir: dir,
-      loopbackOnly: true,
-      lanLoopbackOnly: true,
-      getLocalTaskCount: () => tasks.list().length,
-      execute: async () => {
-        throw Error('should not execute')
-      },
-      changed: () => {},
-      openWorkbench: () => ({ call: async () => ({}), close: () => {} })
-    })
-    onTestFinished(() => nodes.close())
-
-    const noTaskReadCaps: DeviceCapabilities = {
-      ...DEFAULT_DEVICE_CAPABILITIES,
-      taskRead: false,
-      multiHost: true
-    }
-    const { conn: noTaskConn, sentEvents: noTaskEvents } = makeFakeConn('c-no-task', {
+    const { conn: untrustedConn } = makeFakeConn('c-untrusted', {
       clientKind: 'remote',
-      deviceId: 'dev-no-task',
-      multiHost: true,
-      deviceCapabilities: noTaskReadCaps
+      deviceId: 'dev-untrusted',
+      trusted: false
     })
-    const { conn: withTaskConn, sentEvents: withTaskEvents } = makeFakeConn('c-with-task', {
+    const { conn: trusted, sentEvents: trustedEvents } = makeFakeConn('c-trusted', {
       clientKind: 'remote',
-      deviceId: 'dev-with-task',
-      multiHost: true,
-      deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, taskRead: true, multiHost: true }
+      deviceId: DEVICE_1,
+      trusted: true
     })
 
-    dispatcher.handler.onConnect(noTaskConn)
-    dispatcher.handler.onConnect(withTaskConn)
+    dispatcher.handler.onConnect(untrustedConn)
+    dispatcher.handler.onConnect(trusted)
 
-    // RPC reads blocked when taskRead=false
+    // Untrusted connection rejected across all task RPCs
     for (const method of [RPC_METHOD.TASK_LIST, RPC_METHOD.TASK_SYNC_LOG, RPC_METHOD.TASK_UNMERGE_PREVIEW]) {
-      const res = await dispatcher.handler.onRpcRequest(noTaskConn, {
+      const res = await dispatcher.handler.onRpcRequest(untrustedConn, {
         id: `r-${method}`,
         method,
         params: method === RPC_METHOD.TASK_UNMERGE_PREVIEW ? { fromNodeId: HOST_B } : {}
       })
-      expect(res.error?.code, `${method} must be rejected without taskRead`).toBe('UNAUTHORIZED')
+      expect(res.error?.code).toBe('UNAUTHORIZED')
     }
 
-    // node.status strips localTaskCount when taskRead=false
-    const statusNoTask = await nodes.request('node.status', {}, noTaskConn)
-    expect((statusNoTask as { localTaskCount?: number }).localTaskCount).toBeUndefined()
-    const statusWithTask = await nodes.request('node.status', {}, withTaskConn)
+    // Paired personal device sees localTaskCount, receives task events, and creates personal automation without executionGrant coupling
+    const statusWithTask = await nodes.request('node.status', {}, trusted)
     expect((statusWithTask as { localTaskCount?: number }).localTaskCount).toBe(1)
 
-    // node.changed(topic: 'tasks') filtered when taskRead=false, delivered when taskRead=true
     eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host: HOST_A, topic: 'tasks' } })
-    eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host: HOST_A, topic: 'catalog' } })
-    expect(noTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'tasks')).toBe(false)
-    expect(noTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'catalog')).toBe(true)
-    expect(withTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'tasks')).toBe(true)
+    expect(trustedEvents.some((e) => e.kind === 'node' && e.payload.topic === 'tasks')).toBe(true)
 
-    // A confirmed device creates personal automation without legacy executionGrant coupling
-    const { conn: trusted } = makeFakeConn('trusted', {
-      clientKind: 'remote', deviceId: DEVICE_1, fullTrust: true,
-      deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, taskExecute: true }
-    })
     const created = await dispatcher.handler.onRpcRequest(trusted, {
-      id: 'personal', method: RPC_METHOD.TASK_CHANGE,
-      params: { action: 'create', fields: { title: 'Personal automation', assigneeBotId: 'bot-1', launchSafetyMode: 'bypass' }, at: Date.now() + 3_600_000, minutes: 60 }
+      id: 'personal',
+      method: RPC_METHOD.TASK_CHANGE,
+      params: {
+        action: 'create',
+        fields: { title: 'Personal automation', assigneeBotId: 'bot-1', launchSafetyMode: 'bypass' },
+        at: Date.now() + 3_600_000,
+        minutes: 60
+      }
     })
     expect(created.error).toBeUndefined()
     const personal = tasks.list().find((t) => t.title === 'Personal automation')!
@@ -425,9 +384,7 @@ describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redactio
     expect(personal.launchSafetyMode).toBe('bypass')
 
     // syncTasks=false independently blocks op: 'taskSync'
-    await expect(
-      nodes.callPeer(HOST_B, { op: 'taskSync', versionVector: {} })
-    ).rejects.toThrow()
+    await expect(nodes.callPeer(HOST_B, { op: 'taskSync', versionVector: {} })).rejects.toThrow()
   })
 
   it('redacts sensitive canary secrets and wraps cross-host completionNote/sessionPreview in non-confusable boundary blocks', () => {
@@ -615,32 +572,8 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     }
   })
 
-  it('arbitrates #84 strict-only across start/take/reopen/runNow/confirmMissedRun/recurring/catch_up_once/onTaskSynced/delegate.start', async () => {
-    expect(
-      arbitrateTaskSafetyMode({
-        requestedMode: 'plan',
-        targetCeilingMode: 'auto',
-        isRemoteOrCrossHost: false
-      })
-    ).toEqual({ ok: true, effectiveMode: 'plan' })
-
-    expect(
-      arbitrateTaskSafetyMode({
-        requestedMode: 'bypass',
-        targetCeilingMode: 'auto',
-        isRemoteOrCrossHost: true
-      }).ok
-    ).toBe(false)
-
-    expect(
-      arbitrateTaskSafetyMode({
-        requestedMode: 'auto',
-        targetCeilingMode: 'default',
-        isRemoteOrCrossHost: true
-      }).ok
-    ).toBe(false)
-
-    // Cross-host delegate.start arbitration in nodeResources
+  it('honors task launch modes across start/take/reopen/runNow/confirmMissedRun/recurring/catch_up_once/delegate.start while blocking non-task nativeLaunchMode injection', async () => {
+    // Cross-host delegate.start in nodeResources
     const createStructuredAgent = vi.fn().mockResolvedValue(
       ok({
         sessionId: 'sess_task_cross_1',
@@ -666,21 +599,24 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
         prompt: 'Inspect',
         safetyMode: 'plan'
       },
-      { nodeId: HOST_A }
+      { nodeId: HOST_A, trusted: true }
     )
     expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'plan' }))
     const nativeRequest = {
-      op: 'delegate' as const, action: 'start' as const,
+      op: 'delegate' as const,
+      action: 'start' as const,
       reservedSessionId: 'sess_task_cross_native',
       origin: { sessionId: 'sess_task_cross_native', botId: 'harbor-task' },
-      botId: 'B', title: 'Native', prompt: 'Inspect',
+      botId: 'B',
+      title: 'Native',
+      prompt: 'Inspect',
       nativeLaunchMode: { agent: 'claude', value: 'native-special' }
     }
     // Non-task Bot delegation cannot inject nativeLaunchMode
     await expect(
-      run({ ...nativeRequest, origin: { sessionId: 'parent', botId: 'A' } }, { nodeId: HOST_A })
+      run({ ...nativeRequest, origin: { sessionId: 'parent', botId: 'A' } }, { nodeId: HOST_A, trusted: true })
     ).rejects.toThrow(/仅任务委派/)
-    await run(nativeRequest, { nodeId: HOST_A, fullTrust: true })
+    await run(nativeRequest, { nodeId: HOST_A, trusted: true })
     expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ nativeLaunchMode: nativeRequest.nativeLaunchMode }))
 
     // Full task lifecycle dispatch + runNow launch overrides + catch_up_once + business-plugins

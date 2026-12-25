@@ -194,7 +194,7 @@ frontend/
 ├── feature-agent-chat/  # [Level 3] 原生 Agent / Bot 聊天视图 -> design-system, plugin-api, state-agents, state-resources, state-settings, markdown-renderer, agent-ui
 ├── feature-task/        # [Level 2] 独立可选任务看板（清单、三栏看板、层级、循环规则与只读对话镜像）-> design-system, state-tasks, markdown-renderer, plugin-api
 ├── feature-developer/   # [Level 2] 目标主机只读诊断和调用链视图，组合入口注入读取函数 -> design-system
-├── feature-agent/       # [Level 3] Agent 全局默认、适配器管理、授权目录与配额菜单插件 -> plugin-api, state-agents, state-workspaces, state-settings, agent-ui, design-system
+├── feature-agent/       # [Level 3] Agent 全局默认、适配器管理与配额菜单插件 -> plugin-api, state-agents, state-workspaces, state-settings, agent-ui, design-system
 ├── feature-bot/         # [Level 3] Bot 侧栏、资料、人设、记忆、默认设置与会话操作插件 -> plugin-api, state-bots, state-agents, state-settings, agent-ui, design-system
 ├── feature-connection/  # [Level 3] 启动前门禁、顶栏/窄轨连接挂件与三子页连接/多机/设备管理插件 -> plugin-api, state-connection, design-system
 ├── app-shell/           # [Level 4] 工作台导航、插件槽位承载、资源校验与会话展示上下文（严禁依赖任何业务 feature-*）-> workbench, feature-settings, agent-ui, design-system, plugin-api, protocol-client, state-agents, state-bots, state-connection, state-settings, state-terminals, state-workspaces

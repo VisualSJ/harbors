@@ -39,7 +39,6 @@ export {
   NodesContext,
   connected,
   defaultHostStorageKey,
-  isPeerReadOnly,
   mergeCatalogWithOverlay,
   peerName,
   retainedOffline,

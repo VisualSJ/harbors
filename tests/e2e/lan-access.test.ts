@@ -59,7 +59,6 @@ async function openE2eeBrowser(input: {
     state: string
     code?: string
     expiresAtMs?: number
-    multiHost?: boolean
   }> = []
   const stateBus = new EventEmitter()
   const replies = new EventEmitter()
@@ -179,7 +178,7 @@ async function openE2eeBrowser(input: {
 
   const [initialState] = (await once(stateBus, 'state', {
     signal: AbortSignal.timeout(5000)
-  })) as [{ state: string; code?: string; multiHost?: boolean }]
+  })) as [{ state: string; code?: string }]
 
   let rpcSeq = 0
   async function call(method: string, params?: unknown): Promise<RpcResponse> {
@@ -202,7 +201,7 @@ async function openE2eeBrowser(input: {
   async function waitNextState() {
     const [next] = (await once(stateBus, 'state', {
       signal: AbortSignal.timeout(5000)
-    })) as [{ state: string; code?: string; multiHost?: boolean }]
+    })) as [{ state: string; code?: string }]
     return next
   }
 
@@ -220,7 +219,7 @@ async function openE2eeBrowser(input: {
       clientKind: 'remote',
       deviceId: clientId
     })
-    for (const field of ['canManageLan', 'socketPath', 'wsUrl', 'frontendIntegrity']) {
+    for (const field of ['socketPath', 'wsUrl', 'frontendIntegrity']) {
       expect(hello.result).not.toHaveProperty(field)
     }
     return hello.result as Record<string, unknown>
@@ -369,12 +368,10 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
       await cli.call(RPC_METHOD.HUB_MANAGE, {
         action: 'decidePairing',
         requestId: pendingReq.requestId,
-        allow: true,
-        fullTrust: true,
-        multiHost: false
+        allow: true
       })
     )
-    expect(await waitAuth).toMatchObject({ state: 'authorized', multiHost: true })
+    expect(await waitAuth).toMatchObject({ state: 'authorized' })
     const helloInfo = await phone.sendHello()
     expect(helloInfo).not.toHaveProperty('frontendIntegrity')
     const deviceId = phone.clientId
@@ -397,7 +394,7 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     }
     expect((await phone.call(RPC_METHOD.AGENT_HOOK, {})).error?.code).toBe('UNAUTHORIZED')
 
-    // 4. Pair a multiHost=true tablet, verify node.status works, then revoke and confirm 4003 disconnect!
+    // 4. Pair a second personal device (tablet), verify node.status works, then revoke and confirm 4003 disconnect!
     const inviteRes3 = unwrap(
       await cli.call<HubStatus & { invite: { url: string } }>(RPC_METHOD.HUB_MANAGE, {
         action: 'createInvite',
@@ -421,8 +418,7 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         action: 'decidePairing',
         requestId: tabletReq.requestId,
         allow: true,
-        fullTrust: true,
-        multiHost: true
+        expiresInDays: 7
       })
     )
     await tabletWait
@@ -432,7 +428,6 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     for (const method of ['daemon.plugins', 'attachment.upload', 'agent.subscribe', 'terminal.attach']) {
       expect((await tablet.call(method, { action: 'status' })).error?.code).toBe('UNAVAILABLE')
     }
-    expect(tabletHello).toMatchObject({ multiHost: true })
     expect((await tablet.call(RPC_METHOD.NODE_STATUS)).error).toBeUndefined()
 
     const tabletClosed = once(tablet.ws, 'close')
