@@ -1,4 +1,5 @@
 export {
+  createAdapter,
   createCodexAdapter
 } from './internal/adapter.js'
 export {

@@ -1,0 +1,27 @@
+{
+  "id": "antigravity",
+  "displayName": "Antigravity (agy)",
+  "version": "0.1.0",
+  "adapterApiVersion": "1.0",
+  "minHarborVersion": "0.1.0",
+  "description": "Interactive coding agent by Google with tool approvals and multi-turn chat",
+  "descriptionZh": "Google 编程助手，支持多轮对话和工具审批",
+  "driver": "custom",
+  "entry": "./index.ts",
+  "defaultCommand": "agy",
+  "modelInput": "catalog",
+  "supportsStructured": true,
+  "supportsPty": true,
+  "supportsConfig": true,
+  "supportsInterrupt": true,
+  "supportsResume": true,
+  "supportsExternalDiscovery": true,
+  "supportsQuota": true,
+  "quotaMode": "active",
+  "attachmentCapabilities": {
+    "images": true,
+    "files": true
+  },
+  "icon": "sparkles",
+  "installHint": "Install Antigravity CLI (agy) and ensure ~/.local/bin is on PATH"
+}

@@ -7,7 +7,8 @@ import {
   parseAllowedOrigins,
   RPC_METHOD,
   type DaemonAutostartResult,
-  type HarborError
+  type HarborError,
+  type PluginStatus
 } from '@harbor/contracts'
 import {
   connectRpcClient,
@@ -404,6 +405,88 @@ async function handleAutostart(input: DaemonCommandInput): Promise<DaemonCommand
   }
 }
 
+async function handleModules(input: DaemonCommandInput): Promise<DaemonCommandResult> {
+  const action = input.positionals[0] ?? 'status'
+  const harborHome = input.harborHome ?? resolveHarborHome()
+  if (action === 'check-downgrade') {
+    const explicitServerEntry =
+      typeof input.flags['server-entry'] === 'string' ? input.flags['server-entry'] : undefined
+    const compat = await checkBusinessCompatibility(harborHome, explicitServerEntry)
+    if (!compat.ok) return { exitCode: 1, error: compat.error }
+    return {
+      exitCode: 0,
+      data: { compatible: true },
+      text: 'Business selection compatibility verified'
+    }
+  }
+  const toggle = action === 'enable' || action === 'disable'
+  const target = input.positionals[1]
+  if (toggle && target !== 'task' && target !== 'bot') {
+    return {
+      exitCode: 2,
+      error: createHarborError(
+        'INVALID_ARGUMENT',
+        'Expected "task" or "bot". Usage: harbor daemon modules <status|enable|disable|check-downgrade> [task|bot]'
+      )
+    }
+  }
+  if (!toggle && action !== 'status') {
+    return {
+      exitCode: 2,
+      error: createHarborError(
+        'INVALID_ARGUMENT',
+        `Unknown modules action "${action}". Usage: harbor daemon modules <status|enable|disable|check-downgrade> [task|bot]`
+      )
+    }
+  }
+  const clientRes = await connectRpcClient({ harborHome, autoStart: false })
+  if (!clientRes.ok) {
+    return { exitCode: 1, error: clientRes.error }
+  }
+  try {
+    const statusRes = await clientRes.value.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, {
+      action: 'status',
+      businessVersion: 1
+    })
+    if (!statusRes.ok) return { exitCode: 1, error: statusRes.error }
+    if (!toggle) {
+      return {
+        exitCode: 0,
+        data: statusRes.value,
+        text: JSON.stringify(statusRes.value, null, 2)
+      }
+    }
+    const row = statusRes.value.find((item) => item.id === target)
+    if (
+      row?.business?.version !== 1 ||
+      typeof row.business.generation !== 'string' ||
+      !row.business.generation ||
+      !row.revision
+    ) {
+      return {
+        exitCode: 1,
+        error: createHarborError('UNAVAILABLE', 'Host does not support business control v1')
+      }
+    }
+    const reply = await clientRes.value.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, {
+      action: 'setEnabled',
+      businessVersion: 1,
+      id: target,
+      enabled: action === 'enable',
+      generation: row.business.generation,
+      revision: row.revision
+    })
+    if (!reply.ok) return { exitCode: 1, error: reply.error }
+    return {
+      exitCode: 0,
+      data: reply.value,
+      text: JSON.stringify(reply.value, null, 2)
+    }
+  } finally {
+    await clientRes.value.close()
+  }
+}
+
 export async function runDaemonCommand(
   input: DaemonCommandInput
 ): Promise<DaemonCommandResult> {
@@ -432,12 +515,14 @@ export async function runDaemonCommand(
       return handleStatus(input)
     case 'autostart':
       return handleAutostart(input)
+    case 'modules':
+      return handleModules(input)
     default:
       return {
         exitCode: 2,
         error: createHarborError(
           'INVALID_ARGUMENT',
-          `Unknown daemon subcommand "${input.subcommand ?? ''}". Usage: harbor daemon <start|restart|stop|status|autostart> [--json]`
+          `Unknown daemon subcommand "${input.subcommand ?? ''}". Usage: harbor daemon <start|restart|stop|status|autostart|modules> [--json]`
         )
       }
   }

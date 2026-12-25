@@ -1,6 +1,9 @@
 import {
+  ADAPTER_API_VERSION,
   createHarborError,
   err,
+  HARBOR_VERSION,
+  type AdapterHostContext,
   type AgentAdapterManifest,
   type IAgentAdapter,
   type IStructuredAgentSession,
@@ -18,6 +21,9 @@ import { createAntigravitySession } from './session.js'
 const ANTIGRAVITY_MANIFEST: AgentAdapterManifest = {
   kind: 'antigravity',
   displayName: 'Antigravity (agy)',
+  version: HARBOR_VERSION,
+  adapterApiVersion: ADAPTER_API_VERSION,
+  driver: 'custom',
   descriptionZh: 'Google 编程助手，支持多轮对话和工具审批',
   description: 'Interactive coding agent by Google with tool approvals and multi-turn chat',
   defaultCommand: 'agy',
@@ -30,6 +36,8 @@ const ANTIGRAVITY_MANIFEST: AgentAdapterManifest = {
   supportsExternalDiscovery: true,
   supportsQuota: true,
   quotaMode: 'active',
+  attachmentCapabilities: { images: true, files: true },
+  icon: 'sparkles',
   installHint: 'Install Antigravity CLI (agy) and ensure ~/.local/bin is on PATH',
   source: 'builtin'
 }
@@ -140,4 +148,8 @@ export function createAntigravityAdapter(): IAgentAdapter {
     listExternalSessions: listAntigravityExternalSessions,
     getQuota: queryAntigravityQuota
   }
+}
+
+export function createAdapter(_ctx?: AdapterHostContext): IAgentAdapter {
+  return createAntigravityAdapter()
 }

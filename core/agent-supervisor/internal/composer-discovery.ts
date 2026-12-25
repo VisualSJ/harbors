@@ -300,6 +300,14 @@ export function createComposerCommandCache(userHomeDir?: string) {
     getCachedProtocolCommands(kind: string | null | undefined): readonly AgentComposerCommand[] | undefined {
       return kind ? protocolByKind.get(kind) : undefined
     },
+    clearKind(kind: string | null | undefined): void {
+      if (kind) {
+        protocolByKind.delete(kind)
+      }
+    },
+    clear(): void {
+      protocolByKind.clear()
+    },
     async discover(params: {
       readonly agentKind: string
       readonly cwd?: string

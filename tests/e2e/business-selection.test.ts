@@ -10,7 +10,15 @@ it('recovers exactly the committed owner after process exit and refuses unsafe l
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   const dir = join(home, 'config')
   mkdirSync(dir)
-  const check = () => spawnSync(process.execPath, ['scripts/plugins.mjs', 'check-downgrade', '--home', home])
+  const check = () =>
+    spawnSync(process.execPath, [
+      'cli/dist/index.js',
+      'daemon',
+      'modules',
+      'check-downgrade',
+      '--home',
+      home
+    ])
   const program = `
     import fs from 'node:fs'
     import { syncBuiltinESMExports } from 'node:module'
@@ -78,9 +86,12 @@ it('does not auto-start an offline daemon to read or change business selection',
   const entry = join(home, 'sentinel.cjs')
   const started = join(home, 'started')
   writeFileSync(entry, 'require("node:fs").writeFileSync(' + JSON.stringify(started) + ', "started")')
-  for (const args of [['disable', 'task'], ['enable', 'bot'], ['status', '--business']]) {
-    const result = spawnSync(process.execPath, ['scripts/plugins.mjs', ...args, '--home', home],
-      { env: { ...process.env, HARBOR_SERVER_ENTRY: entry }, encoding: 'utf8', timeout: 3000 })
+  for (const args of [['disable', 'task'], ['enable', 'bot'], ['status']]) {
+    const result = spawnSync(
+      process.execPath,
+      ['cli/dist/index.js', 'daemon', 'modules', ...args, '--home', home],
+      { env: { ...process.env, HARBOR_SERVER_ENTRY: entry }, encoding: 'utf8', timeout: 3000 }
+    )
     expect(result.status).toBe(1)
     expect(result.stdout).toBe('')
     expect(result.stderr).not.toContain('does not support business control')

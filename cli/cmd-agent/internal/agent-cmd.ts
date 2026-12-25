@@ -45,6 +45,7 @@ export interface AgentCommandInput {
   readonly harborHome?: string
   readonly stdout?: (line: string) => void
   readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
+  readonly esbuildLoader?: () => Promise<unknown>
 }
 
 export interface AgentCommandResult {
@@ -214,7 +215,7 @@ export async function runAgentCommand(
       return result.ok?{exitCode:0,data:result.value,text:JSON.stringify(result.value,null,2)}:{exitCode:1,error:result.error}
     }finally{await client.value.close()}
   }
-  const pluginSubs = ['init', 'validate', 'install', 'uninstall', 'trust', 'plugins']
+  const pluginSubs = ['init', 'validate', 'pack', 'install', 'uninstall', 'update', 'plugins']
   if (!input.worker && sub && pluginSubs.includes(sub)) {
     return runAgentPluginSubcommand(input, isManagedEnv)
   }

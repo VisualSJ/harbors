@@ -12,6 +12,7 @@ import {
   type AgentConfigOption,
   type AgentEventEnvelope,
   type HostedProcessInfo,
+  type IAgentAdapter,
   type PermissionTier,
   type RequestId,
   type Result,
@@ -37,6 +38,7 @@ import {
   DEFAULT_IDLE_HIBERNATE_MS,
   isGenericDefaultTitle,
   summarizePromptTitle,
+  type ActiveStructuredHandle,
   type AgentSupervisorOptions,
   type AgentTurnSummary,
   type CreateStructuredAgentInput,
@@ -63,14 +65,64 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   const harborBinDir = options.harborBinDir?.trim()
 
   const pendingCreations = new Set<SessionId>()
+  const inFlightAdapterRefs = new Map<IAgentAdapter, number>()
+  const retiringAdapters = new Set<IAgentAdapter>()
+  const disposedAdapters = new WeakSet<IAgentAdapter>()
   let disposed = false
   const isDisposed = () => disposed
+
+  function countAdapterRefs(target: IAgentAdapter): number {
+    let refs = inFlightAdapterRefs.get(target) ?? 0
+    for (const handle of registry.activeStructured.values()) {
+      if (handle.adapterInstance === target) {
+        refs += 1
+      }
+    }
+    return refs
+  }
+
+  function checkRetiringAdapters(): void {
+    for (const candidate of [...retiringAdapters]) {
+      if (agentRegistry.getAdapter(candidate.kind) === candidate) {
+        retiringAdapters.delete(candidate)
+        continue
+      }
+      if (countAdapterRefs(candidate) === 0) {
+        retiringAdapters.delete(candidate)
+        if (!disposedAdapters.has(candidate)) {
+          disposedAdapters.add(candidate)
+          void Promise.resolve(candidate.dispose?.()).catch((error) => {
+            console.error('Adapter dispose failed', candidate.kind, error)
+          })
+        }
+      }
+    }
+  }
+
+  function acquireAdapterRef(adapter: IAgentAdapter): () => void {
+    inFlightAdapterRefs.set(adapter, (inFlightAdapterRefs.get(adapter) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = (inFlightAdapterRefs.get(adapter) ?? 1) - 1
+      if (next > 0) {
+        inFlightAdapterRefs.set(adapter, next)
+      } else {
+        inFlightAdapterRefs.delete(adapter)
+      }
+      checkRetiringAdapters()
+    }
+  }
 
   const registry = createRuntimeRegistry({
     sessionService,
     agentRegistry,
     idleHibernateMs,
     hasQueuedWork: options.hasQueuedWork,
+    onHandleDetached: () => {
+      checkRetiringAdapters()
+    },
     isDisposed
   })
 
@@ -87,16 +139,78 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
   let retryCoordinator: RateLimitRetryCoordinator | undefined
 
+  async function drainHandleIfIdle(
+    sessionId: SessionId,
+    handle: ActiveStructuredHandle,
+    attempt = 0
+  ): Promise<void> {
+    if (
+      disposed ||
+      registry.activeStructured.get(sessionId) !== handle ||
+      handle.stopping ||
+      handle.sending ||
+      Boolean(handle.turn) ||
+      handle.approvals.size > 0 ||
+      Boolean(retryCoordinator?.isWaitingOrLaunching(sessionId)) ||
+      Boolean(options.hasQueuedWork?.(sessionId))
+    ) {
+      return
+    }
+    const session = sessionService.getSession(sessionId)
+    if (
+      !session ||
+      session.management !== 'active' ||
+      (session.status !== 'idle' && session.status !== 'error')
+    ) {
+      return
+    }
+
+    if (registry.canResume(session)) {
+      const res = await sessionService.hibernateSession(sessionId)
+      if (!res.ok && res.error.code === 'CONFLICT' && attempt < 3 && !disposed) {
+        const retryTimer = setTimeout(() => {
+          void drainHandleIfIdle(sessionId, handle, attempt + 1)
+        }, 15)
+        retryTimer.unref?.()
+      }
+      return
+    }
+
+    const hasPriorTurn = Boolean(storage.latestAgentEvent(sessionId, 'turn.started'))
+    if (!session.externalSessionId && !session.resumable && !hasPriorTurn) {
+      const res = await sessionService.reclaimIdleRuntime(sessionId, async () => {
+        const stopped = await registry.stopHandle(sessionId, handle)
+        if (!stopped.ok) return stopped
+        const rec = eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+          type: 'session.status',
+          status: 'dormant',
+          reason: 'Adapter updated; idle runtime recycled'
+        })
+        return rec.ok ? ok(undefined) : rec
+      })
+      if (!res.ok && res.error.code === 'CONFLICT' && attempt < 3 && !disposed) {
+        const retryTimer = setTimeout(() => {
+          void drainHandleIfIdle(sessionId, handle, attempt + 1)
+        }, 15)
+        retryTimer.unref?.()
+      }
+    }
+  }
+
   const eventBridge = createAgentEventBridge({
     storage,
     eventBus,
     sessionService,
+    agentRegistry,
     diagnostics,
     registry,
     getRetryCoordinator: () => retryCoordinator,
     onCommandsUpdated: (kind, cmds) => commandCache.recordProtocolCommands(kind, cmds),
     onQuotaUpdated: (kind, snapshot, mergeWindows) =>
       quotaTracker.recordPassive(kind, snapshot, mergeWindows),
+    onDrainReady: (sessionId, handle) => {
+      void drainHandleIfIdle(sessionId, handle)
+    },
     isDisposed
   })
 
@@ -118,6 +232,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     harborHome,
     harborBinDir,
     beforeSessionSpawn: options.beforeSessionSpawn,
+    acquireAdapterRef,
     isDisposed
   })
 
@@ -224,6 +339,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     registry,
     eventBridge,
     pendingCreations,
+    acquireAdapterRef,
     isDisposed
   })
 
@@ -243,6 +359,32 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       registry.clearIdleTimer(event.payload.sessionId)
       recentClientMessageIds.delete(event.payload.sessionId)
     }
+  })
+
+  const unsubscribeAdapterChanges = agentRegistry.onAdapterChanged?.((notice) => {
+    if (disposed) return
+    quotaTracker.clearKind(notice.kind)
+    commandCache.clearKind(notice.kind)
+
+    if (
+      notice.previousAdapter &&
+      notice.previousAdapter !== notice.nextAdapter &&
+      typeof notice.previousAdapter.dispose === 'function'
+    ) {
+      retiringAdapters.add(notice.previousAdapter)
+    }
+
+    for (const [sid, handle] of registry.activeStructured.entries()) {
+      const sess = sessionService.getSession(sid)
+      const handleKind = sess?.agentKind ?? handle.liveSession.agentKind
+      if (handleKind !== notice.kind || handle.adapterGeneration >= notice.generation) {
+        continue
+      }
+      handle.draining = true
+      void drainHandleIfIdle(sid, handle)
+    }
+
+    checkRetiringAdapters()
   })
 
   async function sendTurn(
@@ -284,7 +426,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         const interruptedRetry = retryCoordinator?.interruptRetry(sessionId)
         if (interruptedRetry) {
           const live = registry.activeStructured.get(sessionId)?.liveSession
-          if (interruptedRetry.wasLaunching && live && registry.supportsInterrupt(live.agentKind)) {
+          if (interruptedRetry.wasLaunching && live && registry.supportsInterrupt(live.agentKind, sessionId)) {
             await live.sendTurn('', { interrupt: true }).catch(() => {})
           }
           eventBridge.recordAndPublishEvent(
@@ -326,7 +468,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           effectiveOptions = { ...effectiveOptions, interrupt: undefined }
         } else {
           const live = registry.activeStructured.get(sessionId)?.liveSession
-          if (!live || !registry.supportsInterrupt(live.agentKind)) {
+          if (!live || !registry.supportsInterrupt(live.agentKind, sessionId)) {
             return err(createHarborError('CONFLICT', 'No interruptible agent is active'))
           }
         }
@@ -414,6 +556,11 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       const sent = await (diagnostics?.atAdapter({ name: 'agent.sendTurn', sessionId }, send) ??
         send())
       if (!sent.ok) registry.refreshIdleTimer(sessionId)
+      if (handle.value.draining) {
+        setImmediate(() => {
+          void drainHandleIfIdle(sessionId, handle.value)
+        })
+      }
       return sent
     })
   }
@@ -427,7 +574,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     supportsResume: registry.supportsResume,
     supportsInterrupt: (kind, sessionId) =>
       Boolean(sessionId && retryCoordinator?.hasPendingRetry(sessionId)) ||
-      registry.supportsInterrupt(kind),
+      registry.supportsInterrupt(kind, sessionId),
     supportsConfigure: registry.supportsConfigure,
 
     catalog(): Promise<readonly AgentCatalogEntry[]> {
@@ -563,6 +710,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             title: derivedInitialTitle,
             agentMode: 'structured',
             agentKind: input.kind,
+            attachmentCapabilities: defaultAttachmentCapabilities(
+              input.kind,
+              adapter.manifest.attachmentCapabilities
+            ),
             status: 'dormant',
             botId: input.botId ?? null,
             createdBySessionId: null,
@@ -581,6 +732,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         )
       }
       pendingCreations.add(sessionId)
+      const spawnGeneration = agentRegistry.getGeneration?.(input.kind) ?? 1
+      const releaseAdapterRef = acquireAdapterRef(adapter)
       try {
         if (options.beforeSessionSpawn) {
           const now = Date.now()
@@ -645,6 +798,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           title: derivedInitialTitle,
           agentMode: 'structured',
           agentKind: input.kind,
+          attachmentCapabilities: defaultAttachmentCapabilities(
+            input.kind,
+            adapter.manifest.attachmentCapabilities
+          ),
           status: hasPrompt ? 'running' : 'idle',
           botId: input.botId ?? null,
           createdBySessionId: input.createdBySessionId,
@@ -662,7 +819,14 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           sideOfSessionId: input.sideOfSessionId ?? null
         })
 
-        const handle = eventBridge.bindLiveSession(sessionId, liveSession, input.workspaceId)
+        const handle = eventBridge.bindLiveSession(
+          sessionId,
+          liveSession,
+          input.workspaceId,
+          false,
+          [],
+          { adapter, generation: spawnGeneration }
+        )
         if (registry.activeStructured.get(sessionId) !== handle) {
           return ok(sessionService.getSession(sessionId) ?? session)
         }
@@ -748,6 +912,11 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
         if (!hasPrompt) {
           registry.refreshIdleTimer(sessionId)
+          if (handle.draining) {
+            setImmediate(() => {
+              void drainHandleIfIdle(sessionId, handle)
+            })
+          }
         }
 
         if (fallbackMode) {
@@ -760,6 +929,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
         return ok(sessionService.getSession(sessionId) ?? session)
       } finally {
+        releaseAdapterRef()
         pendingCreations.delete(sessionId)
       }
     },
@@ -888,7 +1058,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
               const updated = sessionService.updateAgentState(sessionId, {
                 agentKind: value,
                 title: nextTitle,
-                attachmentCapabilities: defaultAttachmentCapabilities(value),
+                attachmentCapabilities: defaultAttachmentCapabilities(
+                  value,
+                  nextAdapter.manifest.attachmentCapabilities
+                ),
                 launch: { ...current.launch, model: undefined, effort: undefined, nativeLaunchMode: undefined, runtimeNativeMode: undefined }
               })
               return updated.ok ? ok([]) : updated
@@ -1103,56 +1276,72 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
       const delegatedBy =
         existing.delegatedFrom?.botId ?? existing.launch?.delegatedFrom?.botId ?? null
+      const attachGeneration = agentRegistry.getGeneration?.(adapter.kind) ?? 1
+      const releaseAdapterRef = acquireAdapterRef(adapter)
 
-      const attached = await adapter.attachStructured({
-        processHost,
-        hostedProcess: info,
-        cwd: existing.cwd,
-        workspaceId: existing.workspaceId,
-        isBotHome: Boolean(existing.botId),
-        env: buildSessionEnv(
-          existing.sessionId,
-          undefined,
-          existing.botId,
-          harborHome,
-          harborBinDir,
-          existing.createdByBotId,
-          delegatedBy
+      let attached: Awaited<ReturnType<NonNullable<typeof adapter.attachStructured>>>
+      try {
+        attached = await adapter.attachStructured({
+          processHost,
+          hostedProcess: info,
+          cwd: existing.cwd,
+          workspaceId: existing.workspaceId,
+          isBotHome: Boolean(existing.botId),
+          env: buildSessionEnv(
+            existing.sessionId,
+            undefined,
+            existing.botId,
+            harborHome,
+            harborBinDir,
+            existing.createdByBotId,
+            delegatedBy
+          )
+        })
+        if (!attached.ok) {
+          return attached
+        }
+
+        const liveSession = attached.value
+        if (disposed) {
+          await liveSession.detach?.()
+          return err(createHarborError('UNAVAILABLE', 'Supervisor disposed'))
+        }
+        // A resumed CLI's local turn IDs were namespaced before handover.
+        const start = storage.latestAgentEvent(info.sessionId, 'turn.started')?.event
+        const localId = info.meta.turnId
+        const prefix = start?.type === 'turn.started' && localId && start.turnId.endsWith('/' + localId)
+          ? start.turnId.slice(0, -localId.length) : ''
+        const handle = eventBridge.bindLiveSession(
+          info.sessionId,
+          liveSession,
+          existing.workspaceId,
+          prefix,
+          initialApprovals,
+          { adapter, generation: attachGeneration }
         )
-      })
-      if (!attached.ok) {
-        return attached
+        sessionService.updateAgentState(info.sessionId, {})
+        registry.refreshIdleTimer(info.sessionId)
+        if (handle.draining) {
+          setImmediate(() => {
+            void drainHandleIfIdle(info.sessionId, handle)
+          })
+        }
+        return ok(sessionService.getSession(info.sessionId) ?? existing)
+      } finally {
+        releaseAdapterRef()
       }
-
-      const liveSession = attached.value
-      if (disposed) {
-        await liveSession.detach?.()
-        return err(createHarborError('UNAVAILABLE', 'Supervisor disposed'))
-      }
-      // A resumed CLI's local turn IDs were namespaced before handover.
-      const start = storage.latestAgentEvent(info.sessionId, 'turn.started')?.event
-      const localId = info.meta.turnId
-      const prefix = start?.type === 'turn.started' && localId && start.turnId.endsWith('/' + localId)
-        ? start.turnId.slice(0, -localId.length) : ''
-      eventBridge.bindLiveSession(
-        info.sessionId,
-        liveSession,
-        existing.workspaceId,
-        prefix,
-        initialApprovals
-      )
-      sessionService.updateAgentState(info.sessionId, {})
-      registry.refreshIdleTimer(info.sessionId)
-      return ok(sessionService.getSession(info.sessionId) ?? existing)
     },
 
     async dispose(disposeOpts?: { readonly preserveHosted?: boolean }): Promise<void> {
       disposed = true
+      unsubscribeAdapterChanges?.()
       retryCoordinator?.clear()
       history.dispose()
       quotaTracker.clear()
+      commandCache.clear()
       unsubscribeRemoval()
       await registry.disposeAll(disposeOpts)
+      checkRetiringAdapters()
       eventBridge.clear()
     }
   }

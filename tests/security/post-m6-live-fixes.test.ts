@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { createHarborError, err, RPC_METHOD, type HubInviteResult, type HubStatus, type TaskRecord } from '@harbor/contracts'
 import { createTaskService } from '@harbor/core'
 import { runAgentCommand } from '../../cli/cmd-agent/index.js'
@@ -157,57 +157,39 @@ describe('Fix 1: optional standalone frontend pairing URL override & no false-po
   })
 })
 
-describe('Fix 2: custom plugin trust CLI & non-silent daemon rejection', () => {
-  it('install defaults to untrusted (reports rejected + hint), harbor agent trust loads, and --trust installs directly', async () => {
-    const harborHome = makeTempDir('hb-trust-home-')
-    const workDir = makeTempDir('hb-trust-work-')
+describe('Fix 2: ADR-0022/0023 private directory boundary & managed-agent plugin management block', () => {
+  it('packs & hot-installs .harbor-agent cleanly with 0o700/0o600 permissions while hard-blocking managed Agent subprocesses', async () => {
+    const harborHome = makeTempDir('hb-pack-home-')
+    const workDir = makeTempDir('hb-pack-work-')
     const pluginA = join(workDir, 'demo-a')
-    const pluginB = join(workDir, 'demo-b')
-    const pluginC = join(workDir, 'demo-c')
+    const pkgOut = join(workDir, 'demo-a-0.1.0.harbor-agent')
 
-    for (const [dir, id] of [
-      [pluginA, 'demo-a'],
-      [pluginB, 'demo-b'],
-      [pluginC, 'demo-c']
-    ] as const) {
-      const initRes = await runAgentCommand({
-        subcommand: 'init',
-        positionals: [dir],
-        flags: { driver: 'custom', id, command: 'sh' },
-        json: true,
-        harborHome
-      })
-      expect(initRes.exitCode).toBe(0)
-    }
-
-    // Offline install --link does NOT auto-trust and warns clearly
-    const offlineLink = await runAgentCommand({
-      subcommand: 'install',
-      positionals: [pluginC],
-      flags: { link: true },
+    const initRes = await runAgentCommand({
+      subcommand: 'init',
+      positionals: [pluginA],
+      flags: { driver: 'custom', id: 'demo-a', command: 'sh' },
       json: true,
       harborHome
     })
-    expect(offlineLink.exitCode).toBe(0)
-    expect(offlineLink.data).toMatchObject({ id: 'demo-c', trusted: false, hotReloaded: false })
-    expect(offlineLink.text).toContain('harbor agent trust demo-c')
-    expect(existsSync(join(harborHome, 'config', 'trusted-plugins.json'))).toBe(false)
+    expect(initRes.exitCode).toBe(0)
 
-    // Managed agent cannot trust plugins (targeting its own HARBOR_HOME)
+    // Managed agent subprocess cannot pack, install, update, or uninstall plugins
     const prevManaged = process.env.HARBOR_MANAGED_AGENT
     const prevHome = process.env.HARBOR_HOME
     process.env.HARBOR_MANAGED_AGENT = '1'
     process.env.HARBOR_HOME = harborHome
     try {
-      const denied = await runAgentCommand({
-        subcommand: 'trust',
-        positionals: ['demo-c'],
-        flags: {},
-        json: true,
-        harborHome
-      })
-      expect(denied.exitCode).toBe(1)
-      expect(denied.error?.code).toBe('UNAUTHORIZED')
+      for (const subcommand of ['pack', 'install', 'uninstall', 'update'] as const) {
+        const denied = await runAgentCommand({
+          subcommand,
+          positionals: [pluginA],
+          flags: {},
+          json: true,
+          harborHome
+        })
+        expect(denied.exitCode).toBe(1)
+        expect(denied.error?.code).toBe('UNAUTHORIZED')
+      }
     } finally {
       if (prevManaged === undefined) delete process.env.HARBOR_MANAGED_AGENT
       else process.env.HARBOR_MANAGED_AGENT = prevManaged
@@ -215,7 +197,16 @@ describe('Fix 2: custom plugin trust CLI & non-silent daemon rejection', () => {
       else process.env.HARBOR_HOME = prevHome
     }
 
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const packRes = await runAgentCommand({
+      subcommand: 'pack',
+      positionals: [pluginA],
+      flags: { out: pkgOut },
+      json: true,
+      harborHome
+    })
+    expect(packRes.exitCode).toBe(0)
+    expect(existsSync(pkgOut)).toBe(true)
+
     const daemon = await startHarborDaemon({
       harborHome,
       wsHost: '127.0.0.1',
@@ -225,51 +216,51 @@ describe('Fix 2: custom plugin trust CLI & non-silent daemon rejection', () => {
     })
     daemons.push(daemon)
 
-    // Regular copy install WITHOUT --trust: must NOT misreport hotReloaded=true
-    const installA = await runAgentCommand({
-      subcommand: 'install',
-      positionals: [pluginA],
-      flags: {},
-      json: true,
-      harborHome
+    // Managed IPC RPC client is also blocked at the daemon RPC boundary
+    const managedRpc = await connectRpcClient({
+      harborHome,
+      autoStart: false,
+      managedAgent: true,
+      managedSessionId: 'sess_managed_probe'
     })
-    expect(installA.exitCode).toBe(0)
-    expect(installA.data).toMatchObject({ id: 'demo-a', trusted: false, hotReloaded: false })
-    expect((installA.data as { rejected?: { id?: string } }).rejected?.id).toBe('demo-a')
-    expect(installA.text).toContain('harbor agent trust demo-a')
-    expect(warnSpy.mock.calls.some((args) => String(args[0]).includes('[agent-plugin][demo-a]'))).toBe(true)
-    warnSpy.mockRestore()
-
-    // Now explicitly trust demo-a -> writes 0600 trusted-plugins.json and hot-loads
-    const trustA = await runAgentCommand({
-      subcommand: 'trust',
-      positionals: ['demo-a'],
-      flags: {},
-      json: true,
-      harborHome
-    })
-    expect(trustA.exitCode).toBe(0)
-    expect(trustA.data).toMatchObject({ id: 'demo-a', driver: 'custom', trusted: true, hotReloaded: true })
-    expect(trustA.text).toContain('sha256:')
-    const trustFile = join(harborHome, 'config', 'trusted-plugins.json')
-    expect(existsSync(trustFile)).toBe(true)
-    if (process.platform !== 'win32') {
-      expect(statSync(trustFile).mode & 0o777).toBe(0o600)
+    expect(managedRpc.ok).toBe(true)
+    if (managedRpc.ok) {
+      closeables.push(() => managedRpc.value.close())
+      for (const action of ['installLink', 'installPackage', 'uninstall', 'checkUpdates', 'installOnline', 'reload'] as const) {
+        const rpcDenied = await managedRpc.value.call(RPC_METHOD.AGENT_PLUGINS, {
+          action,
+          pluginId: 'demo-a',
+          targetPath: pluginA,
+          packageBase64: 'e30='
+        })
+        expect(rpcDenied.ok).toBe(false)
+        if (!rpcDenied.ok) {
+          expect(rpcDenied.error.code).toBe('UNAUTHORIZED')
+        }
+      }
     }
 
-    // Install demo-b WITH --trust -> trusted & hot-loaded immediately
-    const installB = await runAgentCommand({
+    // Local user installs .harbor-agent -> stages content-hashed <sha256>.mjs with 0o700/0o600 and zero trusted-plugins.json
+    const installRes = await runAgentCommand({
       subcommand: 'install',
-      positionals: [pluginB],
-      flags: { trust: true },
+      positionals: [pkgOut],
+      flags: {},
       json: true,
       harborHome
     })
-    expect(installB.exitCode).toBe(0)
-    expect(installB.data).toMatchObject({ id: 'demo-b', trusted: true, hotReloaded: true })
-    const saved = JSON.parse(readFileSync(trustFile, 'utf8')) as { plugins: Record<string, { sha256: string }> }
-    expect(saved.plugins['demo-a']?.sha256).toMatch(/^[a-f0-9]{64}$/)
-    expect(saved.plugins['demo-b']?.sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(installRes.exitCode).toBe(0)
+    expect(installRes.data).toMatchObject({ id: 'demo-a', mode: 'package', hotReloaded: true })
+    expect(existsSync(join(harborHome, 'config', 'trusted-plugins.json'))).toBe(false)
+
+    const installedDir = join(harborHome, 'config', 'agents', 'demo-a')
+    const installedManifest = JSON.parse(readFileSync(join(installedDir, 'adapter.json'), 'utf8')) as {
+      entry: string
+    }
+    expect(installedManifest.entry).toMatch(/^\.\/[a-f0-9]{64}\.mjs$/)
+    if (process.platform !== 'win32') {
+      expect(statSync(installedDir).mode & 0o777).toBe(0o700)
+      expect(statSync(join(installedDir, 'adapter.json')).mode & 0o777).toBe(0o600)
+    }
   })
 })
 

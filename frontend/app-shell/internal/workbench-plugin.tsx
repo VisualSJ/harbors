@@ -2,8 +2,9 @@ import { createContext, useContext } from 'react'
 import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
 import { ProjectTree } from './ProjectTree.js'
+import { HostModulesPage } from './HostModulesPage.js'
 import { useSidebarOrder } from './sidebar-order.js'
-import { FolderIcon, LocaleToggle, PaletteIcon, ThemeToggle, useT } from '../../design-system/index.js'
+import { FolderIcon, LayersIcon, LocaleToggle, PaletteIcon, ThemeToggle, useT } from '../../design-system/index.js'
 import type { SessionExplorerContext, SessionFeature, SettingSection } from '../../plugin-api/index.js'
 
 export function AppearancePage() {
@@ -93,6 +94,25 @@ export const workbenchPlugin = {
       navigation: { group: { label: 'prefs.general', order: 10 }, order: 10, icon: PaletteIcon },
       offline: true,
       Page: AppearancePage
+    }
+  ] satisfies SettingSection[]
+} as const
+
+export const hostModulesPlugin = {
+  id: 'harbor.modules',
+  label: 'plugins.title' as const,
+  required: true,
+  panels: [],
+  settings: [
+    {
+      id: 'modules',
+      aliases: ['plugins', 'releases'],
+      group: 'service',
+      target: 'host',
+      label: 'plugins.title',
+      keywords: 'module plugin task bot enable disable 功能 模块 任务 启用 停用 开关',
+      navigation: { group: { label: 'prefs.general', order: 10 }, order: 30, icon: LayersIcon },
+      Page: HostModulesPage
     }
   ] satisfies SettingSection[]
 } as const

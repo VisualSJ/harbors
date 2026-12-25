@@ -8,6 +8,8 @@ import {
   type AgentEventEnvelope,
   type AgentKind,
   type AgentQuotaSnapshot,
+  type IAgentAdapter,
+  type IAgentRegistry,
   type IEventBus,
   type ISessionStorage,
   type IStructuredAgentSession,
@@ -25,6 +27,7 @@ export interface AgentEventBridgeDeps {
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus
   readonly sessionService: ISessionService
+  readonly agentRegistry: IAgentRegistry
   readonly diagnostics?: RuntimeDiagnostics
   readonly registry: RuntimeRegistry
   readonly getRetryCoordinator?: () => RateLimitRetryCoordinator | undefined
@@ -37,7 +40,13 @@ export interface AgentEventBridgeDeps {
     snapshot: AgentQuotaSnapshot,
     mergeWindows?: boolean
   ) => void
+  readonly onDrainReady?: (sessionId: SessionId, handle: ActiveStructuredHandle) => void
   readonly isDisposed: () => boolean
+}
+
+export interface AdapterHandleSnapshot {
+  readonly adapter?: IAgentAdapter
+  readonly generation?: number
 }
 
 export interface AgentEventBridge {
@@ -46,7 +55,8 @@ export interface AgentEventBridge {
     liveSession: IStructuredAgentSession,
     workspaceId: WorkspaceId,
     resumed?: boolean | string,
-    initialApprovals?: readonly PendingApprovalEntry[]
+    initialApprovals?: readonly PendingApprovalEntry[],
+    adapterSnapshot?: AdapterHandleSnapshot
   ): ActiveStructuredHandle
   recordAndPublishEvent(
     sessionId: SessionId,
@@ -123,9 +133,15 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       deps.onCommandsUpdated?.(currentSession.agentKind, event.commands)
     }
     if (event.type === 'agent.detected') {
-      const attachmentCapabilities = event.mode === 'pty' ? defaultAttachmentCapabilities()
-        : event.attachmentCapabilities ?? (currentSession.agentKind === event.agentKind
-          ? currentSession.attachmentCapabilities : undefined) ?? defaultAttachmentCapabilities(event.agentKind)
+      const manifestCaps = deps.agentRegistry.getAdapter(event.agentKind)?.manifest.attachmentCapabilities
+      const attachmentCapabilities =
+        event.mode === 'pty'
+          ? defaultAttachmentCapabilities()
+          : event.attachmentCapabilities ??
+            (currentSession.agentKind === event.agentKind
+              ? currentSession.attachmentCapabilities
+              : undefined) ??
+            defaultAttachmentCapabilities(event.agentKind, manifestCaps)
       event = { ...event, attachmentCapabilities }
     }
     if (event.type === 'turn.started' && event.attachments) {
@@ -144,7 +160,7 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     }
     if (rawEvent.type === 'agent.session_bound') {
       if (currentSession.agentMode !== 'structured' || !currentSession.agentKind) return ok(null)
-      if (!registry.supportsResume(currentSession.agentKind)) {
+      if (!registry.supportsResume(currentSession.agentKind, sessionId)) {
         event = { ...rawEvent, resumable: false }
       }
     }
@@ -277,6 +293,25 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       eventBus.publish({ kind: 'session', payload: { type: 'session.updated', session } })
     }
     eventBus.publish({ kind: 'agent', payload: envelope })
+
+    const postHandle = registry.activeStructured.get(sessionId)
+    if (
+      postHandle?.draining &&
+      !postHandle.stopping &&
+      !postHandle.sending &&
+      !postHandle.turn &&
+      postHandle.approvals.size === 0
+    ) {
+      const latestSession = sessionService.getSession(sessionId)
+      if (latestSession && (latestSession.status === 'idle' || latestSession.status === 'error')) {
+        setImmediate(() => {
+          if (!isDisposed() && registry.activeStructured.get(sessionId) === postHandle) {
+            deps.onDrainReady?.(sessionId, postHandle)
+          }
+        })
+      }
+    }
+
     return ok(envelope)
   }
 
@@ -285,7 +320,8 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     liveSession: IStructuredAgentSession,
     workspaceId: WorkspaceId,
     resumed: boolean | string = false,
-    initialApprovals: readonly PendingApprovalEntry[] = []
+    initialApprovals: readonly PendingApprovalEntry[] = [],
+    adapterSnapshot?: AdapterHandleSnapshot
   ): ActiveStructuredHandle {
     // Local counters (including approval IDs) can restart at 1 in a resumed CLI.
     const prefix = typeof resumed === 'string' ? resumed : resumed ? randomUUID() + '/' : ''
@@ -295,7 +331,26 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     for (const entry of initialApprovals) {
       approvals.set(entry.envelope.event.type === 'approval.requested' ? entry.envelope.event.requestId : entry.localId, entry)
     }
+    const resolvedAdapter =
+      adapterSnapshot?.adapter ?? deps.agentRegistry.getAdapter(liveSession.agentKind)
+    const adapterGeneration =
+      adapterSnapshot?.generation ?? deps.agentRegistry.getGeneration?.(liveSession.agentKind) ?? 1
+    const latestGeneration =
+      deps.agentRegistry.getGeneration?.(liveSession.agentKind) ?? adapterGeneration
+    const supportsInterrupt = resolvedAdapter
+      ? Boolean(
+          resolvedAdapter.supportsStructured && resolvedAdapter.manifest.supportsInterrupt === true
+        )
+      : true
+    const supportsResume = resolvedAdapter
+      ? Boolean(resolvedAdapter.supportsStructured && resolvedAdapter.manifest.supportsResume === true)
+      : false
     const handle: ActiveStructuredHandle = {
+      adapterInstance: resolvedAdapter,
+      adapterGeneration,
+      supportsInterrupt,
+      supportsResume,
+      ...(latestGeneration > adapterGeneration ? { draining: true } : {}),
       liveSession,
       stopping: false,
       approvals,

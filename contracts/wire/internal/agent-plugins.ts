@@ -5,6 +5,41 @@ export const ADAPTER_API_VERSION = '1.0' as const
 export const MIN_SUPPORTED_ADAPTER_API_MAJOR = 1 as const
 export const HARBOR_VERSION = '0.1.0' as const
 
+export const HARBOR_AGENT_PACKAGE_FORMAT = 'harbor-agent-v1' as const
+export const HARBOR_AGENTS_INDEX_FORMAT = 'harbor-agents-index-v1' as const
+export const MAX_HARBOR_AGENT_PACKAGE_BYTES = 4 * 1024 * 1024
+export const MAX_HARBOR_AGENT_PACKAGE_BASE64_CHARS = 5_592_480
+export const MAX_HARBOR_AGENT_UNPACKED_BYTES = 16 * 1024 * 1024
+export const MAX_AGENTS_INDEX_BYTES = 1 * 1024 * 1024
+
+/**
+ * Built-in official Harbors Ed25519 publisher public key (SPKI PEM) and its
+ * SHA-256 DER fingerprint for verifying online `agents-index.json` and
+ * `.harbor-agent` hot-update packages.
+ */
+export const OFFICIAL_AGENT_PLUGIN_PUBLIC_KEY_PEM =
+  '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAwKxq93SRjyFnqLE+fKDYuf+zx+Q5RfXR1+opOF9WfvU=\n-----END PUBLIC KEY-----' as const
+export const OFFICIAL_AGENT_PLUGIN_KEY_FINGERPRINT =
+  '879f304ae65e2b93b03486f0752386f2303bc9826348422acfb13f13e547d270' as const
+
+export function canonicalizeAgentJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map((item) => canonicalizeAgentJson(item)).join(',') + ']'
+  }
+  const rec = value as Record<string, unknown>
+  const keys = Object.keys(rec)
+    .filter((key) => rec[key] !== undefined)
+    .sort()
+  return (
+    '{' +
+    keys.map((key) => JSON.stringify(key) + ':' + canonicalizeAgentJson(rec[key])).join(',') +
+    '}'
+  )
+}
+
 export const BUILTIN_AGENT_KINDS = ['antigravity', 'codex', 'claude', 'acp', 'generic'] as const
 export type BuiltinAgentKind = (typeof BUILTIN_AGENT_KINDS)[number]
 
@@ -149,6 +184,13 @@ export const AgentPluginManifestJsonSchema = z
     supportsExternalDiscovery: z.boolean().optional(),
     supportsQuota: z.boolean().optional(),
     quotaMode: z.enum(['active', 'passive', 'both']).optional(),
+    attachmentCapabilities: z
+      .object({
+        images: z.boolean(),
+        files: z.boolean()
+      })
+      .strict()
+      .optional(),
     modelInput: z.enum(['text', 'catalog']).optional(),
     icon: z.string().trim().min(1).max(64).optional(),
     installHint: z.string().trim().min(1).max(500).optional(),
@@ -157,17 +199,113 @@ export const AgentPluginManifestJsonSchema = z
   })
   .passthrough()
 
+export type AgentPluginManifestJson = z.infer<typeof AgentPluginManifestJsonSchema>
+
+export const AgentPackageSignatureSchema = z
+  .object({
+    keyFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+    alg: z.literal('ed25519'),
+    sig: z.string().min(1).max(512)
+  })
+  .strict()
+
+export type AgentPackageSignature = z.infer<typeof AgentPackageSignatureSchema>
+
+export const HarborAgentPackageV1Schema = z
+  .object({
+    format: z.literal(HARBOR_AGENT_PACKAGE_FORMAT),
+    manifest: AgentPluginManifestJsonSchema,
+    bundle: z.string().max(MAX_HARBOR_AGENT_UNPACKED_BYTES).optional(),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    signature: AgentPackageSignatureSchema.optional()
+  })
+  .strict()
+
+export type HarborAgentPackageV1 = z.infer<typeof HarborAgentPackageV1Schema>
+
+export const AgentsIndexPluginEntrySchema = z
+  .object({
+    id: z.string().trim().min(1).max(64),
+    displayName: z.string().trim().min(1).max(120),
+    description: z.string().trim().min(1).max(500),
+    descriptionZh: z.string().trim().min(1).max(500).optional(),
+    version: z
+      .string()
+      .trim()
+      .refine((v) => parseSemverTriplet(v) !== null, {
+        message: 'version must be a valid SemVer string'
+      }),
+    adapterApiVersion: z.string().trim().min(1).max(32),
+    minHarborVersion: z.string().trim().min(1).max(64).optional(),
+    driver: z.enum(['custom', 'acp', 'pty']).optional(),
+    icon: z.string().trim().min(1).max(64).optional(),
+    downloadUrl: z.string().trim().url().max(2048),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    size: z.number().int().positive().max(MAX_HARBOR_AGENT_PACKAGE_BYTES)
+  })
+  .strict()
+
+export type AgentsIndexPluginEntry = z.infer<typeof AgentsIndexPluginEntrySchema>
+
+export const AgentsIndexV1Schema = z
+  .object({
+    format: z.literal(HARBOR_AGENTS_INDEX_FORMAT),
+    generatedAt: z.string().trim().min(1).max(128).optional(),
+    plugins: z.array(AgentsIndexPluginEntrySchema).max(256),
+    signature: AgentPackageSignatureSchema
+  })
+  .strict()
+
+export type AgentsIndexV1 = z.infer<typeof AgentsIndexV1Schema>
+
 export const AgentPluginsParamsSchema = z
   .object({
-    action: z.enum(['list', 'reload', 'installLink', 'uninstall']).optional(),
+    action: z
+      .enum([
+        'list',
+        'reload',
+        'installLink',
+        'installPackage',
+        'uninstall',
+        'checkUpdates',
+        'installOnline'
+      ])
+      .optional(),
     targetPath: z.string().trim().min(1).max(4096).optional(),
     dir: z.string().trim().min(1).max(4096).optional(),
     pluginId: z.string().trim().min(1).max(128).optional(),
-    id: z.string().trim().min(1).max(128).optional()
+    id: z.string().trim().min(1).max(128).optional(),
+    purgeData: z.boolean().optional(),
+    packageBase64: z.string().trim().min(1).max(MAX_HARBOR_AGENT_PACKAGE_BASE64_CHARS).optional(),
+    registryUrl: z.string().trim().url().max(2048).optional()
   })
   .strict()
 
 export type AgentPluginsParams = z.infer<typeof AgentPluginsParamsSchema>
+
+export type AgentPluginUpdateStatus =
+  | 'up_to_date'
+  | 'update_available'
+  | 'available_install'
+  | 'incompatible_host_too_old'
+  | 'incompatible_plugin_too_old'
+
+export interface AgentPluginOnlineUpdateEntry {
+  readonly id: string
+  readonly displayName: string
+  readonly description: string
+  readonly descriptionZh?: string
+  readonly localVersion: string | null
+  readonly remoteVersion: string
+  readonly adapterApiVersion: string
+  readonly minHarborVersion?: string
+  readonly icon?: string
+  readonly downloadUrl: string
+  readonly sha256: string
+  readonly size: number
+  readonly status: AgentPluginUpdateStatus
+  readonly message?: string
+}
 
 export interface AgentPluginsResult {
   readonly catalog: readonly AgentCatalogEntry[]
@@ -177,4 +315,7 @@ export interface AgentPluginsResult {
   readonly hostApiVersion: string
   readonly harborVersion: string
   readonly canManageLocal: boolean
+  readonly updates?: readonly AgentPluginOnlineUpdateEntry[]
+  readonly checkedAt?: string
+  readonly registryUrl?: string
 }

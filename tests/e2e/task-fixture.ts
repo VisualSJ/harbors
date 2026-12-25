@@ -1,23 +1,20 @@
-import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 export async function writeTrustedSingleFilePlugin(
   agentsDir: string,
   fileName: string,
   source: string
 ): Promise<string> {
-  await mkdir(agentsDir, { recursive: true })
+  await mkdir(agentsDir, { recursive: true, mode: 0o700 })
+  if (process.platform !== 'win32') {
+    await chmod(agentsDir, 0o700).catch(() => {})
+  }
   const filePath = join(agentsDir, fileName)
-  await writeFile(filePath, source, 'utf8')
-  const sha256 = createHash('sha256').update(source, 'utf8').digest('hex')
-  const stemId = fileName.replace(/\.(?:mjs|js)$/i, '')
-  const trustedPath = join(dirname(agentsDir), 'trusted-plugins.json')
-  await writeFile(
-    trustedPath,
-    JSON.stringify({ version: 1, plugins: { [stemId]: { sha256, source: 'single-file' } } }, null, 2),
-    { encoding: 'utf8', mode: 0o600 }
-  )
+  await writeFile(filePath, source, { encoding: 'utf8', mode: 0o600 })
+  if (process.platform !== 'win32') {
+    await chmod(filePath, 0o600).catch(() => {})
+  }
   return filePath
 }
 

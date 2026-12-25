@@ -292,7 +292,12 @@ export function openNodeWorkbench(
         return {
           error: createHarborError(
             'UNAUTHORIZED',
-            method === 'agent.plugins' && (params.action === 'installLink' || params.action === 'uninstall')
+            method === 'agent.plugins' &&
+              (params.action === 'installLink' ||
+                params.action === 'installPackage' ||
+                params.action === 'uninstall' ||
+                params.action === 'checkUpdates' ||
+                params.action === 'installOnline')
               ? '请使用已确认完整信任的个人工作台管理适配器目录'
               : decision.reason
           )

@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import type {
-  AgentCatalogEntry,
-  AgentPluginDiagnostic,
-  AgentPluginRejectReason
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import {
+  HARBOR_VERSION,
+  MAX_HARBOR_AGENT_PACKAGE_BYTES,
+  type AgentCatalogEntry,
+  type AgentPluginDiagnostic,
+  type AgentPluginOnlineUpdateEntry,
+  type AgentPluginRejectReason
 } from '@harbor/contracts'
 import {
   Badge,
@@ -11,19 +14,58 @@ import {
   CircleAlertIcon,
   ConfirmDialog,
   CopyButton,
+  DownloadIcon,
   FolderIcon,
+  GlobeIcon,
   Input,
   LinkIcon,
   PlusIcon,
   RefreshIcon,
+  RotateCcwIcon,
+  SCOPE_ICON_KEYS,
+  SCOPE_ICONS,
   TrashIcon,
   useI18n,
-  type I18nKey
+  type I18nKey,
+  type ScopeIconKey
 } from '../../design-system/index.js'
 import type { SettingsPageProps } from '../../plugin-api/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
 import './agent.css'
+
+const SAFE_ICON_ALLOWLIST = new Set<string>(SCOPE_ICON_KEYS)
+
+function resolveSafeAdapterIconKey(icon: string | undefined, kind: string): ScopeIconKey {
+  if (typeof icon === 'string' && SAFE_ICON_ALLOWLIST.has(icon)) {
+    return icon as ScopeIconKey
+  }
+  switch (kind) {
+    case 'antigravity':
+      return 'sparkles'
+    case 'codex':
+      return 'code'
+    case 'claude':
+      return 'brain'
+    case 'acp':
+      return 'workflow'
+    case 'generic':
+      return 'terminal'
+    default:
+      return 'cpu'
+  }
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  const chunkSize = 0x8000
+  const chunks: string[] = []
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize)
+    chunks.push(String.fromCharCode(...slice))
+  }
+  return btoa(chunks.join(''))
+}
 
 function reasonLabelKey(reason: AgentPluginRejectReason): I18nKey {
   switch (reason) {
@@ -51,8 +93,11 @@ function folderTailName(dirPath: string): string {
 
 interface PendingRemoveTarget {
   readonly key: string
+  readonly id?: string
   readonly name: string
   readonly linked: boolean
+  readonly restoreBuiltin?: boolean
+  readonly builtinVersion?: string
 }
 
 export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
@@ -63,14 +108,22 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
   const fallbackCatalog = useAgentsStore((s) => s.catalog)
   const loadPlugins = useAgentsStore((s) => s.loadPlugins)
   const installPluginLink = useAgentsStore((s) => s.installPluginLink)
+  const installPluginPackage = useAgentsStore((s) => s.installPluginPackage)
+  const checkPluginUpdates = useAgentsStore((s) => s.checkPluginUpdates)
+  const installOnlinePlugin = useAgentsStore((s) => s.installOnlinePlugin)
   const uninstallPlugin = useAgentsStore((s) => s.uninstallPlugin)
   const listDirectories = useWorkspacesStore((s) => s.listDirectories)
 
   const [showAddFolder, setShowAddFolder] = useState(false)
   const [folderPath, setFolderPath] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
+  const [installingPkg, setInstallingPkg] = useState(false)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null)
+  const [checkedOnlineOnce, setCheckedOnlineOnce] = useState(false)
   const [actionError, setActionError] = useState('')
   const [pendingRemove, setPendingRemove] = useState<PendingRemoveTarget | null>(null)
+  const [purgeData, setPurgeData] = useState(false)
 
   const [browsing, setBrowsing] = useState(false)
   const [browseDir, setBrowseDir] = useState<{
@@ -79,6 +132,8 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
     readonly directories: readonly string[]
   } | null>(null)
   const [browseLoading, setBrowseLoading] = useState(false)
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const mountedRef = useRef(true)
   const hostRef = useRef(host)
   hostRef.current = host
@@ -98,17 +153,22 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
     browseSeqRef.current += 1
     actionSeqRef.current += 1
     setActionBusy(false)
+    setInstallingPkg(false)
+    setCheckingUpdates(false)
+    setUpdatingPluginId(null)
+    setCheckedOnlineOnce(false)
     setActionError('')
     setShowAddFolder(false)
     setBrowsing(false)
     setBrowseLoading(false)
     setBrowseDir(null)
     setPendingRemove(null)
+    setPurgeData(false)
   }, [host])
 
   useEffect(() => {
-    status(false, actionBusy)
-  }, [status, actionBusy])
+    status(false, actionBusy || checkingUpdates)
+  }, [status, actionBusy, checkingUpdates])
 
   useEffect(() => {
     void loadPlugins(host)
@@ -120,6 +180,28 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
   const canManageLocal = Boolean(snapshot?.canManageLocal)
   const catalog: readonly AgentCatalogEntry[] = snapshot?.catalog ?? (host ? [] : fallbackCatalog)
   const rejected: readonly AgentPluginDiagnostic[] = snapshot?.rejected ?? []
+  const onlineUpdates: readonly AgentPluginOnlineUpdateEntry[] = snapshot?.updates ?? []
+
+  const updatesById = useMemo(() => {
+    const map = new Map<string, AgentPluginOnlineUpdateEntry>()
+    for (const item of onlineUpdates) {
+      map.set(item.id, item)
+    }
+    return map
+  }, [onlineUpdates])
+
+  const availableUpdateCount = useMemo(
+    () =>
+      onlineUpdates.filter(
+        (u) => u.status === 'update_available' || u.status === 'available_install'
+      ).length,
+    [onlineUpdates]
+  )
+
+  const uninstalledOnlineEntries = useMemo(() => {
+    const loadedIds = new Set(catalog.map((c) => c.kind))
+    return onlineUpdates.filter((u) => !loadedIds.has(u.id))
+  }, [catalog, onlineUpdates])
 
   const openDirectoryBrowser = async (targetPath?: string) => {
     const seq = ++browseSeqRef.current
@@ -163,19 +245,93 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
     setShowAddFolder(false)
   }
 
-  const handleRemovePlugin = async (idOrPath: string) => {
+  const handlePackageFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || actionBusy) return
+    if (file.size > MAX_HARBOR_AGENT_PACKAGE_BYTES) {
+      setActionError(t('prefs.adaptersPackageTooLarge'))
+      return
+    }
+    const seq = ++actionSeqRef.current
+    const activeHost = host
+    setActionError('')
+    setActionBusy(true)
+    setInstallingPkg(true)
+    try {
+      const buffer = await file.arrayBuffer()
+      if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) {
+        return
+      }
+      const base64 = arrayBufferToBase64(buffer)
+      const res = await installPluginPackage(base64, activeHost)
+      if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) {
+        return
+      }
+      if (!res.ok) {
+        setActionError(res.error.message)
+      }
+    } catch (cause) {
+      if (mountedRef.current && seq === actionSeqRef.current && hostRef.current === activeHost) {
+        setActionError(cause instanceof Error ? cause.message : String(cause))
+      }
+    } finally {
+      if (mountedRef.current && seq === actionSeqRef.current && hostRef.current === activeHost) {
+        setInstallingPkg(false)
+        setActionBusy(false)
+      }
+    }
+  }
+
+  const handleCheckOnlineUpdates = async () => {
+    if (checkingUpdates || actionBusy) return
+    const seq = ++actionSeqRef.current
+    const activeHost = host
+    setActionError('')
+    setCheckingUpdates(true)
+    const res = await checkPluginUpdates(activeHost)
+    if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) return
+    setCheckingUpdates(false)
+    if (!res.ok) {
+      setActionError(res.error.message)
+      return
+    }
+    setCheckedOnlineOnce(true)
+  }
+
+  const handleInstallOnline = async (pluginId: string) => {
+    if (!pluginId || actionBusy) return
+    const seq = ++actionSeqRef.current
+    const activeHost = host
+    setActionError('')
+    setActionBusy(true)
+    setUpdatingPluginId(pluginId)
+    const res = await installOnlinePlugin(pluginId, activeHost)
+    if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) return
+    setUpdatingPluginId(null)
+    setActionBusy(false)
+    if (!res.ok) {
+      setActionError(res.error.message)
+    }
+  }
+
+  const handleRemovePlugin = async (idOrPath: string, shouldPurgeData: boolean) => {
     if (!idOrPath || actionBusy) return
     const seq = ++actionSeqRef.current
     const activeHost = host
     setActionError('')
     setActionBusy(true)
-    const res = await uninstallPlugin(idOrPath, activeHost)
+    setPendingRemove(null)
+    setPurgeData(false)
+    const res = await uninstallPlugin(idOrPath, activeHost, { purgeData: shouldPurgeData })
     if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) return
     setActionBusy(false)
     if (!res.ok) {
       setActionError(res.error.message)
     }
   }
+
+  const hostBaselineVersion = snapshot?.harborVersion ?? HARBOR_VERSION
 
   return (
     <div className="hb-pref-form hb-adapters-page">
@@ -203,24 +359,59 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
 
         <div className="hb-adapters-toolbar__actions">
           {canManageLocal ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={actionBusy}
-              onClick={() => {
-                setActionError('')
-                setShowAddFolder((prev) => !prev)
-                if (showAddFolder) setBrowsing(false)
-              }}
-            >
-              <PlusIcon size={14} aria-hidden />
-              {t('prefs.adaptersAddFolder')}
-            </Button>
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".harbor-agent"
+                className="hb-adapters-file-input"
+                aria-label={t('prefs.adaptersInstallPackage')}
+                onChange={(e) => void handlePackageFileSelected(e)}
+              />
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={actionBusy || checkingUpdates}
+                onClick={() => {
+                  setActionError('')
+                  fileInputRef.current?.click()
+                }}
+              >
+                <DownloadIcon size={14} aria-hidden />
+                {installingPkg
+                  ? t('prefs.adaptersInstallingPackage')
+                  : t('prefs.adaptersInstallPackage')}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={actionBusy || checkingUpdates}
+                onClick={() => void handleCheckOnlineUpdates()}
+              >
+                <GlobeIcon size={14} aria-hidden />
+                {checkingUpdates
+                  ? t('prefs.adaptersCheckingUpdates')
+                  : t('prefs.adaptersCheckUpdates')}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={actionBusy || checkingUpdates}
+                onClick={() => {
+                  setActionError('')
+                  setShowAddFolder((prev) => !prev)
+                  if (showAddFolder) setBrowsing(false)
+                }}
+              >
+                <PlusIcon size={14} aria-hidden />
+                {t('prefs.adaptersAddFolder')}
+              </Button>
+            </>
           ) : null}
           <Button
             size="sm"
             variant="secondary"
-            disabled={loading || actionBusy}
+            disabled={loading || actionBusy || checkingUpdates}
             onClick={() => {
               setActionError('')
               void loadPlugins(host, { reload: true })
@@ -235,6 +426,14 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
       {!canManageLocal && snapshot ? (
         <Banner variant="info" layout="strip">
           {t('prefs.adaptersReadonlyHost')}
+        </Banner>
+      ) : null}
+
+      {checkedOnlineOnce && !actionError && !loadError ? (
+        <Banner variant={availableUpdateCount > 0 ? 'info' : 'success'} layout="strip">
+          {availableUpdateCount > 0
+            ? t('prefs.adaptersUpdatesAvailable', { count: availableUpdateCount })
+            : t('prefs.adaptersUpToDate')}
         </Banner>
       ) : null}
 
@@ -380,9 +579,15 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
                         size="sm"
                         variant="ghost"
                         disabled={actionBusy}
-                        onClick={() =>
-                          setPendingRemove({ key: removeKey, name: title, linked: isLinked })
-                        }
+                        onClick={() => {
+                          setPurgeData(false)
+                          setPendingRemove({
+                            key: removeKey,
+                            id: diag.id,
+                            name: title,
+                            linked: isLinked
+                          })
+                        }}
                       >
                         <TrashIcon size={13} aria-hidden />
                         {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
@@ -420,16 +625,37 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
           {catalog.map((entry) => {
             const isPlugin = entry.source === 'plugin'
             const isLinked = entry.pluginSource === 'linked'
+            const hasBuiltinOverride = !isPlugin && entry.hasOverride === true
+            const effectiveVersion = entry.version ?? hostBaselineVersion
+            const builtinVersion = entry.builtinVersion ?? hostBaselineVersion
+            const onlineUpdate = updatesById.get(entry.kind)
+            const IconComponent = SCOPE_ICONS[resolveSafeAdapterIconKey(entry.icon, entry.kind)]
             const desc =
               locale === 'zh' ? entry.descriptionZh ?? entry.description : entry.description
             return (
               <article key={entry.kind} className="hb-adapter-card">
                 <div className="hb-adapter-card__header">
                   <div className="hb-adapter-card__title-group">
+                    <span className="hb-adapter-card__icon" aria-hidden>
+                      <IconComponent size={15} strokeWidth={1.75} aria-hidden />
+                    </span>
                     <span className="hb-adapter-card__name">{entry.displayName}</span>
                     <code className="hb-adapter-card__id">{entry.kind}</code>
                     {!isPlugin ? (
-                      <Badge variant="neutral">{t('prefs.adaptersSourceBuiltin')}</Badge>
+                      hasBuiltinOverride ? (
+                        <Badge variant="accent">
+                          {t('prefs.adaptersSourceHotUpdated', {
+                            version: effectiveVersion,
+                            builtinVersion
+                          })}
+                        </Badge>
+                      ) : (
+                        <Badge variant="neutral">
+                          {t('prefs.adaptersSourceBuiltinVersion', {
+                            version: effectiveVersion
+                          })}
+                        </Badge>
+                      )
                     ) : isLinked ? (
                       <>
                         <Badge variant="accent">{t('prefs.adaptersSourceLinked')}</Badge>
@@ -458,26 +684,81 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
                     </Badge>
                   </div>
 
-                  {canManageLocal && isPlugin ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={actionBusy}
-                      onClick={() =>
-                        setPendingRemove({
-                          key: entry.kind,
-                          name: entry.displayName,
-                          linked: isLinked
-                        })
-                      }
-                    >
-                      <TrashIcon size={13} aria-hidden />
-                      {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
-                    </Button>
+                  {canManageLocal ? (
+                    <div className="hb-adapter-card__actions">
+                      {onlineUpdate?.status === 'update_available' ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={actionBusy}
+                          onClick={() => void handleInstallOnline(entry.kind)}
+                        >
+                          <DownloadIcon size={13} aria-hidden />
+                          {updatingPluginId === entry.kind
+                            ? t('prefs.adaptersInstallingPackage')
+                            : t('prefs.adaptersHotUpdateTo', {
+                                version: onlineUpdate.remoteVersion
+                              })}
+                        </Button>
+                      ) : null}
+
+                      {hasBuiltinOverride ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={actionBusy}
+                          onClick={() => {
+                            setPurgeData(false)
+                            setPendingRemove({
+                              key: entry.kind,
+                              id: entry.kind,
+                              name: entry.displayName,
+                              linked: isLinked,
+                              restoreBuiltin: true,
+                              builtinVersion
+                            })
+                          }}
+                        >
+                          <RotateCcwIcon size={13} aria-hidden />
+                          {t('prefs.adaptersRestoreBuiltin')}
+                        </Button>
+                      ) : isPlugin ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={actionBusy}
+                          onClick={() => {
+                            setPurgeData(false)
+                            setPendingRemove({
+                              key: entry.kind,
+                              id: entry.kind,
+                              name: entry.displayName,
+                              linked: isLinked
+                            })
+                          }}
+                        >
+                          <TrashIcon size={13} aria-hidden />
+                          {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
+                        </Button>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
 
                 <p className="hb-adapter-card__desc">{desc}</p>
+
+                {onlineUpdate &&
+                (onlineUpdate.status === 'incompatible_host_too_old' ||
+                  onlineUpdate.status === 'incompatible_plugin_too_old') ? (
+                  <p className="hb-adapter-card__compat-warn">
+                    <CircleAlertIcon size={13} aria-hidden />
+                    <span>
+                      {t('prefs.adaptersHostUpgradeNeeded', {
+                        message: onlineUpdate.message ?? `v${onlineUpdate.remoteVersion}`
+                      })}
+                    </span>
+                  </p>
+                ) : null}
 
                 {entry.pluginDir && canManageLocal ? (
                   <code className="hb-adapter-card__path">{entry.pluginDir}</code>
@@ -505,28 +786,104 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
               </article>
             )
           })}
+
+          {canManageLocal &&
+            uninstalledOnlineEntries.map((item) => {
+              const IconComponent = SCOPE_ICONS[resolveSafeAdapterIconKey(item.icon, item.id)]
+              const desc = locale === 'zh' ? item.descriptionZh ?? item.description : item.description
+              const incompatible =
+                item.status === 'incompatible_host_too_old' ||
+                item.status === 'incompatible_plugin_too_old'
+              return (
+                <article key={`online:${item.id}`} className="hb-adapter-card">
+                  <div className="hb-adapter-card__header">
+                    <div className="hb-adapter-card__title-group">
+                      <span className="hb-adapter-card__icon" aria-hidden>
+                        <IconComponent size={15} strokeWidth={1.75} aria-hidden />
+                      </span>
+                      <span className="hb-adapter-card__name">{item.displayName}</span>
+                      <code className="hb-adapter-card__id">{item.id}</code>
+                      <Badge variant="accent">v{item.remoteVersion}</Badge>
+                      <Badge variant="neutral">API {item.adapterApiVersion}</Badge>
+                    </div>
+                    {!incompatible ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={actionBusy}
+                        onClick={() => void handleInstallOnline(item.id)}
+                      >
+                        <DownloadIcon size={13} aria-hidden />
+                        {updatingPluginId === item.id
+                          ? t('prefs.adaptersInstallingPackage')
+                          : t('prefs.adaptersInstallOnlineTo', { version: item.remoteVersion })}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <p className="hb-adapter-card__desc">{desc}</p>
+                  {incompatible ? (
+                    <p className="hb-adapter-card__compat-warn">
+                      <CircleAlertIcon size={13} aria-hidden />
+                      <span>
+                        {t('prefs.adaptersHostUpgradeNeeded', {
+                          message: item.message ?? `v${item.remoteVersion}`
+                        })}
+                      </span>
+                    </p>
+                  ) : null}
+                </article>
+              )
+            })}
         </div>
       </section>
 
       {pendingRemove && !actionBusy ? (
         <ConfirmDialog
           title={t(
-            pendingRemove.linked
-              ? 'prefs.adaptersConfirmUnlinkTitle'
-              : 'prefs.adaptersConfirmRemoveTitle'
+            pendingRemove.restoreBuiltin
+              ? 'prefs.adaptersConfirmRestoreTitle'
+              : pendingRemove.linked
+                ? 'prefs.adaptersConfirmUnlinkTitle'
+                : 'prefs.adaptersConfirmRemoveTitle'
           )}
-          confirmLabel={t(pendingRemove.linked ? 'prefs.adaptersUnlink' : 'prefs.adaptersRemove')}
-          onClose={() => setPendingRemove(null)}
-          onConfirm={() => void handleRemovePlugin(pendingRemove.key)}
+          confirmLabel={t(
+            pendingRemove.restoreBuiltin
+              ? 'prefs.adaptersRestoreBuiltin'
+              : pendingRemove.linked
+                ? 'prefs.adaptersUnlink'
+                : 'prefs.adaptersRemove'
+          )}
+          onClose={() => {
+            setPendingRemove(null)
+            setPurgeData(false)
+          }}
+          onConfirm={() => void handleRemovePlugin(pendingRemove.key, purgeData)}
         >
-          <p>
-            {t(
-              pendingRemove.linked
-                ? 'prefs.adaptersConfirmUnlinkDesc'
-                : 'prefs.adaptersConfirmRemoveDesc',
-              { name: pendingRemove.name }
-            )}
-          </p>
+          <div className="hb-adapters-confirm-body">
+            <p>
+              {pendingRemove.restoreBuiltin
+                ? t('prefs.adaptersConfirmRestoreDesc', {
+                    name: pendingRemove.name,
+                    builtinVersion: pendingRemove.builtinVersion ?? hostBaselineVersion
+                  })
+                : t(
+                    pendingRemove.linked
+                      ? 'prefs.adaptersConfirmUnlinkDesc'
+                      : 'prefs.adaptersConfirmRemoveDesc',
+                    { name: pendingRemove.name }
+                  )}
+            </p>
+            {pendingRemove.id ? (
+              <label className="hb-adapters-purge-toggle">
+                <input
+                  type="checkbox"
+                  checked={purgeData}
+                  onChange={(e) => setPurgeData(e.target.checked)}
+                />
+                <span>{t('prefs.adaptersPurgeDataLabel', { id: pendingRemove.id })}</span>
+              </label>
+            ) : null}
+          </div>
         </ConfirmDialog>
       ) : null}
     </div>

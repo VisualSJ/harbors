@@ -27,7 +27,7 @@
     "node": ">=22.5.0"
   },
   "scripts": {
-    "plugin": "node scripts/plugins.mjs",
+    "pack:agents": "node scripts/pack-online-agents.mjs",
     "build": "pnpm build:full",
     "build:hub": "pnpm --filter @harbor/hub... --filter @harbor/frontend... build",
     "build:full": "pnpm --filter @harbor/hub... --filter @harbor/server... --filter @harbor/cli... --filter @harbor/frontend... build",

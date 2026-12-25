@@ -19,8 +19,7 @@ import {
   type OpenSessionUnavailableReason,
   type PageSelection,
   type PeerHost,
-  usePageShellSlots,
-  useReleaseState
+  usePageShellSlots
 } from '../../plugin-api/index.js'
 import {
   ArchiveIcon,
@@ -293,18 +292,18 @@ export function TaskCenter({
   const [inlineComment, setInlineComment] = useState('')
   const [addingNote, setAddingNote] = useState(false)
 
-  const [query, search] = useReleaseState('query', '')
+  const [query, search] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [archiveViewState, setArchiveViewState] = useState<TaskArchiveViewState>(DEFAULT_ARCHIVE_VIEW_STATE)
   const [returnToArchive, setReturnToArchive] = useState(false)
   const returnToArchiveRef = useRef(returnToArchive)
   returnToArchiveRef.current = returnToArchive
   const [expandedDetailSubtasks, setExpandedDetailSubtasks] = useState<ReadonlySet<string>>(() => new Set())
-  const [layout, setLayout] = useReleaseState<TaskLayoutMode>('layout', saved?.layout ?? 'list')
+  const [layout, setLayout] = useState<TaskLayoutMode>(saved?.layout ?? 'list')
   const layoutRef = useRef(layout)
   layoutRef.current = layout
-  const [sortMode, setSortMode] = useReleaseState<TaskSortMode>('sort', saved?.sort ?? 'smart')
-  const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
+  const [sortMode, setSortMode] = useState<TaskSortMode>(saved?.sort ?? 'smart')
+  const [lastRequest, rememberRequest] = useState<typeof request>(undefined)
 
   const [today, setToday] = useState(localDay)
   useEffect(() => {

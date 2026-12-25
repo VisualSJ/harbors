@@ -39,7 +39,18 @@ export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
     setData(undefined)
     setError('')
     if (!connection) return
-    return settings.onSettingsChanged(reload, host)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const off = settings.onSettingsChanged(() => {
+      if (timer !== null) return
+      timer = setTimeout(() => {
+        timer = null
+        reload()
+      }, 80)
+    }, host)
+    return () => {
+      if (timer !== null) clearTimeout(timer)
+      off()
+    }
   }, [connection, host, reload])
   useEffect(() => {
     if (!connection) return
@@ -94,10 +105,18 @@ export const settings = {
     client.onServerEvent((event) => {
       if (!host && event.kind === 'settings') refresh()
       if (
+        !host &&
+        event.kind === 'node' &&
+        !event.payload.host &&
+        event.payload.topic === 'catalog'
+      ) {
+        refresh()
+      }
+      if (
         host &&
         event.kind === 'node' &&
         (!event.payload.host || event.payload.host === host) &&
-        (!event.payload.topic || event.payload.topic === 'settings')
+        (!event.payload.topic || event.payload.topic === 'settings' || event.payload.topic === 'catalog')
       ) {
         refresh()
       }

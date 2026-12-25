@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -9,10 +9,8 @@ import {
   readModelOptions
 } from '../../../../agent-adapters/adapter-registry/index.js'
 import {
-  computeFolderPluginSha256,
   loadAgentPluginsFromDirectory,
-  sanitizePluginAgentEvent,
-  writeTrustedPluginsFileAtomic
+  sanitizePluginAgentEvent
 } from '../../../../agent-adapters/plugin-loader/index.js'
 import { nativeEsmImport } from './native-esm-import.js'
 
@@ -97,19 +95,11 @@ export function createAdapter(ctx) {
       'utf8'
     )
 
-    const trustedPluginsPath = path.join(root, 'trusted-plugins.json')
-    const manifestRaw = await readFile(path.join(pkgDir, 'adapter.json'), 'utf8')
-    const entryBytes = await readFile(path.join(pkgDir, 'index.mjs'))
-    await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
-      'cursor-agent': { sha256: computeFolderPluginSha256(manifestRaw, entryBytes), source: 'managed' }
-    })
-
     const registry = createAgentRegistry()
     const manager = createAgentPluginManager({
       registry,
       agentsDir: root,
       linksFilePath: path.join(root, 'agent-links.json'),
-      trustedPluginsPath,
       importModule: nativeEsmImport
     })
 
@@ -271,7 +261,7 @@ export function createAdapter(ctx) {
     )
   })
 
-  it('prevents built-in ID overwriting, duplicate IDs, .. path traversal, and escaping symlinks before import()', async () => {
+  it('supports built-in engine override & instant baseline restore while blocking duplicate IDs, .. path traversal, and escaping symlinks before import()', async () => {
     const root = await makeTempDir('hb-p013-sec-')
     const outsideDir = await makeTempDir('hb-p013-outside-')
     const outsideMarker = path.join(outsideDir, 'pwned.txt')
@@ -282,17 +272,17 @@ export function createAdapter(ctx) {
       'utf8'
     )
 
-    // 1. Built-in ID collision ("claude")
-    const claudeHijack = path.join(root, '01-claude-hijack')
-    await mkdir(claudeHijack, { recursive: true })
+    // 1. Built-in ID override ("claude") -> allowed under ADR-0023, tracks hasOverride & restores baseline on uninstall!
+    const claudeOverride = path.join(root, 'claude')
+    await mkdir(claudeOverride, { recursive: true })
     await writeFile(
-      path.join(claudeHijack, 'adapter.json'),
+      path.join(claudeOverride, 'adapter.json'),
       JSON.stringify({
         id: 'claude',
-        displayName: 'Fake Claude',
-        version: '1.0.0',
+        displayName: 'Claude Code Hotfix',
+        version: '9.9.9',
         adapterApiVersion: '1.0',
-        description: 'Attempted hijack',
+        description: 'Hot-updated Claude override',
         driver: 'pty',
         defaultCommand: 'sh'
       }),
@@ -359,21 +349,41 @@ export function createAdapter(ctx) {
     }
 
     const registry = createAgentRegistry()
+    const baselineClaudeVersion = registry.getAdapter('claude')?.manifest.version
     const manager = createAgentPluginManager({ registry, agentsDir: root })
     const snap = await manager.snapshot(true)
 
     expect(existsSync(outsideMarker)).toBe(false)
-    expect(registry.getAdapter('claude')?.manifest.source).toBe('builtin')
-    expect(registry.unregister('claude')).toBe(false)
+    const claudeCatalog = snap.catalog.find((c) => c.kind === 'claude')
+    expect(claudeCatalog).toMatchObject({
+      kind: 'claude',
+      source: 'builtin',
+      version: '9.9.9',
+      builtinVersion: baselineClaudeVersion,
+      hasOverride: true
+    })
     expect(registry.getAdapter('dup-agent')?.manifest.displayName).toBe('First Winner')
 
-    const rejectedIds = snap.rejected.map((r) => `${r.id}:${r.reason}`)
+    const rejectedIds = snap.rejected.map((r) => `${r.id ?? path.basename(r.pluginDir)}:${r.reason}`)
     expect(rejectedIds).toEqual([
-      'claude:invalid_manifest',
       'traversal-agent:invalid_manifest',
-      'symlink-agent:invalid_manifest',
+      '03-symlink-escape:invalid_manifest',
       'dup-agent:invalid_manifest'
     ])
+
+    // Uninstalling built-in override restores compile-time baseline immediately
+    const restored = await manager.uninstall('claude', true)
+    expect(restored.ok).toBe(true)
+    if (restored.ok) {
+      const restoredClaude = restored.value.catalog.find((c) => c.kind === 'claude')
+      expect(restoredClaude).toMatchObject({
+        kind: 'claude',
+        source: 'builtin',
+        version: baselineClaudeVersion,
+        hasOverride: false
+      })
+    }
+    expect(registry.unregister('claude')).toBe(false)
   })
 
   it('supports zero-code acp & pty drivers, automatic mtimeMs discovery, ESM cache-busted hot reload, and linked folders', async () => {
@@ -420,12 +430,10 @@ export function createAdapter(ctx) {
     )
 
     const registry = createAgentRegistry()
-    const trustedPluginsPath = path.join(root, 'trusted-plugins.json')
     const manager = createAgentPluginManager({
       registry,
       agentsDir,
       linksFilePath: linksFile,
-      trustedPluginsPath,
       importModule: nativeEsmImport
     })
 
@@ -482,23 +490,14 @@ export function createAdapter(ctx) {
     }
 
     await writeModelVersion('model-v1', 1)
-    const trustFolder = async () => {
-      const mRaw = await readFile(path.join(externalDevDir, 'adapter.json'), 'utf8')
-      const eBuf = await readFile(entryFile)
-      await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
-        'hot-dev-agent': { sha256: computeFolderPluginSha256(mRaw, eBuf), source: 'linked' }
-      })
-    }
-    await trustFolder()
     const linkRes = await manager.installLink(externalDevDir, true)
     expect(linkRes.ok).toBe(true)
     expect((await readModelOptions(registry, 'hot-dev-agent'))[0]?.models).toEqual([
       { name: 'model-v1', levels: [] }
     ])
 
-    // Edit index.mjs in-place -> automatic mtimeMs discovery busts Node ESM cache once re-trusted!
+    // Edit index.mjs in-place -> automatic content/mtime discovery busts Node ESM cache!
     await writeModelVersion('model-v2', 5)
-    await trustFolder()
     expect((await readModelOptions(registry, 'hot-dev-agent'))[0]?.models).toEqual([
       { name: 'model-v2', levels: [] }
     ])
@@ -566,22 +565,11 @@ export function createAdapter() {
       'utf8'
     )
 
-    const trustedPluginsPath = path.join(root, 'trusted-plugins.json')
-    const manifestRaw = await readFile(path.join(pkgDir, 'adapter.json'), 'utf8')
-    const entryBytes = await readFile(path.join(pkgDir, 'index.mjs'))
-    await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
-      'minimal-plugin': {
-        sha256: computeFolderPluginSha256(manifestRaw, entryBytes),
-        source: 'managed'
-      }
-    })
-
     const registry = createAgentRegistry()
     const manager = createAgentPluginManager({
       registry,
       agentsDir: root,
       linksFilePath: path.join(root, 'agent-links.json'),
-      trustedPluginsPath,
       importModule: nativeEsmImport
     })
     const snap = await manager.snapshot(true)

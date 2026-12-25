@@ -16,6 +16,7 @@ export interface RuntimeRegistryDeps {
   readonly agentRegistry: IAgentRegistry
   readonly idleHibernateMs: number
   readonly hasQueuedWork?: (sessionId: SessionId) => boolean
+  readonly onHandleDetached?: (sessionId: SessionId, handle: ActiveStructuredHandle) => void
   readonly isDisposed: () => boolean
 }
 
@@ -23,8 +24,8 @@ export interface RuntimeRegistry {
   readonly activeStructured: Map<SessionId, ActiveStructuredHandle>
   pendingApprovals(id: SessionId): readonly PendingApprovalEntry[]
   pendingApprovalCount(id: SessionId): number
-  supportsResume(kind: AgentKind): boolean
-  supportsInterrupt(kind: AgentKind): boolean
+  supportsResume(kind: AgentKind, sessionId?: SessionId): boolean
+  supportsInterrupt(kind: AgentKind, sessionId?: SessionId): boolean
   canResume(session: SessionRecord): boolean
   supportsConfigure(sessionId: SessionId, kind: AgentKind): boolean
   clearIdleTimer(sessionId: SessionId): void
@@ -48,12 +49,20 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     return pendingApprovals(id).length
   }
 
-  function supportsResume(kind: AgentKind): boolean {
+  function supportsResume(kind: AgentKind, sessionId?: SessionId): boolean {
+    if (sessionId !== undefined) {
+      const handle = activeStructured.get(sessionId)
+      if (handle) return handle.supportsResume
+    }
     const adapter = agentRegistry.getAdapter(kind)
     return !!adapter?.supportsStructured && adapter.manifest.supportsResume === true
   }
 
-  function supportsInterrupt(kind: AgentKind): boolean {
+  function supportsInterrupt(kind: AgentKind, sessionId?: SessionId): boolean {
+    if (sessionId !== undefined) {
+      const handle = activeStructured.get(sessionId)
+      if (handle) return handle.supportsInterrupt
+    }
     const adapter = agentRegistry.getAdapter(kind)
     return !!adapter?.supportsStructured && adapter.manifest.supportsInterrupt === true
   }
@@ -62,7 +71,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     return (
       session.agentMode === 'structured' &&
       !!session.agentKind &&
-      supportsResume(session.agentKind) &&
+      supportsResume(session.agentKind, session.sessionId) &&
       !!session.resumable &&
       !!session.externalSessionId?.trim()
     )
@@ -139,6 +148,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
       } catch (error) {
         console.error('Agent listener cleanup failed', error)
       }
+      deps.onHandleDetached?.(sessionId, handle)
     }
   }
 

@@ -28,6 +28,7 @@ export interface HibernateWakeDeps {
   readonly harborHome: string | undefined
   readonly harborBinDir: string | undefined
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
+  readonly acquireAdapterRef?: (adapter: import('@harbor/contracts').IAgentAdapter) => () => void
   readonly isDisposed: () => boolean
 }
 
@@ -142,6 +143,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     }
 
     const externalId = session.externalSessionId
+    const spawnGeneration = agentRegistry.getGeneration?.(session.agentKind) ?? 1
 
     const resumePromise = (async (): Promise<Result<ActiveStructuredHandle>> => {
       // Snapshot previously selected config values before spawning the fresh process
@@ -174,55 +176,69 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           session.agentKind
         )
 
-      const spawned = await adapter.spawnStructured({
-        attachmentDir: deps.attachmentDir?.(sessionId),
-        sessionId,
-        workspaceId: session.workspaceId,
-        cwd: session.cwd,
-        ...(externalId && {resumeExternalSessionId: externalId, resumeMode: 'resume' as const}),
-        ...(fresh && session.launch
-          ? {
-              ...(session.launch.model ? { model: session.launch.model } : {}),
-              ...(session.launch.effort ? { effort: session.launch.effort } : {})
-            }
-          : {}),
-        ...(launchSafety ? { safetyMode: launchSafety } : {}),
-        ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
-        isBotHome: Boolean(session.botId),
-        processHost,
-        env: buildSessionEnv(
+      const releaseAdapterRef = deps.acquireAdapterRef?.(adapter)
+      let handle: ActiveStructuredHandle
+      try {
+        const spawned = await adapter.spawnStructured({
+          attachmentDir: deps.attachmentDir?.(sessionId),
           sessionId,
-          undefined,
-          session.botId,
-          harborHome,
-          harborBinDir,
-          session.createdByBotId,
-          session.delegatedFrom?.botId ?? null
-        )
-      })
-
-      if (!spawned.ok) {
-        if (!fresh && spawned.error.code === 'NOT_FOUND') {
-          eventBridge.recordAndPublishEvent(
+          workspaceId: session.workspaceId,
+          cwd: session.cwd,
+          ...(externalId && {resumeExternalSessionId: externalId, resumeMode: 'resume' as const}),
+          ...(fresh && session.launch
+            ? {
+                ...(session.launch.model ? { model: session.launch.model } : {}),
+                ...(session.launch.effort ? { effort: session.launch.effort } : {})
+              }
+            : {}),
+          ...(launchSafety ? { safetyMode: launchSafety } : {}),
+          ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
+          isBotHome: Boolean(session.botId),
+          processHost,
+          env: buildSessionEnv(
             sessionId,
-            session.workspaceId,
-            {
-              type: 'session.status',
-              status: 'exited',
-              reason: spawned.error.message
-            },
-            { permanentExit: true }
+            undefined,
+            session.botId,
+            harborHome,
+            harborBinDir,
+            session.createdByBotId,
+            session.delegatedFrom?.botId ?? null
           )
-        }
-        return spawned
-      }
+        })
 
-      const liveSession = spawned.value
-      if (isDisposed() || !sessionService.acceptsRuntimeInput(sessionId)) {
-        await liveSession.stop()
-        return err(createHarborError('CONFLICT', 'Resume is no longer current'))
+        if (!spawned.ok) {
+          if (!fresh && spawned.error.code === 'NOT_FOUND') {
+            eventBridge.recordAndPublishEvent(
+              sessionId,
+              session.workspaceId,
+              {
+                type: 'session.status',
+                status: 'exited',
+                reason: spawned.error.message
+              },
+              { permanentExit: true }
+            )
+          }
+          return spawned
+        }
+
+        const liveSession = spawned.value
+        if (isDisposed() || !sessionService.acceptsRuntimeInput(sessionId)) {
+          await liveSession.stop()
+          return err(createHarborError('CONFLICT', 'Resume is no longer current'))
+        }
+        handle = eventBridge.bindLiveSession(
+          sessionId,
+          liveSession,
+          session.workspaceId,
+          true,
+          [],
+          { adapter, generation: spawnGeneration }
+        )
+      } finally {
+        releaseAdapterRef?.()
       }
-      const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
+      const { liveSession } = handle
 
       if (mode || nativeLaunchMode) savedConfigSelections.delete('mode')
       else if (!fresh && session.launch?.safetyMode) savedConfigSelections.set('mode', session.launch.safetyMode)

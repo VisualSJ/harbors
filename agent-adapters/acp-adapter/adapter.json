@@ -1,0 +1,23 @@
+{
+  "id": "acp",
+  "displayName": "ACP Agent",
+  "version": "0.1.0",
+  "adapterApiVersion": "1.0",
+  "minHarborVersion": "0.1.0",
+  "description": "Connect any ACP-compatible local coding agent",
+  "descriptionZh": "连接兼容 ACP 的本地编程助手",
+  "driver": "custom",
+  "entry": "./index.ts",
+  "defaultCommand": "acp",
+  "supportsStructured": true,
+  "supportsPty": true,
+  "supportsConfig": true,
+  "supportsInterrupt": true,
+  "supportsResume": false,
+  "attachmentCapabilities": {
+    "images": false,
+    "files": true
+  },
+  "icon": "workflow",
+  "installHint": "Provide an ACP-compatible CLI binary via Command Override (e.g. agy acp)"
+}

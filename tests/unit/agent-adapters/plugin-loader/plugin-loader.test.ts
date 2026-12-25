@@ -4,10 +4,8 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgentRegistry, loadAgentPluginsIntoRegistry, readModelOptions } from '../../../../agent-adapters/adapter-registry/index.js'
 import {
-  computeFileSha256,
   loadAgentPluginsFromDirectory,
-  probeExecutableOnPath,
-  writeTrustedPluginsFileAtomic
+  probeExecutableOnPath
 } from '../../../../agent-adapters/plugin-loader/index.js'
 import { nativeEsmImport } from './native-esm-import.js'
 
@@ -75,17 +73,10 @@ export default {
     await writeFile(path.join(dir, '.hidden.mjs'), 'throw new Error("should be ignored")', 'utf8')
     await writeFile(path.join(dir, 'ignored.test.mjs'), 'throw new Error("should be ignored")', 'utf8')
 
-    const trustedPluginsPath = path.join(dir, '.trusted-plugins.json')
-    await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
-      'custom-echo': { sha256: await computeFileSha256(path.join(dir, 'custom-echo.mjs')), source: 'single-file' },
-      broken: { sha256: await computeFileSha256(path.join(dir, 'broken.mjs')), source: 'single-file' }
-    })
-
     const registry = createAgentRegistry()
     expect(registry.listKinds().slice(0, 2)).toEqual(['antigravity', 'codex'])
 
     const result = await loadAgentPluginsIntoRegistry(registry, dir, {
-      trustedPluginsPath,
       importModule: nativeEsmImport
     })
 
@@ -152,17 +143,12 @@ it('loads model capabilities from external adapters and isolates broken catalogs
       }
     }
   `)
-  const trustedPluginsPath = path.join(dir, '.trusted-plugins.json')
-  await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
-    example: { sha256: await computeFileSha256(path.join(dir, 'example.mjs')), source: 'single-file' }
-  })
   const registry = createAgentRegistry()
   const codex = registry.getAdapter('codex')!
   registry.register({ ...codex, listModels: async () => { throw Error('offline') } })
   expect(
     (
       await loadAgentPluginsIntoRegistry(registry, dir, {
-        trustedPluginsPath,
         importModule: nativeEsmImport
       })
     ).errors

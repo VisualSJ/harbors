@@ -1,6 +1,7 @@
 export {
   createAgentPluginManager,
   createAgentRegistry,
+  createRegistryBoundDrivers,
   loadAgentPluginsIntoRegistry,
   readModelOptions,
   type AgentPluginManagerOptions,

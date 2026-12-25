@@ -44,6 +44,7 @@ export interface CreateTerminalSessionInput {
 
 export interface CreateSessionRecordInput {
   readonly sessionId?: SessionId
+  readonly attachmentCapabilities?: SessionRecord['attachmentCapabilities']
   readonly launch?: SessionRecord['launch']
   readonly workspaceId: WorkspaceId
   readonly cwd: string
@@ -253,6 +254,9 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         ),
         agentMode: input.agentMode,
         agentKind: input.agentKind,
+        ...(input.attachmentCapabilities
+          ? { attachmentCapabilities: input.attachmentCapabilities }
+          : {}),
         launch: input.launch,
         ...(input.launch?.delegatedFrom && { delegatedFrom: input.launch.delegatedFrom }),
         status: input.status ?? 'running',

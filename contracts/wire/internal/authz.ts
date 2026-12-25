@@ -615,7 +615,10 @@ export const COMPOSITE_SUB_ACTION_RULES: Readonly<
     list: capRule('workspaceRead', false, 'plugin'),
     reload: capRule('adminSettings', true, 'plugin'),
     installLink: localOnlyRule(true, 'plugin'),
-    uninstall: localOnlyRule(true, 'plugin')
+    installPackage: localOnlyRule(true, 'plugin'),
+    uninstall: localOnlyRule(true, 'plugin'),
+    checkUpdates: localOnlyRule(true, 'plugin'),
+    installOnline: localOnlyRule(true, 'plugin')
   })
 })
 

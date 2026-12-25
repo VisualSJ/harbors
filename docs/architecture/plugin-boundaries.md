@@ -7,7 +7,7 @@
 功能与布局的职责划分、定制选择和评审红线见[界面框架设计规范](ui-framework.md)。
 
 1. **组合根装配与双重隔离门禁**：在 `frontend/main.tsx` 注册内置清单。业务视图放在 `feature-*`，业务请求、订阅和轮询放在 `state-*`。禁止业务 `feature-*` 直接依赖协议客户端、宿主、页面壳或另一个 `feature-*`。`AppShell` 只负责导航、通用插件槽位承载、上下文和组合，**严禁静态导入任何业务 `feature-*` 插件**（`feature-agent`、`feature-agent-chat`、`feature-bot`、`feature-connection`、`feature-developer`、`feature-task`、`feature-terminal`，由 `.dependency-cruiser.cjs` 的 `frontend-shell-no-domain-features` 门禁强制阻断）；`feature-settings` 保持 100% 纯设置框架定位，仅依赖 `design-system` 与 `plugin-api`（由 `frontend-settings-framework-pure` 门禁强制守护）。
-2. **功能与对象**。插件声明功能、根对象类型、子对象关系、浏览方式和命令。框架选择布局，业务不能按物理栏位注册。契约在 [plugin-api](../../frontend/plugin-api/index.ts)，运行时沿用 WorkbenchHost 的注册、停用、命令和订阅机制。签名插件通过原有 SDK 获取同一份 React 上下文。
+2. **功能与对象**。插件声明功能、根对象类型、子对象关系、浏览方式和命令。框架选择布局，业务不能按物理栏位注册。契约在 [plugin-api](../../frontend/plugin-api/index.ts)，运行时沿用 WorkbenchHost 的注册、停用、命令和订阅机制。主机级内置业务模块（`task`、`bot`）的启停通过 `daemon.plugins`（`status` / `setEnabled`）及 WS 通知与前端侧栏及设置中心实时同步。
    - **标准集合**。声明 `feature.kind = 'collection'`、图标、顺序、`root`、可选的 `children` 和 `useCollection`。提供 `items`、`empty`、可选的 `loading`、`error` 和 `commands`。同一功能内以主机和 ID 定位对象，`parent` 引用父对象。默认列表处理层次、状态、选中和打开。可单独替换 `Row` 或 `Toolbar`，也可提供完整 `Explorer`。
    - **对象视图**。通过 `objectViews` 按类型声明视图，各入口共享启用插件的视图。同一类型重复注册会被宿主拒绝。无专属视图时显示标准标题和详情。`structured` 与 `pty` 由 `sessionView` 适配到已有 `panels`，保留命令 ID、懒加载、可见性、焦点和单写入者。对象指向会话时走 `openPageNavigation`，保留来源树。
    - **入口顺序**。会话、集合、自定义功能共用 `order`，旧页面可声明 `page.order`。功能轨对已启用入口按数值升序排列，同值保留注册顺序，未声明顺序的入口排在最后。排序只作用于展示，导航和默认资源选择独立处理。
@@ -35,6 +35,6 @@
 - CLI 本机入口与局域网入口共用 `contracts/wire` 的前端目录候选及静态文件类型规则。文件访问、认证和缓存分别留在各自入口。不得把 Node 文件系统依赖引入浏览器契约。
 - 变更资源布局必须同时验证本机启动、局域网加载和独立前端构建。运行路径及覆盖规则见[运行时布局](../architecture/runtime-layout.md)。
 
-## 在线发布
+## Agent 插件在线签名发布与免重启热更
 
-可替换入口和交接要求见[业务插件独立发布与回滚](../guides/usage/plugin-releases.md)。插件不得接管宿主连接、注册额外 RPC、私自迁移数据或绕过签名发布。修改共享 API 时必须验证已安装旧插件与新宿主兼容。
+内置 5 大引擎与外部 Agent 适配器统一使用 `.harbor-agent` 单文件包格式与官方 Ed25519 签名索引 `agents-index.json` 实现按需免重启热更（严禁默认后台外联自检），详见 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md) 与 [动态 Agent 插件系统规范](../guides/contributing/agent-plugin-system.md)。插件不得接管宿主连接、注册额外 RPC、触碰宿主 SQLite 或绕过官方公钥环签名校验。修改共享 Adapter API 时必须验证已安装旧插件与新宿主的双向版本门禁兼容。

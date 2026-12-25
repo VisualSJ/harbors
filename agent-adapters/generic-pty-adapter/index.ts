@@ -1,1 +1,1 @@
-export { createGenericPtyAdapter } from './internal/adapter.js'
+export { createAdapter, createGenericPtyAdapter } from './internal/adapter.js'

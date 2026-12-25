@@ -9,11 +9,18 @@ import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
 import {
+  DEFAULT_HOST_BUSINESS_MODULES,
+  projectHostBusinessModules,
+  subscribeLocalHostModules,
+  type HostBusinessModules
+} from './HostModulesPage.js'
+import {
   hostKey,
+  RPC_METHOD,
   resourceHost,
   resolveDefaults
 } from '@harbor/contracts'
-import type { BotRecord, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
+import type { BotRecord, PluginStatus, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import {
   BotExplorerAdapter,
@@ -301,6 +308,23 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [batchBusy, setBatchBusy] = useState(false)
+  const [hostModules, setHostModules] = useState<HostBusinessModules>(DEFAULT_HOST_BUSINESS_MODULES)
+  const hostModulesSeqRef = useRef(0)
+
+  const refreshLocalHostModules = useCallback(async () => {
+    if (sharedProtocolClient.getConnectionSnapshot().state !== 'connected') return
+    const seq = ++hostModulesSeqRef.current
+    const res = await sharedProtocolClient.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, {
+      action: 'status',
+      businessVersion: 1
+    })
+    if (seq !== hostModulesSeqRef.current) return
+    if (res.ok) {
+      setHostModules(projectHostBusinessModules(res.value))
+    }
+  }, [])
+
+  useEffect(() => subscribeLocalHostModules(setHostModules), [])
 
   // Store selectors
   const localWorkspaces = useWorkspacesStore((s) => s.workspaces)
@@ -381,6 +405,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         useTerminalsStore.getState().reset()
         useWorkspacesStore.getState().reset()
         useBotsStore.getState().reset()
+        hostModulesSeqRef.current += 1
+        setHostModules(DEFAULT_HOST_BUSINESS_MODULES)
         setDaemonIdentity('')
         setSessionServerInfo(null)
         clearTransientShellUi()
@@ -406,13 +432,51 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       })
       void useAgentsStore.getState().loadCatalog()
       void useAgentsStore.getState().loadPlugins()
+      void refreshLocalHostModules()
     })
+
+    let localPluginRefreshTimer: ReturnType<typeof setTimeout> | null = null
+    const peerPluginRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+    const scheduleLocalCatalogAndModulesRefresh = () => {
+      if (localPluginRefreshTimer !== null) return
+      localPluginRefreshTimer = setTimeout(() => {
+        localPluginRefreshTimer = null
+        if (disposed || sharedProtocolClient.getConnectionSnapshot().state !== 'connected') return
+        void useAgentsStore.getState().loadCatalog()
+        void useAgentsStore.getState().loadPlugins()
+        void refreshLocalHostModules()
+      }, 100)
+    }
+
+    const schedulePeerPluginRefresh = (peerHost: string) => {
+      if (!peerHost || peerPluginRefreshTimers.has(peerHost)) return
+      const timer = setTimeout(() => {
+        peerPluginRefreshTimers.delete(peerHost)
+        if (disposed || sharedProtocolClient.getConnectionSnapshot().state !== 'connected') return
+        const store = useAgentsStore.getState()
+        if (store.pluginsByHost[peerHost]) {
+          void store.loadPlugins(peerHost)
+        }
+      }, 150)
+      peerPluginRefreshTimers.set(peerHost, timer)
+    }
 
     const unsubEvents = sharedProtocolClient.onServerEvent((event) => {
       if (event.kind === 'workspace') {
         useWorkspacesStore.getState().applyWorkspaceEvent(event.payload)
       } else if (event.kind === 'bot') {
         useBotsStore.getState().applyBotEvent(event.payload)
+      } else if (event.kind === 'settings') {
+        scheduleLocalCatalogAndModulesRefresh()
+      } else if (event.kind === 'node') {
+        const peerHost = event.payload.host
+        const topic = event.payload.topic
+        if (!peerHost && (!topic || topic === 'catalog')) {
+          scheduleLocalCatalogAndModulesRefresh()
+        } else if (peerHost && (!topic || topic === 'catalog' || topic === 'settings')) {
+          schedulePeerPluginRefresh(peerHost)
+        }
       } else if (event.kind === 'terminal') {
         useTerminalsStore.getState().applyTerminalControl(event.payload)
       } else if (event.kind === 'session') {
@@ -459,12 +523,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return () => {
       if (grantKey) window.removeEventListener('storage', renew)
       disposed = true
+      if (localPluginRefreshTimer !== null) {
+        clearTimeout(localPluginRefreshTimer)
+        localPluginRefreshTimer = null
+      }
+      for (const timer of peerPluginRefreshTimers.values()) {
+        clearTimeout(timer)
+      }
+      peerPluginRefreshTimers.clear()
       useAgentsStore.getState().setHistoryConnected(false)
       unsubConn()
       unsubEvents()
       unsubPty()
     }
-  }, [remote])
+  }, [remote, refreshLocalHostModules])
 
   const settingsHost = resourceHost(activeBotId || activeWorkspaceId)
   const remoteDefaults = useDefaults(settingsHost && daemonIdentity, settingsHost, reconnectEpoch)
@@ -611,8 +683,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [sessions, workspaces, workspacesById, botsBySession, botsById, activeBotId, localNodeId, t])
 
   const configuredPlugins = useMemo(() => {
-    const manifest = plugins.some(plugin => plugin.id === workbenchPlugin.id)
-      ? plugins : [workbenchPlugin, ...plugins]
+    const filtered = plugins.filter((plugin) => {
+      if (plugin.id === 'harbor.tasks' && !hostModules.task) return false
+      if (plugin.id === 'harbor.bot' && !hostModules.bot) return false
+      return true
+    })
+    const manifest = filtered.some(plugin => plugin.id === workbenchPlugin.id)
+      ? filtered : [workbenchPlugin, ...filtered]
     return manifest.map(bindFeature).map<ShellPlugin>(plugin =>
       plugin.id === settingsPlugin.id ? {
         ...plugin,
@@ -622,7 +699,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           return { instanceId: settingsPlugin.id }
         } }
       } : plugin)
-  }, [plugins])
+  }, [plugins, hostModules.task, hostModules.bot])
   const pendingTotal = useMemo(
     () => computeTotalAttentionCount(sessions, localNodeId),
     [sessions, localNodeId]
@@ -781,6 +858,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     plugin.feature?.kind === 'sessions' ? [plugin.feature] : [])
   features.sort((a, b) => a.order - b.order)
   const botEnabled = activeShellPlugins.some(plugin => plugin.id === 'harbor.bot')
+  useLayoutEffect(() => {
+    if (!botEnabled && activeBotId) {
+      setActiveBot(null)
+    }
+  }, [botEnabled, activeBotId, setActiveBot])
 
   const agentBySession = useAgentsStore((s) => s.bySession)
   const taskAssignees = useMemo(

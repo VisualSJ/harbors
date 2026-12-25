@@ -338,9 +338,14 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
 
   if (
     action === RPC_METHOD.AGENT_PLUGINS &&
-    (params?.action === 'installLink' || params?.action === 'uninstall')
+    (params?.action === 'installLink' ||
+      params?.action === 'installPackage' ||
+      params?.action === 'uninstall' ||
+      params?.action === 'checkUpdates' ||
+      params?.action === 'installOnline' ||
+      params?.action === 'reload')
   ) {
-    return deny('MANAGED_AGENT_DENIED', 'Managed agent cannot install or uninstall agent plugins')
+    return deny('MANAGED_AGENT_DENIED', 'Managed agent cannot install, update, reload, or uninstall agent plugins')
   }
 
   if (effectiveRule.requestsBypass || isBypassRequestedByParams(action, params)) {

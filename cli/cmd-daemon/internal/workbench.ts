@@ -1,5 +1,4 @@
 import { confirmBrowser, localBrowserAccess } from './local-browser.js'
-import { servePlugins } from './plugin-assets.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
@@ -12,10 +11,10 @@ import { isIPv4 } from 'node:net'
 import { promisify } from 'node:util'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
-  workbenchAssetType, workbenchBuilds, createHarborError, decodeJsonPayload, encodeJsonFrame, FRAME_KIND, FrameDecoder,
-  HelloParamsSchema, MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema
+  workbenchAssetType, workbenchBuilds, createHarborError, decodeJsonPayload, encodeFrame, encodeJsonFrame, FRAME_KIND, FrameDecoder,
+  HelloParamsSchema, MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema, WorkbenchReleaseRequest
 } from '@harbor/contracts'
-import { connectRpcClient, probeDaemonSocket, readDaemonToken, resolveDaemonPaths } from '../../rpc-client/index.js'
+import { connectRpcClient, probeDaemonSocket, readDaemonToken, resolveDaemonPaths, type HarborRpcClient } from '../../rpc-client/index.js'
 import type { DaemonCommandInput, DaemonCommandResult } from './daemon-cmd.js'
 
 const limit = MAX_FRAME_PAYLOAD_BYTES + 5
@@ -49,14 +48,22 @@ async function reopen(origin: string, token: string, open: (link: string) => Pro
   return true
 }
 
-// Only the first, authenticated frontend HELLO is rewritten. Subsequent frames are opaque.
-function bridge(browser: WebSocket, target: URL, session: string, token: string) {
+// Only the first, authenticated frontend HELLO is rewritten, and local host module toggles
+// (`daemon.plugins` status / setEnabled) are routed over the confirmed Unix control channel.
+function bridge(
+  browser: WebSocket,
+  target: URL,
+  session: string,
+  token: string,
+  getControl: () => HarborRpcClient
+) {
   const timer = setTimeout(() => browser.terminate(), 10000)
   browser.once('close', () => clearTimeout(timer))
   browser.on('error', () => browser.terminate())
   browser.once('message', data => {
     clearTimeout(timer)
-    const frames = new FrameDecoder().push(data as Buffer)
+    const decoder = new FrameDecoder()
+    const frames = decoder.push(data as Buffer)
     const frame = frames.ok && frames.value.length === 1 && frames.value[0]
     if (!frame || frame.kind !== FRAME_KIND.CTRL_RPC_REQ) return browser.terminate()
     const json = decodeJsonPayload(frame.payload)
@@ -74,12 +81,53 @@ function bridge(browser: WebSocket, target: URL, session: string, token: string)
     daemon.once('close', () => browser.terminate())
     daemon.once('open', () => {
       daemon.send(message.value)
-      for (const [from, to] of [[browser, daemon], [daemon, browser]] as const) {
-        from.on('message', bytes => {
-          if (to.bufferedAmount > limit) return to.terminate()
-          to.send(bytes)
-        })
-      }
+      browser.on('message', bytes => {
+        if (daemon.bufferedAmount > limit) return daemon.terminate()
+        const incoming = decoder.push(bytes as Buffer)
+        if (!incoming.ok) return browser.terminate()
+        for (const f of incoming.value) {
+          if (f.kind === FRAME_KIND.CTRL_RPC_REQ) {
+            const parsedJson = decodeJsonPayload(f.payload)
+            const parsedReq = RpcRequestSchema.safeParse(parsedJson.ok && parsedJson.value)
+            if (parsedReq.success && parsedReq.data.method === RPC_METHOD.DAEMON_PLUGINS) {
+              const reqId = parsedReq.data.id
+              if (!WorkbenchReleaseRequest.safeParse(parsedReq.data.params).success) {
+                const errFrame = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, {
+                  id: reqId,
+                  error: createHarborError('INVALID_ARGUMENT', 'Invalid workbench plugin operation')
+                })
+                if (errFrame.ok && browser.readyState === WebSocket.OPEN) browser.send(errFrame.value)
+                continue
+              }
+              void getControl()
+                .call(RPC_METHOD.DAEMON_PLUGINS, parsedReq.data.params ?? {})
+                .then(res => {
+                  const resFrame = encodeJsonFrame(
+                    FRAME_KIND.CTRL_RPC_RES,
+                    res.ok ? { id: reqId, result: res.value } : { id: reqId, error: res.error }
+                  )
+                  if (resFrame.ok && browser.readyState === WebSocket.OPEN) browser.send(resFrame.value)
+                })
+                .catch(() => {
+                  const resFrame = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, {
+                    id: reqId,
+                    error: createHarborError('UNAVAILABLE', 'Local daemon control unavailable')
+                  })
+                  if (resFrame.ok && browser.readyState === WebSocket.OPEN) browser.send(resFrame.value)
+                })
+              continue
+            }
+          }
+          if (daemon.readyState === WebSocket.OPEN) {
+            const rawFrame = encodeFrame(f.kind, f.payload)
+            if (rawFrame.ok) daemon.send(rawFrame.value)
+          }
+        }
+      })
+      daemon.on('message', bytes => {
+        if (browser.bufferedAmount > limit) return browser.terminate()
+        browser.send(bytes)
+      })
     })
   })
 }
@@ -250,7 +298,9 @@ export async function runWorkbench(
       if (!ready || req.headers.host !== host || req.headers.origin !== origin || req.url !== '/ws') {
         return socket.destroy()
       }
-      sockets.handleUpgrade(req, socket, head, ws => bridge(ws, backend.target, session, backend.token))
+      sockets.handleUpgrade(req, socket, head, ws =>
+        bridge(ws, backend.target, session, backend.token, () => control)
+      )
     })
     server.on('request', (req, res) => {
       res.setHeader('Cache-Control', 'no-store')
@@ -282,10 +332,6 @@ export async function runWorkbench(
         tickets.set('/open/' + launchProof(backend.token, 'open', origin, nonce), Date.now() + 60000)
         res.setHeader('X-Harbor-Proof', launchProof(backend.token, 'verify', origin, nonce))
         return void res.writeHead(204).end()
-      }
-      if (path.startsWith('/api/plugins')) {
-        void servePlugins(req, res, session, control).catch(() => res.writeHead(502).end())
-        return
       }
       if (path === '/api/local-resource') {
         if (!safeEqual(req.headers.authorization, 'Bearer ' + session)) return void res.writeHead(401).end()

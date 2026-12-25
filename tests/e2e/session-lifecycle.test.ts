@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { generateKeyPairSync, sign } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { encodeHarborAgentPackage } from '../../agent-adapters/plugin-loader/index.js'
 import {
   FRAME_KIND, RPC_METHOD, decodeJsonPayload, decodePtyDataPayload,
   type AgentEventEnvelope, type Result, type ServerEvent, type SessionLifecycleEvent,
@@ -171,55 +171,105 @@ it('preserves a PTY session and its history through archive, restart and restore
   }
 }, 30_000)
 
-it('switches signed Diff and adapter releases without replacing the PTY or live agent', async () => {
+it('hot-updates .harbor-agent packages without replacing the PTY or breaking active sessions', async () => {
   const home = await mkdtemp(join(tmpdir(), 'hb-pl-'))
   const repoPath = await mkdtemp(join(tmpdir(), 'hb-git-'))
   try {
     execFileSync('git', ['init', '-q', repoPath])
     await withClients(home, async (writer, reader) => {
-      const keys = generateKeyPairSync('ed25519')
-      await writeFile(join(home, 'config', 'publisher.pem'), keys.publicKey.export({ format: 'pem', type: 'spki' }))
-      const install = async (id: string, backend: string) => {
-        const payload = JSON.stringify({ id, sdk: 1, protocol: 1, version: '1.0.0', backend })
-        const signature = sign(null, Buffer.from(payload), keys.privateKey).toString('base64')
-        unwrap(await writer.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'install', archive: JSON.stringify({ payload, signature }) }))
+      const installAdapterRelease = async (version: string, tag: string) => {
+        const bundle = `
+          import { appendFileSync } from 'node:fs'
+          export function createAdapter() {
+            return {
+              async spawnStructured({ sessionId, onEvent }) {
+                onEvent({ type: 'agent.detected', mode: 'structured', confidence: 1, detectedBy: 'adapter' })
+                return {
+                  ok: true,
+                  value: {
+                    sessionId,
+                    stop: async () => ({ ok: true, value: undefined }),
+                    async sendTurn(prompt) {
+                      appendFileSync(${JSON.stringify(join(home, 'turns'))}, ${JSON.stringify(tag)})
+                      onEvent({ type: 'turn.started', turnId: 't-1', userPrompt: prompt })
+                      onEvent({ type: 'turn.finished', turnId: 't-1', outcome: 'completed' })
+                      onEvent({ type: 'session.status', status: 'idle' })
+                      return { ok: true, value: undefined }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        `
+        const packed = unwrap(
+          encodeHarborAgentPackage({
+            manifest: {
+              id: 'hot-demo',
+              displayName: 'Hot Demo',
+              version,
+              adapterApiVersion: '1.0',
+              description: 'Hot-update demo adapter',
+              driver: 'custom',
+              entry: './index.mjs',
+              defaultCommand: 'sh',
+              supportsStructured: true,
+              supportsPty: false,
+              supportsResume: false
+            },
+            bundle
+          })
+        )
+        unwrap(
+          await writer.call(RPC_METHOD.AGENT_PLUGINS, {
+            action: 'installPackage',
+            packageBase64: packed.bytes.toString('base64')
+          })
+        )
       }
-      const { workspaceId } = unwrap(await writer.call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath }))
-      const { session } = unwrap(await writer.call<{ session: SessionRecord }>(
-        RPC_METHOD.TERMINAL_CREATE, { workspaceId, command: '/bin/sh' }
-      ))
+
+      const { workspaceId } = unwrap(
+        await writer.call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath })
+      )
+      const { session } = unwrap(
+        await writer.call<{ session: SessionRecord }>(RPC_METHOD.TERMINAL_CREATE, {
+          workspaceId,
+          command: '/bin/sh'
+        })
+      )
       const { sessionId } = session
       unwrap(await reader.call(RPC_METHOD.TERMINAL_ATTACH, { sessionId }))
       let output = ''
       reader.onFrame(frame => {
         if (frame.kind !== FRAME_KIND.PTY_DATA) return
         const chunk = decodePtyDataPayload(frame.payload)
-        if (chunk.ok && chunk.value.sessionId === sessionId) output += new TextDecoder().decode(chunk.value.data)
+        if (chunk.ok && chunk.value.sessionId === sessionId) {
+          output += new TextDecoder().decode(chunk.value.data)
+        }
       })
       unwrap(reader.sendPtyWrite(sessionId, 'marker=before\n'))
-      const log = join(home, 'turns')
-      const adapter = (version: string) => `
-        import { appendFileSync } from 'node:fs'
-        export function createCodexAdapter() {
-          const kind = 'codex'
-          const manifest = { kind, displayName: 'offline', supportsStructured: true, supportsPty: false }
-          return { kind, manifest, supportsStructured: true, async spawnStructured({sessionId}) {
-            return {ok:true, value:{sessionId, agentKind:kind, stop:async()=>({ok:true}), onEvent(){return ()=>{}},
-              async sendTurn(){ appendFileSync(${JSON.stringify(log)}, '${version}'); return {ok:true} }
-            }}
-          }}
-        }`
-      const start = async () => unwrap(await writer.call<SessionRecord>(
-        RPC_METHOD.AGENT_CREATE, { workspaceId, agentKind: 'codex' })).sessionId
-      await install('codex', adapter('A'))
-      const old = await start()
-      await install('codex', adapter('B'))
-      const mid = await start()
-      unwrap(await writer.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'rollback', id: 'codex' }))
-      for (const id of [old, mid, await start()]) {
-        unwrap(await writer.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: id, content: 'offline' }))
-      }
-      expect(await readFile(log, 'utf8')).toBe('ABA')
+
+      const start = async () =>
+        unwrap(
+          await writer.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
+            workspaceId,
+            agentKind: 'hot-demo'
+          })
+        ).sessionId
+
+      await installAdapterRelease('1.0.0', 'A')
+      const first = await start()
+      unwrap(await writer.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: first, content: 'offline-1' }))
+
+      await installAdapterRelease('1.1.0', 'B')
+      const second = await start()
+      unwrap(await writer.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: second, content: 'offline-2' }))
+
+      await installAdapterRelease('1.2.0', 'C')
+      const third = await start()
+      unwrap(await writer.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: third, content: 'offline-3' }))
+
+      expect(await readFile(join(home, 'turns'), 'utf8')).toBe('ABC')
       unwrap(reader.sendPtyWrite(sessionId, "printf '%s_after\\n' \"$marker\"\n"))
       await expect.poll(() => output, { timeout: 3000 }).toContain('before_after')
     })

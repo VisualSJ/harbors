@@ -135,7 +135,18 @@ export interface AgentsState extends AgentHistoryActions {
     options?: { readonly reload?: boolean }
   ) => Promise<void>
   installPluginLink: (targetPath: string, host?: string) => Promise<Result<AgentPluginsResult>>
-  uninstallPlugin: (pluginId: string, host?: string) => Promise<Result<AgentPluginsResult>>
+  installPluginPackage: (packageBase64: string, host?: string) => Promise<Result<AgentPluginsResult>>
+  checkPluginUpdates: (host?: string, registryUrl?: string) => Promise<Result<AgentPluginsResult>>
+  installOnlinePlugin: (
+    pluginId: string,
+    host?: string,
+    registryUrl?: string
+  ) => Promise<Result<AgentPluginsResult>>
+  uninstallPlugin: (
+    pluginId: string,
+    host?: string,
+    options?: { readonly purgeData?: boolean }
+  ) => Promise<Result<AgentPluginsResult>>
   loadQuotas: (
     host?: string,
     options?: { readonly refresh?: boolean; readonly agentKind?: AgentKind }
@@ -1097,20 +1108,88 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
   },
   installPluginLink: async (targetPath, host = '') => {
     const input = { action: 'installLink' as const, targetPath }
-    const res = host ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input) : await sharedProtocolClient.request('agent.plugins', input)
-    if (res.ok) set((state) => ({
-      ...(!host ? { catalog: res.value.catalog } : {}),
-      pluginsByHost: { ...state.pluginsByHost, [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() } }
-    }))
+    const res = host
+      ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input)
+      : await sharedProtocolClient.request('agent.plugins', input)
+    if (res.ok)
+      set((state) => ({
+        ...(!host ? { catalog: res.value.catalog } : {}),
+        pluginsByHost: {
+          ...state.pluginsByHost,
+          [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() }
+        }
+      }))
     return res
   },
-  uninstallPlugin: async (pluginId, host = '') => {
-    const input = { action: 'uninstall' as const, pluginId }
-    const res = host ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input) : await sharedProtocolClient.request('agent.plugins', input)
-    if (res.ok) set((state) => ({
-      ...(!host ? { catalog: res.value.catalog } : {}),
-      pluginsByHost: { ...state.pluginsByHost, [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() } }
-    }))
+  installPluginPackage: async (packageBase64, host = '') => {
+    const input = { action: 'installPackage' as const, packageBase64 }
+    const res = host
+      ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input, 30_000)
+      : await sharedProtocolClient.call<AgentPluginsResult>(RPC_METHOD.AGENT_PLUGINS, input, 30_000)
+    if (res.ok)
+      set((state) => ({
+        ...(!host ? { catalog: res.value.catalog } : {}),
+        pluginsByHost: {
+          ...state.pluginsByHost,
+          [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() }
+        }
+      }))
+    return res
+  },
+  checkPluginUpdates: async (host = '', registryUrl) => {
+    const input = {
+      action: 'checkUpdates' as const,
+      ...(registryUrl ? { registryUrl } : {})
+    }
+    const res = host
+      ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input, 30_000)
+      : await sharedProtocolClient.call<AgentPluginsResult>(RPC_METHOD.AGENT_PLUGINS, input, 30_000)
+    if (res.ok)
+      set((state) => ({
+        ...(!host ? { catalog: res.value.catalog } : {}),
+        pluginsByHost: {
+          ...state.pluginsByHost,
+          [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() }
+        }
+      }))
+    return res
+  },
+  installOnlinePlugin: async (pluginId, host = '', registryUrl) => {
+    const input = {
+      action: 'installOnline' as const,
+      pluginId,
+      ...(registryUrl ? { registryUrl } : {})
+    }
+    const res = host
+      ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input, 30_000)
+      : await sharedProtocolClient.call<AgentPluginsResult>(RPC_METHOD.AGENT_PLUGINS, input, 30_000)
+    if (res.ok)
+      set((state) => ({
+        ...(!host ? { catalog: res.value.catalog } : {}),
+        pluginsByHost: {
+          ...state.pluginsByHost,
+          [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() }
+        }
+      }))
+    return res
+  },
+  uninstallPlugin: async (pluginId, host = '', options) => {
+    const input = {
+      action: 'uninstall' as const,
+      pluginId,
+      ...(options?.purgeData ? { purgeData: true } : {})
+    }
+    const res = host
+      ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input)
+      : await sharedProtocolClient.request('agent.plugins', input)
+    if (res.ok)
+      set((state) => ({
+        ...(!host ? { catalog: res.value.catalog } : {}),
+        pluginsByHost: {
+          ...state.pluginsByHost,
+          [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() }
+        }
+      }))
     return res
   },
   loadQuotas: async (host = '', options) => {

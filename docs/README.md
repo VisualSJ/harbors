@@ -17,7 +17,7 @@ Harbors 在本机与已连接的主机上管理项目、终端、持久 Bot 和�
 
 - 日常工作见[任务看板](guides/usage/tasks.md)、[Bot 长期记忆与专题笔记](guides/usage/bot-memory.md)。
 - 跨设备使用见[局域网手机访问](guides/usage/lan-access.md)与[多机节点互联与统一工作台](guides/usage/multi-host-nodes.md)（底层传输协议见[节点互联协议](protocol/nodes.md)）。
-- 维护已有环境见[版本发布规范](../RELEASING.md)、[业务插件独立发布与回滚](guides/usage/plugin-releases.md)与[离线精简本机旧任务](guides/usage/compact-tasks.md)。
+- 维护已有环境见[版本发布规范](../RELEASING.md)、[Agent 插件打包与免重启热更决策](adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)与[离线精简本机旧任务](guides/usage/compact-tasks.md)。
 
 ## 工程、架构与验证
 
@@ -25,7 +25,7 @@ Harbors 在本机与已连接的主机上管理项目、终端、持久 Bot 和�
 | --- | --- |
 | 守护进程与终端 | [运行时目录](architecture/runtime-layout.md)、[通信协议](protocol/wire-protocol.md)、[后台 PTY 决策](adr/ADR-0002-headless-pty-daemon.md) |
 | 安全基线与门禁 | [威胁模型](security/threat-model.md)、[设备信任与操作边界](security/permission-matrix.md)、[兼容与迁移策略](security/compatibility-and-migration.md)、[验证与可追溯矩阵](security/verification-matrix.md) |
-| Agent 接入 | [动态插件系统](guides/contributing/agent-plugin-system.md)、[事件定义](protocol/agent-event-schema.md)、[双轨运行时决策](adr/ADR-0003-dual-track-agent-runtime.md) |
+| Agent 接入 | [动态插件系统与单文件热更](guides/contributing/agent-plugin-system.md)、[事件定义](protocol/agent-event-schema.md)、[双轨运行时决策](adr/ADR-0003-dual-track-agent-runtime.md)、[插件打包与热更决策](adr/ADR-0023-agent-plugin-packaging-and-hot-update.md) |
 | 工作台界面架构 | [界面框架设计规范](architecture/ui-framework.md) · 功能接入、定制范围、状态归属与评审红线 |
 | 业务与工作台扩展 | [插件与模块边界](architecture/plugin-boundaries.md)、[业务插件控制协议](protocol/business-plugin-control.md)、[新增模块与适配器](guides/contributing/adding-a-module.md)、[消息与诊断接入](guides/contributing/messages-and-diagnostics.md)、[设置中心](design/features/settings.md)、[统一设置与默认值决策](adr/ADR-0014-settings-center.md) |
 | 质量与知识库规范 | [模块可测试性与自动化测试规范](guides/contributing/testability.md)、[测试策略与迭代复查](guides/contributing/testing-strategy.md)、[文档编写与需求归档规范](guides/contributing/documentation-rules.md) |

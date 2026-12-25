@@ -1,0 +1,18 @@
+{
+  "id": "generic",
+  "displayName": "Generic Terminal CLI",
+  "version": "0.1.0",
+  "adapterApiVersion": "1.0",
+  "minHarborVersion": "0.1.0",
+  "description": "Run any command-line coding tool in an interactive terminal",
+  "descriptionZh": "在交互式终端中运行命令行编程工具",
+  "driver": "pty",
+  "defaultCommand": "sh",
+  "supportsStructured": false,
+  "supportsPty": true,
+  "attachmentCapabilities": {
+    "images": false,
+    "files": false
+  },
+  "icon": "terminal"
+}

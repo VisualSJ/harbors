@@ -3,15 +3,25 @@ import {
   createHarborError,
   ok,
   type AdapterHostContext,
+  type AdapterSafetyCapabilities,
   type AgentAdapterManifest,
   type AgentEvent,
   type AgentKind,
   type IAgentAdapter,
   type IStructuredAgentSession,
+  type PermissionTier,
   type RequestId,
   type Result,
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
+
+const VALID_PERMISSION_TIERS = new Set<PermissionTier>([
+  'plan',
+  'default',
+  'accept-edits',
+  'auto',
+  'bypass'
+])
 
 const KNOWN_AGENT_STATUSES = new Set([
   'idle',
@@ -73,6 +83,7 @@ export function createAdapterHostContext(input: {
   readonly apiVersion: string
   readonly harborVersion: string
   readonly pluginDir: string
+  readonly dataDir: string
   readonly pluginId: string
   readonly onLog?: (level: 'info' | 'warn' | 'error', pluginId: string, message: string) => void
 }): AdapterHostContext {
@@ -88,6 +99,7 @@ export function createAdapterHostContext(input: {
     apiVersion: input.apiVersion,
     harborVersion: input.harborVersion,
     pluginDir: input.pluginDir,
+    dataDir: input.dataDir,
     createJsonlLineReader,
     logger: {
       info: (msg: string) => emitLog('info', input.pluginId, String(msg)),
@@ -353,6 +365,7 @@ export function sanitizePluginAgentEvent(
 interface RawPluginSessionLike {
   readonly sessionId?: string
   readonly agentKind?: AgentKind
+  readonly safetyCapabilities?: AdapterSafetyCapabilities
   sendTurn(
     content: string,
     options?: Parameters<IStructuredAgentSession['sendTurn']>[1]
@@ -490,14 +503,17 @@ export function wrapSanitizedPluginSession(
     }
   }
 
+  const sessionSafety = normalizeSafetyCapabilities(rawSession.safetyCapabilities)
+
   return {
     sessionId: rawSession.sessionId ?? sessionId,
     agentKind: rawSession.agentKind ?? manifest.kind,
+    ...(sessionSafety ? { safetyCapabilities: sessionSafety } : {}),
     async sendTurn(content, options) {
       const isStopOnly = Boolean(
         options?.interrupt && !content.trim() && !(options.attachments && options.attachments.length > 0)
       )
-      if (!isStopOnly && sendingTurn) {
+      if (!options?.interrupt && sendingTurn) {
         return {
           ok: false,
           error: createHarborError('CONFLICT', `Plugin "${manifest.kind}" is already sending a turn`)
@@ -595,6 +611,25 @@ export function wrapSanitizedPluginSession(
   }
 }
 
+function normalizeSafetyCapabilities(raw: unknown): AdapterSafetyCapabilities | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw.supportedModes)) return undefined
+  const seen = new Set<PermissionTier>()
+  const supportedModes: PermissionTier[] = []
+  for (const mode of raw.supportedModes) {
+    if (typeof mode === 'string' && VALID_PERMISSION_TIERS.has(mode as PermissionTier)) {
+      const tier = mode as PermissionTier
+      if (!seen.has(tier)) {
+        seen.add(tier)
+        supportedModes.push(tier)
+      }
+    }
+  }
+  return {
+    enforce: Boolean(raw.enforce),
+    supportedModes
+  }
+}
+
 export function wrapCustomPluginAdapter(
   manifest: AgentAdapterManifest,
   rawAdapter: Record<string, unknown>
@@ -609,6 +644,9 @@ export function wrapCustomPluginAdapter(
     supportsStructured,
     source: 'plugin'
   }
+  const safetyCapabilities = normalizeSafetyCapabilities(rawAdapter.safetyCapabilities)
+  const modelsOnDemand =
+    typeof rawAdapter.modelsOnDemand === 'boolean' ? rawAdapter.modelsOnDemand : undefined
   const nativeLaunchModes = supportsStructured && Array.isArray(rawAdapter.nativeLaunchModes)
     ? rawAdapter.nativeLaunchModes.slice(0, 64).flatMap((item: unknown) => {
         if (!isRecord(item) || typeof item.value !== 'string' ||
@@ -625,10 +663,12 @@ export function wrapCustomPluginAdapter(
     kind: finalManifest.kind,
     supportsStructured,
     manifest: finalManifest,
+    ...(safetyCapabilities ? { safetyCapabilities } : {}),
+    ...(modelsOnDemand !== undefined ? { modelsOnDemand } : {}),
     ...(nativeLaunchModes.length ? { nativeLaunchModes } : {}),
     listModels:
       typeof rawAdapter.listModels === 'function'
-        ? () => (rawAdapter.listModels as NonNullable<IAgentAdapter['listModels']>)()
+        ? (discover) => (rawAdapter.listModels as NonNullable<IAgentAdapter['listModels']>)(discover)
         : undefined,
     resolveBinary:
       typeof rawAdapter.resolveBinary === 'function'
@@ -644,6 +684,10 @@ export function wrapCustomPluginAdapter(
             (rawAdapter.listExternalSessions as NonNullable<IAgentAdapter['listExternalSessions']>)(
               options
             )
+        : undefined,
+    dispose:
+      typeof rawAdapter.dispose === 'function'
+        ? () => (rawAdapter.dispose as NonNullable<IAgentAdapter['dispose']>)()
         : undefined,
     attachStructured:
       typeof rawAdapter.attachStructured === 'function'

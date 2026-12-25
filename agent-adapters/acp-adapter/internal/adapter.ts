@@ -1,11 +1,15 @@
 import {
+  ADAPTER_API_VERSION,
   createHarborError,
   err,
+  HARBOR_VERSION,
   normalizePermissionTier,
   ok,
+  type AdapterHostContext,
   type AgentAdapterManifest,
   type AgentConfigOption,
   type AgentEvent,
+  type AgentKind,
   type AgentStatus,
   type HostedProcessInfo,
   type IAgentAdapter,
@@ -50,6 +54,9 @@ const SESSION_START_TIMEOUT_MS = 60_000
 const ACP_MANIFEST: AgentAdapterManifest = {
   kind: 'acp',
   displayName: 'ACP Agent',
+  version: HARBOR_VERSION,
+  adapterApiVersion: ADAPTER_API_VERSION,
+  driver: 'custom',
   descriptionZh: '连接兼容 ACP 的本地编程助手',
   description: 'Connect any ACP-compatible local coding agent',
   defaultCommand: 'acp',
@@ -58,6 +65,8 @@ const ACP_MANIFEST: AgentAdapterManifest = {
   supportsConfig: true,
   supportsInterrupt: true,
   supportsResume: false,
+  attachmentCapabilities: { images: false, files: true },
+  icon: 'workflow',
   installHint: 'Provide an ACP-compatible CLI binary via Command Override (e.g. agy acp)',
   source: 'builtin'
 }
@@ -801,6 +810,19 @@ export function createAcpAdapter(customManifest?: AgentAdapterManifest): IAgentA
     async spawnStructured(
       options: StructuredAgentSpawnOptions
     ): Promise<Result<IStructuredAgentSession>> {
+      const delegated = options as StructuredAgentSpawnOptions & {
+        readonly targetAgentKind?: AgentKind
+        readonly targetSupportsResume?: boolean
+        readonly targetDisplayName?: string
+        readonly targetInstallHint?: string
+      }
+      const effectiveKind = delegated.targetAgentKind ?? kind
+      const effectiveDisplayName = delegated.targetDisplayName ?? manifest.displayName
+      const effectiveInstallHint = delegated.targetInstallHint ?? manifest.installHint
+      const effectiveSupportsResume =
+        delegated.targetSupportsResume !== undefined
+          ? delegated.targetSupportsResume
+          : manifest.supportsResume === true
       const command = options.commandOverride ?? manifest.defaultCommand
       const args = options.argsOverride ?? [...(manifest.defaultArgs ?? [])]
       const env = options.env ? { ...process.env, ...options.env } : process.env
@@ -813,24 +835,24 @@ export function createAcpAdapter(customManifest?: AgentAdapterManifest): IAgentA
         processHost: options.processHost,
         meta: {
           kind: 'pipe',
-          agentKind: kind,
+          agentKind: effectiveKind,
           workspaceId: options.workspaceId,
           cwd: options.cwd,
           command,
           args
         },
-        missingCommandHint: manifest.installHint
-          ? `Executable "${command}" was not found on PATH. ${manifest.installHint}`
+        missingCommandHint: effectiveInstallHint
+          ? `Executable "${command}" was not found on PATH. ${effectiveInstallHint}`
           : `Executable "${command}" was not found on PATH. Install it or specify a command override.`,
-        launchErrorPrefix: `Failed to launch ${manifest.displayName} CLI: `
+        launchErrorPrefix: `Failed to launch ${effectiveDisplayName} CLI: `
       })
       if (!spawned.ok) {
         return spawned
       }
 
       const { runStartupAndBind } = buildAcpSession(spawned.value, options.sessionId, {
-        agentKind: kind,
-        supportsResume: manifest.supportsResume === true,
+        agentKind: effectiveKind,
+        supportsResume: effectiveSupportsResume,
         replyOnly: options.replyOnly
       })
       return runStartupAndBind(options)
@@ -839,6 +861,16 @@ export function createAcpAdapter(customManifest?: AgentAdapterManifest): IAgentA
     async attachStructured(
       options: StructuredAgentAttachOptions
     ): Promise<Result<IStructuredAgentSession>> {
+      const delegated = options as StructuredAgentAttachOptions & {
+        readonly targetAgentKind?: AgentKind
+        readonly targetSupportsResume?: boolean
+      }
+      const effectiveKind =
+        delegated.targetAgentKind ?? options.hostedProcess.meta.agentKind ?? kind
+      const effectiveSupportsResume =
+        delegated.targetSupportsResume !== undefined
+          ? delegated.targetSupportsResume
+          : manifest.supportsResume === true
       const attached = await options.processHost.attach(
         options.hostedProcess.sessionId,
         options.hostedProcess.meta.ackSeq ?? 0
@@ -848,12 +880,16 @@ export function createAcpAdapter(customManifest?: AgentAdapterManifest): IAgentA
       }
       const proc = wrapHostedPipeProcess(attached.value, options.processHost)
       const { session } = buildAcpSession(proc, options.hostedProcess.sessionId, {
-        agentKind: kind,
-        supportsResume: manifest.supportsResume === true,
+        agentKind: effectiveKind,
+        supportsResume: effectiveSupportsResume,
         reattachFrom: attached.value.info,
         skipStartupHandshake: true
       })
       return ok(session)
     }
   }
+}
+
+export function createAdapter(_ctx?: AdapterHostContext): IAgentAdapter {
+  return createAcpAdapter()
 }
