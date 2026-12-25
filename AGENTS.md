@@ -17,6 +17,7 @@
 
 - **分层与依赖边界**：严守 8 层物理隔离与单向 DAG，详见 [`docs/architecture/module-boundaries.md`](./docs/architecture/module-boundaries.md)；提交前必须通过 `pnpm check:arch`。
 - **协议兼容与版本对齐**：严守 [ADR-0020](./docs/adr/ADR-0020-two-package-protocol-compatibility.md) 双发布包与永久链式兼容原则；提交前必须通过 `pnpm check:compat`。
+- 新增或修改工作台功能、导航和布局时，遵循[界面框架设计规范](docs/architecture/ui-framework.md)，按其中的八条红线和验收清单评审。
 - **设计系统约束**：前端业务模块禁止硬编码颜色值，必须消费 [`frontend/design-system/`](./frontend/design-system/) 中的语义 Token，详见 [`docs/design/design-system.md`](./docs/design/design-system.md)。
 - **前端异步与会话导航约束**（通过 `pnpm check:frontend-async` 守护）：
   1. **跨 `await` 禁读易变渲染闭包**：`async` 事件处理器在 `await` 之后只读本次入参/局部变量、Zustand `getState()` 或最新 `ref.current`，禁止再读取渲染期 `useMemo` Map/列表或旧导航回调（`sessionsById`、`openTask`、`navigation.open` 等）。

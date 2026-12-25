@@ -4,6 +4,8 @@
 
 ## 工作台插件
 
+功能与布局的职责划分、定制选择和评审红线见[界面框架设计规范](ui-framework.md)。
+
 1. **组合根装配与双重隔离门禁**：在 `frontend/main.tsx` 注册内置清单。业务视图放在 `feature-*`，业务请求、订阅和轮询放在 `state-*`。禁止业务 `feature-*` 直接依赖协议客户端、宿主、页面壳或另一个 `feature-*`。`AppShell` 只负责导航、通用插件槽位承载、上下文和组合，**严禁静态导入任何业务 `feature-*` 插件**（`feature-agent`、`feature-agent-chat`、`feature-bot`、`feature-connection`、`feature-developer`、`feature-task`、`feature-terminal`，由 `.dependency-cruiser.cjs` 的 `frontend-shell-no-domain-features` 门禁强制阻断）；`feature-settings` 保持 100% 纯设置框架定位，仅依赖 `design-system` 与 `plugin-api`（由 `frontend-settings-framework-pure` 门禁强制守护）。
 2. **功能与对象**。插件声明功能、根对象类型、子对象关系、浏览方式和命令。框架选择布局，业务不能按物理栏位注册。契约在 [plugin-api](../../frontend/plugin-api/index.ts)，运行时沿用 WorkbenchHost 的注册、停用、命令和订阅机制。签名插件通过原有 SDK 获取同一份 React 上下文。
    - **标准集合**。声明 `feature.kind = 'collection'`、图标、顺序、`root`、可选的 `children` 和 `useCollection`。提供 `items`、`empty`、可选的 `loading`、`error` 和 `commands`。同一功能内以主机和 ID 定位对象，`parent` 引用父对象。默认列表处理层次、状态、选中和打开。可单独替换 `Row` 或 `Toolbar`，也可提供完整 `Explorer`。

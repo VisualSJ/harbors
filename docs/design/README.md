@@ -9,6 +9,7 @@ Harbors 是个人多机工作台。项目和 Bot 组织原生 Agent 对话与持
 | 要做的事 | 先读 | 交付时核对 |
 | --- | --- | --- |
 | 讨论新能力和分层归属 | [产品原则](product.md)、[信息架构](information-architecture.md) | 属于多机底座、核心（Bot + 项目基础会话）还是可选扩展 |
+| 设计工作台功能或调整布局 | [界面框架设计规范](../architecture/ui-framework.md) | 核对功能与布局解耦、组件复用和工作现场恢复 |
 | 改导航、搜索或视图切换 | [工作台](workbench.md)、[通用交互](interaction.md) | [响应式布局](responsive.md)、桌面与手机全功能对等 |
 | 改核心业务或扩展页面 | 下方对应模块 | 模块末尾的验收场景 |
 | 改颜色、控件或对话排版 | [设计系统](design-system.md)、[组件库](component-library.md)、[对话视觉](agent-chat-ux.md) | 双主题、键盘与移动端触控、辅助说明 |
