@@ -1026,8 +1026,31 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
+  min-width: 0;
   padding: 3px 6px;
   font-size: var(--chat-text-sm);
+  color: var(--chat-fg-faint);
+}
+
+.hb-chat__working-text {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hb-chat__working-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-chat__working-elapsed {
+  flex-shrink: 0;
+  white-space: pre;
+  font-size: var(--chat-text-xs);
   color: var(--chat-fg-faint);
 }
 
