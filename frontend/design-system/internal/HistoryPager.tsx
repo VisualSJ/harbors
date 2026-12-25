@@ -8,6 +8,7 @@ interface PageInfo {
   readonly loadingOlder: boolean
   readonly hasOlder: boolean
   readonly error: string | null
+  readonly olderFailed?: boolean
   readonly incomplete: boolean
   readonly partialStart: boolean
 }
@@ -19,11 +20,20 @@ interface Props {
   readonly viewport: RefObject<HTMLElement | null>
   readonly visible?: boolean
   readonly unpin?: () => void
+  readonly hideLiveError?: boolean
 }
 
 // Keep the first visible row anchored across a prepend, even when output
 // also arrives below it. A split first row can itself grow upwards.
-export function HistoryPager({ page, onEarlier, onRetry, viewport, visible = true, unpin }: Props) {
+export function HistoryPager({
+  page,
+  onEarlier,
+  onRetry,
+  viewport,
+  visible = true,
+  unpin,
+  hideLiveError = false
+}: Props) {
   const t = useT()
   const anchor = useRef<{ row?: HTMLElement; bottom: number; height: number; top: number } | null>(null)
   const generation = useRef(0)
@@ -69,8 +79,9 @@ export function HistoryPager({ page, onEarlier, onRetry, viewport, visible = tru
   }, [viewport, visible, page, busy, onEarlier])
 
   if (!page || (page.loading && !page.hasOlder)) return <div role="status" className="hb-history-state">{t('history.loading')}</div>
+  const showTopError = Boolean(page.error && (!hideLiveError || page.olderFailed))
   return <>
-    {page.error && <Banner variant="warning" action={<Button size="sm" disabled={busy} onClick={onRetry}>
+    {showTopError && <Banner variant="warning" action={<Button size="sm" disabled={busy} onClick={onRetry}>
       {t('workbench.retry')}
     </Button>}>{t('history.failed')} {page.error}</Banner>}
     {page.incomplete && <Banner variant="warning">{t('history.incomplete')}</Banner>}

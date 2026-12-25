@@ -22,6 +22,7 @@ export interface AgentHistoryState {
   readonly partialStart: boolean
   readonly incomplete: boolean
   readonly error: string | null
+  readonly olderFailed?: boolean
   /** For inspection only. The active approval controls use bySession[id].approvals. */
   readonly approvals: readonly AgentApprovalModel[]
 }
@@ -43,7 +44,27 @@ interface Host {
 
 const initial: AgentHistoryState = {
   loading: false, loadingOlder: false, hasOlder: false, partialStart: false, incomplete: false,
-  error: null, approvals: []
+  error: null, olderFailed: false, approvals: []
+}
+
+export const DEFAULT_HISTORY_PAGE_MAX_BYTES = 2 * 1024 * 1024
+const MIN_HISTORY_PAGE_MAX_BYTES = 64 * 1024
+const E2EE_FRAME_OVERHEAD_BYTES = 64 * 1024
+const AUTO_RETRY_BASE_MS = 1500
+const AUTO_RETRY_MAX_SHIFT = 3
+
+export function resolveHistoryPageMaxBytes(
+  serverInfo: Readonly<Record<string, unknown>> | null | undefined
+): number {
+  const rawFrameLimit = serverInfo?.maxFrameBytes
+  if (typeof rawFrameLimit === 'number' && Number.isFinite(rawFrameLimit) && rawFrameLimit > 0) {
+    const safeBudget = Math.floor(rawFrameLimit * 0.6) - E2EE_FRAME_OVERHEAD_BYTES
+    return Math.max(
+      MIN_HISTORY_PAGE_MAX_BYTES,
+      Math.min(DEFAULT_HISTORY_PAGE_MAX_BYTES, safeBudget)
+    )
+  }
+  return DEFAULT_HISTORY_PAGE_MAX_BYTES
 }
 
 // A stalled page request must not retain an unlimited stream. The log is
@@ -86,6 +107,8 @@ class Channel {
   syncing = false
   olderFailed = false
   scheduled = false
+  retryTimer?: ReturnType<typeof setTimeout>
+  retryAttempts = 0
 }
 
 function approvalSnapshot(page: AgentHistoryPage, model: AgentSessionModel) {
@@ -125,7 +148,31 @@ export function createAgentHistory(host: Host) {
     }
   }
 
+  function clearAutoRetry(channel: Channel, resetAttempts = false) {
+    if (channel.retryTimer !== undefined) {
+      clearTimeout(channel.retryTimer)
+      channel.retryTimer = undefined
+    }
+    if (resetAttempts) channel.retryAttempts = 0
+  }
+
+  function scheduleAutoRetry(channel: Channel) {
+    if (channel.retryTimer !== undefined) return
+    if (!connection || !channel.retained || channels.get(channel.id) !== channel) return
+    if (!channel.active || channel.ready || channel.syncing) return
+    const delayMs = AUTO_RETRY_BASE_MS * 2 ** Math.min(channel.retryAttempts, AUTO_RETRY_MAX_SHIFT)
+    channel.retryAttempts += 1
+    channel.retryTimer = setTimeout(() => {
+      channel.retryTimer = undefined
+      if (!connection || !channel.retained || channels.get(channel.id) !== channel) return
+      if (channel.active && !channel.ready && !channel.syncing) {
+        void sync(channel)
+      }
+    }, delayMs)
+  }
+
   function suspend(channel: Channel, unsubscribe: boolean, preserveApprovals = false) {
+    clearAutoRetry(channel, true)
     channel.version++
     channel.controller?.abort()
     channel.controller = undefined
@@ -147,8 +194,9 @@ export function createAgentHistory(host: Host) {
     if (subscribe) channel.registered = true
     const name = subscribe ? RPC_METHOD.AGENT_SUBSCRIBE : RPC_METHOD.AGENT_HISTORY
     const trace = clientTrace()
+    const maxBytes = query.maxBytes ?? resolveHistoryPageMaxBytes(client.getConnectionSnapshot().serverInfo)
     const result = await client.call<AgentHistoryPage>(name,
-      { sessionId: channel.id, ...(subscribe ? { paged: true } : {}), ...query },
+      { sessionId: channel.id, ...(subscribe ? { paged: true } : {}), ...query, maxBytes },
       undefined, { parent: trace, signal: channel.controller?.signal, retry: true })
     if (!owns(channel, version)) return
     if (!result.ok) throw new Error(result.error.message)
@@ -171,15 +219,17 @@ export function createAgentHistory(host: Host) {
   }
 
   function fail(channel: Channel, error: unknown, older = false) {
-    // A missing event may have resolved an approval. Wait for an explicit
-    // retry or reconnect instead of triggering another repair on each frame.
+    // A missing event may have resolved an approval. Suspend live authority and
+    // arm a bounded exponential backoff retry instead of deadlocking forever.
     if (!older) channel.ready = false
     channel.olderFailed = older && channel.ready
     const model = older ? undefined : host.current(channel.id)
     publish(channel, {
       ...(older ? { loadingOlder: false } : { loading: false }),
+      olderFailed: channel.olderFailed,
       error: error instanceof Error ? error.message : String(error)
     }, model?.approvals.length ? { ...model, approvals: [] } : undefined)
+    if (!older) scheduleAutoRetry(channel)
   }
 
   // Only live, contiguous frames after the subscription snapshot can grant a new
@@ -212,12 +262,13 @@ export function createAgentHistory(host: Host) {
     if (!owns(channel, version) || channel.syncing) return
     const subscribe = channel.live > 0 && !archived.has(channel.id) && repairThrough === undefined
     const initialLoad = channel.first === undefined && repairThrough === undefined
+    clearAutoRetry(channel, false)
     channel.syncing = true
     channel.olderFailed = false
     if (initialLoad) {
-      publish(channel, { loading: true, error: null })
-    } else if (channel.view.error !== null) {
-      publish(channel, { error: null })
+      publish(channel, { loading: true, olderFailed: false, error: null })
+    } else if (channel.view.error !== null || channel.view.olderFailed) {
+      publish(channel, { olderFailed: false, error: null })
     }
     let snapshot: AgentHistoryPage | undefined
     let through = repairThrough
@@ -273,6 +324,7 @@ export function createAgentHistory(host: Host) {
             }
           }
           channel.ready = true
+          clearAutoRetry(channel, true)
           // Apply a resolution received during the handshake before exposing
           // its approval snapshot, even to synchronous store subscribers.
           if (!refreshPending) model = consumeQueued(channel, model, hasOlder)
@@ -313,6 +365,8 @@ export function createAgentHistory(host: Host) {
       } else if (channel.ready && !channel.syncing) {
         const target = channel.queued.size ? Math.min(...channel.queued.keys()) - 1 : channel.missed
         if (target > channel.cursor) void sync(channel, target)
+      } else if (!channel.ready && !channel.syncing) {
+        scheduleAutoRetry(channel)
       }
     })
   }
@@ -323,7 +377,7 @@ export function createAgentHistory(host: Host) {
         channel.view.loadingOlder || channel.syncing || channel.view.loading || !connection) return
     const version = channel.version
     channel.olderFailed = false
-    publish(channel, { loadingOlder: true, error: null })
+    publish(channel, { loadingOlder: true, olderFailed: false, error: null })
     try {
       const reply = await request(channel, version, {
         beforeSeq: channel.first, throughSeq: channel.through
@@ -387,7 +441,10 @@ export function createAgentHistory(host: Host) {
       const channel = channels.get(id)
       if (!channel?.active) return
       if (channel.olderFailed) await loadOlder(id)
-      else await sync(channel)
+      else {
+        clearAutoRetry(channel, true)
+        await sync(channel)
+      }
     },
     setHistoryConnected(connected: boolean) {
       const next = connected ? client.getConnectionSnapshot() : undefined
@@ -421,7 +478,11 @@ export function createAgentHistory(host: Host) {
         return observe(delivery, 'dropped')
       }
       channel.queued.set(envelope.seq, delivery)
-      if (!channel.ready || channel.syncing || !current) return
+      if (!channel.ready) {
+        if (!channel.syncing) scheduleAutoRetry(channel)
+        return
+      }
+      if (channel.syncing || !current) return
       if (envelope.seq !== channel.cursor + 1) schedule(channel)
       else publish(channel, {}, updateBody(channel, consumeQueued(channel, current)))
     },
@@ -444,12 +505,16 @@ export function createAgentHistory(host: Host) {
     },
     remove(id: SessionId) {
       const channel = channels.get(id)
-      if (channel?.active) suspend(channel, true)
+      if (channel) {
+        clearAutoRetry(channel, true)
+        if (channel.active) suspend(channel, true)
+      }
       channels.delete(id)
       archived.delete(id)
     },
     reset() {
       for (const channel of channels.values()) {
+        clearAutoRetry(channel, true)
         if (channel.active) suspend(channel, true)
       }
       channels.clear()

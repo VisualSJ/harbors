@@ -113,7 +113,10 @@ export function createAgentHandlers(
 
   async function send(id: string, params: Record<string, unknown>,
     conn: RpcCallContext['conn'] | undefined, beforeSend?: () => boolean) {
-    const frontend = !conn || (conn.transport === 'ws' && (conn.clientKind === 'frontend' || conn.multiHost === true))
+    const frontend =
+      !conn ||
+      (conn.transport === 'ws' &&
+        (conn.clientKind === 'frontend' || conn.clientKind === 'remote' || conn.multiHost === true))
     const sessionId = asNonEmptyString(params.sessionId)
     const content = asOptionalString(params.content)
     if (!sessionId || content === undefined) {

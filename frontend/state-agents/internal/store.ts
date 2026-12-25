@@ -95,6 +95,7 @@ export interface OptimisticSubmission {
   readonly attachments: readonly ChatAttachmentMeta[]
   readonly placement: 'turn' | 'queue'
   readonly status: 'sending' | 'failed'
+  readonly acked?: boolean
   readonly errorMessage?: string
   readonly beforeSeq: number
   readonly createdAtMs: number
@@ -251,14 +252,32 @@ let catalogRequest = 0
 let externalListRequest = 0
 const quotaRequestsByHost = new Map<string, number>()
 const pluginRequestsByHost = new Map<string, number>()
+const SALVAGED_TRUNCATED_SUFFIX = '…[内容过长已截断]'
+const SETTLED_SESSION_STATUSES = new Set(['idle', 'error', 'exited', 'dormant'])
+
+function matchesSalvagedLegacyPrompt(turnPrompt: string | undefined, targetPrompt: string): boolean {
+  const actual = (turnPrompt ?? '').trim()
+  if (actual === targetPrompt) return true
+  if (actual.endsWith(SALVAGED_TRUNCATED_SUFFIX)) {
+    const prefix = actual.slice(0, -SALVAGED_TRUNCATED_SUFFIX.length).trimEnd()
+    return prefix.length === 0 || targetPrompt.startsWith(prefix)
+  }
+  return false
+}
+
 function reconcileOptimisticWithModel(
   items: readonly OptimisticSubmission[] | undefined,
-  model: AgentSessionModel | undefined
+  model: AgentSessionModel | undefined,
+  queueSnapshot?: SessionQueueSnapshot
 ): readonly OptimisticSubmission[] | undefined {
-  if (!items?.length || !model?.turns.length) return items
+  if (!items?.length || !model) return items
   const matchedClientIds = new Set<string>()
   for (const turn of model.turns) {
     if (turn.clientMessageId) matchedClientIds.add(turn.clientMessageId)
+  }
+  const queuedClientIds = new Set<string>()
+  for (const qItem of queueSnapshot?.items ?? []) {
+    if (qItem.clientMessageId) queuedClientIds.add(qItem.clientMessageId)
   }
   const claimedFallbackTurnIds = new Set<string>()
   let changed = false
@@ -273,14 +292,36 @@ function reconcileOptimisticWithModel(
         (turn) =>
           !turn.clientMessageId &&
           !claimedFallbackTurnIds.has(turn.turnId) &&
-          (turn.userPrompt ?? '').trim() === targetPrompt &&
-          (turn.attachments?.length ?? 0) === opt.attachments.length
+          (
+            (matchesSalvagedLegacyPrompt(turn.userPrompt, targetPrompt) &&
+              (turn.attachments?.length ?? 0) === opt.attachments.length) ||
+            (targetPrompt.length === 0 &&
+              opt.attachments.length > 0 &&
+              (turn.userPrompt ?? '').startsWith('[附件'))
+          )
       )
       if (legacyTurn) {
         claimedFallbackTurnIds.add(legacyTurn.turnId)
         changed = true
         return false
       }
+      if (
+        opt.status === 'sending' &&
+        opt.acked === true &&
+        !queuedClientIds.has(opt.clientMessageId) &&
+        SETTLED_SESSION_STATUSES.has(model.status)
+      ) {
+        changed = true
+        return false
+      }
+    } else if (
+      opt.status === 'sending' &&
+      opt.acked === true &&
+      !queuedClientIds.has(opt.clientMessageId) &&
+      model.status === 'exited'
+    ) {
+      changed = true
+      return false
     }
     return true
   })
@@ -304,12 +345,12 @@ function reconcileOptimisticWithQueue(
       changed = true
       return false
     }
-    // For placement === 'turn': keep the steady chat-feed bubble while it is actively sending as head;
-    // if the queue paused (e.g. wakeup failed) or another item is ahead of it, hand ownership to QueueStrip!
-    const isActivelySendingAsHead =
-      !snapshot.paused &&
-      Boolean(head && head.clientMessageId === opt.clientMessageId && snapshot.sending === head.id)
-    if (!isActivelySendingAsHead) {
+    // Keep placement === 'turn' bubble smoothly in the chat feed while it sits at queue head
+    // (including the initial pre-drain queue.updated frame where snapshot.sending is still undefined).
+    // Only hand ownership to QueueStrip if the queue pauses or another item is inserted ahead of it.
+    const isActiveHeadTurn =
+      !snapshot.paused && Boolean(head && head.clientMessageId === opt.clientMessageId)
+    if (!isActiveHeadTurn) {
       changed = true
       return false
     }
@@ -323,7 +364,9 @@ const history = createAgentHistory({
   removed: id => removed.has(id),
   publish: (id, view, model) => useAgentsStore.setState(state => {
     const prevOpt = state.optimisticBySession[id]
-    const nextOpt = model ? reconcileOptimisticWithModel(prevOpt, model) : prevOpt
+    const nextOpt = model
+      ? reconcileOptimisticWithModel(prevOpt, model, state.queuesBySession[id])
+      : prevOpt
     let optimisticPatch: Partial<Pick<AgentsState, 'optimisticBySession'>> | undefined
     if (nextOpt !== prevOpt) {
       const copy = { ...state.optimisticBySession }
@@ -637,7 +680,8 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       const prevQueue = state.queuesBySession[sessionId]
       if (prevQueue && prevQueue.version > snapshot.version) return state
       const prevOpt = state.optimisticBySession[sessionId]
-      const nextOpt = reconcileOptimisticWithQueue(prevOpt, snapshot)
+      const afterQueue = reconcileOptimisticWithQueue(prevOpt, snapshot)
+      const nextOpt = reconcileOptimisticWithModel(afterQueue, state.bySession[sessionId], snapshot)
       let optimisticPatch: Partial<Pick<AgentsState, 'optimisticBySession'>> | undefined
       if (nextOpt !== prevOpt) {
         const copy = { ...state.optimisticBySession }
@@ -674,6 +718,11 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
 
     if (!input.skipDraftClear) {
       beginDraftSend(sessionId, rawText, true)
+    }
+
+    const existingHistory = get().historyBySession[sessionId]
+    if (existingHistory?.error && !existingHistory.olderFailed) {
+      void get().retryHistory(sessionId)
     }
 
     set((state) => {
@@ -769,6 +818,19 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       acknowledgeSentDraft(sessionId, rawText)
     }
 
+    set((state) => {
+      const list = state.optimisticBySession[sessionId]
+      if (!list?.some((it) => it.clientMessageId === clientMessageId && !it.acked)) return state
+      return {
+        optimisticBySession: {
+          ...state.optimisticBySession,
+          [sessionId]: list.map((it) =>
+            it.clientMessageId === clientMessageId ? { ...it, acked: true } : it
+          )
+        }
+      }
+    })
+
     const rawVal = res.value as
       | (SessionQueueSnapshot & { readonly queue?: undefined })
       | { readonly queue?: SessionQueueSnapshot }
@@ -785,7 +847,11 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     // Re-check against any turn.started that arrived while the RPC was in flight.
     set((state) => {
       const prevOpt = state.optimisticBySession[sessionId]
-      const nextOpt = reconcileOptimisticWithModel(prevOpt, state.bySession[sessionId])
+      const nextOpt = reconcileOptimisticWithModel(
+        prevOpt,
+        state.bySession[sessionId],
+        state.queuesBySession[sessionId]
+      )
       if (nextOpt === prevOpt) return state
       const copy = { ...state.optimisticBySession }
       if (nextOpt && nextOpt.length > 0) copy[sessionId] = nextOpt
@@ -851,6 +917,12 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     const trace = clientTrace(options?.parent)
     const name = RPC_METHOD.AGENT_SEND_TURN
     recordClientDiagnostic({ trace, name, sessionId, phase: 'request', source: 'state', target: 'client' })
+    if (!options?.interrupt) {
+      const existingHistory = get().historyBySession[sessionId]
+      if (existingHistory?.error && !existingHistory.olderFailed) {
+        void get().retryHistory(sessionId)
+      }
+    }
     set((state) => ({
       busyBySession: { ...state.busyBySession, [sessionId]: true },
       ...operationStatus(state, sessionId),
@@ -883,10 +955,31 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       const remaining = sent?.length
         ? drafts[sessionId]?.filter(d => !sent.some(ref => ref.id === d.meta?.id))
         : undefined
+      let optimisticPatch: Partial<Pick<AgentsState, 'optimisticBySession'>> | undefined
+      if (options?.interrupt) {
+        const prevOpt = state.optimisticBySession[sessionId]
+        if (prevOpt?.length) {
+          const queuedClientIds = new Set(
+            (state.queuesBySession[sessionId]?.items ?? [])
+              .map((q) => q.clientMessageId)
+              .filter((cid): cid is string => Boolean(cid))
+          )
+          const filtered = prevOpt.filter(
+            (opt) => !(opt.status === 'sending' && opt.acked && !queuedClientIds.has(opt.clientMessageId))
+          )
+          if (filtered.length !== prevOpt.length) {
+            const copy = { ...state.optimisticBySession }
+            if (filtered.length > 0) copy[sessionId] = filtered
+            else delete copy[sessionId]
+            optimisticPatch = { optimisticBySession: copy }
+          }
+        }
+      }
       return {
         draftsBySession: remaining ? { ...drafts, [sessionId]: remaining } : drafts,
         busyBySession: { ...state.busyBySession, [sessionId]: false },
-        ...operationStatus(state, sessionId)
+        ...operationStatus(state, sessionId),
+        ...optimisticPatch
       }
     })
     recordClientDiagnostic({ trace, name, sessionId, phase: 'completed', source: 'client', target: 'state', outcome: 'ok' })

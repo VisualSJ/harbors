@@ -356,7 +356,7 @@ describe('Borderless 3-row workblock window & live elapsed timer', () => {
                         messageId: 'ans',
                         role: 'assistant',
                         text: '流式正文中…',
-                        updatedAtMs: 0,
+                        updatedAtMs: Date.now(),
                         startSeq: 3
                       }
                     ]
@@ -411,12 +411,15 @@ describe('Borderless 3-row workblock window & live elapsed timer', () => {
       expect(host.querySelector('.hb-chat-tool__running-text')?.textContent).toBe('运行中 56s')
 
       // Transition to streaming assistant prose WITHOUT finishedAtMs/durationMs on tools:
-      // intervals MUST all stop immediately, and settled summary smoothly falls back to 1m 5s!
+      // workblock/tool intervals MUST stop immediately (only the 1.5s streaming cursor timeout remains),
+      // settled summary smoothly falls back to 1m 5s, and completing the turn leaves 0 timers!
       renderLive(9500, 'running', true)
-      expect(vi.getTimerCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(1)
       expect(host.querySelector('.hb-chat-workblock__summary')?.textContent).toBe(
         '用时 1 分 5 秒 · 2 个步骤'
       )
+      renderLive(9500, 'completed', true)
+      expect(vi.getTimerCount()).toBe(0)
 
       // Single streaming thinking step with future remote clock skew (+5s ahead of Date.now()):
       // clamps to 0s (never negative) and ticks 6s after 6 seconds!

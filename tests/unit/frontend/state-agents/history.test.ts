@@ -6,7 +6,11 @@ import {
 } from '@harbor/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clientDiagnostics, sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
-import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
+import {
+  DEFAULT_HISTORY_PAGE_MAX_BYTES,
+  resolveHistoryPageMaxBytes,
+  useAgentsStore
+} from '../../../../frontend/state-agents/index.js'
 
 const SESSION: SessionRecord = {
   sessionId: 'one', workspaceId: 'workspace', cwd: '/', title: 'agent',
@@ -64,7 +68,7 @@ describe('history ownership', () => {
     const releaseB = state().retainHistory(id, 'live')
     const inspect = state().retainHistory(id, 'readonly')
     await flush()
-    expect(call.mock.calls).toEqual([['agent.subscribe', { sessionId: id, paged: true }, undefined, readOptions]])
+    expect(call.mock.calls).toEqual([['agent.subscribe', { sessionId: id, paged: true, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions]])
     releaseA()
     releaseA()
     inspect()
@@ -89,7 +93,7 @@ describe('history ownership', () => {
     expect(model().approvals).toEqual([])
     expect(view().approvals[0]?.requestId).toBe('a')
     close()
-    expect(call.mock.calls).toEqual([['agent.history', { sessionId: id }, undefined, readOptions]])
+    expect(call.mock.calls).toEqual([['agent.history', { sessionId: id, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions]])
   })
 
   it('retains a failed turn across archive and restore without marking the whole runtime failed', async () => {
@@ -174,9 +178,9 @@ describe('incremental replay', () => {
     next.send(page([delta(3), delta(4)]))
     await flush()
     expect(call.mock.calls.slice(2)).toEqual([
-      ['agent.subscribe', { sessionId: id, paged: true, afterSeq: 1 }, undefined, readOptions],
-      ['agent.subscribe', { sessionId: second, paged: true, afterSeq: 6 }, undefined, readOptions],
-      ['agent.history', { sessionId: id, afterSeq: 2, throughSeq: 4 }, undefined, readOptions]
+      ['agent.subscribe', { sessionId: id, paged: true, afterSeq: 1, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions],
+      ['agent.subscribe', { sessionId: second, paged: true, afterSeq: 6, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions],
+      ['agent.history', { sessionId: id, afterSeq: 2, throughSeq: 4, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions]
     ])
     expect(model().turns[0]!.messages[0]!.text).toBe('2345')
     expect(model().lastSeq).toBe(5)
@@ -226,7 +230,7 @@ describe('incremental replay', () => {
     await flush()
     state().applyAgentEvent(delta(12))
     await flush()
-    expect(call).toHaveBeenLastCalledWith('agent.history', { sessionId: id, afterSeq: 10, throughSeq: 11 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.history', { sessionId: id, afterSeq: 10, throughSeq: 11, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     expect(model().lastSeq).toBe(12)
     expect(view().incomplete).toBe(false)
     state().notifyHistoryGap(id, 9000000)
@@ -255,7 +259,7 @@ describe('incremental replay', () => {
     await flush()
     expect(call).toHaveBeenCalledTimes(2)
     await state().retryHistory(id)
-    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 2 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 2, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     expect(view().error).toBeNull()
     expect(model().lastSeq).toBe(5)
     expect(model().turns[0]?.messages[0]?.text).toBe('45')
@@ -276,7 +280,7 @@ describe('incremental replay', () => {
     expect(view().error).toBeTruthy()
     expect(model().lastSeq).toBe(1)
     await state().retryHistory(id)
-    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 1 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 1, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     expect(view().error).toBeNull()
     expect(model().lastSeq).toBe(2)
   })
@@ -298,7 +302,7 @@ describe('older pages, runtime authority and approval boundaries', () => {
     const loading = state().loadOlder(id)
     await state().loadOlder(id)
     expect(call).toHaveBeenCalledTimes(2)
-    expect(call).toHaveBeenLastCalledWith('agent.history', { sessionId: id, throughSeq: 8, beforeSeq: 6 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.history', { sessionId: id, throughSeq: 8, beforeSeq: 6, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     expect(view().loadingOlder).toBe(true)
     state().applyAgentEvent(delta(9, '!'))
     state().applyAgentEvent(event(10, { type: 'turn.finished', turnId: 't', outcome: 'completed' }))
@@ -334,7 +338,7 @@ describe('older pages, runtime authority and approval boundaries', () => {
     expect(view()).toMatchObject({ loadingOlder: false, error: 'slow history' })
     state().applyAgentEvent(delta(3))
     await state().retryHistory(id)
-    expect(call).toHaveBeenLastCalledWith('agent.history', { sessionId: id, throughSeq: 2, beforeSeq: 2 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.history', { sessionId: id, throughSeq: 2, beforeSeq: 2, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     expect(view().error).toBeNull()
     expect(model().lastSeq).toBe(3)
     expect(model().turns[0]?.messages[0]?.text).toBe('23')
@@ -386,7 +390,7 @@ describe('older pages, runtime authority and approval boundaries', () => {
     state().notifyHistoryGap(id, 2)
     await flush()
     stop()
-    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 2 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 2, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     expect(active).toEqual([])
     expect(view().approvals).toHaveLength(1)
   })
@@ -411,7 +415,7 @@ describe('older pages, runtime authority and approval boundaries', () => {
     lost.send(page([delta(11, 'old')]))
     await older
     await flush()
-    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 10 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 10, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     expect(model().turns[0]?.messages[0]?.text).toBe('1011')
     expect(view()).toMatchObject({ loading: false, loadingOlder: false, error: null })
   })
@@ -481,7 +485,7 @@ describe('approval dispatch', () => {
     expect(state().outcomeUnknownBySession[id]).toBe(true)
     expect(await state().approve(id, 'private-request', 'deny')).toBe(false)
     expect(call.mock.calls[1]?.[3]?.parent).toMatchObject({ traceId: trace.traceId, parentSpanId: trace.spanId })
-    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 2 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 2, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     fresh.send(page([], { throughSeq: 2, pendingApprovals: [] }))
     await flush()
     expect(await state().approve(id, 'private-request', 'allow')).toBe(false)
@@ -558,7 +562,7 @@ describe('stalled history requests', () => {
     pending.send(page([start]))
     await flush()
     expect(call).toHaveBeenCalledTimes(2)
-    expect(call).toHaveBeenLastCalledWith('agent.history', { sessionId: id, afterSeq: 513, throughSeq: 601 }, undefined, readOptions)
+    expect(call).toHaveBeenLastCalledWith('agent.history', { sessionId: id, afterSeq: 513, throughSeq: 601, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES }, undefined, readOptions)
     expect(model().lastSeq).toBe(601)
     expect(model().turns[0]?.messages[0]?.text).toBe('x'.repeat(600))
   })
@@ -643,4 +647,77 @@ it('keeps the last confirmed cursor on unknown live and history events, then rec
   expect(call.mock.calls[2]?.[1]).toMatchObject({ afterSeq: 1 })
   expect(model().lastSeq).toBe(2)
   expect(model().availableCommands).toEqual(commands)
+})
+
+it('adapts history page maxBytes safely down on constrained E2EE maxFrameBytes and defaults to 2 MiB otherwise', async () => {
+  expect(resolveHistoryPageMaxBytes(null)).toBe(2 * 1024 * 1024)
+  expect(resolveHistoryPageMaxBytes({ maxFrameBytes: 4 * 1024 * 1024 })).toBe(2 * 1024 * 1024)
+  expect(resolveHistoryPageMaxBytes({ maxFrameBytes: 1024 * 1024 })).toBe(
+    Math.floor(1024 * 1024 * 0.6) - 64 * 1024
+  )
+  expect(resolveHistoryPageMaxBytes({ maxFrameBytes: 128 * 1024 })).toBe(64 * 1024)
+
+  const baseSnap = sharedProtocolClient.getConnectionSnapshot()
+  const constrainedSnap = { ...baseSnap, serverInfo: { maxFrameBytes: 1024 * 1024 } }
+  vi.spyOn(sharedProtocolClient, 'getConnectionSnapshot').mockReturnValue(constrainedSnap)
+  state().setHistoryConnected(false)
+  state().setHistoryConnected(true)
+  const call = rpc().mockResolvedValueOnce(ok(page([start])))
+  const release = state().retainHistory(id, 'live')
+  await flush()
+  expect(call).toHaveBeenCalledWith(
+    'agent.subscribe',
+    {
+      sessionId: id,
+      paged: true,
+      maxBytes: Math.floor(1024 * 1024 * 0.6) - 64 * 1024
+    },
+    undefined,
+    readOptions
+  )
+  release()
+})
+
+it('auto-heals an active && !ready channel via exponential backoff and cancels pending timers on release', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const call = rpc()
+      .mockResolvedValueOnce(ok(page([start])))
+      .mockResolvedValueOnce(err(createHarborError('TIMEOUT', 'Relay hiccup')))
+      .mockResolvedValueOnce(ok(page([delta(2, 'healed'), delta(3, '!')])))
+    const release = state().retainHistory(id, 'live')
+    await flush()
+    expect(model().lastSeq).toBe(1)
+
+    // Gap triggers repair -> fails -> channel enters active && !ready with olderFailed: false
+    state().applyAgentEvent(delta(3, '!'))
+    await flush()
+    expect(view().error).toBe('Relay hiccup')
+    expect(view().olderFailed).toBe(false)
+    expect(call).toHaveBeenCalledTimes(2)
+
+    // Advance backoff timer (1500ms) -> auto-heals and drains buffered live frame!
+    await vi.advanceTimersByTimeAsync(1500)
+    await flush()
+    expect(call).toHaveBeenCalledTimes(3)
+    expect(view().error).toBeNull()
+    expect(model().lastSeq).toBe(3)
+    expect(model().turns[0]?.messages[0]?.text).toBe('healed!')
+
+    // If another failure happens and the consumer unmounts before backoff fires, timer is cancelled cleanly
+    call.mockResolvedValueOnce(err(createHarborError('TIMEOUT', 'Second hiccup')))
+    state().notifyHistoryGap(id, 5)
+    await flush()
+    expect(view().error).toBe('Second hiccup')
+    const callsBeforeRelease = call.mock.calls.length
+    release()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+    // Only agent.unsubscribe was called on release; no stray agent.subscribe timer fired!
+    expect(call.mock.calls.slice(callsBeforeRelease)).toEqual([
+      ['agent.unsubscribe', { sessionId: id }]
+    ])
+  } finally {
+    vi.useRealTimers()
+  }
 })

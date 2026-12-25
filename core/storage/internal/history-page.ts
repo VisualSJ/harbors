@@ -2,9 +2,10 @@ import type { DatabaseSync } from 'node:sqlite'
 import type {
   AgentEventEnvelope, AgentHistoryGap, AgentHistoryPage, AgentHistoryQuery
 } from '@harbor/contracts'
-import { isSessionAgentEvent } from '@harbor/contracts'
+import { isSessionAgentEvent, salvageTurnStartedEvent } from '@harbor/contracts'
 
 export const MAX_HISTORY_BYTES = 2 * 1024 * 1024
+const MAX_SALVAGE_TURN_RAW_BYTES = 16 * 1024 * 1024
 const MAX_SEQ = Number.MAX_SAFE_INTEGER
 
 type Span = AgentHistoryGap | {
@@ -17,20 +18,55 @@ type Span = AgentHistoryGap | {
 function decode(row: Record<string, unknown>, maxBytes: number): Span {
   const seq = Number(row.seq)
   const invalid: AgentHistoryGap = { fromSeq: seq, toSeq: seq, reason: 'invalid' }
-  if (row.oversized) return { ...invalid, reason: 'oversized' }
-  if (typeof row.payload !== 'string' || typeof row.timestamp_ms !== 'number' || !row.matches) return invalid
+  const oversized: AgentHistoryGap = { fromSeq: seq, toSeq: seq, reason: 'oversized' }
+  if (typeof row.timestamp_ms !== 'number' || !row.matches) {
+    return row.oversized ? oversized : invalid
+  }
+  if (typeof row.payload !== 'string') {
+    return row.oversized ? oversized : invalid
+  }
+  const sessionId = String(row.session_id)
+  const workspaceId = String(row.workspace_id)
+  const timestampMs = row.timestamp_ms
   try {
-    const event: unknown = JSON.parse(row.payload)
-    if (!isSessionAgentEvent(event)) return invalid
-    const envelope = {
-      sessionId: String(row.session_id), workspaceId: String(row.workspace_id),
-      seq, timestampMs: row.timestamp_ms, event
+    const rawEvent: unknown = JSON.parse(row.payload)
+    if (!isSessionAgentEvent(rawEvent)) {
+      return row.oversized ? oversized : invalid
     }
-    const bytes = Buffer.byteLength(JSON.stringify(envelope))
-    if (bytes > maxBytes) return { ...invalid, reason: 'oversized' }
-    return { fromSeq: seq, toSeq: seq, envelope, bytes }
+    if (!row.oversized) {
+      const envelope: AgentEventEnvelope = {
+        sessionId,
+        workspaceId,
+        seq,
+        timestampMs,
+        event: rawEvent
+      }
+      const bytes = Buffer.byteLength(JSON.stringify(envelope))
+      if (bytes <= maxBytes) return { fromSeq: seq, toSeq: seq, envelope, bytes }
+    }
+    if (rawEvent.type === 'turn.started') {
+      const salvaged = salvageTurnStartedEvent(rawEvent, {
+        maxEnvelopeBytes: maxBytes,
+        sessionId,
+        workspaceId,
+        seq,
+        timestampMs
+      })
+      if (salvaged && isSessionAgentEvent(salvaged)) {
+        const envelope: AgentEventEnvelope = {
+          sessionId,
+          workspaceId,
+          seq,
+          timestampMs,
+          event: salvaged
+        }
+        const bytes = Buffer.byteLength(JSON.stringify(envelope))
+        if (bytes <= maxBytes) return { fromSeq: seq, toSeq: seq, envelope, bytes }
+      }
+    }
+    return oversized
   } catch {
-    return invalid
+    return row.oversized ? oversized : invalid
   }
 }
 
@@ -83,8 +119,12 @@ export function createHistoryReader(db: DatabaseSync) {
       CASE WHEN typeof(timestamp_ms) = 'integer' AND timestamp_ms BETWEEN 0 AND ${MAX_SEQ}
         THEN timestamp_ms END AS timestamp_ms,
       octet_length(event_json) > :bytes AS oversized,
-      CASE WHEN typeof(event_json) = 'text' AND octet_length(event_json) <= :bytes
-        THEN event_json END AS payload
+      CASE WHEN typeof(event_json) = 'text' AND (
+        octet_length(event_json) <= :bytes OR (
+          octet_length(event_json) <= ${MAX_SALVAGE_TURN_RAW_BYTES}
+          AND instr(event_json, '"turn.started"') > 0
+        )
+      ) THEN event_json END AS payload
     FROM agent_events WHERE session_id = :id AND seq BETWEEN :first AND :last AND typeof(seq) = 'integer'
     ORDER BY seq ${order}
   `)

@@ -24,7 +24,11 @@ export {
   type OptimisticSubmission
 } from './internal/store.js'
 
-export type { AgentHistoryState } from './internal/history.js'
+export {
+  DEFAULT_HISTORY_PAGE_MAX_BYTES,
+  resolveHistoryPageMaxBytes,
+  type AgentHistoryState
+} from './internal/history.js'
 
 export {
   acknowledgeSentDraft,

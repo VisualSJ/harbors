@@ -54,8 +54,10 @@ const imageMeta: ChatAttachmentMeta = {
 describe('Instant 0ms optimistic send, flicker-free reconciliation, failure recovery & queue UX', () => {
   let root: Root
   let serverEventListeners: Set<(event: ServerEvent) => void>
+  const originalRetainHistory = useAgentsStore.getState().retainHistory
 
   beforeEach(() => {
+    useAgentsStore.setState({ retainHistory: originalRetainHistory })
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.stubGlobal('IntersectionObserver', undefined)
     localStorage.clear()
@@ -773,5 +775,285 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     expect(cur.status).toBe('idle')
     expect(cur.capabilities).toContain('send')
     expect(cur.capabilities).not.toContain('interrupt')
+  })
+
+  it('retains placement="turn" optimistic bubble across pre-drain (sending: undefined) and post-drain (items: []) queue snapshots until turn.started arrives, and cleans up ghost bubbles on interrupt or settled idle', async () => {
+    const sid = 'sess-handover-smooth'
+    const record = makeRecord(sid, { status: 'idle', capabilities: ['send', 'configure'] })
+    useAgentsStore.getState().seedFromSession(record)
+
+    vi.spyOn(sharedProtocolClient, 'call').mockImplementation(async (method, params) => {
+      if (method === RPC_METHOD.AGENT_QUEUE) {
+        return ok({ version: 1, turn: 0, items: [] } satisfies SessionQueueSnapshot)
+      }
+      if (method === RPC_METHOD.AGENT_SUBSCRIBE || method === RPC_METHOD.AGENT_HISTORY) {
+        const targetSid = (params as { sessionId?: string })?.sessionId ?? sid
+        return ok({
+          sessionId: targetSid,
+          throughSeq: 0,
+          fromSeq: 0,
+          toSeq: 0,
+          events: [],
+          gaps: [],
+          hasOlder: false,
+          hasNewer: false,
+          partialStart: false,
+          partialEnd: false,
+          pendingApprovals: [],
+          configOptions: []
+        })
+      }
+      return ok({})
+    })
+
+    let resolveSendRpc!: (res: Result<unknown>) => void
+    const sendSpy = vi.spyOn(sharedProtocolClient, 'sendAgentTurn').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSendRpc = resolve
+        })
+    )
+
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <AgentChatPane sessionId={sid} record={record} />
+        </TooltipProvider>
+      )
+    })
+
+    await act(async () => {
+      setTextarea('Never flicker on pre-drain queue snapshot')
+    })
+    await act(async () => {
+      sendBtn().click()
+    })
+
+    const cid = (sendSpy.mock.calls[0]![2] as { clientMessageId?: string }).clientMessageId!
+    expect(document.querySelectorAll('.hb-chat__turn--optimistic')).toHaveLength(1)
+
+    // Frame 1: Server enqueueMessage broadcasts queue.updated BEFORE scheduleDrain sets sending = head.id!
+    const preDrainQueue: SessionQueueSnapshot = {
+      version: 2,
+      turn: 0,
+      sending: undefined,
+      items: [{ id: 'q-head-1', content: 'Never flicker on pre-drain queue snapshot', clientMessageId: cid, attachments: [] }]
+    }
+    await act(async () => {
+      useAgentsStore.getState().applyQueueSnapshot(sid, preDrainQueue)
+      resolveSendRpc(ok({ accepted: true, queued: true, queue: preDrainQueue }))
+    })
+    // Optimistic bubble MUST stay visible in feed and hidden in QueueStrip!
+    expect(document.querySelectorAll('.hb-chat__turn--optimistic')).toHaveLength(1)
+    expect(document.querySelectorAll('.hb-queue-text')).toHaveLength(0)
+
+    // Frame 2: Queue drains head out (items: []) slightly BEFORE turn.started event arrives
+    await act(async () => {
+      useAgentsStore.getState().applyQueueSnapshot(sid, { version: 3, turn: 0, items: [] })
+    })
+    expect(document.querySelectorAll('.hb-chat__turn--optimistic')).toHaveLength(1)
+
+    // Frame 3: Authoritative turn.started arrives -> atomic handover!
+    await act(async () => {
+      useAgentsStore.getState().applyAgentEvent({
+        sessionId: sid,
+        workspaceId: 'ws-1',
+        seq: 1,
+        timestampMs: 2000,
+        event: {
+          type: 'turn.started',
+          turnId: 't-smooth-1',
+          userPrompt: 'Never flicker on pre-drain queue snapshot',
+          clientMessageId: cid
+        }
+      })
+    })
+    expect(document.querySelectorAll('.hb-chat__turn--optimistic')).toHaveLength(0)
+    expect(document.querySelector('.hb-chat__user-body')?.textContent).toBe(
+      'Never flicker on pre-drain queue snapshot'
+    )
+
+    // Anti-ghost check: if another turn is sent & acked, queue drains, and user clicks Stop (interrupt: true) before turn.started arrives -> cleaned up!
+    sendSpy.mockResolvedValueOnce(ok({ accepted: true, queued: true }))
+    await act(async () => {
+      await useAgentsStore.getState().submitOptimisticMessage({
+        sessionId: sid,
+        rawText: 'Interrupted before start',
+        content: 'Interrupted before start',
+        placement: 'turn',
+        clientMessageId: 'cm-ghost-stop'
+      })
+    })
+    expect(useAgentsStore.getState().optimisticBySession[sid]).toHaveLength(1)
+
+    sendSpy.mockResolvedValueOnce(ok({}))
+    await act(async () => {
+      await useAgentsStore.getState().sendTurn(sid, '', { interrupt: true })
+    })
+    expect(useAgentsStore.getState().optimisticBySession[sid]).toBeUndefined()
+  })
+
+  it('renders live history sync errors in bottom ComposerDock banner (not duplicated in top HistoryPager), keeps olderFailed in top HistoryPager, and triggers retryHistory on send', async () => {
+    const sid = 'sess-history-banner'
+    const record = makeRecord(sid, { status: 'idle', capabilities: ['send', 'configure'] })
+    useAgentsStore.getState().seedFromSession(record)
+
+    let failSubscribe = true
+    const callSpy = vi.spyOn(sharedProtocolClient, 'call').mockImplementation(async (method, params) => {
+      if (method === RPC_METHOD.AGENT_QUEUE) {
+        return ok({ version: 1, turn: 0, items: [] } satisfies SessionQueueSnapshot)
+      }
+      if (method === RPC_METHOD.AGENT_SUBSCRIBE || method === RPC_METHOD.AGENT_HISTORY) {
+        if (failSubscribe) {
+          return err(createHarborError('TIMEOUT', 'Live sync disconnected'))
+        }
+        const targetSid = (params as { sessionId?: string })?.sessionId ?? sid
+        return ok({
+          sessionId: targetSid,
+          throughSeq: 2,
+          fromSeq: 2,
+          toSeq: 2,
+          events: [
+            {
+              sessionId: targetSid,
+              workspaceId: 'ws-1',
+              seq: 2,
+              timestampMs: 1200,
+              event: { type: 'turn.started', turnId: 't-2', userPrompt: 'Recovered turn' }
+            }
+          ],
+          gaps: [],
+          hasOlder: true,
+          hasNewer: false,
+          partialStart: false,
+          partialEnd: false,
+          pendingApprovals: [],
+          configOptions: []
+        })
+      }
+      return ok({})
+    })
+    vi.spyOn(sharedProtocolClient, 'sendAgentTurn').mockResolvedValue(ok({ accepted: true }))
+
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <AgentChatPane sessionId={sid} record={record} />
+        </TooltipProvider>
+      )
+    })
+
+    // 1. Live sync error renders inside bottom .hb-chat__dock, NOT inside top .hb-chat__feed-inner!
+    const feedInner = document.querySelector('.hb-chat__feed-inner')!
+    const dock = document.querySelector('.hb-chat__dock')!
+    expect(feedInner.textContent).not.toContain('Live sync disconnected')
+    expect(dock.textContent).toContain('Live sync disconnected')
+
+    // 2. Sending a new message immediately triggers retryHistory to heal the stalled channel!
+    failSubscribe = false
+    const subCallsBefore = callSpy.mock.calls.filter(([m]) => m === RPC_METHOD.AGENT_SUBSCRIBE).length
+    await act(async () => {
+      setTextarea('Heal on send')
+    })
+    await act(async () => {
+      sendBtn().click()
+    })
+    const subCallsAfter = callSpy.mock.calls.filter(([m]) => m === RPC_METHOD.AGENT_SUBSCRIBE).length
+    expect(subCallsAfter).toBeGreaterThan(subCallsBefore)
+    expect(dock.textContent).not.toContain('Live sync disconnected')
+
+    // 3. When loading older pages fails (olderFailed: true), error banner stays in top HistoryPager, NOT bottom dock!
+    callSpy.mockImplementationOnce(async () =>
+      err(createHarborError('TIMEOUT', 'Older page timeout'))
+    )
+    await act(async () => {
+      await useAgentsStore.getState().loadOlder(sid)
+    })
+    expect(feedInner.textContent).toContain('Older page timeout')
+    expect(dock.textContent).not.toContain('Older page timeout')
+  })
+
+  it('scrolls chat feed to bottom immediately when user sends a turn or queued message even if scrolled up and lastSeq has not incremented', async () => {
+    const sid = 'sess-scroll-pin'
+    const idleRecord = makeRecord(sid, { status: 'idle', capabilities: ['send', 'configure'] })
+    useAgentsStore.getState().seedFromSession(idleRecord)
+
+    vi.spyOn(sharedProtocolClient, 'call').mockImplementation(async (method, params) => {
+      if (method === RPC_METHOD.AGENT_QUEUE) {
+        const p = params as { action: string; content?: string; clientMessageId?: string }
+        if (p.action === 'list') return ok({ version: 1, turn: 1, items: [] })
+        return ok({
+          version: 2,
+          turn: 1,
+          items: [{ id: 'q-1', content: p.content ?? '', attachments: [], clientMessageId: p.clientMessageId }]
+        })
+      }
+      const targetSid = (params as { sessionId?: string })?.sessionId ?? sid
+      return ok({
+        sessionId: targetSid,
+        throughSeq: 1,
+        fromSeq: 1,
+        toSeq: 1,
+        events: [
+          {
+            sessionId: targetSid,
+            workspaceId: 'ws-1',
+            seq: 1,
+            timestampMs: 1000,
+            event: { type: 'turn.started', turnId: 't-1', userPrompt: 'Earlier turn' }
+          }
+        ],
+        gaps: [],
+        hasOlder: false,
+        hasNewer: false,
+        partialStart: false,
+        partialEnd: false,
+        pendingApprovals: [],
+        configOptions: []
+      })
+    })
+    // Hold sendAgentTurn pending so lastSeq does NOT change
+    vi.spyOn(sharedProtocolClient, 'sendAgentTurn').mockImplementation(() => new Promise(() => {}))
+
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <AgentChatPane sessionId={sid} record={idleRecord} />
+        </TooltipProvider>
+      )
+    })
+
+    const feed = document.querySelector<HTMLDivElement>('.hb-chat__feed')!
+    Object.defineProperty(feed, 'scrollHeight', { value: 2400, configurable: true })
+    Object.defineProperty(feed, 'clientHeight', { value: 400, configurable: true })
+    feed.scrollTop = 100
+    await act(async () => {
+      feed.dispatchEvent(new Event('scroll'))
+    })
+    expect(feed.scrollTop).toBe(100)
+
+    // 1. Send normal turn while scrolled up -> immediately scrolls to scrollHeight (2400) before any server event!
+    await act(async () => {
+      setTextarea('Scroll down on turn send')
+    })
+    await act(async () => {
+      sendBtn().click()
+    })
+    expect(feed.scrollTop).toBe(2400)
+
+    // 2. Scroll up again during running/queued state and submit a queued follow-up -> also pins & scrolls to bottom!
+    feed.scrollTop = 150
+    await act(async () => {
+      feed.dispatchEvent(new Event('scroll'))
+    })
+    expect(feed.scrollTop).toBe(150)
+
+    await act(async () => {
+      setTextarea('Scroll down on queue send')
+    })
+    await act(async () => {
+      sendBtn().click()
+    })
+    expect(feed.scrollTop).toBe(2400)
   })
 })

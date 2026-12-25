@@ -241,3 +241,81 @@ it('recovers commands and config around legacy events and unknown or transient r
     expect(page.gaps).toHaveLength(2)
   })
 })
+
+it('salvages oversized turn.started prompts within maxBytes without breaking strict validation or tiny-budget gap contracts', () => {
+  withDatabase((storage, raw) => {
+    const insert = raw.prepare("INSERT INTO agent_events VALUES ('test', ?, 1234, 'ws', ?)")
+    const validAtt = {
+      id: 'att_valid_1',
+      name: 'shot.png',
+      mimeType: 'image/png',
+      size: 2048,
+      kind: 'image'
+    }
+    insert.run(
+      1,
+      JSON.stringify({
+        type: 'turn.started',
+        turnId: 't-normal',
+        clientMessageId: 'cm-1',
+        userPrompt: '第一轮消息',
+        attachments: [validAtt]
+      })
+    )
+    // Oversized >512 KiB prompt containing UTF-16 surrogate pairs (emoji + CJK) + valid attachment
+    insert.run(
+      2,
+      JSON.stringify({
+        type: 'turn.started',
+        turnId: 't-huge-prompt',
+        clientMessageId: 'cm-huge',
+        userPrompt: '🚀文'.repeat(160_000),
+        attachments: [validAtt]
+      })
+    )
+
+    // Default 512 KiB tail read salvages row 2 to fit within 512 KiB (hasOlder: true for row 1)
+    const newestPage = storage.readAgentHistory('test', {})
+    expect(newestPage.gaps).toEqual([])
+    expect(newestPage.hasOlder).toBe(true)
+    expect(newestPage.events).toHaveLength(1)
+    const hugeEvent = newestPage.events[0]?.event
+    expect(hugeEvent?.type).toBe('turn.started')
+    if (hugeEvent?.type === 'turn.started') {
+      expect(hugeEvent.clientMessageId).toBe('cm-huge')
+      expect(hugeEvent.attachments).toEqual([validAtt])
+      expect(hugeEvent.userPrompt?.endsWith('…[内容过长已截断]')).toBe(true)
+      expect(hugeEvent.userPrompt?.startsWith('🚀文')).toBe(true)
+      expect(Buffer.byteLength(JSON.stringify(newestPage.events[0]))).toBeLessThanOrEqual(512 * 1024)
+    }
+
+    const olderPage = storage.readAgentHistory('test', { beforeSeq: newestPage.fromSeq })
+    expect(olderPage.gaps).toEqual([])
+    expect(olderPage.events).toHaveLength(1)
+    expect(olderPage.events[0]?.event).toEqual({
+      type: 'turn.started',
+      turnId: 't-normal',
+      clientMessageId: 'cm-1',
+      userPrompt: '第一轮消息',
+      attachments: [validAtt]
+    })
+
+    // With full 2 MiB budget, row 2 is returned intact without truncation!
+    const fullBudgetPage = storage.readAgentHistory('test', {
+      afterSeq: 1,
+      limit: 1,
+      maxBytes: 2 * 1024 * 1024
+    })
+    expect(fullBudgetPage.gaps).toEqual([])
+    expect(
+      fullBudgetPage.events[0]?.event.type === 'turn.started' &&
+        fullBudgetPage.events[0].event.userPrompt?.length
+    ).toBe('🚀文'.length * 160_000)
+
+    // Tiny impossible budget (maxBytes: 80) still reports oversized gap per storage contract
+    expect(storage.readAgentHistory('test', { afterSeq: 1, limit: 1, maxBytes: 80 })).toMatchObject({
+      events: [],
+      gaps: [{ fromSeq: 2, toSeq: 2, reason: 'oversized' }]
+    })
+  })
+})

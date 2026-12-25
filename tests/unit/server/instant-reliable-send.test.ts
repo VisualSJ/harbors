@@ -77,6 +77,7 @@ function createHarness(options?: {
 
   let spawnCount = 0
   let failNextSend = Boolean(options?.failFirstSend)
+  const emitBySession = new Map<string, (ev: AgentEvent) => void>()
   const delivered: Array<{
     readonly sessionId: string
     readonly content: string
@@ -112,6 +113,7 @@ function createHarness(options?: {
       const emit = (ev: AgentEvent) => {
         for (const l of listeners) l(ev)
       }
+      emitBySession.set(opts.sessionId, emit)
       let turnCounter = 0
       const live: IStructuredAgentSession = {
         sessionId: opts.sessionId,
@@ -354,6 +356,7 @@ function createHarness(options?: {
     receivedEvents,
     delivered,
     pendingTurns,
+    emitAdapterEvent: (sid: string, ev: AgentEvent) => emitBySession.get(sid)?.(ev),
     getSpawnCount: () => spawnCount
   }
 }
@@ -982,5 +985,94 @@ describe('Instant persistent enqueue, serial dormant wakeup, idempotency & proce
       managerSpy.mockRestore()
       rmSync(nodesDir, { recursive: true, force: true })
     }
+  })
+
+  it('allows single-host remote E2EE connections (clientKind: "remote", multiHost: undefined) to enqueue turns and manage agent.queue', async () => {
+    const h = createHarness({ spawnDelayMs: 60, manualTurnFinish: true })
+    const created = await h.supervisor.createStructuredAgent({
+      workspaceId: 'ws-1',
+      cwd: h.dir,
+      kind: 'codex',
+      lazy: true
+    })
+    if (!created.ok) throw new Error('create failed')
+    const sid = created.value.sessionId
+
+    const mobileEvents: ServerEvent[] = []
+    const mobileRemoteConn: DispatcherConnection = {
+      id: 'mobile-e2ee-1',
+      clientKind: 'remote',
+      transport: 'ws',
+      fullTrust: true,
+      deviceCapabilities: { ...FULL_DEVICE_CAPABILITIES, multiHost: false },
+      capabilities: CLIENT_CAPABILITIES,
+      sendFrame: () => true,
+      sendEvent: (ev) => {
+        mobileEvents.push(ev)
+        return true
+      },
+      sendPtyData: () => true,
+      close: () => {}
+    }
+    h.dispatcher.handler.onConnect(mobileRemoteConn)
+    onTestFinished(() => h.dispatcher.handler.onDisconnect(mobileRemoteConn))
+
+    const sendReply = (await h.dispatcher.handler.onRpcRequest(mobileRemoteConn, {
+      id: 'm-1',
+      method: RPC_METHOD.AGENT_SEND_TURN,
+      params: {
+        sessionId: sid,
+        content: 'mobile turn 1',
+        enqueue: true,
+        clientMessageId: 'cm-mobile-1'
+      }
+    })) as { result?: { accepted?: boolean; queued?: boolean }; error?: { message: string } }
+    expect(sendReply.error).toBeUndefined()
+    expect(sendReply.result?.queued).toBe(true)
+
+    const queueReply = (await h.dispatcher.handler.onRpcRequest(mobileRemoteConn, {
+      id: 'm-2',
+      method: RPC_METHOD.AGENT_QUEUE,
+      params: {
+        sessionId: sid,
+        action: 'add',
+        version: h.queues.get(sid).version,
+        content: 'mobile turn 2',
+        clientMessageId: 'cm-mobile-2'
+      }
+    })) as { result?: SessionQueueSnapshot; error?: { message: string } }
+    expect(queueReply.error).toBeUndefined()
+    expect(queueReply.result?.items.map((it) => it.content)).toContain('mobile turn 2')
+
+    await vi.waitFor(() => {
+      expect(h.pendingTurns).toHaveLength(1)
+    })
+    h.pendingTurns[0]!.finish('completed')
+    await vi.waitFor(() => {
+      expect(h.pendingTurns).toHaveLength(2)
+    })
+    h.pendingTurns[1]!.finish('completed')
+    await vi.waitFor(() => {
+      expect(h.queues.get(sid).items).toHaveLength(0)
+    })
+    expect(h.delivered.map((d) => d.content)).toEqual(['mobile turn 1', 'mobile turn 2'])
+
+    // Verify event-bridge sanitizes malformed adapter attachments before SQLite commit so readAgentHistory never produces gaps
+    h.emitAdapterEvent(sid, {
+      type: 'turn.started',
+      turnId: 't-corrupt-bridge',
+      userPrompt: '',
+      attachments: [{} as never]
+    })
+    const historyPage = h.storage.readAgentHistory(sid, { maxBytes: 2 * 1024 * 1024 })
+    expect(historyPage.gaps).toEqual([])
+    const bridgedTurn = historyPage.events.find(
+      (e) => e.event.type === 'turn.started' && e.event.turnId.endsWith('t-corrupt-bridge')
+    )
+    expect(bridgedTurn?.event).toMatchObject({
+      type: 'turn.started',
+      userPrompt: '[附件]'
+    })
+    expect(bridgedTurn && 'attachments' in bridgedTurn.event).toBe(false)
   })
 })

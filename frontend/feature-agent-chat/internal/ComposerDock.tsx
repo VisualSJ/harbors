@@ -284,6 +284,11 @@ export interface ComposerDockProps {
   readonly agentModeLabel: string
   readonly workspaceName?: string
   readonly pendingApprovals: readonly AgentApprovalModel[]
+  readonly historySyncError?: {
+    readonly message: string
+    readonly retrying?: boolean
+    readonly onRetry: () => void
+  } | null
   readonly sessionError: string | null
   readonly outcomeUnknown: boolean
   readonly statusErrorReason: string | null
@@ -354,6 +359,7 @@ export function ComposerDock({
   agentModeLabel,
   workspaceName,
   pendingApprovals,
+  historySyncError = null,
   sessionError,
   outcomeUnknown,
   statusErrorReason,
@@ -962,6 +968,23 @@ export function ComposerDock({
             }
           >
             {t('chat.modelsFailed')}
+          </Banner>
+        ) : null}
+
+        {historySyncError ? (
+          <Banner
+            variant="warning"
+            action={
+              <Button
+                size="sm"
+                disabled={Boolean(historySyncError.retrying)}
+                onClick={historySyncError.onRetry}
+              >
+                {t('workbench.retry')}
+              </Button>
+            }
+          >
+            {t('history.failed')} {historySyncError.message}
           </Banner>
         ) : null}
 

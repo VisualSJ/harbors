@@ -4,6 +4,7 @@ import {
   defaultAttachmentCapabilities,
   createTrace,
   ok,
+  sanitizeTurnStartedAttachments,
   type AgentEvent,
   type AgentEventEnvelope,
   type AgentKind,
@@ -144,9 +145,20 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
             defaultAttachmentCapabilities(event.agentKind, manifestCaps)
       event = { ...event, attachmentCapabilities }
     }
-    if (event.type === 'turn.started' && event.attachments) {
-      event = { ...event, attachments: event.attachments.map(({ id, name, mimeType, size, kind }) =>
-        ({ id, name, mimeType, size, kind })) }
+    if (event.type === 'turn.started' && event.attachments !== undefined) {
+      const hadRawAttachments = Array.isArray(event.attachments) && event.attachments.length > 0
+      const cleanAttachments = sanitizeTurnStartedAttachments(event.attachments)
+      const { attachments: _rawAttachments, ...rest } = event
+      const needsFallbackPrompt =
+        hadRawAttachments &&
+        !cleanAttachments &&
+        (!rest.userPrompt || !rest.userPrompt.trim()) &&
+        !rest.workerNotice
+      event = {
+        ...rest,
+        ...(needsFallbackPrompt ? { userPrompt: '[附件]' } : {}),
+        ...(cleanAttachments ? { attachments: cleanAttachments } : {})
+      }
     }
     const previous = lastBySession.get(sessionId)
     // Suppress an adjacent unlabeled idle status right after a failed turn so error state stays visible.

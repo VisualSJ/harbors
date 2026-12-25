@@ -879,4 +879,117 @@ export function createAdapter(ctx) {
     expect(daemonWithNmSymlink.rejected[0]?.message).toContain('node_modules')
     expect(daemonWithNmSymlink.rejected[0]?.message).toContain('harbor agent pack')
   })
+
+  it('preserves Harbor attachment metadata and sanitizes malformed plugin turn.started attachments so history validation never drops the turn', async () => {
+    const { isSessionAgentEvent } = await import('@harbor/contracts')
+    const root = await makeTempDir('hb-p013-att-sanitize-')
+    const pkgDir = path.join(root, 'raw-att-plugin')
+    await mkdir(pkgDir, { recursive: true })
+
+    await writeFile(
+      path.join(pkgDir, 'adapter.json'),
+      JSON.stringify({
+        id: 'raw-att-plugin',
+        displayName: 'Raw Attachment Plugin',
+        version: '1.0.0',
+        adapterApiVersion: '1.0',
+        minHarborVersion: '0.1.0',
+        description: 'Echoes non-Harbor attachment objects on turn.started',
+        driver: 'custom',
+        entry: './index.mjs',
+        defaultCommand: 'sh',
+        supportsStructured: true,
+        supportsPty: false
+      }),
+      'utf8'
+    )
+
+    await writeFile(
+      path.join(pkgDir, 'index.mjs'),
+      `
+export function createAdapter() {
+  return {
+    async spawnStructured(options) {
+      return {
+        ok: true,
+        value: {
+          async sendTurn(prompt) {
+            options.onEvent({
+              type: 'turn.started',
+              turnId: '   ',
+              userPrompt: '',
+              attachments: [{ type: 'image', path: '/tmp/raw-shot.png' }],
+              workerNotice: { broken: true }
+            })
+            options.onEvent({ type: 'assistant.delta', text: 'got screenshot' })
+            options.onEvent({ type: 'turn.finished', outcome: 'completed' })
+            return { ok: true, value: undefined }
+          },
+          async dispose() {}
+        }
+      }
+    }
+  }
+}
+`,
+      'utf8'
+    )
+
+    const registry = createAgentRegistry()
+    const manager = createAgentPluginManager({
+      registry,
+      agentsDir: root,
+      linksFilePath: path.join(root, 'agent-links.json'),
+      importModule: nativeEsmImport
+    })
+    await manager.snapshot(true)
+    const adapter = registry.getAdapter('raw-att-plugin')!
+    const spawned = await adapter.spawnStructured({
+      sessionId: 'sess-raw-att-1',
+      workspaceId: 'ws-1',
+      cwd: root
+    })
+    expect(spawned.ok).toBe(true)
+    if (!spawned.ok) return
+
+    const events: unknown[] = []
+    spawned.value.onEvent((ev: unknown) => events.push(ev))
+
+    const sendRes = await spawned.value.sendTurn('看下这张图', {
+      clientMessageId: 'cm-shot-1',
+      attachments: [
+        {
+          id: 'att_mobile_1',
+          name: 'screenshot.png',
+          mimeType: 'image/png',
+          size: 4096,
+          kind: 'image',
+          path: '/tmp/screenshot.png'
+        }
+      ]
+    })
+    expect(sendRes.ok).toBe(true)
+
+    const started = events.find(
+      (e): e is Record<string, unknown> =>
+        Boolean(e && typeof e === 'object' && (e as { type?: string }).type === 'turn.started')
+    )
+    expect(started).toEqual({
+      type: 'turn.started',
+      turnId: 'raw-att-plugin-turn-1',
+      clientMessageId: 'cm-shot-1',
+      userPrompt: '看下这张图',
+      attachments: [
+        {
+          id: 'att_mobile_1',
+          name: 'screenshot.png',
+          mimeType: 'image/png',
+          size: 4096,
+          kind: 'image'
+        }
+      ]
+    })
+    expect(isSessionAgentEvent(started)).toBe(true)
+    await spawned.value.stop()
+  })
 })

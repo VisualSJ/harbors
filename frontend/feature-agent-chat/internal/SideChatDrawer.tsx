@@ -102,6 +102,9 @@ export function SideChatDrawer({
   const optimisticItems = useAgentsStore((s) =>
     activeSideId ? s.optimisticBySession[activeSideId] : undefined
   )
+  const optimisticScrollKey = optimisticItems
+    ? optimisticItems.map((it) => `${it.clientMessageId}:${it.status}`).join(',')
+    : ''
   const sendTurn = useAgentsStore((s) => s.sendTurn)
   const approve = useAgentsStore((s) => s.approve)
   const clearSessionError = useAgentsStore((s) => s.clearSessionError)
@@ -109,7 +112,8 @@ export function SideChatDrawer({
   const drawerRef = useRef<HTMLDivElement | null>(null)
   const { feedRef, handleFeedScroll, pinToBottom, unpin } = useChatScroll(
     open,
-    agentSession?.lastSeq
+    agentSession?.lastSeq,
+    optimisticScrollKey
   )
 
   useEffect(() => {
@@ -256,6 +260,7 @@ export function SideChatDrawer({
                     page={history}
                     viewport={feedRef}
                     visible={open}
+                    hideLiveError
                     onEarlier={() => useAgentsStore.getState().loadOlder(activeSideId)}
                     onRetry={() => void useAgentsStore.getState().retryHistory(activeSideId)}
                     unpin={unpin}
@@ -418,6 +423,15 @@ export function SideChatDrawer({
             configOptions={[]}
             agentModeLabel="Plan"
             pendingApprovals={pendingApprovals}
+            historySyncError={
+              activeSideId && history?.error && !history.olderFailed
+                ? {
+                    message: history.error,
+                    retrying: history.loading || history.loadingOlder,
+                    onRetry: () => void useAgentsStore.getState().retryHistory(activeSideId)
+                  }
+                : null
+            }
             sessionError={sessionError}
             outcomeUnknown={unknown}
             statusErrorReason={resolveFallbackStatusErrorReason(

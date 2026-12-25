@@ -1,5 +1,5 @@
 import type { AgentTurnRetryInfo } from '@harbor/contracts'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { activityTimeline } from './activity-timeline.js'
 import {
   Badge,
@@ -179,7 +179,14 @@ function ActivityWorkBlock({
     )
   }
 
-  const hasFailedStep = steps.some((step) => step.kind === 'tool' && step.tool.status === 'failed')
+  const lastToolStep = (() => {
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const step = steps[i]!
+      if (step.kind === 'tool') return step
+    }
+    return undefined
+  })()
+  const isWorkBlockFailed = lastToolStep?.tool.status === 'failed'
   const boundedFallbackMs =
     fallbackEndMs !== undefined &&
     blockStartMs !== undefined &&
@@ -222,7 +229,7 @@ function ActivityWorkBlock({
   return (
     <div
       className={`hb-chat-workblock${isBlockRunning ? ' hb-chat-workblock--running' : ''}${
-        hasFailedStep ? ' hb-chat-workblock--failed' : ''
+        isWorkBlockFailed ? ' hb-chat-workblock--failed' : ''
       }`}
     >
       <button
@@ -236,13 +243,13 @@ function ActivityWorkBlock({
         {isBlockRunning ? (
           <span
             className={`hb-chat-workblock__spinner${
-              hasFailedStep ? ' hb-chat-workblock__spinner--failed' : ''
+              isWorkBlockFailed ? ' hb-chat-workblock__spinner--failed' : ''
             }`}
             aria-hidden="true"
           />
         ) : (
           <span className="hb-chat-workblock__status" aria-hidden="true">
-            <StatusGlyph status={hasFailedStep ? 'failed' : 'completed'} />
+            <StatusGlyph status={isWorkBlockFailed ? 'failed' : 'completed'} />
           </span>
         )}
         <span className="hb-chat-workblock__summary hb-tabular">{summaryLabel}</span>
@@ -286,6 +293,381 @@ function ActivityWorkBlock({
           )
         })}
       </div>
+    </div>
+  )
+}
+
+const STREAMING_IDLE_TIMEOUT_MS = 1500
+const WORKING_ELAPSED_VISIBLE_MS = 2000
+const SUBAGENT_WAKEUP_GAP_MS = 2000
+
+type TurnWaitingContext =
+  | { readonly kind: 'subagent'; readonly name?: string }
+  | { readonly kind: 'step'; readonly title: string }
+  | { readonly kind: 'thinking' }
+  | { readonly kind: 'response' }
+
+function positiveTimestamp(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+function compactWaitingText(raw: string, max = 72): string {
+  const clean = raw.replace(/\s+/g, ' ').trim()
+  if (clean.length <= max) return clean
+  return `${clean.slice(0, max - 1).trimEnd()}…`
+}
+
+function parseToolInputRecord(input: unknown): Record<string, unknown> | null {
+  if (typeof input === 'string') {
+    const trimmed = input.trim()
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>
+        }
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  return input as Record<string, unknown>
+}
+
+function pickRecordString(
+  record: Record<string, unknown> | null,
+  keys: readonly string[]
+): string | undefined {
+  if (!record) return undefined
+  for (const key of keys) {
+    const val = record[key]
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim()
+    }
+  }
+  return undefined
+}
+
+function normalizeToolIdentifier(rawName: string, rawKind?: string): {
+  readonly id: string
+  readonly titleSuffix?: string
+} {
+  const trimmedName = rawName.trim()
+  const dotParts = trimmedName.split(/\s*·\s*/)
+  const headPart = dotParts[0]?.trim() ?? ''
+  const dotSuffix = dotParts.length > 1 ? dotParts.slice(1).join(' · ').trim() : undefined
+
+  const normalizeToken = (token: string): string =>
+    token
+      .trim()
+      .toLowerCase()
+      .replace(/^(?:run|running|call|calling|use|used|调用|执行)\s+/i, '')
+      .replace(/^mcp__[a-z0-9_-]+__/, '')
+      .trim()
+
+  const headToken = normalizeToken(headPart)
+  const colonMatch = /^(invoke_subagent|run_workflow|spawn_agent)\s*[:—–-]\s*(.+)$/i.exec(headToken)
+  if (colonMatch) {
+    const inlineSuffix = headPart.replace(/^.*?(?:invoke_subagent|run_workflow|spawn_agent)\s*[:—–-]\s*/i, '').trim()
+    return {
+      id: colonMatch[1]!.toLowerCase(),
+      titleSuffix: dotSuffix || inlineSuffix || undefined
+    }
+  }
+
+  const kindToken = rawKind ? normalizeToken(rawKind) : ''
+  const id =
+    headToken && !/^(?:tool|unknown|other|undefined|null)$/.test(headToken)
+      ? headToken
+      : kindToken || headToken
+  return {
+    id,
+    ...(dotSuffix ? { titleSuffix: dotSuffix } : {})
+  }
+}
+
+function inspectSubagentLaunch(
+  id: string,
+  titleSuffix: string | undefined,
+  input: Record<string, unknown> | null
+): { readonly matched: boolean; readonly name?: string } {
+  const isDirectAsyncSubagent =
+    id === 'invoke_subagent' || id === 'run_workflow' || id === 'spawn_agent'
+  const isBackgroundTask =
+    (id === 'task' || id === 'agent' || id === 'dispatch_agent') &&
+    input?.run_in_background === true
+  const isSwarmAdd = id === 'swarm' && input?.action === 'add'
+  const isInferredByInput =
+    (!id || id === 'tool' || id === 'unknown' || id === 'other') &&
+    ((typeof input?.TypeName === 'string' && typeof input?.Prompt === 'string') ||
+      typeof input?.Script === 'string' ||
+      typeof input?.ScriptPath === 'string')
+
+  if (!isDirectAsyncSubagent && !isBackgroundTask && !isSwarmAdd && !isInferredByInput) {
+    return { matched: false }
+  }
+
+  const primaryName =
+    titleSuffix ||
+    pickRecordString(input, [
+      'Role',
+      'role',
+      'Description',
+      'description',
+      'title',
+      'Title',
+      'name',
+      'Name',
+      'toolSummary'
+    ])
+  if (primaryName) {
+    return { matched: true, name: compactWaitingText(primaryName) }
+  }
+
+  const fallbackType = pickRecordString(input, ['TypeName', 'subagent_type', 'agent_type'])
+  if (fallbackType && fallbackType.toLowerCase() !== 'self') {
+    return { matched: true, name: compactWaitingText(fallbackType) }
+  }
+
+  return { matched: true }
+}
+
+function inspectStepUpdate(
+  id: string,
+  input: Record<string, unknown> | null
+): {
+  readonly isStepTool: boolean
+  readonly inProgressTitle?: string
+  readonly allStepsSettled: boolean
+} {
+  const rawList = input?.steps ?? input?.plan ?? input?.todos
+  const isKnownId =
+    id === 'update_steps' || id === 'update_plan' || id === 'todowrite' || id === 'todo_write'
+  if (!isKnownId && !Array.isArray(rawList)) {
+    return { isStepTool: false, allStepsSettled: false }
+  }
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    return { isStepTool: isKnownId, allStepsSettled: false }
+  }
+
+  let inProgressTitle: string | undefined
+  let hasUnfinished = false
+  let validCount = 0
+
+  for (const rawItem of rawList) {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue
+    const item = rawItem as Record<string, unknown>
+    const status = typeof item.status === 'string' ? item.status.trim().toLowerCase() : ''
+    if (!status) continue
+    validCount += 1
+
+    if (status === 'in_progress') {
+      hasUnfinished = true
+      if (!inProgressTitle) {
+        const label = pickRecordString(item, ['activeForm', 'title', 'step', 'content'])
+        if (label) inProgressTitle = compactWaitingText(label)
+      }
+    } else if (status === 'pending') {
+      hasUnfinished = true
+    }
+  }
+
+  return {
+    isStepTool: true,
+    inProgressTitle,
+    allStepsSettled: validCount > 0 && !hasUnfinished
+  }
+}
+
+function isCoordinationMetadataTool(id: string, input: Record<string, unknown> | null): boolean {
+  if (
+    id === 'update_steps' ||
+    id === 'update_plan' ||
+    id === 'todowrite' ||
+    id === 'todo_write' ||
+    id === 'send_message' ||
+    id === 'schedule'
+  ) {
+    return true
+  }
+  if (id === 'manage_subagents' || id === 'manage_task') {
+    const action = pickRecordString(input, ['Action', 'action'])?.toLowerCase()
+    return action === 'list' || action === 'status'
+  }
+  return false
+}
+
+function resolveTurnWaitingContext(
+  turn: AgentTurnModel,
+  segments: readonly TurnRenderSegment[]
+): TurnWaitingContext {
+  const hasAnyOutput =
+    turn.tools.length > 0 ||
+    turn.messages.some((m) => m.role === 'thinking' || m.role === 'assistant')
+  if (!hasAnyOutput) {
+    return { kind: 'thinking' }
+  }
+
+  interface IndexedToolEntry {
+    readonly tool: AgentToolCallModel
+    readonly workblockIndex: number
+    readonly id: string
+    readonly titleSuffix?: string
+    readonly input: Record<string, unknown> | null
+  }
+
+  const entries: IndexedToolEntry[] = []
+  let wbIndex = 0
+  for (const seg of segments) {
+    if (seg.kind !== 'workblock') continue
+    for (const step of seg.steps) {
+      if (step.kind !== 'tool') continue
+      const { id, titleSuffix } = normalizeToolIdentifier(step.tool.toolName, step.tool.toolKind)
+      entries.push({
+        tool: step.tool,
+        workblockIndex: wbIndex,
+        id,
+        titleSuffix,
+        input: parseToolInputRecord(step.tool.input)
+      })
+    }
+    wbIndex += 1
+  }
+
+  // 1. Check latest non-failed background subagent / workflow launch that hasn't been superseded
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!
+    if (entry.tool.status === 'failed' || entry.tool.status === 'interrupted') continue
+    const launch = inspectSubagentLaunch(entry.id, entry.titleSuffix, entry.input)
+    if (!launch.matched) continue
+
+    const launchEndMs =
+      entry.tool.finishedAtMs ??
+      (entry.tool.durationMs !== undefined
+        ? entry.tool.startedAtMs + entry.tool.durationMs
+        : entry.tool.startedAtMs)
+
+    let concluded = false
+    for (let j = i + 1; j < entries.length; j += 1) {
+      const later = entries[j]!
+      if (later.id === 'manage_subagents') {
+        const action = pickRecordString(later.input, ['Action', 'action'])?.toLowerCase()
+        if (action === 'kill' || action === 'kill_all') {
+          concluded = true
+          break
+        }
+      }
+      const stepCheck = inspectStepUpdate(later.id, later.input)
+      if (
+        stepCheck.isStepTool &&
+        later.tool.status !== 'failed' &&
+        later.tool.status !== 'interrupted' &&
+        stepCheck.allStepsSettled
+      ) {
+        concluded = true
+        break
+      }
+      const laterLaunch = inspectSubagentLaunch(
+        later.id,
+        later.titleSuffix,
+        later.input
+      )
+      if (laterLaunch.matched || isCoordinationMetadataTool(later.id, later.input)) {
+        continue
+      }
+      if (
+        later.workblockIndex > entry.workblockIndex ||
+        (Number.isFinite(later.tool.startedAtMs) &&
+          Number.isFinite(launchEndMs) &&
+          later.tool.startedAtMs > launchEndMs + SUBAGENT_WAKEUP_GAP_MS)
+      ) {
+        concluded = true
+        break
+      }
+    }
+
+    if (!concluded) {
+      return { kind: 'subagent', ...(launch.name ? { name: launch.name } : {}) }
+    }
+    break
+  }
+
+  // 2. Check latest update_steps / plan tool with an in_progress step
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!
+    if (entry.tool.status === 'failed' || entry.tool.status === 'interrupted') continue
+    const stepCheck = inspectStepUpdate(entry.id, entry.input)
+    if (!stepCheck.isStepTool) continue
+    if (stepCheck.inProgressTitle) {
+      return { kind: 'step', title: stepCheck.inProgressTitle }
+    }
+    break
+  }
+
+  return { kind: 'response' }
+}
+
+function useStreamingMessageActive(updatedAtMs: number | undefined): boolean {
+  const [, setIdleTick] = useState(0)
+
+  const now = Date.now()
+  const clampedAnchor =
+    updatedAtMs !== undefined && Number.isFinite(updatedAtMs) && updatedAtMs > 0
+      ? Math.min(updatedAtMs, now)
+      : undefined
+  const isActivelyStreaming =
+    clampedAnchor !== undefined && now - clampedAnchor < STREAMING_IDLE_TIMEOUT_MS
+  const remainingMs = isActivelyStreaming
+    ? Math.max(1, STREAMING_IDLE_TIMEOUT_MS - (now - clampedAnchor))
+    : 0
+
+  useEffect(() => {
+    if (!isActivelyStreaming || remainingMs <= 0) return
+    const timerId = globalThis.setTimeout(() => {
+      setIdleTick((prev) => prev + 1)
+    }, remainingMs)
+    return () => {
+      globalThis.clearTimeout(timerId)
+    }
+  }, [isActivelyStreaming, clampedAnchor, remainingMs])
+
+  return isActivelyStreaming
+}
+
+function TurnWorkingStatus({
+  context,
+  startedAtMs
+}: {
+  readonly context: TurnWaitingContext
+  readonly startedAtMs?: number
+}) {
+  const t = useT()
+  const elapsedMs = useLiveElapsedMs(true, startedAtMs)
+  const label =
+    context.kind === 'subagent'
+      ? context.name
+        ? t('chat.waitingSubagentNamed', { name: context.name })
+        : t('chat.waitingSubagent')
+      : context.kind === 'step'
+        ? t('chat.workingStep', { title: context.title })
+        : context.kind === 'thinking'
+          ? t('chat.thinking')
+          : t('chat.waitingResponse')
+  const showElapsed = elapsedMs >= WORKING_ELAPSED_VISIBLE_MS
+
+  return (
+    <div className="hb-chat__working hb-tabular" role="status" aria-live="polite">
+      <span className="hb-chat-tool__spinner" aria-hidden="true" />
+      <span className="hb-chat__working-text">
+        <span className="hb-chat__working-label">{label}</span>
+        {showElapsed ? (
+          <span className="hb-chat__working-elapsed">
+            {` · ${formatLiveWholeSeconds(elapsedMs)}`}
+          </span>
+        ) : null}
+      </span>
     </div>
   )
 }
@@ -462,12 +844,145 @@ export function TurnView({
   )
   const isTurnRunning = active && turn.status === 'running'
   const activeRetry = isTurnRunning ? turn.retry : undefined
-  const isWaitingFirstToken =
+  const lastActivity = activities.at(-1)
+  const trailingAssistantUpdatedAtMs =
     isTurnRunning &&
-    !activeRetry &&
-    thinkingMessages.length === 0 &&
-    assistantMessages.length === 0 &&
-    turn.tools.length === 0
+    lastActivity?.kind === 'message' &&
+    lastActivity.message.role === 'assistant'
+      ? lastActivity.message.updatedAtMs
+      : undefined
+  const isTrailingAssistantStreaming = useStreamingMessageActive(trailingAssistantUpdatedAtMs)
+
+  const segments: TurnRenderSegment[] = (() => {
+    const built: TurnRenderSegment[] = []
+    let pendingSteps: FlatWorkStep[] = []
+    let workblockOrdinal = 0
+    let thinkingOrdinal = 0
+    const seenToolIds = new Map<string, number>()
+
+    const flushWork = (fallbackEndMs?: number) => {
+      if (pendingSteps.length === 0) return
+      built.push({
+        kind: 'workblock',
+        key: `wb:${workblockOrdinal}`,
+        steps: pendingSteps,
+        fallbackEndMs
+      })
+      workblockOrdinal += 1
+      thinkingOrdinal = 0
+      seenToolIds.clear()
+      pendingSteps = []
+    }
+
+    for (let idx = 0; idx < activities.length; idx += 1) {
+      const activity = activities[idx]!
+      const next = activities[idx + 1]
+      const isTailActivity = isTurnRunning && !next
+
+      if (activity.kind === 'tools') {
+        for (const tool of activity.tools) {
+          const dupCount = seenToolIds.get(tool.toolCallId) ?? 0
+          seenToolIds.set(tool.toolCallId, dupCount + 1)
+          const stepKey =
+            dupCount === 0 ? `tool:${tool.toolCallId}` : `tool:${tool.toolCallId}:${dupCount}`
+          const stepStart = Number.isFinite(tool.startedAtMs) ? tool.startedAtMs : activity.start
+          const explicitEnd =
+            tool.finishedAtMs ??
+            (tool.durationMs !== undefined ? stepStart + tool.durationMs : undefined)
+          const stepEnd = tool.status === 'running' ? undefined : explicitEnd
+          const stepDurationMs =
+            tool.status === 'running'
+              ? undefined
+              : (tool.durationMs ??
+                (stepEnd !== undefined ? Math.max(0, stepEnd - stepStart) : undefined))
+
+          pendingSteps.push({
+            kind: 'tool',
+            key: stepKey,
+            start: stepStart,
+            end: stepEnd,
+            durationMs: stepDurationMs,
+            tool
+          })
+        }
+        continue
+      }
+
+      const msg = activity.message
+      if (msg.role === 'thinking') {
+        const end = isTailActivity ? undefined : (next?.start ?? turn.finishedAtMs ?? msg.updatedAtMs)
+        const fallbackThinkingStart =
+          pendingSteps.length === 0 && built.length === 0
+            ? (turn.thinkingStartedAtMs ?? turn.startedAtMs ?? activity.start)
+            : (turn.thinkingStartedAtMs ?? activity.start)
+        const stepStart = msg.startedAtMs ?? fallbackThinkingStart
+        const durationMs =
+          msg.startedAtMs === undefined
+            ? thinkingMessages.length === 1
+              ? turn.thinkingDurationMs
+              : undefined
+            : end !== undefined
+              ? Math.max(0, end - msg.startedAtMs)
+              : undefined
+
+        pendingSteps.push({
+          kind: 'thinking',
+          key: `thinking:${msg.messageId}:${thinkingOrdinal}`,
+          start: stepStart,
+          end,
+          durationMs,
+          isStreaming: isTailActivity,
+          message: msg
+        })
+        thinkingOrdinal += 1
+        continue
+      }
+
+      flushWork(activity.start)
+      built.push({
+        kind: 'message',
+        key: activity.key,
+        message: msg,
+        isStreaming: msg.role === 'assistant' && isTailActivity && isTrailingAssistantStreaming,
+        isFirstReply: activity === firstReply
+      })
+    }
+    flushWork(turn.finishedAtMs)
+    return built
+  })()
+
+  const lastSegment = segments.at(-1)
+  const hasActiveBottomSegmentIndicator = (() => {
+    if (!lastSegment) return false
+    if (lastSegment.kind === 'message') {
+      return lastSegment.isStreaming
+    }
+    if (lastSegment.steps.length >= 2) {
+      return true
+    }
+    const single = lastSegment.steps[0]
+    if (!single) return false
+    return single.kind === 'tool' ? single.tool.status === 'running' : single.isStreaming
+  })()
+  const showBottomWorking = isTurnRunning && !activeRetry && !hasActiveBottomSegmentIndicator
+  const waitingStartedAtMs = (() => {
+    if (!showBottomWorking) return undefined
+    if (!lastSegment) return positiveTimestamp(turn.startedAtMs)
+    if (lastSegment.kind === 'message') {
+      return (
+        positiveTimestamp(lastSegment.message.updatedAtMs) ??
+        positiveTimestamp(lastSegment.message.startedAtMs) ??
+        positiveTimestamp(turn.startedAtMs)
+      )
+    }
+    const single = lastSegment.steps[0]
+    return (
+      positiveTimestamp(single?.end) ??
+      positiveTimestamp(single?.start) ??
+      positiveTimestamp(turn.startedAtMs)
+    )
+  })()
+  const waitingContext = showBottomWorking ? resolveTurnWaitingContext(turn, segments) : null
 
   const parsedPrompt = turn.userPrompt ? parseUserPromptDisplay(turn.userPrompt) : null
   const userExcerpt = parsedPrompt?.body ? extractMessageExcerpt(parsedPrompt.body) : null
@@ -567,148 +1082,52 @@ export function TurnView({
         </div>
       ) : null}
 
-      {(() => {
-        const segments: TurnRenderSegment[] = []
-        let pendingSteps: FlatWorkStep[] = []
-        let workblockOrdinal = 0
-        let thinkingOrdinal = 0
-        const seenToolIds = new Map<string, number>()
-
-        const flushWork = (fallbackEndMs?: number) => {
-          if (pendingSteps.length === 0) return
-          segments.push({
-            kind: 'workblock',
-            key: `wb:${workblockOrdinal}`,
-            steps: pendingSteps,
-            fallbackEndMs
-          })
-          workblockOrdinal += 1
-          thinkingOrdinal = 0
-          seenToolIds.clear()
-          pendingSteps = []
-        }
-
-        for (let idx = 0; idx < activities.length; idx += 1) {
-          const activity = activities[idx]!
-          const next = activities[idx + 1]
-          const isStreaming = isTurnRunning && !next
-
-          if (activity.kind === 'tools') {
-            for (const tool of activity.tools) {
-              const dupCount = seenToolIds.get(tool.toolCallId) ?? 0
-              seenToolIds.set(tool.toolCallId, dupCount + 1)
-              const stepKey =
-                dupCount === 0 ? `tool:${tool.toolCallId}` : `tool:${tool.toolCallId}:${dupCount}`
-              const stepStart = Number.isFinite(tool.startedAtMs) ? tool.startedAtMs : activity.start
-              const explicitEnd =
-                tool.finishedAtMs ??
-                (tool.durationMs !== undefined ? stepStart + tool.durationMs : undefined)
-              const stepEnd = tool.status === 'running' ? undefined : explicitEnd
-              const stepDurationMs =
-                tool.status === 'running'
-                  ? undefined
-                  : (tool.durationMs ??
-                    (stepEnd !== undefined ? Math.max(0, stepEnd - stepStart) : undefined))
-
-              pendingSteps.push({
-                kind: 'tool',
-                key: stepKey,
-                start: stepStart,
-                end: stepEnd,
-                durationMs: stepDurationMs,
-                tool
-              })
-            }
-            continue
-          }
-
-          const msg = activity.message
-          if (msg.role === 'thinking') {
-            const end = isStreaming ? undefined : (next?.start ?? turn.finishedAtMs ?? msg.updatedAtMs)
-            const fallbackThinkingStart =
-              pendingSteps.length === 0 && segments.length === 0
-                ? (turn.thinkingStartedAtMs ?? turn.startedAtMs ?? activity.start)
-                : (turn.thinkingStartedAtMs ?? activity.start)
-            const stepStart = msg.startedAtMs ?? fallbackThinkingStart
-            const durationMs =
-              msg.startedAtMs === undefined
-                ? thinkingMessages.length === 1
-                  ? turn.thinkingDurationMs
-                  : undefined
-                : end !== undefined
-                  ? Math.max(0, end - msg.startedAtMs)
-                  : undefined
-
-            pendingSteps.push({
-              kind: 'thinking',
-              key: `thinking:${msg.messageId}:${thinkingOrdinal}`,
-              start: stepStart,
-              end,
-              durationMs,
-              isStreaming,
-              message: msg
-            })
-            thinkingOrdinal += 1
-            continue
-          }
-
-          flushWork(activity.start)
-          segments.push({
-            kind: 'message',
-            key: activity.key,
-            message: msg,
-            isStreaming,
-            isFirstReply: activity === firstReply
-          })
-        }
-        flushWork(turn.finishedAtMs)
-
-        return segments.map((seg, segIdx) => {
-          if (seg.kind === 'workblock') {
-            const isBlockRunning = isTurnRunning && segIdx === segments.length - 1
-            return (
-              <ActivityWorkBlock
-                key={seg.key}
-                steps={seg.steps}
-                isBlockRunning={isBlockRunning}
-                fallbackEndMs={seg.fallbackEndMs}
-              />
-            )
-          }
-          const msg = seg.message
-          if (msg.role === 'system') {
-            return (
-              <div key={seg.key} className="hb-chat__system">
-                {msg.text}
-              </div>
-            )
-          }
+      {segments.map((seg, segIdx) => {
+        if (seg.kind === 'workblock') {
+          const isBlockRunning = isTurnRunning && segIdx === segments.length - 1
           return (
-            <div key={seg.key} data-message-id={msg.messageId} className="hb-chat__prose">
-              {seg.isFirstReply && (
-                <span className="hb-chat__author" aria-hidden="true">
-                  <BotIcon size={18} />
-                </span>
-              )}
-              <MarkdownContent
-                content={msg.text}
-                resources={sessionId ? resources : undefined}
-                streaming={seg.isStreaming}
-                resolveLocalImageUrl={resolveLocalImageUrl}
-                loadLocalImageUrl={loadLocalImageUrl}
-              />
+            <ActivityWorkBlock
+              key={seg.key}
+              steps={seg.steps}
+              isBlockRunning={isBlockRunning}
+              fallbackEndMs={seg.fallbackEndMs}
+            />
+          )
+        }
+        const msg = seg.message
+        if (msg.role === 'system') {
+          return (
+            <div key={seg.key} className="hb-chat__system">
+              {msg.text}
             </div>
           )
-        })
-      })()}
+        }
+        return (
+          <div key={seg.key} data-message-id={msg.messageId} className="hb-chat__prose">
+            {seg.isFirstReply && (
+              <span className="hb-chat__author" aria-hidden="true">
+                <BotIcon size={18} />
+              </span>
+            )}
+            <MarkdownContent
+              content={msg.text}
+              resources={sessionId ? resources : undefined}
+              streaming={seg.isStreaming}
+              resolveLocalImageUrl={resolveLocalImageUrl}
+              loadLocalImageUrl={loadLocalImageUrl}
+            />
+          </div>
+        )
+      })}
 
       {activeRetry ? <RateLimitRetryBanner retry={activeRetry} /> : null}
 
-      {isWaitingFirstToken ? (
-        <div className="hb-chat__working" role="status" aria-live="polite">
-          <span className="hb-chat-tool__spinner" aria-hidden="true" />
-          <span>{t('chat.thinking')}</span>
-        </div>
+      {showBottomWorking && waitingContext ? (
+        <TurnWorkingStatus
+          key={waitingStartedAtMs ?? 'turn-start'}
+          context={waitingContext}
+          startedAtMs={waitingStartedAtMs}
+        />
       ) : null}
 
       {turn.errorMessage ? (
