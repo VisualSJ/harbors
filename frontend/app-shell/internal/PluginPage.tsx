@@ -88,6 +88,7 @@ interface PageProps {
 }
 
 export interface Page {
+  readonly order?: number
   Entry: ComponentType<{
     attentionCount?: number
     compact?: boolean

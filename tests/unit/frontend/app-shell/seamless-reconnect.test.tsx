@@ -756,6 +756,7 @@ it('keeps the unified task-and-session sidebar with native panels, preserves dra
     await act(async () => root.render(<AppShell plugins={[panelPlugin]} />))
     expect(find('.task-tree')).toBeNull()
     expect(find('.task-entry')).toBeNull()
+    expect(find('.hb-rail-scroll button')?.getAttribute('aria-label')).toBe('Projects')
     expect(current().value).toBe('terminal draft')
   } finally {
     act(() => root.unmount())
@@ -880,6 +881,10 @@ it('navigates between a task-embedded main session and its child Workers in-plac
       useTerminalsStore.setState({ sessions: [mainSession, childWorker] })
     })
 
+    const entries = [...container.querySelectorAll('.hb-rail-scroll > button')]
+    expect(entries[0]).toBe(find('.task-entry'))
+    expect(entries.slice(1).map(button => button.getAttribute('aria-label'))).toEqual(['Bots', 'Projects'])
+    expect(entries[2]?.getAttribute('aria-current')).toBe('true')
     // 1. Enter TaskCenter and open the linked main Bot session
     await click('.task-entry')
     expect(location.hash).toBe('#/plugin/harbor.tasks')
@@ -964,7 +969,7 @@ it('installs a data-only feature, customized rows and a full explorer using one 
   }
   const full: ShellPlugin = {
     id: 'recent', label: 'nav.workspaceViews', panels: [],
-    feature: { ...collection, icon: 'Recent',
+    feature: { ...collection, order: 15, icon: 'Recent',
       Explorer: ({ items, open }: ExplorerProps) => <button onClick={() => open(items[1]!)}>Last note</button> }
   }
   const el = document.body.appendChild(document.createElement('div'))
@@ -980,6 +985,8 @@ it('installs a data-only feature, customized rows and a full explorer using one 
       state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
       serverInfo: { authenticated: true, bootId: BOOT_1 }
     }))
+    expect([...el.querySelectorAll('.hb-rail-scroll > button')].map(b => b.textContent || b.getAttribute('aria-label')))
+      .toEqual(['Recent', 'Projects', 'Notes', 'Stars'])
     await click('Notes')
     await click('Add note')
     expect(run).toHaveBeenCalledOnce()
@@ -1032,7 +1039,7 @@ it('browses other resources without selecting, replacing the session or losing i
     input.value = 'keep me'
     const hash = location.hash
     await click('.hb-resource__head > button:first-child')
-    await click('.hb-rail-scroll button:first-child')
+    await click('.hb-rail-scroll button[aria-label="Bots"]')
     await click('.hb-scope-rail__top > button:last-child')
     const sameSession = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results button')]
       .find(button => button.textContent?.includes('Chat 1'))
@@ -1040,7 +1047,7 @@ it('browses other resources without selecting, replacing the session or losing i
     expect(location.hash).toBe(hash)
     expect(el.querySelector('.hb-session-picker')?.textContent).toContain('Chat 1')
     expect(el.querySelector('input[data-session]')).toBe(input)
-    await click('.hb-rail-scroll button:first-child')
+    await click('.hb-rail-scroll button[aria-label="Bots"]')
     expect(el.querySelector('.hb-session-picker')).toBeNull()
     let finish!: (session: SessionRecord) => void
     const delayed = new Promise<SessionRecord>(resolve => { finish = resolve })

@@ -36,10 +36,10 @@ describe('ScopeRail and clickable scope row icons', () => {
         <TooltipProvider>
           <ScopeRail
             entries={[
-              { id: 'bot', label: 'Bots', icon: 'B', pending: true, count: 2, active: true, select: onSelectBot },
-              { id: 'project', label: 'Projects', icon: 'P', running: true, select: onSelectWorkspace }
+              { id: 'bot', order: 10, label: 'Bots', icon: 'B', pending: true, count: 2, active: true, select: onSelectBot },
+              { id: 'project', order: 20, label: 'Projects', icon: 'P', running: true, select: onSelectWorkspace },
+              { id: 'tasks', order: 0, content: <button type="button" data-task-entry="true">3</button> }
             ]}
-            pluginEntries={<button type="button" data-task-entry="true">3</button>}
             onExpandSidebar={onExpandSidebar}
             onSearch={onSearch}
             onOpenSettings={onOpenSettings}
@@ -57,7 +57,8 @@ describe('ScopeRail and clickable scope row icons', () => {
 
     expect(rail.querySelector('.hb-badge')?.textContent).toBe('2')
     expect(rail.querySelectorAll('.hb-rail-scroll button')).toHaveLength(3)
-    expect(rail.querySelector('[data-task-entry="true"]')).not.toBeNull()
+    expect([...rail.querySelectorAll('.hb-rail-scroll button')].map(button =>
+      button.getAttribute('aria-label') ?? button.textContent)).toEqual(['3', 'Bots', 'Projects'])
     expect(rail.querySelector('[data-tone="warning"]')).not.toBeNull()
     expect(rail.querySelector('[data-tone="running"]')).not.toBeNull()
 
@@ -145,9 +146,9 @@ describe('ScopeRail and clickable scope row icons', () => {
         <TooltipProvider>
           <ScopeRail
             entries={[
-              { id: 'bot', label: 'Bots', icon: 'B', error: true, select: vi.fn() },
+              { id: 'bot', order: 10, label: 'Bots', icon: 'B', error: true, select: vi.fn() },
               { id: 'idle', label: 'Idle', icon: 'I', select: vi.fn() },
-              { id: 'project', label: 'Projects', icon: 'P', running: true, select: vi.fn() }
+              { id: 'project', order: 20, label: 'Projects', icon: 'P', running: true, select: vi.fn() }
             ]}
             onExpandSidebar={() => {}}
             onSearch={() => {}}

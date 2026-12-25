@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import {
   ChevronRightIcon,
   Badge,
@@ -27,8 +27,12 @@ function resolveRailStatusDot(
   return {}
 }
 
-export interface RailEntry extends ScopeRailItemStatus {
-  readonly id: string
+export type RailEntry = { id: string; order?: number } & (
+  | { content: ReactNode }
+  | StandardEntry
+)
+
+interface StandardEntry extends ScopeRailItemStatus {
   readonly label: string
   readonly icon: ReactNode
   readonly count?: number
@@ -38,7 +42,6 @@ export interface RailEntry extends ScopeRailItemStatus {
 
 export interface ScopeRailProps {
   readonly entries: readonly RailEntry[]
-  readonly pluginEntries?: ReactNode
   readonly extraFooterActions?: ReactNode
   readonly onExpandSidebar: () => void
   readonly onSearch: () => void
@@ -47,7 +50,6 @@ export interface ScopeRailProps {
 
 export function ScopeRail({
   entries,
-  pluginEntries,
   extraFooterActions,
   onExpandSidebar,
   onSearch,
@@ -87,7 +89,8 @@ export function ScopeRail({
         </Tooltip>
       </div>
       <div className="hb-rail-scroll">
-        {entries.map(entry => {
+        {[...entries].sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity)).map(entry => {
+          if ('content' in entry) return <Fragment key={entry.id}>{entry.content}</Fragment>
           const hint = entry.count ? entry.label + ' · ' + t('sidebar.attention', { count: entry.count }) : entry.label
           return <Tooltip key={entry.id} content={hint} side="right">
             <button type="button" className="hb-rail-btn" aria-current={entry.active || undefined}
@@ -97,7 +100,6 @@ export function ScopeRail({
             </button>
           </Tooltip>
         })}
-        {pluginEntries}
       </div>
 
       <div className="hb-rail-footer">

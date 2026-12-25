@@ -101,7 +101,7 @@ import {
 import { WorkspaceSidebar } from './WorkspaceSidebar.js'
 import { SessionBranch } from './SessionBranch.js'
 import { sessionsForPicker, type PickerState } from './SessionPicker.js'
-import { ScopeRail } from './ScopeRail.js'
+import { ScopeRail, type RailEntry } from './ScopeRail.js'
 import { SessionDetails } from './SessionDetails.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import {
@@ -1335,7 +1335,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [activeShellPlugins]
   )
 
-  const renderPluginEntries = () => connectionKey ? pages.map(plugin => {
+  const renderPageEntry = (plugin: PagePlugin) => {
     const Entry = plugin.page.Entry
     return (
       <Entry
@@ -1353,7 +1353,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }}
       />
     )
-  }) : null
+  }
 
   const summaries = useMemo(() => explorerSummaries(sessions, localNodeId), [sessions, localNodeId])
   const quotaHosts = useMemo<readonly ShellHostOption[]>(
@@ -1375,18 +1375,27 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const scopeRail = (
     <ScopeRail
-      entries={features.map(feature => ({
-        ...summaries.get(feature.root),
-        id: feature.root,
-        label: t(feature.label),
-        icon: feature.icon,
-        active: browsing === feature,
-        select: () => {
-          explorer.setBrowse(feature.root)
-          showSessions()
-        }
-      }))}
-      pluginEntries={renderPluginEntries()}
+      entries={activeShellPlugins.flatMap<RailEntry>(plugin => {
+        const feature = plugin.feature
+        if (feature?.kind === 'sessions') return [{
+          ...summaries.get(feature.root),
+          id: plugin.id,
+          order: feature.order,
+          label: t(feature.label),
+          icon: feature.icon,
+          active: browsing === feature,
+          select: () => {
+            explorer.setBrowse(feature.root)
+            showSessions()
+          }
+        }]
+        if (!plugin.page || !connectionKey) return []
+        return [{
+          id: plugin.id,
+          order: feature?.order ?? plugin.page.order,
+          content: renderPageEntry(plugin as PagePlugin)
+        }]
+      })}
       extraFooterActions={pluginFooterWidgets.length > 0 ? pluginFooterWidgets.map(widget => (
         <PluginBoundary key={widget.id} fallback={null}>
           {widget.render({
