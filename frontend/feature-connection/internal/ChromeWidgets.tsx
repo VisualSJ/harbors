@@ -429,7 +429,8 @@ export function ConnectionRailStatusWidget({
   readonly connectionKey: string
   readonly openSettings: (location: SettingsLocation) => void
 }) {
-  const { nodes, catalogItems } = useConnectionRuntime()
+  const t = useT()
+  const { conn, nodes, catalogItems } = useConnectionRuntime()
   const { hubRemote, targets, currentNodeId, selectHost, switchHost } = useSavedHubTargets()
 
   if (!compact || !connectionKey) return null
@@ -459,5 +460,11 @@ export function ConnectionRailStatusWidget({
     )
   }
 
-  return null
+  const status = connectionTone(conn.state, t)
+  return <Button variant="ghost" size="sm" className="hb-rail-btn hb-rail-status-btn"
+    title={status.label} aria-label={status.label} onClick={openConnection}>
+    <StatusIcon tone={status.tone} pulse={status.pulse}>
+      <ServerIcon size={17} aria-hidden />
+    </StatusIcon>
+  </Button>
 }

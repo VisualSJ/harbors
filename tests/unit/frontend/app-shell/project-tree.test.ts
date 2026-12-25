@@ -426,3 +426,28 @@ describe('project session tree', () => {
     expect(workerRowHtml).toContain('lucide-bot')
   })
 })
+
+it('counts a pending Worker once across feature badges while retaining both resource summaries', async () => {
+  const { explorerSummaries } = await import('../../../../frontend/app-shell/internal/ResourceExplorer.js')
+  const parent = { ...shell, sessionId: 'parent', botId: 'bot', pendingApprovalCount: 0,
+    execution: { status: 'waiting_approval', pendingApprovalCount: 2 } } as SessionRecord
+  const worker = { ...shell, sessionId: 'worker', createdByBotId: 'bot', createdBySessionId: 'parent',
+    pendingApprovalCount: 2, status: 'waiting_approval' as const }
+  const summary = explorerSummaries([parent, worker, worker, { ...worker, sessionId: 'old', management: 'archived' }])
+  expect(summary.get('bot')?.count).toBe(2)
+  expect(summary.get('bot:bot')?.count).toBe(2)
+  expect(summary.get('project:' + worker.workspaceId)?.count).toBe(2)
+  expect(summary.get('project')?.count ?? 0).toBe(0)
+})
+
+it('keeps navigation and creation accessible before the first project exists', () => {
+  const html = renderToStaticMarkup(createElement(WorkspaceEmptyState, {
+    sidebarToggle: createElement('button', {}, 'Browse resources'),
+    hasWorkspaces: false, hideTitle: true, connected: true, hasConnectionKey: true,
+    supportsStructured: false, supportsPty: false, onOpenProject: vi.fn(),
+    onCreateBot: vi.fn(), onAddAgent: vi.fn(), onAddTerminal: vi.fn()
+  }))
+  expect(html).toContain('Browse resources')
+  expect(html.match(/<button/g)).toHaveLength(3)
+  expect(html).not.toContain('disabled')
+})

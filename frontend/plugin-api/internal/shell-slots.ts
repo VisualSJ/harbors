@@ -33,30 +33,54 @@ export interface ShellWidgetContext {
 export interface ShellChromeWidget {
   readonly id: string
   readonly order: number
-  readonly area: 'footer' | 'topbar'
+  readonly purpose: 'global' | 'connection'
   readonly render: (ctx: ShellWidgetContext) => ReactNode
 }
 
-export interface ShellSidebarContext {
+export interface SessionExplorerContext {
+  readonly branch: ResourceBranch
   readonly connectionKey: string
   readonly connected: boolean
-  readonly compact: boolean
-  readonly bots: readonly BotRecord[]
-  readonly activeBotId: string | null
+  readonly activeId?: string
+  readonly supportsPty: boolean
   readonly supportsStructured: boolean
   readonly hostLabel?: (id: string) => string
   readonly hostBadge?: (id: string) => HostBadgeMeta | undefined
   readonly canMutateHost: (id?: string | null) => boolean
+  readonly openSettings: (location: SettingsLocation) => void
+  readonly openSession: (id: string) => import('./page-slots.js').OpenSessionOutcome
+}
+
+export const BotExplorerAdapter = createContext<{
+  readonly bots: readonly BotRecord[]
   readonly conversations: (botId: string) => readonly SessionRecord[]
   readonly onSelectBot: (botId: string) => void
   readonly onNewBotChat: (botId: string) => void
-  readonly openSettings: (location: SettingsLocation) => void
+} | null>(null)
+
+export interface ResourceBranch {
+  readonly wrap: (id: string, name: string, row: ReactNode, create: ReactNode) => import('react').ReactElement
+  readonly status: (id: string) => { count: number; pending: boolean; running: boolean; error: boolean }
 }
 
-export interface ShellSidebarSection {
-  readonly id: string
+export interface SessionFeature {
+  readonly kind: 'sessions'
+  readonly root: string
+  readonly activeResource: (scope: string | undefined, session?: SessionRecord) => string | undefined
+  readonly resourceId: (session: SessionRecord) => string | undefined
+  /** Nest delegated sessions under a parent, show them as workers, or leave the list flat. */
+  readonly delegation?: 'nested' | 'separate'
+  readonly loadPeerAgents?: boolean
+  readonly fallback?: boolean
+  readonly children: readonly ('structured' | 'pty')[]
+  readonly label: I18nKey
+  readonly icon: ReactNode
   readonly order: number
-  readonly render: (ctx: ShellSidebarContext) => ReactNode
+  readonly useActions: (ctx: SessionExplorerContext) => {
+    readonly select: (id: string) => void
+    readonly create?: { label: I18nKey; run: () => void; disabled?: boolean }
+  }
+  readonly Explorer: import('react').ComponentType<{ ctx: SessionExplorerContext; select: (id: string) => void }>
 }
 
 export interface ShellOverlayContext {

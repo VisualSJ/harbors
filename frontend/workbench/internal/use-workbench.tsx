@@ -162,6 +162,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     focusedResource: focusedView?.resource,
     requestSettings: host.requestSettings,
     activePlugins: owners.map(owner => owner.plugin),
+    objectViews: owners.flatMap(owner => owner.plugin.objectViews ?? []),
     settings: owners.flatMap(owner => owner.plugin.settings ?? []),
     focusedSessionId: context.hidden ? undefined : focusedView?.resource?.sessionId,
     openSession: host.openSession,

@@ -1,3 +1,4 @@
+import type { ResourceBranch } from '../../plugin-api/index.js'
 import { useState, type ReactElement } from 'react'
 import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
@@ -20,6 +21,8 @@ import { botConversationStatus } from './status.js'
 import { BotRow } from './BotRow.js'
 
 export interface BotSidebarSectionProps {
+  readonly branch?: ResourceBranch
+  readonly canMutate?: (id: string) => boolean
   readonly sortRows: (rows: ReactElement[]) => ReactElement[]
   readonly pinItem: (id: string) => DropdownMenuItemSpec
   readonly hostLabel?: (id: string) => string
@@ -39,6 +42,8 @@ export interface BotSidebarSectionProps {
 }
 
 export function BotSidebarSection({
+  branch,
+  canMutate,
   hostLabel,
   hostBadge,
   bots,
@@ -60,7 +65,7 @@ export function BotSidebarSection({
 
   return (
     <div className="hb-sidebar__section">
-      <div className="hb-sidebar__header">
+      {!branch && <div className="hb-sidebar__header">
         <span className="hb-sidebar__heading">
           <BotIcon size={12} strokeWidth={1.9} />
           <span>{t('sidebar.bots')}</span>
@@ -77,7 +82,7 @@ export function BotSidebarSection({
             <PlusIcon size={16} aria-hidden />
           </Button>
         </Tooltip>
-      </div>
+      </div>}
       <div className="hb-sidebar__list">
         {bots.length === 0 ? (
           <EmptyState compact title={t('sidebar.noBotsTitle')} description={t('sidebar.noBotsDesc')} />
@@ -85,8 +90,12 @@ export function BotSidebarSection({
           sortRows(
             bots.map((bot) => {
               const botChats = conversations(bot.botId)
-              const status = botConversationStatus(botChats)
-              const pending = botChats.reduce((n, s) => n + sessionAttentionCount(s), 0)
+              const stat = branch?.status(bot.botId)
+              const writable = canMutate?.(bot.botId) ?? true
+              const canCreate = writable && supportsStructured
+              const status = stat?.pending ? 'waiting_approval' : stat?.running ? 'running' :
+                stat?.error ? 'error' : botConversationStatus(botChats)
+              const pending = stat?.count ?? botChats.reduce((n, s) => n + sessionAttentionCount(s), 0)
               const badge = hostBadge?.(bot.botId)
               const resolvedHost = badge?.name ?? hostLabel?.(bot.botId)
 
@@ -95,11 +104,11 @@ export function BotSidebarSection({
                   id: 'new',
                   label: t('bot.newChat'),
                   icon: <ChatIcon size={14} aria-hidden />,
-                  disabled: !supportsStructured,
+                  disabled: !canCreate,
                   onSelect: () => onNewChat(bot.botId)
                 }
               ]
-              if (onChangeIcon) {
+              if (onChangeIcon && writable) {
                 items.push({
                   id: 'change-icon',
                   label: t('scopeIcon.changeMenu'),
@@ -120,10 +129,11 @@ export function BotSidebarSection({
                   label: t('common.remove'),
                   icon: <TrashIcon size={14} aria-hidden />,
                   danger: true,
+                  disabled: !writable,
                   onSelect: () => onRemoveBot(bot)
                 }
               )
-              return (
+              const row = (
                 <BotRow
                   key={bot.botId}
                   name={bot.name}
@@ -132,10 +142,9 @@ export function BotSidebarSection({
                   agentKind={bot.agentKind}
                   status={status}
                   active={selectedId === bot.botId}
-                  disabled={!supportsStructured}
                   iconPickerOpen={iconPickerBotId === bot.botId}
                   onIconPickerOpenChange={(open) => setIconPickerBotId(open ? bot.botId : null)}
-                  onChangeIcon={onChangeIcon ? (nextIcon) => onChangeIcon(bot, nextIcon) : undefined}
+                  onChangeIcon={writable && onChangeIcon ? (nextIcon) => onChangeIcon(bot, nextIcon) : undefined}
                   onSelect={() => onSelectBot(bot.botId)}
                   host={resolvedHost}
                   hostTitle={resolvedHost}
@@ -145,6 +154,11 @@ export function BotSidebarSection({
                   pending={pending}
                 />
               )
+              return branch?.wrap(bot.botId, bot.name, row,
+                <Button variant="ghost" size="sm" disabled={!canCreate}
+                  title={t('bot.newChat')} aria-label={t('bot.newChat') + ' · ' + bot.name}
+                  onClick={() => onNewChat(bot.botId)}><PlusIcon size={15} /></Button>
+              ) ?? row
             })
           )
         )}

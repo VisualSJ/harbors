@@ -23,6 +23,7 @@ export {
   type PageShellSlots
 } from './internal/page-slots.js'
 export {
+  BotExplorerAdapter,
   SessionHostStatusContext,
   SessionPresentation,
   WorkbenchPluginActionsContext,
@@ -38,8 +39,9 @@ export {
   type ShellOverlayContext,
   type ShellSessionDetailContext,
   type ShellSessionDetailSection,
-  type ShellSidebarContext,
-  type ShellSidebarSection,
+  type SessionExplorerContext,
+  type ResourceBranch,
+  type SessionFeature,
   type ShellWidgetContext,
   type WorkbenchPluginAction
 } from './internal/shell-slots.js'
@@ -49,3 +51,6 @@ export interface PeerHost {
   id: string
   name: string
 }
+export * from './internal/explorer.js'
+export { useCollectionOrder } from './internal/collection-order.js'
+export { sessionView, type SessionViewProps } from './internal/session-view.js'

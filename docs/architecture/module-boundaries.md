@@ -236,7 +236,7 @@ flowchart LR
 
 新增与变更必须遵守[插件与模块边界规范](./plugin-boundaries.md)。
 
-`frontend/main.tsx` 注册内置插件，按需加载公开入口。工作台宿主管理实例、命令、校验和订阅。设置分区由各插件通过 `SettingSection` 贡献（`feature-settings` 仅提供纯框架容器），全屏扩展页由 `ShellPlugin.page` 贡献，左栏业务分组、顶栏/底栏状态挂件、全局业务弹窗与会话详情扩展段分别通过 `ShellPlugin` 的 `sidebar`、`chromeWidgets`、`overlays`、`sessionDetails` 标准槽位贡献。跨模块操作经公开状态层、`plugin-api` 契约上下文或组合入口注入的回调完成。详见[插件边界](plugin-boundaries.md)与[接入指南](../guides/contributing/adding-a-module.md)。
+`frontend/main.tsx` 组合内置插件。插件通过 `feature` 声明浏览能力与资源关系，通过 `objectViews` 或会话 `panels` 提供对象视图，通过 `chromeWidgets`、`overlays`、`sessionDetails` 和 `SettingSection` 扩展全局状态、浮层、详情及设置。工作台宿主管理注册、命令、订阅与实例。外壳决定布局。详见[插件边界](plugin-boundaries.md)与[接入指南](../guides/contributing/adding-a-module.md)。
 
 布局与导航按浏览器标签页和后端 `bootId` 隔离。恢复前检查当前资源，远端项等待对应主机目录；已移除的资源过滤掉。表单草稿、搜索正文和个人备注不写入导航记录。停用视图只清理本地资源。交互见[工作台](../design/workbench.md)。
 

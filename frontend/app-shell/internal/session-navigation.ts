@@ -15,6 +15,7 @@ export const PENDING_SESSION_TIMEOUT_MS = 10_000
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
 
 export interface PendingSessionOpen {
+  readonly preferWorkspace?: boolean
   readonly sessionId: string
   readonly mode: 'workspace' | 'page'
   readonly pageTarget?: PageSelection
@@ -24,6 +25,7 @@ export interface PendingSessionOpen {
 }
 
 export interface RequestOpenSessionOptions {
+  readonly preferWorkspace?: boolean
   readonly mode: 'workspace' | 'page'
   readonly pageTarget?: PageSelection
   readonly replace?: boolean
@@ -97,7 +99,7 @@ export function useSessionNavigation(params: UseSessionNavigationParams) {
   )
 
   const selectWorkspaceSessionNow = useCallback(
-    (sessionId: string, fromPending = false): OpenSessionOutcome => {
+    (sessionId: string, fromPending = false, preferWorkspace?: boolean): OpenSessionOutcome => {
       const target = resolveSessionRecord(sessionId)
       if (!target) {
         return {
@@ -118,7 +120,7 @@ export function useSessionNavigation(params: UseSessionNavigationParams) {
       stateRef.current.onMarkPushNavigation()
       stateRef.current.onSetActivePageNull()
       const orig = delegationOrigin(target, stateRef.current.localNodeId)
-      const fromBot = Boolean(stateRef.current.activeBotId && orig?.parentBotId === stateRef.current.activeBotId)
+      const fromBot = !preferWorkspace && Boolean(stateRef.current.activeBotId && orig?.parentBotId === stateRef.current.activeBotId)
       if (!fromBot) {
         const ownerBotId = stateRef.current.botsBySession.get(sessionId)?.botId ?? target.botId ?? null
         stateRef.current.onSetActiveBot(ownerBotId)
@@ -182,7 +184,7 @@ export function useSessionNavigation(params: UseSessionNavigationParams) {
       }
 
       if (!options.waitIfPending) {
-        return selectWorkspaceSessionNow(sessionId, false)
+        return selectWorkspaceSessionNow(sessionId, false, options.preferWorkspace)
       }
       const existing = resolveSessionRecord(sessionId)
       if (existing && (existing.management === 'archived' || existing.dispatchStatus === 'uncertain')) {
@@ -197,7 +199,7 @@ export function useSessionNavigation(params: UseSessionNavigationParams) {
         return offline
       }
       if (!current.waiting && current.resources.some((r) => r.sessionId === sessionId)) {
-        const immediate = selectWorkspaceSessionNow(sessionId, false)
+        const immediate = selectWorkspaceSessionNow(sessionId, false, options.preferWorkspace)
         if (immediate.status === 'opened' || immediate.status === 'inspected') {
           options.onSettled?.(immediate)
           return immediate
@@ -206,6 +208,7 @@ export function useSessionNavigation(params: UseSessionNavigationParams) {
       setPending({
         sessionId,
         mode: 'workspace',
+        preferWorkspace: options.preferWorkspace,
         onSettled: options.onSettled,
         expiresAtMs: Date.now() + (options.timeoutMs ?? current.timeoutMs ?? PENDING_SESSION_TIMEOUT_MS)
       })
@@ -267,7 +270,7 @@ export function useSessionNavigation(params: UseSessionNavigationParams) {
       return
     }
 
-    const outcome = selectWorkspaceSessionNow(pendingOpen.sessionId, true)
+    const outcome = selectWorkspaceSessionNow(pendingOpen.sessionId, true, pendingOpen.preferWorkspace)
     if (outcome.status === 'unavailable' && outcome.reason === 'host_not_ready') return
     setPending(null)
     pendingOpen.onSettled?.(outcome)

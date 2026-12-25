@@ -64,6 +64,8 @@
 
 ## 3. 接入内置工作区工具
 
+先按[界面框架设计规范](../../architecture/ui-framework.md)选择标准集合、局部定制或完整定制。功能与对象的声明方式见[插件边界](../../architecture/plugin-boundaries.md)。以下步骤适用于需要接入工作区面板的工具。
+
 参照[内置工作台插件边界](../../architecture/module-boundaries.md#内置工作台插件)和[工作台消息接入](messages-and-diagnostics.md)。
 
 1. 在独立的 `frontend/feature-*/` 模块导出接收绑定资源 ID 的 React 面板。通过对应 `state-*/index.ts` 请求数据。把订阅、请求结果和清理函数放在面板生命周期内。

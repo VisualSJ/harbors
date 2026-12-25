@@ -1,5 +1,10 @@
-import { LocaleToggle, PaletteIcon, ThemeToggle, useT } from '../../design-system/index.js'
-import type { SettingSection } from '../../plugin-api/index.js'
+import { createContext, useContext } from 'react'
+import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import { useWorkspacesStore } from '../../state-workspaces/index.js'
+import { ProjectTree } from './ProjectTree.js'
+import { useSidebarOrder } from './sidebar-order.js'
+import { FolderIcon, LocaleToggle, PaletteIcon, ThemeToggle, useT } from '../../design-system/index.js'
+import type { SessionExplorerContext, SessionFeature, SettingSection } from '../../plugin-api/index.js'
 
 export function AppearancePage() {
   const t = useT()
@@ -14,11 +19,71 @@ export function AppearancePage() {
   )
 }
 
+export const ProjectExplorerAdapter = createContext<{
+  readonly workspaces: readonly WorkspaceInfo[]
+  readonly projectSessions: readonly SessionRecord[]
+  readonly ptyFor: (id: string) => readonly AgentCatalogEntry[]
+  readonly onAddProject: () => void
+  readonly onSelectProject: (id: string) => void
+  readonly onRemoveProject: (workspace: WorkspaceInfo) => void
+  readonly onNewTerminal: (id: string) => void
+  readonly onNewProjectChat: (id: string) => void
+  readonly onImportExternal: (id: string) => void
+  readonly onPtyAgent: (id: string, entry: AgentCatalogEntry) => void
+} | null>(null)
+
+function ProjectExplorer({ ctx, select }: { ctx: SessionExplorerContext; select: (id: string) => void }) {
+  const project = useContext(ProjectExplorerAdapter)!
+  const order = useSidebarOrder('project')
+  return <ProjectTree
+    {...order}
+    branch={ctx.branch}
+    canMutate={ctx.canMutateHost}
+    ptyFor={project.ptyFor}
+    workspaces={project.workspaces}
+    hostLabel={ctx.hostLabel}
+    hostBadge={ctx.hostBadge}
+    sessions={project.projectSessions}
+    selectedId={ctx.activeId ?? null}
+    canCreateTerminal={ctx.supportsPty}
+    canCreateAgent={ctx.supportsStructured}
+    onAdd={project.onAddProject}
+    onSelect={select}
+    onChangeIcon={(ws, nextIcon) => {
+      if (!ctx.canMutateHost(ws.workspaceId)) return
+      void useWorkspacesStore.getState().updateWorkspace(ws.workspaceId, nextIcon)
+    }}
+    onRemove={project.onRemoveProject}
+    onTerminal={project.onNewTerminal}
+    onAgent={project.onNewProjectChat}
+    onImportExternal={project.onImportExternal}
+    onPtyAgent={project.onPtyAgent}
+  />
+}
+
 export const workbenchPlugin = {
   id: 'harbor.workbench',
   label: 'settings.appearance' as const,
   required: true,
   panels: [],
+  feature: {
+    kind: 'sessions',
+    root: 'project',
+    children: ['structured', 'pty'],
+    label: 'sidebar.projects',
+    icon: <FolderIcon size={18} />,
+    order: 20,
+    delegation: 'separate',
+    fallback: true,
+    loadPeerAgents: true,
+    activeResource: scope => scope?.startsWith('project:') ? scope.slice(8) : undefined,
+    resourceId: row => row.botId ? undefined : row.workspaceId,
+    useActions() {
+      const project = useContext(ProjectExplorerAdapter)!
+      return { select: project.onSelectProject, create: { label: 'sidebar.addProject', run: project.onAddProject } }
+    },
+    Explorer: ProjectExplorer
+  } satisfies SessionFeature,
   settings: [
     {
       id: 'appearance',

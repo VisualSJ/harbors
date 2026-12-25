@@ -8,7 +8,7 @@ import * as workspaces from './state-workspaces/index.js'
 import * as agentUi from './agent-ui/index.js'
 
 import { startReleases, ReleaseSettings } from './plugin-runtime/index.js'
-import { liveView } from './plugin-api/index.js'
+import { liveView, sessionView } from './plugin-api/index.js'
 import { StrictMode, useContext, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { agentPlugin } from './feature-agent/index.js'
@@ -91,19 +91,19 @@ const plugins: readonly ShellPlugin[] = [
   agentPlugin,
   {
     id: 'harbor.chat', label: 'nav.agentChat',
-    panels: [{
+    panels: [sessionView({
       id: 'chat.viewer', kind: 'structured', commandId: 'chat.open',
       menu: { id: 'chat.sessions', label: 'nav.agentChat', icon: <BotIcon size={15} aria-hidden /> },
       load: async () => {
         const AgentChatPane = liveView('chat', 'AgentChatPane', (await import('./feature-agent-chat/index.js')).AgentChatPane)
-        return function Chat({ resource, visible, focused }) {
+        return function Chat({ sessionId, visible, focused }) {
           const presentation = useContext(SessionPresentation)
-          const session = presentation(resource.sessionId!)
-          return <AgentChatPane {...session} sessionId={resource.sessionId!}
+          const session = presentation(sessionId)
+          return <AgentChatPane {...session} sessionId={sessionId}
             visible={visible} focused={focused} />
         }
       }
-    }]
+    })]
   },
   terminalPlugin,
   {

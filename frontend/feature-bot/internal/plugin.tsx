@@ -1,24 +1,23 @@
 import { resolveDefaults } from '@harbor/contracts'
-import { useContext, useEffect, useState, type ReactElement } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import {
   BotIcon,
   CpuIcon,
-  PinIcon,
-  PinOffIcon,
   Select,
-  useT,
-  type DropdownMenuItemSpec
+  useT
 } from '../../design-system/index.js'
 import {
+  BotExplorerAdapter,
   liveView,
+  useCollectionOrder,
   type SettingSection,
   type ShellBotEmptyStateContext,
   type ShellComposerPerchContext,
   type ShellOverlay,
   type ShellOverlayContext,
   type ShellSessionDetailSection,
-  type ShellSidebarContext,
-  type ShellSidebarSection
+  type SessionExplorerContext,
+  type SessionFeature
 } from '../../plugin-api/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
@@ -44,65 +43,24 @@ const LiveNewBotConversationModal = liveView(
 )
 const LiveRemoveBotModal = liveView('bot', 'RemoveBotModal', RemoveBotModal)
 
-function readStoredPins(key: string): string[] {
-  try {
-    const value = JSON.parse(localStorage.getItem(key) ?? '[]')
-    return Array.isArray(value) ? value.filter((id) => typeof id === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function useBotSidebarOrder() {
-  const t = useT()
-  const storageKey = 'harbor.sidebar.bot.pins'
-  const [pins, setPins] = useState(() => readStoredPins(storageKey))
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(pins))
-    } catch {
-      // Ignore storage failures
-    }
-  }, [pins])
-
-  function sortRows(rows: ReactElement[]) {
-    const rank = (row: ReactElement) => {
-      const index = pins.indexOf(String(row.key))
-      return index < 0 ? pins.length : index
-    }
-    return rows.sort((a, b) => rank(a) - rank(b))
-  }
-
-  function pinItem(id: string): DropdownMenuItemSpec {
-    const pinned = pins.includes(id)
-    const Icon = pinned ? PinOffIcon : PinIcon
-    return {
-      id: pinned ? 'unpin' : 'pin',
-      label: t(pinned ? 'sidebar.unpin' : 'sidebar.pin'),
-      icon: <Icon size={14} aria-hidden />,
-      onSelect: () => setPins(pinned ? pins.filter((item) => item !== id) : [id, ...pins])
-    }
-  }
-
-  return { sortRows, pinItem }
-}
-
-function BotSidebarSlot({ ctx }: { readonly ctx: ShellSidebarContext }) {
-  const order = useBotSidebarOrder()
+function BotExplorer({ ctx, select }: { ctx: SessionExplorerContext; select: (id: string) => void }) {
+  const adapter = useContext(BotExplorerAdapter)!
+  const order = useCollectionOrder('bot')
   return (
     <LiveBotSidebarSection
-      bots={ctx.bots}
+      branch={ctx.branch}
+      canMutate={ctx.canMutateHost}
+      bots={adapter.bots}
       hostLabel={ctx.hostLabel}
       hostBadge={ctx.hostBadge}
       sortRows={order.sortRows}
       pinItem={order.pinItem}
-      selectedId={ctx.activeBotId}
+      selectedId={ctx.activeId ?? null}
       canCreateBot={Boolean(ctx.connectionKey) && ctx.connected}
       supportsStructured={ctx.supportsStructured}
-      conversations={ctx.conversations}
+      conversations={adapter.conversations}
       onAddBot={() => useBotsStore.getState().openCreateModal()}
-      onSelectBot={ctx.onSelectBot}
+      onSelectBot={select}
       onChangeIcon={(bot, nextIcon) => {
         if (!ctx.canMutateHost(bot.botId)) return
         void useBotsStore.getState().updateBot({
@@ -112,7 +70,7 @@ function BotSidebarSlot({ ctx }: { readonly ctx: ShellSidebarContext }) {
           icon: nextIcon
         })
       }}
-      onNewChat={ctx.onNewBotChat}
+      onNewChat={adapter.onNewBotChat}
       onOpenSettings={(bot) =>
         ctx.openSettings({ section: 'bot', target: bot.botId, tab: 'profile' })
       }
@@ -275,13 +233,22 @@ export const botPlugin = {
       Page: BotRunPage
     }
   ] satisfies SettingSection[],
-  sidebar: [
-    {
-      id: 'bot.sidebar',
-      order: 10,
-      render: (ctx) => <BotSidebarSlot ctx={ctx} />
-    }
-  ] satisfies ShellSidebarSection[],
+  feature: {
+    kind: 'sessions',
+    root: 'bot',
+    children: ['structured'],
+    label: 'sidebar.bots',
+    icon: <BotIcon size={18} />,
+    order: 10,
+    delegation: 'nested',
+    activeResource: scope => scope?.startsWith('bot:') ? scope.slice(4) : undefined,
+    resourceId: row => row.botId ?? undefined,
+    useActions() {
+      const adapter = useContext(BotExplorerAdapter)!
+      return { select: adapter.onSelectBot, create: { label: 'sidebar.addBot', run: () => useBotsStore.getState().openCreateModal() } }
+    },
+    Explorer: BotExplorer
+  } satisfies SessionFeature,
   overlays: [
     {
       id: 'bot.modals',

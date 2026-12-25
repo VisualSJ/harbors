@@ -2287,6 +2287,7 @@ button.task-bot-pill[data-heat='danger']:hover {
 
 /* ---------- Live Task + Subtask + Session Tree ---------- */
 .task-tree {
+  --indent: var(--tree-step, 12px);
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -2311,9 +2312,10 @@ button.task-bot-pill[data-heat='danger']:hover {
 .task-tree__group-toggle {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 7px;
   width: 100%;
-  padding: 4px 6px 2px;
+  min-height: 30px;
+  padding: 4px 6px 4px 4px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -2408,7 +2410,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   align-items: center;
   gap: 6px;
   min-height: 33px;
-  padding: 2px 6px 2px 8px;
+  padding: 2px 6px 2px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   transition:
@@ -2426,8 +2428,8 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-tree__item .task-checkbox {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 
 .task-tree__name {
@@ -2471,7 +2473,11 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-tree__badges {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 54%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2511,10 +2517,10 @@ button.task-bot-pill[data-heat='danger']:hover {
 .task-tree__closed-subtasks-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 11px;
   width: 100%;
   min-height: 24px;
-  padding: 2px 6px;
+  padding: 2px 6px 2px 13px;
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -2634,22 +2640,31 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-tree__children {
-  margin-inline-start: 15px;
-  padding-inline-start: 9px;
+  position: relative;
+  margin-inline-start: var(--indent);
   margin-bottom: 3px;
-  border-inline-start: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 
+/* Keep the guide under the parent checkbox without shifting child rows. */
+.task-tree__children::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(18px - var(--indent));
+  border-inline-start: 1px solid var(--border-subtle);
+  pointer-events: none;
+}
+
 .task-tree__session {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
   min-height: 28px;
-  padding: 3px 8px;
+  padding: 3px 8px 3px 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -3515,6 +3530,16 @@ button.task-bot-pill[data-heat='danger']:hover {
   .task-topbar-hint {
     display: none;
   }
+}
+
+@media (pointer: coarse), (max-width: 960px) {
+  .task-tree__group-toggle,
+  .task-tree__closed-subtasks-toggle,
+  .task-tree__name,
+  .task-tree__archive-btn,
+  .task-tree__archive-quick { min-height: 36px; }
+  .task-tree__item .task-checkbox { position: relative; }
+  .task-tree__item .task-checkbox::after { content: ''; position: absolute; inset: -8px; }
 }
 
 @media (pointer: coarse) {

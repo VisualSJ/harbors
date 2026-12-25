@@ -13,29 +13,32 @@ export function sessionsForPicker(
   scope: { botId: string } | { workspaceId: string },
   localNodeId?: string
 ) {
-  if ('botId' in scope) {
-    const mainRows = sessions.filter(
-      (s) =>
-        !s.sideOfSessionId &&
-        s.botId === scope.botId &&
-        !isBotOutboundOrChildWorker(s, scope.botId, localNodeId)
-    )
+  const bot = 'botId' in scope
+  const members = sessions.filter(row => !row.sideOfSessionId && (bot
+    ? row.botId === scope.botId
+    : !row.botId && row.workspaceId === scope.workspaceId))
+  return groupPickerMembers(members, bot ? 'nested' : 'separate', localNodeId)
+}
+
+export function groupPickerMembers(
+  members: readonly SessionRecord[],
+  delegation?: 'nested' | 'separate',
+  localNodeId?: string
+) {
+  if (delegation !== 'separate') {
     const chats: SessionRecord[] = []
     const archived: SessionRecord[] = []
-    for (const row of mainRows) {
+    for (const row of members) {
+      if (delegation === 'nested' && row.botId && isBotOutboundOrChildWorker(row, row.botId, localNodeId)) continue
       if (row.management === 'archived') archived.push(row)
       else chats.push(row)
     }
     return { chats, workers: [] as SessionRecord[], archived }
   }
-
-  const rows = sessions.filter(
-    (s) => !s.sideOfSessionId && !s.botId && s.workspaceId === scope.workspaceId
-  )
   const { agent, terminal, archived } = groupSessions(
-    rows.filter((s) => (!s.createdByBotId && !s.delegatedFrom) || s.management === 'archived')
+    members.filter((s) => (!s.createdByBotId && !s.delegatedFrom) || s.management === 'archived')
   )
-  const { active, finished } = groupWorkers(rows)
+  const { active, finished } = groupWorkers(members)
   const chats = [...agent, ...terminal]
   return { chats, workers: [...active, ...finished], archived }
 }
@@ -96,6 +99,7 @@ export function isWorkerActive(row: PickerRow, _activeId?: string): boolean {
 export interface PickerGroupOptions {
   readonly activeId?: string
   readonly nowMs?: number
+  readonly pendingParentIds?: ReadonlySet<string>
   readonly activeParentIds?: ReadonlySet<string>
   readonly bot?: boolean
 }
@@ -133,7 +137,7 @@ export function pickerGroups<T extends PickerRow>(
     const isWorker =
       !isBotScope &&
       Boolean(row.createdByBotId || row.delegatedFrom || workerIds.has(row.sessionId))
-    if (needsAttention(row)) {
+    if (needsAttention(row) || options?.pendingParentIds?.has(row.sessionId)) {
       groups['tools.waiting'].push(row)
     } else if (!isBotScope && isTerminalRow(row)) {
       const exited = state === 'exited' || row.status === 'exited'
@@ -199,8 +203,10 @@ export function SessionPicker<T extends PickerRow>({
   workers,
   archived = [],
   activeId,
+  reveal,
   render,
   groupAction,
+  childrenByParent,
   bot,
   memory,
   localNodeId,
@@ -211,12 +217,14 @@ export function SessionPicker<T extends PickerRow>({
   workers: readonly T[]
   archived?: readonly T[]
   activeId?: string
+  reveal?: number
   name?: string
   bot?: boolean
   memory?: PickerState
   localNodeId?: string
   pinnedIds?: readonly string[]
   nowMs?: number
+  childrenByParent?: ReadonlyMap<string, readonly SessionRecord[]>
   groupAction?: (rows: readonly T[], action: 'archive' | 'delete') => ReactNode
   render: (session: T) => ReactNode
 }) {
@@ -233,7 +241,13 @@ export function SessionPicker<T extends PickerRow>({
   }
 
   const activeParentIds = new Set<string>()
+  const pendingParentIds = new Set<string>()
   if (bot) {
+    for (const chat of chats) {
+      const children = childrenByParent?.get(chat.sessionId)
+      if (children?.some(row => isWorkerActive(row))) activeParentIds.add(chat.sessionId)
+      if (children?.some(needsAttention)) pendingParentIds.add(chat.sessionId)
+    }
     for (const row of workers) {
       if (!isWorkerActive(row, activeId)) continue
       const parent = delegationOrigin(row, localNodeId)?.parentSessionId ?? row.createdBySessionId
@@ -245,8 +259,20 @@ export function SessionPicker<T extends PickerRow>({
     activeId,
     nowMs,
     activeParentIds,
+    pendingParentIds,
     bot
   })
+
+  const activeGroup = groups.find(group => group.rows.some(row => row.sessionId === activeId))?.key
+  useLayoutEffect(() => {
+    if (!activeId || !activeGroup) return
+    if (expanded[activeGroup] === false) setExpandedKey(activeGroup, true)
+    const frame = window.requestAnimationFrame?.(() => {
+      const current = list.current?.querySelector<HTMLElement>('[aria-current="true"]')
+      current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    })
+    return () => { if (frame !== undefined) window.cancelAnimationFrame(frame) }
+  }, [activeId, activeGroup, reveal])
 
   function renderFlatRow(row: T) {
     return <div key={row.sessionId}>{render(row)}</div>

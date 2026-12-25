@@ -304,7 +304,12 @@ export function WorkspaceEmptyState({
   const { t } = useI18n()
 
   if (!hasWorkspaces) {
-    return (
+    return <>
+      {hasConnectionKey && sidebarToggle && (
+        <div className="hb-dock-bar" data-focused="true">
+          <div className="hb-dock-bar__leading">{sidebarToggle}</div>
+        </div>
+      )}
       <div className="hb-welcome">
         <EmptyState
           icon={<HarborMark size={48} />}
@@ -319,7 +324,7 @@ export function WorkspaceEmptyState({
                 <Button
                   size="md"
                   variant="secondary"
-                  disabled={!hasConnectionKey || !supportsStructured}
+                  disabled={!hasConnectionKey || !connected}
                   onClick={onCreateBot}
                 >
                   <BotIcon size={18} aria-hidden /> {t('welcome.createBot')}
@@ -329,7 +334,7 @@ export function WorkspaceEmptyState({
           }
         />
       </div>
-    )
+    </>
   }
 
   const title = activeWorkspace?.name ?? t('sidebar.sessions')
