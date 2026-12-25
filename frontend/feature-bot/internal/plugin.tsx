@@ -7,6 +7,7 @@ import {
   useT
 } from '../../design-system/index.js'
 import {
+  BotExplorerAdapter,
   liveView,
   useCollectionOrder,
   type SettingSection,
@@ -42,23 +43,24 @@ const LiveNewBotConversationModal = liveView(
 )
 const LiveRemoveBotModal = liveView('bot', 'RemoveBotModal', RemoveBotModal)
 
-function BotExplorer({ ctx }: { readonly ctx: SessionExplorerContext }) {
+function BotExplorer({ ctx, select }: { ctx: SessionExplorerContext; select: (id: string) => void }) {
+  const adapter = useContext(BotExplorerAdapter)!
   const order = useCollectionOrder('bot')
   return (
     <LiveBotSidebarSection
       branch={ctx.branch}
       canMutate={ctx.canMutateHost}
-      bots={ctx.bots}
+      bots={adapter.bots}
       hostLabel={ctx.hostLabel}
       hostBadge={ctx.hostBadge}
       sortRows={order.sortRows}
       pinItem={order.pinItem}
-      selectedId={ctx.activeBotId}
+      selectedId={ctx.activeId ?? null}
       canCreateBot={Boolean(ctx.connectionKey) && ctx.connected}
       supportsStructured={ctx.supportsStructured}
-      conversations={ctx.conversations}
+      conversations={adapter.conversations}
       onAddBot={() => useBotsStore.getState().openCreateModal()}
-      onSelectBot={ctx.onSelectBot}
+      onSelectBot={select}
       onChangeIcon={(bot, nextIcon) => {
         if (!ctx.canMutateHost(bot.botId)) return
         void useBotsStore.getState().updateBot({
@@ -68,7 +70,7 @@ function BotExplorer({ ctx }: { readonly ctx: SessionExplorerContext }) {
           icon: nextIcon
         })
       }}
-      onNewChat={ctx.onNewBotChat}
+      onNewChat={adapter.onNewBotChat}
       onOpenSettings={(bot) =>
         ctx.openSettings({ section: 'bot', target: bot.botId, tab: 'profile' })
       }
@@ -238,7 +240,13 @@ export const botPlugin = {
     label: 'sidebar.bots',
     icon: <BotIcon size={18} />,
     order: 10,
-    create: { label: 'sidebar.addBot', run: () => useBotsStore.getState().openCreateModal() },
+    delegation: 'nested',
+    activeResource: scope => scope?.startsWith('bot:') ? scope.slice(4) : undefined,
+    resourceId: row => row.botId ?? undefined,
+    useActions() {
+      const adapter = useContext(BotExplorerAdapter)!
+      return { select: adapter.onSelectBot, create: { label: 'sidebar.addBot', run: () => useBotsStore.getState().openCreateModal() } }
+    },
     Explorer: BotExplorer
   } satisfies SessionFeature,
   overlays: [

@@ -1031,6 +1031,15 @@ it('browses other resources without selecting, replacing the session or losing i
     const input = el.querySelector<HTMLInputElement>('input[data-session]')!
     input.value = 'keep me'
     const hash = location.hash
+    await click('.hb-resource__head > button:first-child')
+    await click('.hb-rail-scroll button:first-child')
+    await click('.hb-scope-rail__top > button:last-child')
+    const sameSession = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results button')]
+      .find(button => button.textContent?.includes('Chat 1'))
+    await act(async () => sameSession!.click())
+    expect(location.hash).toBe(hash)
+    expect(el.querySelector('.hb-session-picker')?.textContent).toContain('Chat 1')
+    expect(el.querySelector('input[data-session]')).toBe(input)
     await click('.hb-rail-scroll button:first-child')
     expect(el.querySelector('.hb-session-picker')).toBeNull()
     let finish!: (session: SessionRecord) => void
@@ -1052,6 +1061,84 @@ it('browses other resources without selecting, replacing the session or losing i
     expect(useTerminalsStore.getState().sessions.some(row => row.sessionId === 'late')).toBe(true)
     expect(location.hash).toBe(chosen)
     expect(el.querySelector('.hb-dock-panel:not([inert]) input')?.getAttribute('data-session')).toBe('other')
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('hosts a third session resource with its own selection, membership and create command', async () => {
+  const { emitSnapshot } = setupShellFixture()
+  const select = vi.fn()
+  const create = vi.fn()
+  const plugin: ShellPlugin = {
+    id: 'reviews', label: 'nav.workspaceViews', panels: [],
+    feature: {
+      kind: 'sessions', root: 'review', children: ['structured'], order: 1,
+      label: 'nav.workspaceViews', icon: 'Reviews',
+      activeResource: scope => scope ? 'today' : undefined,
+      resourceId: row => row.title === 'Chat 1' ? 'today' : undefined,
+      useActions: ctx => ({
+        select, create: { label: 'sidebar.addProject', run: () => create(ctx.activeId) }
+      }),
+      Explorer: ({ ctx, select }) => ctx.branch.wrap('today', 'Today',
+        <button data-review onClick={() => select('today')}>Today</button>, null)
+    }
+  }
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  try {
+    await act(async () => root.render(<AppShell plugins={[plugin]} />))
+    await act(async () => emitSnapshot({
+      state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 }
+    }))
+    act(() => useTerminalsStore.setState({ sessions: [{ ...LOCAL_SESSION, updatedAtMs: Date.now() },
+      { ...LOCAL_SESSION, updatedAtMs: Date.now(), sessionId: 'excluded', title: 'Unrelated' }] }))
+    const picker = el.querySelector('.hb-session-picker')
+    expect(picker?.textContent).toContain('Chat 1')
+    expect(picker?.textContent).not.toContain('Unrelated')
+    act(() => el.querySelector<HTMLButtonElement>('[data-review]')!.click())
+    act(() => el.querySelector<HTMLButtonElement>('.hb-workspace-sidebar__header button')!.click())
+    expect(select).toHaveBeenCalledWith('today')
+    expect(create).toHaveBeenCalledWith('today')
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('keeps manual branches, follows the selected resource and restores the prior layout after focus', async () => {
+  const { emitSnapshot } = setupShellFixture()
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  const click = (selector: string) => act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
+  const expanded = () => Array.from(el.querySelectorAll('.hb-resource__head > button:first-child'),
+    button => button.getAttribute('aria-expanded'))
+  try {
+    await act(async () => root.render(<AppShell plugins={[botPlugin]} />))
+    await act(async () => emitSnapshot({
+      state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 }
+    }))
+    act(() => useWorkspacesStore.setState({ workspaces: [LOCAL_WS,
+      { ...LOCAL_WS, name: 'Mobile', workspaceId: 'mobile' },
+      { ...LOCAL_WS, name: 'Knowledge', workspaceId: 'knowledge' }] }))
+    const choose = (n: number) => click('.hb-resource:nth-child(' + n + ') .hb-resource__head .hb-sidebar__item')
+    await choose(2)
+    await choose(3)
+    expect(expanded()).toEqual(['false', 'false', 'true'])
+    await click('.hb-resource__head > button:first-child')
+    await choose(2)
+    expect(expanded()).toEqual(['true', 'true', 'false'])
+    await click('.hb-resource:nth-child(2) .hb-resource__head > button:first-child')
+    await choose(2)
+    expect(expanded()).toEqual(['true', 'true', 'false'])
+    await click('.hb-session-area__empty .hb-dock-bar__leading [aria-expanded]')
+    await click('.hb-session-area__empty .hb-dock-bar__leading [aria-pressed=false]')
+    expect(el.querySelector('.hb-sidebar')?.getAttribute('aria-hidden')).toBe('true')
+    await click('.hb-session-area__empty .hb-dock-bar__leading [aria-pressed=true]')
+    expect(el.querySelector('.hb-sidebar')?.getAttribute('aria-hidden')).toBe('false')
+    expect(el.querySelector('.hb-workspace-sidebar')?.getAttribute('data-state')).toBe('closed')
+    expect(localStorage.getItem('harbor.sidebar.sessions')).toBe('closed')
   } finally {
     act(() => root.unmount())
   }

@@ -4,13 +4,14 @@ import type { SessionFeature } from '../../plugin-api/index.js'
 import { isBotOutboundOrChildWorker, resolveParentSessionId } from './app-shell-helpers.js'
 import { ProjectSessionRow } from './ProjectSessionRow.js'
 import { SessionGroupAction } from './SessionGroupAction.js'
-import { SessionPicker, sessionsForPicker, type PickerState } from './SessionPicker.js'
+import { SessionPicker, groupPickerMembers, type PickerState } from './SessionPicker.js'
 import type { useSidebarOrder } from './sidebar-order.js'
 import type { useSessionNavigation } from './session-navigation.js'
 
 interface BranchProps {
   feature: SessionFeature
   id: string
+  name: string
   sessions: readonly SessionRecord[]
   sessionsById: ReadonlyMap<string, SessionRecord>
   botsById: ReadonlyMap<string, BotRecord>
@@ -18,6 +19,7 @@ interface BranchProps {
   workers: ReadonlyMap<string, readonly SessionRecord[]>
   orphanParents: ReadonlyMap<string, string>
   localNodeId?: string
+  reveal: number
   focusedId?: string
   nowMs: number
   hostLabel: (id: string) => string
@@ -32,26 +34,25 @@ interface BranchProps {
 }
 
 export function SessionBranch({
-  feature, id, sessions, sessionsById, botsById, workspacesById, workers, orphanParents,
-  localNodeId, focusedId, nowMs, hostLabel, canMutate, supports, order, memory,
+  feature, id, name, sessions, sessionsById, botsById, workspacesById, workers, orphanParents,
+  localNodeId, reveal, focusedId, nowMs, hostLabel, canMutate, supports, order, memory,
   busy, run, inspect, requestOpenSession
 }: BranchProps) {
   const t = useT()
-  const bot = feature.root === 'bot'
-  const resource = bot ? botsById.get(id) : workspacesById.get(id)
-  if (!resource) return null
-  const rows = sessionsForPicker(sessions, resource, localNodeId)
+  const bot = feature.delegation === 'nested'
+  const members = sessions.filter(row => !row.sideOfSessionId && feature.resourceId(row) === id)
+  const rows = groupPickerMembers(members, feature.delegation, localNodeId)
   const focused = focusedId ? sessionsById.get(focusedId) : undefined
   const parent = focused && bot && isBotOutboundOrChildWorker(focused, id, localNodeId)
     ? resolveParentSessionId(focused, localNodeId) ?? orphanParents.get(focused.sessionId)
     : undefined
   const activeId = parent && sessionsById.has(parent) ? parent : focusedId
-  return <SessionPicker {...rows} bot={bot} name={resource.name} memory={memory}
+  return <SessionPicker {...rows} bot={bot} name={name} memory={memory}
     groupAction={(items, action) => (
-      <SessionGroupAction rows={items} action={action} name={resource.name}
+      <SessionGroupAction rows={items} action={action} name={name}
         busy={busy} canMutate={canMutate} run={run} />
     )}
-    localNodeId={localNodeId} pinnedIds={order.pins} activeId={activeId} nowMs={nowMs}
+    localNodeId={localNodeId} pinnedIds={order.pins} activeId={activeId} reveal={reveal} nowMs={nowMs}
     childrenByParent={bot ? workers : undefined}
     render={session => {
       const kind = session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty')
@@ -67,7 +68,7 @@ export function SessionBranch({
             inspect(sessionId)
             return
           }
-          const result = requestOpenSession(sessionId, { mode: 'workspace', source: feature.root })
+          const result = requestOpenSession(sessionId, { mode: 'workspace', preferWorkspace: feature.delegation === 'separate' })
           if (result.status === 'unavailable') inspect(sessionId)
         }}
         pinned={order.isPinned(session.sessionId)} pinItem={order.pinItem(session.sessionId)}

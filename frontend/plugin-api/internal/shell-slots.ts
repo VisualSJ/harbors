@@ -39,31 +39,24 @@ export interface ShellChromeWidget {
 
 export interface SessionExplorerContext {
   readonly branch: ResourceBranch
-  readonly workspaces: readonly WorkspaceInfo[]
-  readonly activeWorkspaceId: string | null
-  readonly projectSessions: readonly SessionRecord[]
-  readonly supportsPty: boolean
-  readonly ptyFor: (id: string) => readonly AgentCatalogEntry[]
-  readonly onAddProject: () => void
-  readonly onSelectProject: (id: string) => void
-  readonly onRemoveProject: (workspace: WorkspaceInfo) => void
-  readonly onNewTerminal: (id: string) => void
-  readonly onNewProjectChat: (id: string) => void
-  readonly onImportExternal: (id: string) => void
-  readonly onPtyAgent: (id: string, entry: AgentCatalogEntry) => void
   readonly connectionKey: string
   readonly connected: boolean
-  readonly bots: readonly BotRecord[]
-  readonly activeBotId: string | null
+  readonly activeId?: string
+  readonly supportsPty: boolean
   readonly supportsStructured: boolean
   readonly hostLabel?: (id: string) => string
   readonly hostBadge?: (id: string) => HostBadgeMeta | undefined
   readonly canMutateHost: (id?: string | null) => boolean
+  readonly openSettings: (location: SettingsLocation) => void
+  readonly openSession: (id: string) => import('./page-slots.js').OpenSessionOutcome
+}
+
+export const BotExplorerAdapter = createContext<{
+  readonly bots: readonly BotRecord[]
   readonly conversations: (botId: string) => readonly SessionRecord[]
   readonly onSelectBot: (botId: string) => void
   readonly onNewBotChat: (botId: string) => void
-  readonly openSettings: (location: SettingsLocation) => void
-}
+} | null>(null)
 
 export interface ResourceBranch {
   readonly wrap: (id: string, name: string, row: ReactNode, create: ReactNode) => import('react').ReactElement
@@ -72,16 +65,22 @@ export interface ResourceBranch {
 
 export interface SessionFeature {
   readonly kind: 'sessions'
-  readonly root: 'bot' | 'project'
+  readonly root: string
+  readonly activeResource: (scope: string | undefined, session?: SessionRecord) => string | undefined
+  readonly resourceId: (session: SessionRecord) => string | undefined
+  /** Nest delegated sessions under a parent, show them as workers, or leave the list flat. */
+  readonly delegation?: 'nested' | 'separate'
+  readonly loadPeerAgents?: boolean
+  readonly fallback?: boolean
   readonly children: readonly ('structured' | 'pty')[]
   readonly label: I18nKey
   readonly icon: ReactNode
   readonly order: number
-  readonly create: {
-    readonly label: I18nKey
-    readonly run: (actions: { onAddProject: () => void }) => void
+  readonly useActions: (ctx: SessionExplorerContext) => {
+    readonly select: (id: string) => void
+    readonly create?: { label: I18nKey; run: () => void; disabled?: boolean }
   }
-  readonly Explorer: import('react').ComponentType<{ ctx: SessionExplorerContext }>
+  readonly Explorer: import('react').ComponentType<{ ctx: SessionExplorerContext; select: (id: string) => void }>
 }
 
 export interface ShellOverlayContext {

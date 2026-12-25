@@ -23,6 +23,7 @@ export {
   type PageShellSlots
 } from './internal/page-slots.js'
 export {
+  BotExplorerAdapter,
   SessionHostStatusContext,
   SessionPresentation,
   WorkbenchPluginActionsContext,

@@ -4,12 +4,14 @@ import { useOverlayHistory } from '../../design-system/index.js'
 const preference = 'harbor.sidebar.sessions'
 
 export function useShellLayout() {
+  const [focusMode, setFocusMode] = useState(false)
   const [overlaySessions, setOverlay] = useState(() => window.innerWidth <= 960)
   const [sessionsOpen, setSessionsOpen] = useState(() =>
     window.innerWidth > 960 && localStorage.getItem(preference) !== 'closed')
   useEffect(() => {
     const media = window.matchMedia('(max-width: 960px)')
     function resize() {
+      setFocusMode(false)
       setOverlay(media.matches)
       setSessionsOpen(!media.matches && localStorage.getItem(preference) !== 'closed')
     }
@@ -21,29 +23,40 @@ export function useShellLayout() {
     return true
   })
   function showSessions(open = true) {
+    setFocusMode(false)
     if (!overlaySessions) localStorage.setItem(preference, open ? 'open' : 'closed')
     setSessionsOpen(open)
   }
-  return { sessionsOpen, overlaySessions, setSessionsOpen, showSessions,
+  return { focusMode, toggleFocus: () => setFocusMode(value => !value), sessionsOpen, overlaySessions, setSessionsOpen, showSessions,
     toggleSessions: () => showSessions(!sessionsOpen) }
 }
 
 // Browsing a different tree never changes the route or the focused document.
 export function useExplorerState(connection: string, page: string | undefined, scope: string | undefined) {
   const [browse, setBrowse] = useState<string>()
-  const [expanded, setExpanded] = useState<ReadonlyMap<string, boolean>>(new Map())
+  const [manual, setManual] = useState<ReadonlySet<string>>(new Set())
+  const [collapsed, setCollapsed] = useState<string>()
   const scroll = useRef(new Map<string, number>())
   useLayoutEffect(() => {
     scroll.current.clear()
-    setExpanded(new Map())
+    setManual(new Set())
   }, [connection])
-  useLayoutEffect(() => {
+  const [reveal, setReveal] = useState(0)
+  const align = () => {
+    setReveal(value => value + 1)
     setBrowse(undefined)
-    if (scope && !page) setExpanded(old => new Map(old).set(scope, true))
-  }, [connection, scope, page])
-  function expand(key: string, open: boolean) {
-    setExpanded(old => new Map(old).set(key, open))
+    setCollapsed(undefined)
   }
-  return { browse, setBrowse, expand, scroll: scroll.current,
-    isExpanded: (key: string) => expanded.get(key) ?? (key === scope) }
+  useLayoutEffect(align, [connection, scope, page])
+  function expand(key: string, open: boolean, active: boolean) {
+    setManual(old => {
+      const next = new Set(old)
+      if (open) next.add(key)
+      else next.delete(key)
+      return next
+    })
+    if (active) setCollapsed(open ? undefined : key)
+  }
+  return { align, reveal, browse, setBrowse, expand, scroll: scroll.current,
+    isExpanded: (key: string, active: boolean) => manual.has(key) || (active && key !== collapsed) }
 }

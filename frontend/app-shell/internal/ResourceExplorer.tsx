@@ -1,6 +1,7 @@
+import { CommandBar, type SessionExplorerContext, type SessionFeature } from '../../plugin-api/index.js'
 import type { SessionRecord } from '@harbor/contracts'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { ChevronDownIcon, ChevronRightIcon, useT } from '../../design-system/index.js'
+import { ChevronDownIcon, ChevronRightIcon, PlusIcon, useT } from '../../design-system/index.js'
 import { computeTotalAttentionCount, deriveBotRailStatus, delegationOrigin } from './app-shell-helpers.js'
 
 export function resourceSummary(rows: readonly SessionRecord[], localNodeId?: string) {
@@ -57,4 +58,17 @@ export function ResourceRow({ name, expanded, toggle, row, create, children, rea
     {readOnly && <small className="hb-sidebar__item-sub" title={t('nodes.readonlyHint')}>{t('nodes.readonlyBadge')}</small>}
     {expanded && <div className="hb-explorer-children">{children}</div>}
   </section>
+}
+
+export function SessionBrowser({ feature, ctx, render }: {
+  feature: SessionFeature
+  ctx: SessionExplorerContext
+  render: (actions: ReactNode, content: ReactNode) => ReactNode
+}) {
+  const t = useT()
+  const { select, create } = feature.useActions(ctx)
+  return render(create && <CommandBar commands={[{
+    id: 'create', label: t(create.label), icon: <PlusIcon size={16} />,
+    disabled: !ctx.connected || create.disabled, run: create.run
+  }]} />, <feature.Explorer ctx={ctx} select={select} />)
 }

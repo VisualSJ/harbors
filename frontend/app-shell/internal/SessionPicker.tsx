@@ -13,29 +13,32 @@ export function sessionsForPicker(
   scope: { botId: string } | { workspaceId: string },
   localNodeId?: string
 ) {
-  if ('botId' in scope) {
-    const mainRows = sessions.filter(
-      (s) =>
-        !s.sideOfSessionId &&
-        s.botId === scope.botId &&
-        !isBotOutboundOrChildWorker(s, scope.botId, localNodeId)
-    )
+  const bot = 'botId' in scope
+  const members = sessions.filter(row => !row.sideOfSessionId && (bot
+    ? row.botId === scope.botId
+    : !row.botId && row.workspaceId === scope.workspaceId))
+  return groupPickerMembers(members, bot ? 'nested' : 'separate', localNodeId)
+}
+
+export function groupPickerMembers(
+  members: readonly SessionRecord[],
+  delegation?: 'nested' | 'separate',
+  localNodeId?: string
+) {
+  if (delegation !== 'separate') {
     const chats: SessionRecord[] = []
     const archived: SessionRecord[] = []
-    for (const row of mainRows) {
+    for (const row of members) {
+      if (delegation === 'nested' && row.botId && isBotOutboundOrChildWorker(row, row.botId, localNodeId)) continue
       if (row.management === 'archived') archived.push(row)
       else chats.push(row)
     }
     return { chats, workers: [] as SessionRecord[], archived }
   }
-
-  const rows = sessions.filter(
-    (s) => !s.sideOfSessionId && !s.botId && s.workspaceId === scope.workspaceId
-  )
   const { agent, terminal, archived } = groupSessions(
-    rows.filter((s) => (!s.createdByBotId && !s.delegatedFrom) || s.management === 'archived')
+    members.filter((s) => (!s.createdByBotId && !s.delegatedFrom) || s.management === 'archived')
   )
-  const { active, finished } = groupWorkers(rows)
+  const { active, finished } = groupWorkers(members)
   const chats = [...agent, ...terminal]
   return { chats, workers: [...active, ...finished], archived }
 }
@@ -200,6 +203,7 @@ export function SessionPicker<T extends PickerRow>({
   workers,
   archived = [],
   activeId,
+  reveal,
   render,
   groupAction,
   childrenByParent,
@@ -213,6 +217,7 @@ export function SessionPicker<T extends PickerRow>({
   workers: readonly T[]
   archived?: readonly T[]
   activeId?: string
+  reveal?: number
   name?: string
   bot?: boolean
   memory?: PickerState
@@ -267,7 +272,7 @@ export function SessionPicker<T extends PickerRow>({
       current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     })
     return () => { if (frame !== undefined) window.cancelAnimationFrame(frame) }
-  }, [activeId, activeGroup])
+  }, [activeId, activeGroup, reveal])
 
   function renderFlatRow(row: T) {
     return <div key={row.sessionId}>{render(row)}</div>

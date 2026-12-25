@@ -8,6 +8,7 @@
 2. **功能与对象**。插件声明功能、根对象类型、子对象关系、浏览方式和命令。框架选择布局，业务不能按物理栏位注册。契约在 [plugin-api](../../frontend/plugin-api/index.ts)，运行时沿用 WorkbenchHost 的注册、停用、命令和订阅机制。签名插件通过原有 SDK 获取同一份 React 上下文。
    - **标准集合**。声明 `feature.kind = 'collection'`、图标、顺序、`root`、可选的 `children` 和 `useCollection`。提供 `items`、`empty`、可选的 `loading`、`error` 和 `commands`。同一功能内以主机和 ID 定位对象，`parent` 引用父对象。默认列表处理层次、状态、选中和打开。可单独替换 `Row` 或 `Toolbar`，也可提供完整 `Explorer`。
    - **对象视图**。通过 `objectViews` 按类型声明视图，各入口共享启用插件的视图。同一类型重复注册会被宿主拒绝。无专属视图时显示标准标题和详情。`structured` 与 `pty` 由 `sessionView` 适配到已有 `panels`，保留命令 ID、懒加载、可见性、焦点和单写入者。对象指向会话时走 `openPageNavigation`，保留来源树。
+   - **会话资源**。`SessionFeature.root` 是插件声明的资源类型标识。`activeResource` 将当前导航范围和会话映射到选中资源，`resourceId` 决定会话归属，`useActions` 返回选择回调和可选的新建命令。框架提供连接状态、主机权限、打开会话和分支渲染能力。资源默认平铺会话，可声明 `delegation` 嵌套子 Worker 或单列 Worker。内置项目和 Bot 分别通过适配层获取资源列表与管理操作。新增会话集合可复用已有导航目标，无需扩展路由或在壳内增加资源类型分支。
    - **内置功能**。Bot 和项目声明 `sessions` 功能。资源行用 `ResourceBranch` 提供独立的展开、选择和创建动作，按需嵌入共用的 `SessionPicker`。任务声明 `custom` 功能，用 `FeatureContent` 交付任务树、工具栏、对象标题与操作。旧页面仍可通过 `page` 接入。适配后共用 `usePageHistory`，扩展页 URL 只保存不透明视图标识，连接变化或插件停用会清理历史。
    - **状态归属**。`useShellLayout` 管抽屉和桌面折叠，`ColumnResize` 管栏宽，`useExplorerState` 保存浏览位置和展开状态。选择对象才改变路由。`useSessionCommands` 统一资源行与任务的创建校验，异步完成时按连接、目标、挂载状态和请求序号判断是否仍应打开。`useSessionNavigation` 处理打开、等待、检查和不可用。草稿和进程仍归对应业务状态与面板实例管理。
    - **接入验证**。在[外壳集成测试](../../tests/unit/frontend/app-shell/seamless-reconnect.test.tsx)中检索 `data-only feature`，可复验三个入口共用笔记视图、命令及浏览器返回。普通功能只需增加插件清单和实现，并在组合根装配。
