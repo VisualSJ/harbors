@@ -762,6 +762,7 @@ export function createNodes(options: CreateNodesOptions) {
     }
 
     candidates.sort((a, b) => {
+      if (a.link.workbench !== b.link.workbench) return a.link.workbench ? -1 : 1
       if (a.isLan !== b.isLan) return a.isLan ? -1 : 1
       return a.rttMs - b.rttMs
     })
@@ -779,14 +780,18 @@ export function createNodes(options: CreateNodesOptions) {
       return current.link
     }
 
-    // Hysteresis: switch to LAN immediately when healthy, or when new route is >= 15ms or >= 30% faster
-    const switchToLan = best.isLan && !current.isLan
+    // Hysteresis: upgrade to a workbench-ready route immediately, switch to LAN when healthy,
+    // or switch when a workbench-equivalent new route is >= 15ms or >= 30% faster.
+    const upgradeToWorkbench = best.link.workbench && !current.link.workbench
+    const switchToLan =
+      best.link.workbench === current.link.workbench && best.isLan && !current.isLan
     const significantlyFaster =
+      best.link.workbench === current.link.workbench &&
       best.measured &&
       current.measured &&
       (current.rttMs - best.rttMs >= 15 || best.rttMs <= current.rttMs * 0.7)
 
-    if (switchToLan || significantlyFaster) {
+    if (upgradeToWorkbench || switchToLan || significantlyFaster) {
       selectedHubByPeer.set(peerNodeId, best.hubId)
       return best.link
     }
@@ -938,14 +943,18 @@ export function createNodes(options: CreateNodesOptions) {
       if (previous && previous !== route) {
         previous.close()
       }
-      lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
+      if (route.workbench || !lastPeerWorkbench.has(route.peerNodeId)) {
+        lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
+      }
       peerAuthErrors.delete(route.peerNodeId)
       selectOptimalRoute(route.peerNodeId)
       options.changed(route.peerNodeId)
       emitHubChanged()
     },
     onRouteUpdated(route, topic) {
-      lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
+      if (route.workbench || !lastPeerWorkbench.has(route.peerNodeId)) {
+        lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
+      }
       const peerRecord = findPeer(route.peerNodeId)
       if (peerRecord && route.name && route.name !== peerRecord.name) {
         peerRecord.name = route.name

@@ -71,3 +71,75 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     rmSync(dataDir, { recursive: true, force: true })
   }
 })
+
+it('seals peer hello as seq 1 before onRouteEstablished callbacks can emit stream frames', async () => {
+  const { generateEd25519KeyPair, nodeIdFromPublicKey } = await import('../../../../contracts/index.js')
+  const kpA = generateEd25519KeyPair()
+  const kpB = generateEd25519KeyPair()
+  const idA = { nodeId: nodeIdFromPublicKey(kpA.publicKey), publicKey: kpA.publicKey, secretKey: kpA.secretKey }
+  const idB = { nodeId: nodeIdFromPublicKey(kpB.publicKey), publicKey: kpB.publicKey, secretKey: kpB.secretKey }
+
+  const streamReceivedByB: unknown[] = []
+  let mgrB!: ReturnType<typeof peer.createPeerHandshakeManager>
+  const mgrA = peer.createPeerHandshakeManager({
+    identity: idA,
+    sendRelay: (hubId, _toId, channelId, payload) => {
+      mgrB.handleRelay(hubId, idA.nodeId, channelId, payload)
+      return true
+    },
+    getKnownPeer: (nid) => (nid === idB.nodeId ? { nodeId: idB.nodeId, publicKey: idB.publicKey, fullTrust: true } : undefined),
+    getLocalPermissions: () => ({ name: 'Alpha', workbench: true, syncTasks: true }),
+    verifyAndConsumeInvite: () => false,
+    onAutoPairWithInvite() {},
+    onQueueSasApproval() {},
+    onRouteEstablished(route) {
+      // Simulate live workbench channel pushing a node.changed stream event synchronously inside onRouteEstablished!
+      route.sendStream('wb-1', { kind: 'node', payload: { type: 'node.changed' } })
+    },
+    onRouteUpdated() {},
+    onRouteClosed() {},
+    onExecuteRequest: async () => ({}),
+    onStreamPacket() {},
+    onReleaseChannel() {}
+  })
+  let routeOnB: peer.PeerRouteLink | undefined
+  mgrB = peer.createPeerHandshakeManager({
+    identity: idB,
+    sendRelay: (hubId, _toId, channelId, payload) => {
+      mgrA.handleRelay(hubId, idB.nodeId, channelId, payload)
+      return true
+    },
+    getKnownPeer: (nid) => (nid === idA.nodeId ? { nodeId: idA.nodeId, publicKey: idA.publicKey, fullTrust: true } : undefined),
+    getLocalPermissions: () => ({ name: 'Beta', workbench: true, syncTasks: true }),
+    verifyAndConsumeInvite: () => false,
+    onAutoPairWithInvite() {},
+    onQueueSasApproval() {},
+    onRouteEstablished(route) {
+      routeOnB = route
+      route.sendStream('wb-2', { kind: 'node', payload: { type: 'node.changed' } })
+    },
+    onRouteUpdated() {},
+    onRouteClosed() {},
+    onExecuteRequest: async () => ({}),
+    onStreamPacket(_peerId, _channel, data) {
+      streamReceivedByB.push(data)
+    },
+    onReleaseChannel() {}
+  })
+
+  try {
+    const establishedA = await mgrA.initiatePeerChannel({
+      hubId: 'hub_a',
+      targetNodeId: idB.nodeId,
+      localName: 'Alpha'
+    })
+    expect(establishedA.isReady()).toBe(true)
+    expect(establishedA.workbench).toBe(true)
+    expect(routeOnB?.isReady()).toBe(true)
+    expect(routeOnB?.workbench).toBe(true)
+    expect(streamReceivedByB).toHaveLength(1)
+  } finally {
+    mgrA.closeAll()
+    mgrB.closeAll()
+  }
+})

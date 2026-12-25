@@ -246,7 +246,8 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
     peerInitialName: string | undefined,
     e2ee: E2eeChannel,
     negotiation: PeerRouteNegotiation,
-    onReadyOnce?: (link: PeerRouteLink) => void
+    onReadyOnce?: (link: PeerRouteLink) => void,
+    beforeInitialHello?: () => void
   ): PeerRouteLink {
     const mapKey = keyOf(hubId, peerNodeId, channelId)
     let closed = false
@@ -493,8 +494,13 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       },
       destroy
     })
-    deps.onRouteEstablished(link)
+    // Register `activeChannels` BEFORE emitting `e2ee.state: 'authorized'`, and send
+    // mandatory `hello` (`seq: 1`) BEFORE publishing `link` via `onRouteEstablished`,
+    // so synchronous listeners (live workbench stream forwarding, task sync) cannot send
+    // `stream` / `request` frames ahead of `hello` and trigger `4002 expected peer hello`.
+    beforeInitialHello?.()
     link.sendPermissions('hello', deps.getLocalPermissions(peerNodeId))
+    deps.onRouteEstablished(link)
     return link
   }
 
@@ -1058,8 +1064,19 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         } else {
           const known = deps.getKnownPeer(fromId)
           if (known && !known.paused && known.fullTrust !== false) {
-            deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
-            activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee, hs.negotiation)
+            activateRoute(
+              hubId,
+              channelId,
+              fromId,
+              hs.initiatorPublicKey,
+              hs.initiatorName,
+              e2ee,
+              hs.negotiation,
+              undefined,
+              () => {
+                deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
+              }
+            )
             return
           }
         }
@@ -1096,8 +1113,19 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
               return false
             }
             deps.onAutoPairWithInvite(fromId, hs.initiatorPublicKey, hs.initiatorName)
-            deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
-            activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee, hs.negotiation)
+            activateRoute(
+              hubId,
+              channelId,
+              fromId,
+              hs.initiatorPublicKey,
+              hs.initiatorName,
+              e2ee,
+              hs.negotiation,
+              undefined,
+              () => {
+                deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
+              }
+            )
             return true
           },
           deny() {

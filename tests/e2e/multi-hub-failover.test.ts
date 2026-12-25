@@ -267,7 +267,7 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
         expect(peer.candidateHubCount).toBe(2)
         expect(peer.activeHubId).toBe(betaHubAId)
       },
-      { timeout: 35_000 }
+      { timeout: 10_000 }
     )
 
     // Verify `harbor hub` CLI commands (status, lan on/off, invite, remove)
@@ -300,7 +300,7 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
     await Promise.all([alpha.close(), beta.close(), hubA.close(), hubB.close()])
     await rm(root, { recursive: true, force: true })
   }
-}, 50_000)
+}, 35_000)
 
 it('keeps official cloud relay disabled by default (zero outbound traffic), enables via harbor hub official on, and fails over between LAN and official public relay', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hb-official-relay-'))
