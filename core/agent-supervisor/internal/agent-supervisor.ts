@@ -123,6 +123,9 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     onHandleDetached: () => {
       checkRetiringAdapters()
     },
+    onDrainReady: (sessionId, handle) => {
+      void drainHandleIfIdle(sessionId, handle)
+    },
     isDisposed
   })
 
@@ -166,7 +169,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     }
 
     if (registry.canResume(session)) {
-      const res = await sessionService.hibernateSession(sessionId)
+      const res =
+        session.status === 'error'
+          ? await sessionService.reclaimIdleRuntime(sessionId, () =>
+              registry.stopHandle(sessionId, handle)
+            )
+          : await sessionService.hibernateSession(sessionId)
       if (!res.ok && res.error.code === 'CONFLICT' && attempt < 3 && !disposed) {
         const retryTimer = setTimeout(() => {
           void drainHandleIfIdle(sessionId, handle, attempt + 1)
@@ -181,12 +189,15 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       const res = await sessionService.reclaimIdleRuntime(sessionId, async () => {
         const stopped = await registry.stopHandle(sessionId, handle)
         if (!stopped.ok) return stopped
-        const rec = eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
-          type: 'session.status',
-          status: 'dormant',
-          reason: 'Adapter updated; idle runtime recycled'
-        })
-        return rec.ok ? ok(undefined) : rec
+        if (session.status === 'idle') {
+          const rec = eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+            type: 'session.status',
+            status: 'dormant',
+            reason: 'Adapter updated; idle runtime recycled'
+          })
+          return rec.ok ? ok(undefined) : rec
+        }
+        return ok(undefined)
       })
       if (!res.ok && res.error.code === 'CONFLICT' && attempt < 3 && !disposed) {
         const retryTimer = setTimeout(() => {
@@ -555,11 +566,9 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
       const sent = await (diagnostics?.atAdapter({ name: 'agent.sendTurn', sessionId }, send) ??
         send())
-      if (!sent.ok) registry.refreshIdleTimer(sessionId)
-      if (handle.value.draining) {
-        setImmediate(() => {
-          void drainHandleIfIdle(sessionId, handle.value)
-        })
+      const postSendStatus = sessionService.getSession(sessionId)?.status
+      if (!sent.ok || postSendStatus === 'idle' || postSendStatus === 'error') {
+        registry.refreshIdleTimer(sessionId)
       }
       return sent
     })
@@ -912,11 +921,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
         if (!hasPrompt) {
           registry.refreshIdleTimer(sessionId)
-          if (handle.draining) {
-            setImmediate(() => {
-              void drainHandleIfIdle(sessionId, handle)
-            })
-          }
         }
 
         if (fallbackMode) {
@@ -1311,7 +1315,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         const localId = info.meta.turnId
         const prefix = start?.type === 'turn.started' && localId && start.turnId.endsWith('/' + localId)
           ? start.turnId.slice(0, -localId.length) : ''
-        const handle = eventBridge.bindLiveSession(
+        eventBridge.bindLiveSession(
           info.sessionId,
           liveSession,
           existing.workspaceId,
@@ -1321,11 +1325,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         )
         sessionService.updateAgentState(info.sessionId, {})
         registry.refreshIdleTimer(info.sessionId)
-        if (handle.draining) {
-          setImmediate(() => {
-            void drainHandleIfIdle(info.sessionId, handle)
-          })
-        }
         return ok(sessionService.getSession(info.sessionId) ?? existing)
       } finally {
         releaseAdapterRef()

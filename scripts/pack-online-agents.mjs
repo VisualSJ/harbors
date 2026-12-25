@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto'
+import { createPrivateKey, createPublicKey } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { gzipSync } from 'node:zlib'
 import * as esbuild from 'esbuild'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -20,53 +19,34 @@ export const BUILTIN_ADAPTER_DIRS = Object.freeze({
   generic: 'agent-adapters/generic-pty-adapter'
 })
 
-export function canonicalizeAgentJson(value) {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value)
-  }
-  if (Array.isArray(value)) {
-    return '[' + value.map((item) => canonicalizeAgentJson(item)).join(',') + ']'
-  }
-  const keys = Object.keys(value)
-    .filter((key) => value[key] !== undefined)
-    .sort()
-  return (
-    '{' +
-    keys.map((key) => JSON.stringify(key) + ':' + canonicalizeAgentJson(value[key])).join(',') +
-    '}'
-  )
-}
+let cachedModulesPromise = null
 
-export function sha256Hex(bytes) {
-  return createHash('sha256').update(bytes).digest('hex')
-}
-
-export function computeEd25519KeyFingerprint(publicKeyPemOrObj) {
-  const pubKey =
-    typeof publicKeyPemOrObj === 'string' || Buffer.isBuffer(publicKeyPemOrObj)
-      ? createPublicKey(publicKeyPemOrObj)
-      : publicKeyPemOrObj
-  if (pubKey.asymmetricKeyType !== 'ed25519') {
-    throw new Error('Agent plugin signing key must be Ed25519')
+async function loadHarborModules() {
+  if (!cachedModulesPromise) {
+    cachedModulesPromise = (async () => {
+      const contractsDist = join(DEFAULT_REPO_ROOT, 'contracts', 'dist', 'index.js')
+      const adaptersDist = join(DEFAULT_REPO_ROOT, 'agent-adapters', 'dist', 'index.js')
+      if (existsSync(contractsDist) && existsSync(adaptersDist)) {
+        const [contracts, adapters] = await Promise.all([
+          import(pathToFileURL(contractsDist).href),
+          import(pathToFileURL(adaptersDist).href)
+        ])
+        return { contracts, adapters }
+      }
+      try {
+        const [contracts, adapters] = await Promise.all([
+          import('../contracts/index.ts'),
+          import('../agent-adapters/index.ts')
+        ])
+        return { contracts, adapters }
+      } catch {
+        throw new Error(
+          'Missing built workspace artifacts (contracts/dist or agent-adapters/dist). Run "pnpm --filter @harbor/agent-adapters... build" or "pnpm build:full" first.'
+        )
+      }
+    })()
   }
-  const spkiDer = pubKey.export({ type: 'spki', format: 'der' })
-  return sha256Hex(spkiDer)
-}
-
-export function signPayloadEd25519(payloadWithoutSig, privateKeyPem) {
-  const privKey = createPrivateKey(privateKeyPem)
-  if (privKey.asymmetricKeyType !== 'ed25519') {
-    throw new Error('Agent plugin signing key must be Ed25519')
-  }
-  const pubKey = createPublicKey(privKey)
-  const keyFingerprint = computeEd25519KeyFingerprint(pubKey)
-  const canonical = canonicalizeAgentJson(payloadWithoutSig)
-  const sig = sign(null, Buffer.from(canonical, 'utf8'), privKey).toString('base64')
-  return {
-    keyFingerprint,
-    alg: 'ed25519',
-    sig
-  }
+  return cachedModulesPromise
 }
 
 function resolvePrivateKeyPem(options) {
@@ -94,6 +74,7 @@ function normalizePemOrBase64Key(raw) {
 
 export async function packSingleBuiltinAdapter(input) {
   const { rootDir, adapterRelDir, versionOverride, privateKeyPem, baseUrl } = input
+  const { contracts, adapters } = await loadHarborModules()
   const adapterDir = resolve(rootDir, adapterRelDir)
   const manifestPath = join(adapterDir, 'adapter.json')
   if (!existsSync(manifestPath)) {
@@ -101,11 +82,21 @@ export async function packSingleBuiltinAdapter(input) {
   }
 
   const rawManifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const driver = rawManifest.driver ?? 'custom'
   const effectiveVersion = versionOverride ? String(versionOverride).trim() : rawManifest.version
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(effectiveVersion)) {
-    throw new Error(`Invalid SemVer "${effectiveVersion}" for adapter "${rawManifest.id}"`)
+  const candidateManifest = {
+    ...rawManifest,
+    version: effectiveVersion
   }
+
+  const strictParsed = contracts.AgentPluginManifestStrictJsonSchema.safeParse(candidateManifest)
+  if (!strictParsed.success) {
+    const issue = strictParsed.error.issues[0]
+    throw new Error(
+      `Invalid adapter.json in ${adapterDir} (${issue?.path.join('.') || 'manifest'}): ${issue?.message ?? 'invalid'}`
+    )
+  }
+  const manifest = strictParsed.data
+  const driver = manifest.driver ?? 'custom'
 
   const contractsEntry = existsSync(join(rootDir, 'contracts', 'index.ts'))
     ? join(rootDir, 'contracts', 'index.ts')
@@ -113,7 +104,7 @@ export async function packSingleBuiltinAdapter(input) {
 
   let bundle
   if (driver === 'custom') {
-    const entryRel = rawManifest.entry ?? './index.ts'
+    const entryRel = manifest.entry ?? './index.ts'
     const entryAbs = resolve(adapterDir, entryRel)
     const built = await esbuild.build({
       entryPoints: [entryAbs],
@@ -144,55 +135,22 @@ export async function packSingleBuiltinAdapter(input) {
     })
     bundle = built.outputFiles?.[0]?.text
     if (!bundle || !bundle.trim()) {
-      throw new Error(`esbuild produced empty bundle for "${rawManifest.id}"`)
+      throw new Error(`esbuild produced empty bundle for "${manifest.id}"`)
     }
   }
 
-  const normalizedManifest = {
-    ...rawManifest,
-    version: effectiveVersion,
-    driver
-  }
-  if (driver === 'custom') {
-    normalizedManifest.entry = './index.mjs'
-  } else {
-    delete normalizedManifest.entry
+  const encoded = adapters.encodeHarborAgentPackage({
+    manifest,
+    bundle,
+    privateKeyPem
+  })
+  if (!encoded.ok) {
+    throw new Error(`Failed to encode .harbor-agent for "${manifest.id}": ${encoded.error.message}`)
   }
 
-  const contentSha256 = sha256Hex(
-    Buffer.from(
-      canonicalizeAgentJson({
-        format: 'harbor-agent-v1',
-        manifest: normalizedManifest,
-        ...(bundle !== undefined ? { bundle } : {})
-      }),
-      'utf8'
-    )
-  )
-
-  const unsignedPkg = {
-    format: 'harbor-agent-v1',
-    manifest: normalizedManifest,
-    ...(bundle !== undefined ? { bundle } : {}),
-    sha256: contentSha256
-  }
-  const signature = signPayloadEd25519(unsignedPkg, privateKeyPem)
-  const pkg = {
-    ...unsignedPkg,
-    signature
-  }
-
-  const jsonBytes = Buffer.from(JSON.stringify(pkg), 'utf8')
-  if (jsonBytes.byteLength > 16 * 1024 * 1024) {
-    throw new Error(`Unpacked package for "${rawManifest.id}" exceeds 16 MiB limit`)
-  }
-  const compressed = gzipSync(jsonBytes, { level: 9 })
-  if (compressed.byteLength > 4 * 1024 * 1024) {
-    throw new Error(`Compressed package for "${rawManifest.id}" exceeds 4 MiB limit`)
-  }
-
+  const { bytes, pkg, fileSha256 } = encoded.value
+  const normalizedManifest = pkg.manifest
   const fileName = `${normalizedManifest.id}-${effectiveVersion}.harbor-agent`
-  const fileSha256 = sha256Hex(compressed)
   const cleanBase = String(baseUrl || DEFAULT_ONLINE_PLUGINS_BASE_URL).replace(/\/+$/, '')
 
   const indexEntry = {
@@ -205,17 +163,18 @@ export async function packSingleBuiltinAdapter(input) {
     ...(normalizedManifest.minHarborVersion
       ? { minHarborVersion: normalizedManifest.minHarborVersion }
       : {}),
+    ...(normalizedManifest.driver ? { driver: normalizedManifest.driver } : {}),
     ...(normalizedManifest.icon ? { icon: normalizedManifest.icon } : {}),
     downloadUrl: `${cleanBase}/${fileName}`,
     sha256: fileSha256,
-    size: compressed.byteLength
+    size: bytes.byteLength
   }
 
   return {
     id: normalizedManifest.id,
     version: effectiveVersion,
     fileName,
-    bytes: compressed,
+    bytes,
     fileSha256,
     pkg,
     indexEntry
@@ -223,14 +182,18 @@ export async function packSingleBuiltinAdapter(input) {
 }
 
 export async function packOnlineAgents(options = {}) {
+  const { contracts, adapters } = await loadHarborModules()
   const rootDir = resolve(options.rootDir ?? DEFAULT_REPO_ROOT)
   const outDir = resolve(options.outDir ?? join(rootDir, 'dist-plugins'))
   const baseUrl = String(options.baseUrl ?? DEFAULT_ONLINE_PLUGINS_BASE_URL).replace(/\/+$/, '')
   const privateKeyPem = resolvePrivateKeyPem(options)
   const privKey = createPrivateKey(privateKeyPem)
+  if (privKey.asymmetricKeyType !== 'ed25519') {
+    throw new Error('Agent plugin signing key must be Ed25519')
+  }
   const pubKey = createPublicKey(privKey)
   const publicKeyPem = pubKey.export({ type: 'spki', format: 'pem' }).toString()
-  const keyFingerprint = computeEd25519KeyFingerprint(pubKey)
+  const keyFingerprint = adapters.computeEd25519KeyFingerprint(pubKey)
 
   const targetPlugin = options.plugin ? String(options.plugin).trim() : 'all'
   const selectedIds =
@@ -249,19 +212,52 @@ export async function packOnlineAgents(options = {}) {
     }
   }
 
-  mkdirSync(outDir, { recursive: true })
-
   const existingEntriesById = new Map()
-  if (options.existingIndexPath && existsSync(resolve(options.existingIndexPath))) {
-    const existingRaw = JSON.parse(readFileSync(resolve(options.existingIndexPath), 'utf8'))
-    if (Array.isArray(existingRaw?.plugins)) {
-      for (const entry of existingRaw.plugins) {
-        if (entry && typeof entry.id === 'string') {
-          existingEntriesById.set(entry.id, entry)
-        }
-      }
+  if (options.existingIndexPath !== undefined && String(options.existingIndexPath).trim() !== '') {
+    const existingAbs = resolve(String(options.existingIndexPath))
+    if (!existsSync(existingAbs)) {
+      throw new Error(`Existing agents-index.json not found: ${existingAbs}`)
+    }
+    let existingRaw
+    try {
+      existingRaw = JSON.parse(readFileSync(existingAbs, 'utf8'))
+    } catch (cause) {
+      throw new Error(
+        `Existing agents-index.json is invalid JSON (${existingAbs}): ${cause instanceof Error ? cause.message : String(cause)}`
+      )
+    }
+    const parsedExisting = contracts.AgentsIndexV1Schema.safeParse(existingRaw)
+    if (!parsedExisting.success) {
+      const issue = parsedExisting.error.issues[0]
+      throw new Error(
+        `Existing agents-index.json failed schema validation (${issue?.path.join('.') || 'index'}): ${issue?.message ?? 'invalid'}`
+      )
+    }
+    const existingIndex = parsedExisting.data
+    const unsignedExisting = contracts.buildUnsignedAgentsIndexPayload({
+      generatedAt: existingIndex.generatedAt,
+      plugins: existingIndex.plugins
+    })
+    const trustedPems = [
+      publicKeyPem,
+      ...(Array.isArray(options.trustedPublicKeyPems) ? options.trustedPublicKeyPems : [])
+    ]
+    const verifiedExisting = adapters.verifyAgentPayloadEd25519(
+      unsignedExisting,
+      existingIndex.signature,
+      trustedPems
+    )
+    if (!verifiedExisting.ok) {
+      throw new Error(
+        `Existing agents-index.json failed Ed25519 signature verification: ${verifiedExisting.error.message}`
+      )
+    }
+    for (const entry of existingIndex.plugins) {
+      existingEntriesById.set(entry.id, entry)
     }
   }
+
+  mkdirSync(outDir, { recursive: true })
 
   const packedPackages = []
   for (const id of selectedIds) {
@@ -292,19 +288,26 @@ export async function packOnlineAgents(options = {}) {
   const plugins = orderedIds.map((id) => existingEntriesById.get(id))
   const generatedAt = options.generatedAt ?? new Date().toISOString()
 
-  const unsignedIndex = {
-    format: 'harbor-agents-index-v1',
+  const unsignedIndex = contracts.buildUnsignedAgentsIndexPayload({
     generatedAt,
     plugins
-  }
-  const indexSignature = signPayloadEd25519(unsignedIndex, privateKeyPem)
+  })
+  const indexSignature = adapters.signAgentPayloadEd25519(unsignedIndex, privateKeyPem)
   const index = {
     ...unsignedIndex,
     signature: indexSignature
   }
 
+  const verifiedOutput = contracts.AgentsIndexV1Schema.safeParse(index)
+  if (!verifiedOutput.success) {
+    const issue = verifiedOutput.error.issues[0]
+    throw new Error(
+      `Generated agents-index.json failed schema validation (${issue?.path.join('.') || 'index'}): ${issue?.message ?? 'invalid'}`
+    )
+  }
+
   const indexJson = JSON.stringify(index, null, 2) + '\n'
-  if (Buffer.byteLength(indexJson, 'utf8') > 1024 * 1024) {
+  if (Buffer.byteLength(indexJson, 'utf8') > contracts.MAX_AGENTS_INDEX_BYTES) {
     throw new Error('Generated agents-index.json exceeds 1 MiB safety limit')
   }
   const indexPath = join(outDir, 'agents-index.json')

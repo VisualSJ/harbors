@@ -1,16 +1,18 @@
-import { realpath, rename, rm } from 'node:fs/promises'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
+import { readdir, realpath, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
 import {
   ADAPTER_API_VERSION,
   createHarborError,
-  CUSTOM_ADAPTER_ID_REGEX,
   err,
   evaluateAdapterCompatibility,
+  evaluateOnlineAgentUpdates,
   HARBOR_VERSION,
   isBuiltinAgentKind,
-  MAX_HARBOR_AGENT_PACKAGE_BYTES,
+  isValidAdapterId,
+  MAX_HARBOR_AGENT_PACKAGE_BASE64_CHARS,
   MIN_SUPPORTED_ADAPTER_API_MAJOR,
   ok,
   type AdapterChangeNotice,
@@ -41,17 +43,18 @@ import {
   computeAgentPluginsFingerprint,
   decodeHarborAgentPackage,
   downloadVerifiedOnlinePackage,
-  evaluateOnlineAgentUpdates,
   fetchVerifiedAgentsIndex,
   installHarborAgentPackageToDirectory,
   loadAgentPluginsFromDirectory,
   probeExecutableOnPath,
   readAgentLinksFile,
+  resolveDefaultPluginDataRootDir,
   validateAgentPluginFolder,
   writeAgentLinksFileAtomic,
   type AgentPluginDriverFactories,
   type AgentPluginLoadResult,
-  type LoadAgentPluginsOptions
+  type LoadAgentPluginsOptions,
+  type ReusablePluginAdapterEntry
 } from '../../plugin-loader/index.js'
 import { createProcessDetector } from '../../process-detector/index.js'
 
@@ -196,7 +199,7 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
           const depGen = (generations.get(otherKind) ?? 0) + 1
           generations.set(otherKind, depGen)
           const depNotice: AdapterChangeNotice = {
-            kind: otherKind,
+            kind,
             generation: depGen,
             reason: 'updated',
             previousAdapter: otherAdapter,
@@ -333,12 +336,14 @@ export interface AgentPluginManagerOptions {
   readonly registry: IAgentRegistry
   readonly agentsDir: string
   readonly linksFilePath?: string
+  readonly dataRootDir?: string
   readonly pluginDataRootDir?: string
   readonly hostApiVersion?: string
   readonly minSupportedMajor?: number
   readonly harborVersion?: string
   readonly onlineRegistryUrl?: string
   readonly onlineTrustedPublicKeys?: readonly string[]
+  readonly fetchImpl?: typeof fetch
   readonly importModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
   readonly onLog?: (level: 'info' | 'warn' | 'error', pluginId: string, message: string) => void
 }
@@ -346,6 +351,7 @@ export interface AgentPluginManagerOptions {
 export interface IAgentPluginManager {
   readonly agentsDir: string
   readonly linksFilePath: string
+  readonly dataRootDir: string
   readonly pluginDataRootDir: string
   ensureFresh(): Promise<AgentPluginLoadResult>
   reload(): Promise<AgentPluginLoadResult>
@@ -368,15 +374,16 @@ export interface IAgentPluginManager {
   ): Promise<Result<AgentPluginsResult>>
 }
 
-const MAX_PACKAGE_BASE64_CHARS = Math.ceil((MAX_HARBOR_AGENT_PACKAGE_BYTES * 4) / 3) + 1024
+const STALE_TEMP_DIR_PREFIXES = ['.staging-', '.backup-', '.rollback-'] as const
 
 export function createAgentPluginManager(options: AgentPluginManagerOptions): IAgentPluginManager {
   const agentsDir = path.resolve(options.agentsDir)
   const linksFilePath = path.resolve(
     options.linksFilePath ?? path.join(path.dirname(agentsDir), 'agent-links.json')
   )
-  const pluginDataRootDir = path.resolve(
-    options.pluginDataRootDir ?? path.resolve(agentsDir, '../../data/plugins')
+  const dataRootDir = resolveDefaultPluginDataRootDir(
+    agentsDir,
+    options.dataRootDir ?? options.pluginDataRootDir
   )
   const hostApiVersion = options.hostApiVersion ?? ADAPTER_API_VERSION
   const minSupportedMajor = options.minSupportedMajor ?? MIN_SUPPORTED_ADAPTER_API_MAJOR
@@ -388,30 +395,100 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
   let lastResult: AgentPluginLoadResult = { loaded: [], errors: [], rejected: [] }
   let lastVerifiedIndex: AgentsIndexV1 | null = null
   let reloadGen = 0
+  let cleanedStaleTempDirs = false
   const managedKinds = new Set<AgentKind>()
-  let scanPromise: Promise<AgentPluginLoadResult> | null = null
-  let insideRefreshHook = false
+  const loadedFingerprints = new Map<AgentKind, string>()
+  const loadedDirs = new Map<AgentKind, string>()
+
+  let mutationQueue: Promise<unknown> = Promise.resolve()
+  const exclusiveContext = new AsyncLocalStorage<boolean>()
+
+  function runExclusive<T>(task: () => Promise<T>): Promise<T> {
+    if (exclusiveContext.getStore() === true) {
+      return task()
+    }
+    const execute = (): Promise<T> => exclusiveContext.run(true, task)
+    const next = mutationQueue.then(execute, execute)
+    mutationQueue = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  async function safeDisposeAdapter(adapter: IAgentAdapter): Promise<void> {
+    try {
+      await Promise.resolve(adapter.dispose?.())
+    } catch (cause) {
+      options.onLog?.(
+        'warn',
+        adapter.kind,
+        `Adapter dispose failed: ${cause instanceof Error ? cause.message : String(cause)}`
+      )
+    }
+  }
+
+  async function cleanupStaleTempDirsOnce(): Promise<void> {
+    if (cleanedStaleTempDirs) return
+    cleanedStaleTempDirs = true
+    let entries: import('node:fs').Dirent[] = []
+    try {
+      entries = await readdir(agentsDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (STALE_TEMP_DIR_PREFIXES.some((prefix) => entry.name.startsWith(prefix))) {
+        await rm(path.join(agentsDir, entry.name), { recursive: true, force: true }).catch(() => {})
+      }
+    }
+  }
 
   async function performScan(
     forceReload: boolean,
     onlyTargetKindOrDir?: string
   ): Promise<AgentPluginLoadResult> {
+    await cleanupStaleTempDirsOnce()
     const currentFp = await computeAgentPluginsFingerprint(agentsDir, linksFilePath)
     if (!forceReload && lastFingerprint !== null && currentFp === lastFingerprint) {
       return lastResult
     }
-    if (forceReload) {
-      reloadGen += 1
+    reloadGen += 1
+
+    const resolvedTarget =
+      onlyTargetKindOrDir && (path.isAbsolute(onlyTargetKindOrDir) || onlyTargetKindOrDir.includes(path.sep))
+        ? path.resolve(onlyTargetKindOrDir)
+        : undefined
+
+    const reusableAdaptersByDir = new Map<string, ReusablePluginAdapterEntry>()
+    for (const kind of managedKinds) {
+      const existing = registry.getAdapter(kind)
+      const prevFp = loadedFingerprints.get(kind)
+      const prevDir = loadedDirs.get(kind)
+      if (!existing || !prevFp || !prevDir) continue
+      const isForceTargeted =
+        forceReload &&
+        (!onlyTargetKindOrDir ||
+          kind === onlyTargetKindOrDir ||
+          (resolvedTarget !== undefined && prevDir === resolvedTarget))
+      if (!isForceTargeted) {
+        reusableAdaptersByDir.set(prevDir, {
+          fingerprint: prevFp,
+          adapter: existing
+        })
+      }
     }
+
     const linkedDirs = await readAgentLinksFile(linksFilePath)
     const result = await loadAgentPluginsFromDirectory(agentsDir, {
       linkedDirs,
-      pluginDataRootDir,
+      dataRootDir,
       hostApiVersion,
       minSupportedMajor,
       harborVersion,
       reloadGen,
       drivers,
+      reusableAdaptersByDir,
       importModule: options.importModule,
       onLog: options.onLog
     })
@@ -419,31 +496,54 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
     const nextKinds = new Set<AgentKind>(result.loaded.map((a) => a.kind))
     for (const oldKind of managedKinds) {
       if (!nextKinds.has(oldKind)) {
-        registry.unregister(oldKind)
+        loadedFingerprints.delete(oldKind)
+        loadedDirs.delete(oldKind)
+        exclusiveContext.exit(() => {
+          registry.unregister(oldKind)
+        })
       }
     }
     managedKinds.clear()
+
     for (const adapter of result.loaded) {
       const existing = registry.getAdapter(adapter.kind)
-      const isTargeted =
-        !onlyTargetKindOrDir ||
-        adapter.kind === onlyTargetKindOrDir ||
-        (adapter.manifest.pluginDir !== undefined &&
-          path.resolve(adapter.manifest.pluginDir) === path.resolve(onlyTargetKindOrDir))
+      const nextDir =
+        result.dirsByKind?.get(adapter.kind) ??
+        (adapter.manifest.pluginDir ? path.resolve(adapter.manifest.pluginDir) : undefined)
+      const nextFp = result.fingerprints?.get(adapter.kind)
+
+      if (existing === adapter) {
+        managedKinds.add(adapter.kind)
+        if (nextFp) loadedFingerprints.set(adapter.kind, nextFp)
+        if (nextDir) loadedDirs.set(adapter.kind, nextDir)
+        continue
+      }
+
+      const isForceTargeted =
+        forceReload &&
+        (!onlyTargetKindOrDir ||
+          adapter.kind === onlyTargetKindOrDir ||
+          (resolvedTarget !== undefined && nextDir === resolvedTarget))
+
       if (
-        !isTargeted &&
+        !isForceTargeted &&
         existing &&
-        existing.manifest.pluginDir &&
-        existing.manifest.pluginDir === adapter.manifest.pluginDir &&
-        existing.manifest.version === adapter.manifest.version
+        nextFp !== undefined &&
+        loadedFingerprints.get(adapter.kind) === nextFp &&
+        nextDir !== undefined &&
+        loadedDirs.get(adapter.kind) === nextDir
       ) {
-        // Dispose duplicate newly-loaded instance if any and preserve existing active instance
-        await adapter.dispose?.()
+        await safeDisposeAdapter(adapter)
         managedKinds.add(existing.kind)
         continue
       }
-      registry.register(adapter)
+
+      exclusiveContext.exit(() => {
+        registry.register(adapter)
+      })
       managedKinds.add(adapter.kind)
+      if (nextFp) loadedFingerprints.set(adapter.kind, nextFp)
+      if (nextDir) loadedDirs.set(adapter.kind, nextDir)
     }
 
     lastResult = result
@@ -451,41 +551,13 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
     return result
   }
 
-  function scheduleScan(
-    forceReload: boolean,
-    onlyTargetKindOrDir?: string
-  ): Promise<AgentPluginLoadResult> {
-    const next = (scanPromise ?? Promise.resolve(lastResult)).then(
-      () => performScan(forceReload, onlyTargetKindOrDir),
-      () => performScan(forceReload, onlyTargetKindOrDir)
-    )
-    scanPromise = next.finally(() => {
-      if (scanPromise === next) {
-        scanPromise = null
-      }
-    })
-    return next
-  }
-
   const refreshable = registry as RefreshableAgentRegistry
   refreshable.setRefreshHook?.(async () => {
-    if (insideRefreshHook) return
-    insideRefreshHook = true
-    try {
-      await scheduleScan(false)
-    } finally {
-      insideRefreshHook = false
-    }
+    await runExclusive(() => performScan(false))
   })
 
   async function buildSnapshot(canManageLocal: boolean): Promise<AgentPluginsResult> {
-    insideRefreshHook = true
-    let catalog: readonly AgentCatalogEntry[]
-    try {
-      catalog = await registry.catalog()
-    } finally {
-      insideRefreshHook = false
-    }
+    const catalog = await registry.catalog()
     const linkedDirs = await readAgentLinksFile(linksFilePath)
     const updates =
       lastVerifiedIndex !== null
@@ -511,21 +583,19 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
     pluginId: string,
     purgeData: boolean | undefined
   ): Promise<void> {
-    if (!purgeData || !CUSTOM_ADAPTER_ID_REGEX.test(pluginId)) return
-    const targetDataDir = path.resolve(pluginDataRootDir, pluginId)
-    const rootPrefix = pluginDataRootDir.endsWith(path.sep)
-      ? pluginDataRootDir
-      : pluginDataRootDir + path.sep
-    if (targetDataDir.startsWith(rootPrefix) && targetDataDir !== pluginDataRootDir) {
+    if (!purgeData || !isValidAdapterId(pluginId)) return
+    const targetDataDir = path.resolve(dataRootDir, pluginId)
+    const rootPrefix = dataRootDir.endsWith(path.sep) ? dataRootDir : dataRootDir + path.sep
+    if (targetDataDir.startsWith(rootPrefix) && targetDataDir !== dataRootDir) {
       await rm(targetDataDir, { recursive: true, force: true }).catch(() => {})
     }
   }
 
-  async function installDecodedPackageAndActivate(
+  async function installDecodedPackageAndActivateUnlocked(
     pkg: import('@harbor/contracts').HarborAgentPackageV1,
     canManageLocal: boolean
   ): Promise<Result<AgentPluginsResult>> {
-    await scheduleScan(false)
+    await performScan(false)
     const pluginId = pkg.manifest.id
     const existingAdapter = registry.getAdapter(pluginId)
     if (existingAdapter?.manifest.pluginSource === 'linked' && existingAdapter.manifest.pluginDir) {
@@ -537,43 +607,29 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       )
     }
 
-    const destDir = path.join(agentsDir, pluginId)
-    const rollbackDir = path.join(agentsDir, `.rollback-${pluginId}-${randomUUID()}`)
-    let hadPreviousManaged = false
-    try {
-      await rename(destDir, rollbackDir)
-      hadPreviousManaged = true
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
-        return err(
-          createHarborError(
-            'INTERNAL',
-            `备份旧版插件目录失败：${cause instanceof Error ? cause.message : String(cause)}`
-          )
-        )
-      }
-    }
-
     const installed = await installHarborAgentPackageToDirectory(agentsDir, pkg, {
       hostApiVersion,
       minSupportedMajor,
-      harborVersion
+      harborVersion,
+      keepBackup: true
     })
     if (!installed.ok) {
-      if (hadPreviousManaged) {
-        await rename(rollbackDir, destDir).catch(() => {})
-      }
       return installed
     }
 
-    await scheduleScan(true, pluginId)
-    const rejectedDiag = lastResult.rejected.find((r) => r.id === pluginId || r.pluginDir === destDir)
+    const { destDir, backupDir } = installed.value
+    await performScan(true, pluginId)
+    const rejectedDiag = lastResult.rejected.find(
+      (r) => r.id === pluginId || path.resolve(r.pluginDir) === destDir
+    )
     if (rejectedDiag) {
-      await rm(destDir, { recursive: true, force: true }).catch(() => {})
-      if (hadPreviousManaged) {
-        await rename(rollbackDir, destDir).catch(() => {})
+      const failedDir = path.join(agentsDir, `.rollback-${pluginId}-${randomUUID()}`)
+      await rename(destDir, failedDir).catch(() => {})
+      if (backupDir) {
+        await rename(backupDir, destDir).catch(() => {})
       }
-      await scheduleScan(true, pluginId)
+      await rm(failedDir, { recursive: true, force: true }).catch(() => {})
+      await performScan(true, pluginId)
       return err(
         createHarborError('INVALID_ARGUMENT', rejectedDiag.message, {
           diagnostic: rejectedDiag as unknown as Record<string, unknown>
@@ -581,8 +637,8 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       )
     }
 
-    if (hadPreviousManaged) {
-      await rm(rollbackDir, { recursive: true, force: true }).catch(() => {})
+    if (backupDir) {
+      await rm(backupDir, { recursive: true, force: true }).catch(() => {})
     }
     return ok(await buildSnapshot(canManageLocal))
   }
@@ -590,14 +646,15 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
   return {
     agentsDir,
     linksFilePath,
-    pluginDataRootDir,
+    dataRootDir,
+    pluginDataRootDir: dataRootDir,
 
     ensureFresh(): Promise<AgentPluginLoadResult> {
-      return scheduleScan(false)
+      return runExclusive(() => performScan(false))
     },
 
     reload(): Promise<AgentPluginLoadResult> {
-      return scheduleScan(true)
+      return runExclusive(() => performScan(true))
     },
 
     getRejected(): readonly AgentPluginDiagnostic[] {
@@ -605,29 +662,37 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
     },
 
     getLinkedDirs(): Promise<readonly string[]> {
-      return readAgentLinksFile(linksFilePath)
+      return runExclusive(() => readAgentLinksFile(linksFilePath))
     },
 
-    async snapshot(canManageLocal: boolean): Promise<AgentPluginsResult> {
-      await scheduleScan(false)
-      return buildSnapshot(canManageLocal)
+    snapshot(canManageLocal: boolean): Promise<AgentPluginsResult> {
+      return runExclusive(async () => {
+        await performScan(false)
+        return buildSnapshot(canManageLocal)
+      })
     },
 
-    async reloadSnapshot(canManageLocal: boolean): Promise<AgentPluginsResult> {
-      await scheduleScan(true)
-      return buildSnapshot(canManageLocal)
+    reloadSnapshot(canManageLocal: boolean): Promise<AgentPluginsResult> {
+      return runExclusive(async () => {
+        await performScan(true)
+        return buildSnapshot(canManageLocal)
+      })
     },
 
-    async installLink(
+    installLink(
       targetPath: string,
       canManageLocal: boolean
     ): Promise<Result<AgentPluginsResult>> {
       if (!canManageLocal) {
-        return err(createHarborError('UNAUTHORIZED', '仅本机管理员可挂载本地插件开发目录'))
+        return Promise.resolve(
+          err(createHarborError('UNAUTHORIZED', '仅本机管理员可挂载本地插件开发目录'))
+        )
       }
       const trimmed = targetPath.trim()
       if (!trimmed) {
-        return err(createHarborError('INVALID_ARGUMENT', '请提供本地 Adapter 文件夹路径'))
+        return Promise.resolve(
+          err(createHarborError('INVALID_ARGUMENT', '请提供本地 Adapter 文件夹路径'))
+        )
       }
       const expanded =
         trimmed === '~'
@@ -638,78 +703,88 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       const absDir = path.resolve(expanded)
       const agentsPrefix = agentsDir.endsWith(path.sep) ? agentsDir : agentsDir + path.sep
       if (absDir === agentsDir || absDir.startsWith(agentsPrefix)) {
-        return err(
-          createHarborError(
-            'INVALID_ARGUMENT',
-            `目录 "${absDir}" 已位于受管插件目录 ${agentsDir} 内，无需添加外部链接；点击“重新扫描”即可加载`
+        return Promise.resolve(
+          err(
+            createHarborError(
+              'INVALID_ARGUMENT',
+              `目录 "${absDir}" 已位于受管插件目录 ${agentsDir} 内，无需添加外部链接；点击“重新扫描”即可加载`
+            )
           )
         )
       }
 
-      await scheduleScan(false)
-      const validated = await validateAgentPluginFolder(absDir, {
-        pluginSource: 'linked',
-        pluginDataRootDir,
-        executeEntry: false,
-        hostApiVersion,
-        minSupportedMajor,
-        harborVersion,
-        reloadGen: reloadGen + 1,
-        drivers,
-        importModule: options.importModule,
-        onLog: options.onLog
+      return runExclusive(async () => {
+        await performScan(false)
+        const validated = await validateAgentPluginFolder(absDir, {
+          pluginSource: 'linked',
+          dataRootDir,
+          executeEntry: false,
+          hostApiVersion,
+          minSupportedMajor,
+          harborVersion,
+          reloadGen: reloadGen + 1,
+          drivers,
+          importModule: options.importModule,
+          onLog: options.onLog
+        })
+        if (!validated.ok) {
+          return err(
+            createHarborError('INVALID_ARGUMENT', validated.diagnostic.message, {
+              diagnostic: validated.diagnostic as unknown as Record<string, unknown>
+            })
+          )
+        }
+
+        const existingAdapter = registry.getAdapter(validated.manifest.kind)
+        if (
+          existingAdapter &&
+          existingAdapter.manifest.pluginDir &&
+          path.resolve(existingAdapter.manifest.pluginDir) !== absDir
+        ) {
+          return err(
+            createHarborError(
+              'CONFLICT',
+              `插件 id "${validated.manifest.kind}" 与已加载的适配器 (${existingAdapter.manifest.pluginDir}) 冲突`
+            )
+          )
+        }
+
+        const currentLinks = await readAgentLinksFile(linksFilePath)
+        if (!currentLinks.includes(absDir)) {
+          await writeAgentLinksFileAtomic(linksFilePath, [...currentLinks, absDir])
+        }
+        await performScan(true, absDir)
+        return ok(await buildSnapshot(canManageLocal))
       })
-      if (!validated.ok) {
-        return err(
-          createHarborError('INVALID_ARGUMENT', validated.diagnostic.message, {
-            diagnostic: validated.diagnostic as unknown as Record<string, unknown>
-          })
-        )
-      }
-
-      const existingAdapter = registry.getAdapter(validated.manifest.kind)
-      if (
-        existingAdapter &&
-        existingAdapter.manifest.pluginDir &&
-        path.resolve(existingAdapter.manifest.pluginDir) !== absDir
-      ) {
-        return err(
-          createHarborError(
-            'CONFLICT',
-            `插件 id "${validated.manifest.kind}" 与已加载的适配器 (${existingAdapter.manifest.pluginDir}) 冲突`
-          )
-        )
-      }
-
-      const currentLinks = await readAgentLinksFile(linksFilePath)
-      if (!currentLinks.includes(absDir)) {
-        await writeAgentLinksFileAtomic(linksFilePath, [...currentLinks, absDir])
-      }
-      await scheduleScan(true, absDir)
-      return ok(await buildSnapshot(canManageLocal))
     },
 
-    async installPackage(
+    installPackage(
       packageBase64: string,
       canManageLocal: boolean
     ): Promise<Result<AgentPluginsResult>> {
       if (!canManageLocal) {
-        return err(createHarborError('UNAUTHORIZED', '仅本机或全信任设备可安装 Agent 插件包'))
+        return Promise.resolve(
+          err(createHarborError('UNAUTHORIZED', '仅本机或全信任设备可安装 Agent 插件包'))
+        )
       }
       const trimmed = packageBase64.trim()
       if (!trimmed) {
-        return err(createHarborError('INVALID_ARGUMENT', '请提供非空的 .harbor-agent 插件包载荷'))
+        return Promise.resolve(
+          err(createHarborError('INVALID_ARGUMENT', '请提供非空的 .harbor-agent 插件包载荷'))
+        )
       }
-      if (trimmed.length > MAX_PACKAGE_BASE64_CHARS) {
-        return err(
-          createHarborError('INVALID_ARGUMENT', '插件包体积超出 4 MiB 安全上限')
+      if (trimmed.length > MAX_HARBOR_AGENT_PACKAGE_BASE64_CHARS) {
+        return Promise.resolve(
+          err(createHarborError('INVALID_ARGUMENT', '插件包体积超出 2 MiB 安全上限'))
         )
       }
       const bytes = Buffer.from(trimmed, 'base64')
       const decoded = decodeHarborAgentPackage(bytes, { requireSignature: false })
-      if (!decoded.ok) return decoded
+      if (!decoded.ok) return Promise.resolve(decoded)
 
-      return installDecodedPackageAndActivate(decoded.value, canManageLocal)
+      return runExclusive(() =>
+        installDecodedPackageAndActivateUnlocked(decoded.value, canManageLocal)
+      )
     },
 
     async checkUpdates(
@@ -719,15 +794,18 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       if (!canManageLocal) {
         return err(createHarborError('UNAUTHORIZED', '仅本机或全信任设备可检查线上插件更新'))
       }
-      await scheduleScan(false)
       const fetched = await fetchVerifiedAgentsIndex({
         registryUrl: registryUrl ?? options.onlineRegistryUrl,
-        trustedPublicKeyPems: options.onlineTrustedPublicKeys
+        trustedPublicKeyPems: options.onlineTrustedPublicKeys,
+        fetchImpl: options.fetchImpl
       })
       if (!fetched.ok) return fetched
 
-      lastVerifiedIndex = fetched.value.index
-      return ok(await buildSnapshot(canManageLocal))
+      return runExclusive(async () => {
+        await performScan(false)
+        lastVerifiedIndex = fetched.value.index
+        return ok(await buildSnapshot(canManageLocal))
+      })
     },
 
     async installOnline(
@@ -739,20 +817,22 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
         return err(createHarborError('UNAUTHORIZED', '仅本机或全信任设备可执行线上插件热更'))
       }
       const trimmedId = pluginId.trim()
-      if (!CUSTOM_ADAPTER_ID_REGEX.test(trimmedId)) {
+      if (!isValidAdapterId(trimmedId)) {
         return err(createHarborError('INVALID_ARGUMENT', `无效的插件 ID "${pluginId}"`))
       }
 
-      await scheduleScan(false)
       const fetched = await fetchVerifiedAgentsIndex({
         registryUrl: registryUrl ?? options.onlineRegistryUrl,
-        trustedPublicKeyPems: options.onlineTrustedPublicKeys
+        trustedPublicKeyPems: options.onlineTrustedPublicKeys,
+        fetchImpl: options.fetchImpl
       })
       if (!fetched.ok) return fetched
-      lastVerifiedIndex = fetched.value.index
 
       const entry = fetched.value.index.plugins.find((p) => p.id === trimmedId)
       if (!entry) {
+        await runExclusive(async () => {
+          lastVerifiedIndex = fetched.value.index
+        })
         return err(
           createHarborError('NOT_FOUND', `线上插件源中未找到适配器 "${trimmedId}"`)
         )
@@ -766,95 +846,119 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
         harborVersion
       })
       if (!compat.compatible) {
+        await runExclusive(async () => {
+          lastVerifiedIndex = fetched.value.index
+        })
         return err(createHarborError('INVALID_ARGUMENT', compat.message))
       }
 
       const downloaded = await downloadVerifiedOnlinePackage(entry, {
-        trustedPublicKeyPems: options.onlineTrustedPublicKeys
+        trustedPublicKeyPems: options.onlineTrustedPublicKeys,
+        allowLoopback: fetched.value.allowLoopback,
+        fetchImpl: options.fetchImpl
       })
-      if (!downloaded.ok) return downloaded
+      if (!downloaded.ok) {
+        await runExclusive(async () => {
+          lastVerifiedIndex = fetched.value.index
+        })
+        return downloaded
+      }
 
-      return installDecodedPackageAndActivate(downloaded.value, canManageLocal)
+      return runExclusive(async () => {
+        lastVerifiedIndex = fetched.value.index
+        return installDecodedPackageAndActivateUnlocked(downloaded.value, canManageLocal)
+      })
     },
 
-    async uninstall(
+    uninstall(
       pluginIdOrPath: string,
       canManageLocal: boolean,
       uninstallOptions?: { readonly purgeData?: boolean }
     ): Promise<Result<AgentPluginsResult>> {
       if (!canManageLocal) {
-        return err(createHarborError('UNAUTHORIZED', '仅本机或全信任设备可卸载或重置 Agent 插件'))
+        return Promise.resolve(
+          err(createHarborError('UNAUTHORIZED', '仅本机或全信任设备可卸载或重置 Agent 插件'))
+        )
       }
       const target = pluginIdOrPath.trim()
       if (!target) {
-        return err(createHarborError('INVALID_ARGUMENT', '请提供要移除的插件 ID 或目录路径'))
-      }
-
-      await scheduleScan(false)
-      const currentLinks = await readAgentLinksFile(linksFilePath)
-      const resolvedAsPath = path.isAbsolute(target) ? path.resolve(target) : null
-
-      const loadedPlugin = registry
-        .listManifests()
-        .find(
-          (m) =>
-            Boolean(m.pluginDir) &&
-            (m.kind === target ||
-              (resolvedAsPath !== null && m.pluginDir && path.resolve(m.pluginDir) === resolvedAsPath))
+        return Promise.resolve(
+          err(createHarborError('INVALID_ARGUMENT', '请提供要移除的插件 ID 或目录路径'))
         )
-      const rejectedPlugin = lastResult.rejected.find(
-        (r) =>
-          r.id === target ||
-          (resolvedAsPath !== null && path.resolve(r.pluginDir) === resolvedAsPath)
-      )
+      }
 
-      const matchedId = loadedPlugin?.kind ?? rejectedPlugin?.id ?? (CUSTOM_ADAPTER_ID_REGEX.test(target) ? target : undefined)
-      const matchedDir = loadedPlugin?.pluginDir ?? rejectedPlugin?.pluginDir
-      const matchedSource = loadedPlugin?.pluginSource ?? rejectedPlugin?.pluginSource
+      return runExclusive(async () => {
+        await performScan(false)
+        const currentLinks = await readAgentLinksFile(linksFilePath)
+        const resolvedAsPath = path.isAbsolute(target) ? path.resolve(target) : null
 
-      if (!matchedDir && !(resolvedAsPath && currentLinks.includes(resolvedAsPath))) {
-        if (isBuiltinAgentKind(target)) {
-          return err(
-            createHarborError(
-              'INVALID_ARGUMENT',
-              `内置核心适配器 "${target}" 当前未安装热更覆盖版本，不可卸载内置基线`
-            )
+        const loadedPlugin = registry
+          .listManifests()
+          .find(
+            (m) =>
+              Boolean(m.pluginDir) &&
+              (m.kind === target ||
+                (resolvedAsPath !== null &&
+                  m.pluginDir &&
+                  path.resolve(m.pluginDir) === resolvedAsPath))
           )
+        const rejectedPlugin = lastResult.rejected.find(
+          (r) =>
+            r.id === target ||
+            (resolvedAsPath !== null && path.resolve(r.pluginDir) === resolvedAsPath)
+        )
+
+        const matchedId =
+          loadedPlugin?.kind ??
+          rejectedPlugin?.id ??
+          (isValidAdapterId(target) ? target : undefined)
+        const matchedDir = loadedPlugin?.pluginDir ?? rejectedPlugin?.pluginDir
+        const matchedSource = loadedPlugin?.pluginSource ?? rejectedPlugin?.pluginSource
+
+        if (!matchedDir && !(resolvedAsPath && currentLinks.includes(resolvedAsPath))) {
+          if (isBuiltinAgentKind(target)) {
+            return err(
+              createHarborError(
+                'INVALID_ARGUMENT',
+                `内置核心适配器 "${target}" 当前未安装热更覆盖版本，不可卸载内置基线`
+              )
+            )
+          }
+          return err(createHarborError('NOT_FOUND', `未找到自定义 Agent 适配器 "${target}"`))
         }
+
+        if (
+          matchedSource === 'linked' ||
+          (matchedDir && currentLinks.includes(path.resolve(matchedDir))) ||
+          (resolvedAsPath && currentLinks.includes(resolvedAsPath))
+        ) {
+          const dirToUnlink = matchedDir ? path.resolve(matchedDir) : resolvedAsPath!
+          const updatedLinks = currentLinks.filter((d) => d !== dirToUnlink)
+          await writeAgentLinksFileAtomic(linksFilePath, updatedLinks)
+          if (matchedId) {
+            await purgePluginDataDirIfRequested(matchedId, uninstallOptions?.purgeData)
+          }
+          await performScan(true, matchedId ?? dirToUnlink)
+          return ok(await buildSnapshot(canManageLocal))
+        }
+
+        if (matchedDir && (matchedSource === 'managed' || matchedSource === 'single-file')) {
+          const agentsReal = await realpath(agentsDir).catch(() => agentsDir)
+          const targetReal = await realpath(matchedDir).catch(() => path.resolve(matchedDir))
+          const prefix = agentsReal.endsWith(path.sep) ? agentsReal : agentsReal + path.sep
+          if (!targetReal.startsWith(prefix) || targetReal === agentsReal) {
+            return err(createHarborError('UNSAFE_PATH', '拒绝删除受管插件目录以外的路径'))
+          }
+          await rm(matchedDir, { recursive: true, force: true })
+          if (matchedId) {
+            await purgePluginDataDirIfRequested(matchedId, uninstallOptions?.purgeData)
+          }
+          await performScan(true, matchedId)
+          return ok(await buildSnapshot(canManageLocal))
+        }
+
         return err(createHarborError('NOT_FOUND', `未找到自定义 Agent 适配器 "${target}"`))
-      }
-
-      if (
-        matchedSource === 'linked' ||
-        (matchedDir && currentLinks.includes(path.resolve(matchedDir))) ||
-        (resolvedAsPath && currentLinks.includes(resolvedAsPath))
-      ) {
-        const dirToUnlink = matchedDir ? path.resolve(matchedDir) : resolvedAsPath!
-        const updatedLinks = currentLinks.filter((d) => d !== dirToUnlink)
-        await writeAgentLinksFileAtomic(linksFilePath, updatedLinks)
-        if (matchedId) {
-          await purgePluginDataDirIfRequested(matchedId, uninstallOptions?.purgeData)
-        }
-        await scheduleScan(true, matchedId ?? dirToUnlink)
-        return ok(await buildSnapshot(canManageLocal))
-      }
-
-      if (matchedDir && (matchedSource === 'managed' || matchedSource === 'single-file')) {
-        const agentsReal = await realpath(agentsDir).catch(() => agentsDir)
-        const targetReal = await realpath(matchedDir).catch(() => path.resolve(matchedDir))
-        const prefix = agentsReal.endsWith(path.sep) ? agentsReal : agentsReal + path.sep
-        if (!targetReal.startsWith(prefix) || targetReal === agentsReal) {
-          return err(createHarborError('UNSAFE_PATH', '拒绝删除受管插件目录以外的路径'))
-        }
-        await rm(matchedDir, { recursive: true, force: true })
-        if (matchedId) {
-          await purgePluginDataDirIfRequested(matchedId, uninstallOptions?.purgeData)
-        }
-        await scheduleScan(true, matchedId)
-        return ok(await buildSnapshot(canManageLocal))
-      }
-
-      return err(createHarborError('NOT_FOUND', `未找到自定义 Agent 适配器 "${target}"`))
+      })
     }
   }
 }

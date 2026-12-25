@@ -31,6 +31,7 @@ afterEach(async () => {
 interface ControlledTurn {
   readonly prompt: string
   finish(reply: string): void
+  fail(errorMessage: string): void
 }
 
 function createControlledResumableAdapter(input: {
@@ -169,6 +170,15 @@ function createControlledResumableAdapter(input: {
               })
               emit({ type: 'turn.finished', turnId, outcome: 'completed' })
               emit({ type: 'session.status', status: 'idle' })
+            },
+            fail(errorMessage: string) {
+              activeTurns.delete(options.sessionId)
+              emit({
+                type: 'turn.finished',
+                turnId,
+                outcome: 'failed',
+                errorMessage
+              })
             }
           })
           return ok(undefined)
@@ -400,6 +410,308 @@ describe('ADR-0023 Graceful Drain: 3-state session handover, refcounted dispose(
       expect(sessionService.getSession(sid)?.resumable).toBe(true)
       expect(sessionService.getSession(sid)?.externalSessionId).toBe(`ext_${sid}`)
     } finally {
+      await supervisor.dispose()
+      sessionService.dispose()
+      await ptyRuntime.dispose()
+      storage.close()
+    }
+  })
+
+  it('P1-2: preserves status === "error" when a draining in-flight turn fails while still recycling old handle & disposing old adapter', async () => {
+    const workDir = await mkdtemp(path.join(tmpdir(), 'hb-drain-err-'))
+    tempDirs.push(workDir)
+
+    const storage = createSqliteStorage(':memory:')
+    const eventBus = createEventBus()
+    const ptyRuntime = createPtyRuntime()
+    const agentRegistry = createAgentRegistry()
+    const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+
+    const v1Disposed = vi.fn()
+    const v1 = createControlledResumableAdapter({
+      kind: 'err-drain-agent',
+      version: '1.0.0',
+      tag: 'v1',
+      onDispose: v1Disposed
+    })
+    const v2 = createControlledResumableAdapter({
+      kind: 'err-drain-agent',
+      version: '2.0.0',
+      tag: 'v2'
+    })
+    agentRegistry.register(v1.adapter)
+
+    const supervisor = createAgentSupervisor({
+      storage,
+      eventBus,
+      sessionService,
+      ptyRuntime,
+      agentRegistry
+    })
+    sessionService.registerRuntime({
+      kind: 'structured',
+      isLive: supervisor.hasLiveSession,
+      supportsResume: supervisor.supportsResume,
+      supportsInterrupt: supervisor.supportsInterrupt,
+      supportsConfigure: supervisor.supportsConfigure,
+      hibernate: (id) => supervisor.hibernate(id),
+      stop: (id) => supervisor.stop(id)
+    })
+
+    try {
+      const created = await supervisor.createStructuredAgent({
+        workspaceId: 'ws_1',
+        cwd: workDir,
+        kind: 'err-drain-agent',
+        initialPrompt: 'will-fail-turn'
+      })
+      expect(created.ok).toBe(true)
+      if (!created.ok) return
+      const sid = created.value.sessionId
+      expect(sessionService.getSession(sid)?.status).toBe('running')
+
+      // Hot-update v1 -> v2 while Turn 1 is running
+      agentRegistry.register(v2.adapter)
+      expect(v1Disposed).not.toHaveBeenCalled()
+
+      // Turn 1 ends with outcome: 'failed' -> session MUST remain `status === 'error'` (NOT overwritten with `dormant`),
+      // while the stale v1 handle is reclaimed and v1.dispose() is called!
+      v1.activeTurns.get(sid)!.fail('upstream network failure')
+
+      await vi.waitFor(() => {
+        expect(supervisor.hasLiveSession(sid)).toBe(false)
+        expect(v1Disposed).toHaveBeenCalledTimes(1)
+      })
+      expect(sessionService.getSession(sid)?.status).toBe('error')
+
+      // Subsequent retry/follow-up turn wakes cleanly onto v2!
+      const retryTurn = await supervisor.sendTurn(sid, 'auto:recover-on-v2')
+      expect(retryTurn.ok).toBe(true)
+      expect(v2.spawns).toContainEqual({
+        sessionId: sid,
+        resumedFrom: `ext_${sid}`
+      })
+      expect(v2.emittedReplies).toContainEqual({
+        sessionId: sid,
+        text: 'v2:auto:recover-on-v2'
+      })
+    } finally {
+      await supervisor.dispose()
+      sessionService.dispose()
+      await ptyRuntime.dispose()
+      storage.close()
+    }
+  })
+
+  it('P1-2: seamlessly hands over queued work (hasQueuedWork) to v2 at Turn 1 -> Turn 2 boundary without hibernating unrelated adapters', async () => {
+    const workDir = await mkdtemp(path.join(tmpdir(), 'hb-drain-queue-'))
+    tempDirs.push(workDir)
+
+    const storage = createSqliteStorage(':memory:')
+    const eventBus = createEventBus()
+    const ptyRuntime = createPtyRuntime()
+    const agentRegistry = createAgentRegistry()
+    const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+
+    const v1Disposed = vi.fn()
+    const v1 = createControlledResumableAdapter({
+      kind: 'queued-agent',
+      version: '1.0.0',
+      tag: 'v1',
+      onDispose: v1Disposed
+    })
+    const v2 = createControlledResumableAdapter({
+      kind: 'queued-agent',
+      version: '2.0.0',
+      tag: 'v2'
+    })
+    const unrelatedA = createControlledResumableAdapter({
+      kind: 'unrelated-agent-a',
+      version: '1.0.0',
+      tag: 'a1'
+    })
+    agentRegistry.register(v1.adapter)
+    agentRegistry.register(unrelatedA.adapter)
+
+    const queuedSessions = new Set<string>()
+    const supervisor = createAgentSupervisor({
+      storage,
+      eventBus,
+      sessionService,
+      ptyRuntime,
+      agentRegistry,
+      hasQueuedWork: (sessionId) => queuedSessions.has(sessionId)
+    })
+    sessionService.registerRuntime({
+      kind: 'structured',
+      isLive: supervisor.hasLiveSession,
+      supportsResume: supervisor.supportsResume,
+      supportsInterrupt: supervisor.supportsInterrupt,
+      supportsConfigure: supervisor.supportsConfigure,
+      hibernate: (id) => supervisor.hibernate(id),
+      stop: (id) => supervisor.stop(id)
+    })
+
+    try {
+      const createdUnrelated = await supervisor.createStructuredAgent({
+        workspaceId: 'ws_1',
+        cwd: workDir,
+        kind: 'unrelated-agent-a'
+      })
+      expect(createdUnrelated.ok).toBe(true)
+      if (!createdUnrelated.ok) return
+      const unrelatedId = createdUnrelated.value.sessionId
+
+      const created = await supervisor.createStructuredAgent({
+        workspaceId: 'ws_1',
+        cwd: workDir,
+        kind: 'queued-agent',
+        initialPrompt: 'turn-1-on-v1'
+      })
+      expect(created.ok).toBe(true)
+      if (!created.ok) return
+      const sid = created.value.sessionId
+
+      // Enqueue Turn 2 while Turn 1 is still running, and hot-update `queued-agent` v1 -> v2!
+      queuedSessions.add(sid)
+      agentRegistry.register(v2.adapter)
+
+      // Unrelated plugin A's online idle session remains online and untouched!
+      expect(supervisor.hasLiveSession(unrelatedId)).toBe(true)
+      expect(sessionService.getSession(unrelatedId)?.status).toBe('idle')
+
+      // Finish Turn 1 on v1 while `hasQueuedWork(sid)` is true -> `drainHandleIfIdle` defers to queue runner
+      v1.activeTurns.get(sid)!.finish('done-turn-1')
+      expect(v1.emittedReplies).toContainEqual({
+        sessionId: sid,
+        text: 'v1:done-turn-1'
+      })
+
+      // Queue runner dispatches Turn 2 -> `ensureLiveHandle` stops draining v1 handle inside runtime lock and runs Turn 2 on v2!
+      queuedSessions.delete(sid)
+      const turn2Res = await supervisor.sendTurn(sid, 'auto:queued-turn-2')
+      expect(turn2Res.ok).toBe(true)
+
+      expect(v1Disposed).toHaveBeenCalledTimes(1)
+      expect(v2.spawns).toContainEqual({
+        sessionId: sid,
+        resumedFrom: `ext_${sid}`
+      })
+      expect(v2.emittedReplies).toContainEqual({
+        sessionId: sid,
+        text: 'v2:auto:queued-turn-2'
+      })
+      // Unrelated plugin A session STILL online idle!
+      expect(supervisor.hasLiveSession(unrelatedId)).toBe(true)
+      expect(sessionService.getSession(unrelatedId)?.status).toBe('idle')
+    } finally {
+      await supervisor.dispose()
+      sessionService.dispose()
+      await ptyRuntime.dispose()
+      storage.close()
+    }
+  })
+
+  it('does not trigger a setImmediate infinite stop() spin loop when liveSession.stop() fails or throws on a draining handle', async () => {
+    const workDir = await mkdtemp(path.join(tmpdir(), 'hb-drain-stop-err-'))
+    tempDirs.push(workDir)
+
+    const storage = createSqliteStorage(':memory:')
+    const eventBus = createEventBus()
+    const ptyRuntime = createPtyRuntime()
+    const agentRegistry = createAgentRegistry()
+    const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+
+    let stopCalls = 0
+    let failStop = true
+    const flakyV1: IAgentAdapter = {
+      kind: 'flaky-stop-agent',
+      supportsStructured: true,
+      manifest: {
+        kind: 'flaky-stop-agent',
+        displayName: 'Flaky Stop v1',
+        version: '1.0.0',
+        adapterApiVersion: ADAPTER_API_VERSION,
+        description: 'Throws on first stop()',
+        defaultCommand: 'sh',
+        supportsStructured: true,
+        supportsPty: false,
+        supportsResume: true,
+        supportsInterrupt: true,
+        source: 'plugin'
+      },
+      async spawnStructured(options) {
+        const session: IStructuredAgentSession = {
+          sessionId: options.sessionId,
+          agentKind: 'flaky-stop-agent',
+          onEvent(listener) {
+            listener({
+              type: 'agent.session_bound',
+              externalSessionId: `ext_${options.sessionId}`,
+              resumable: true
+            })
+            return () => {}
+          },
+          async sendTurn() {
+            return ok(undefined)
+          },
+          async resolveApproval() {
+            return ok(undefined)
+          },
+          async stop() {
+            stopCalls += 1
+            if (failStop) {
+              throw new Error('simulated transient stop failure')
+            }
+            return ok(undefined)
+          }
+        }
+        return ok(session)
+      }
+    }
+
+    const v2 = createControlledResumableAdapter({
+      kind: 'flaky-stop-agent',
+      version: '2.0.0',
+      tag: 'v2'
+    })
+    agentRegistry.register(flakyV1)
+
+    const supervisor = createAgentSupervisor({
+      storage,
+      eventBus,
+      sessionService,
+      ptyRuntime,
+      agentRegistry
+    })
+    sessionService.registerRuntime({
+      kind: 'structured',
+      isLive: supervisor.hasLiveSession,
+      supportsResume: supervisor.supportsResume,
+      supportsInterrupt: supervisor.supportsInterrupt,
+      supportsConfigure: supervisor.supportsConfigure,
+      hibernate: (id) => supervisor.hibernate(id),
+      stop: (id) => supervisor.stop(id)
+    })
+
+    try {
+      const created = await supervisor.createStructuredAgent({
+        workspaceId: 'ws_1',
+        cwd: workDir,
+        kind: 'flaky-stop-agent'
+      })
+      expect(created.ok).toBe(true)
+      if (!created.ok) return
+
+      // Hot-update triggers drainHandleIfIdle -> stopHandle throws once, must NOT spin infinitely via setImmediate!
+      agentRegistry.register(v2.adapter)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(stopCalls).toBe(1)
+
+      // Allow clean stop during teardown
+      failStop = false
+    } finally {
+      failStop = false
       await supervisor.dispose()
       sessionService.dispose()
       await ptyRuntime.dispose()

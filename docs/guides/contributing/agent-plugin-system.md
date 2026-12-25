@@ -31,7 +31,7 @@ Harbors 提供同构的动态 Agent 适配器架构，允许官方维护团队�
 ## 2. `.harbor-agent` 单文件包格式、零缓存落盘与 `ctx.dataDir`
 
 ### 2.1 `HarborAgentPackageV1`（`<id>-<version>.harbor-agent`）
-采用 Node 内置 `node:zlib` Gzip 压缩的 UTF-8 JSON 单文件（压缩体积上限 `4 MiB`，解压上限 `16 MiB`）：
+采用 Node 内置 `node:zlib` Gzip 压缩的 UTF-8 JSON 单文件（压缩体积上限 `2 MiB` 以适配 Hub / Peer E2EE `4 MiB` 单帧上限，解压上限 `16 MiB`）：
 
 ```json
 {

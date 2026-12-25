@@ -298,7 +298,7 @@ export async function startHarborDaemon(
     registry: agentRegistry,
     agentsDir: paths.agentsConfigDir,
     linksFilePath: join(paths.configDir, 'agent-links.json'),
-    pluginDataRootDir: join(paths.dataDir, 'plugins'),
+    dataRootDir: join(paths.harborHome, 'data', 'plugins'),
     importModule: options.pluginImportModule,
     onLog(level, pluginId, message) {
       const safeId = sanitizeLogArg(pluginId)

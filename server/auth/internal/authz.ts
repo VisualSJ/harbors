@@ -46,8 +46,7 @@ const MANAGED_AGENT_ALWAYS_DENIED: ReadonlySet<string> = new Set([
   RPC_METHOD.NODE_CALL,
   RPC_METHOD.SESSION_DELETE,
   RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT,
-  'http.localImage',
-  'http.pluginAsset'
+  'http.localImage'
 ])
 
 const MANAGED_AGENT_BOT_ONLY_SESSION_OPS: ReadonlySet<string> = new Set([

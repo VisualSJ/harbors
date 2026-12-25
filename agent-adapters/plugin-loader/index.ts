@@ -1,10 +1,12 @@
 export {
   computeAgentPluginsFingerprint,
   computeFileSha256,
+  computeSinglePluginTreeFingerprint,
   createJsonlLineReader,
   loadAgentPluginsFromDirectory,
   probeExecutableOnPath,
   readAgentLinksFile,
+  resolveDefaultPluginDataRootDir,
   sanitizePluginAgentEvent,
   validateAgentPlugin,
   validateAgentPluginFolder,
@@ -13,6 +15,7 @@ export {
   type AgentPluginLoadError,
   type AgentPluginLoadResult,
   type LoadAgentPluginsOptions,
+  type ReusablePluginAdapterEntry,
   type ValidatePluginFolderResult
 } from './internal/loader.js'
 export {
@@ -31,5 +34,6 @@ export {
   resolveOfficialAgentKeyring,
   resolveOnlineRegistryUrl,
   signAgentPayloadEd25519,
-  verifyAgentPayloadEd25519
+  verifyAgentPayloadEd25519,
+  type FetchBoundedBytesOptions
 } from './internal/package-format.js'

@@ -9,39 +9,42 @@ import {
 } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { isIPv4 } from 'node:net'
 import path from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import {
   ADAPTER_API_VERSION,
-  AgentPluginManifestJsonSchema,
+  AgentPluginManifestStrictJsonSchema,
   AgentsIndexV1Schema,
+  buildHarborAgentPackageContentCanonical,
+  buildUnsignedAgentPackagePayload,
+  buildUnsignedAgentsIndexPayload,
   canonicalizeAgentJson,
-  compareSemver,
   createHarborError,
-  CUSTOM_ADAPTER_ID_REGEX,
   err,
-  evaluateAdapterCompatibility,
+  evaluateOnlineAgentUpdates,
   HARBOR_AGENT_PACKAGE_FORMAT,
-  HARBOR_AGENTS_INDEX_FORMAT,
   HARBOR_VERSION,
   HarborAgentPackageV1Schema,
+  isValidAdapterId,
   MAX_AGENTS_INDEX_BYTES,
   MAX_HARBOR_AGENT_PACKAGE_BYTES,
   MAX_HARBOR_AGENT_UNPACKED_BYTES,
+  MAX_ONLINE_PLUGIN_REDIRECT_HOPS,
   MIN_SUPPORTED_ADAPTER_API_MAJOR,
+  normalizePluginManifestForPackage,
   OFFICIAL_AGENT_PLUGIN_PUBLIC_KEY_PEM,
   ok,
-  type AgentCatalogEntry,
+  validateSafeOnlinePluginUrl,
   type AgentPackageSignature,
   type AgentPluginManifestJson,
-  type AgentPluginOnlineUpdateEntry,
   type AgentsIndexPluginEntry,
   type AgentsIndexV1,
   type HarborAgentPackageV1,
   type Result
 } from '@harbor/contracts'
 import { validateAgentPluginFolder } from './loader.js'
+
+export { evaluateOnlineAgentUpdates }
 
 export const DEFAULT_ONLINE_AGENTS_INDEX_URL =
   'https://itharbors.github.io/plugins/agents-index.json'
@@ -165,11 +168,7 @@ export function computeHarborAgentPackageContentSha256(
   manifest: AgentPluginManifestJson,
   bundle?: string
 ): string {
-  const canonical = canonicalizeAgentJson({
-    format: HARBOR_AGENT_PACKAGE_FORMAT,
-    manifest,
-    ...(bundle !== undefined ? { bundle } : {})
-  })
+  const canonical = buildHarborAgentPackageContentCanonical(manifest, bundle)
   return computeBufferSha256(Buffer.from(canonical, 'utf8'))
 }
 
@@ -182,7 +181,7 @@ export function encodeHarborAgentPackage(input: {
   readonly pkg: HarborAgentPackageV1
   readonly fileSha256: string
 }> {
-  const parsedManifest = AgentPluginManifestJsonSchema.safeParse(input.manifest)
+  const parsedManifest = AgentPluginManifestStrictJsonSchema.safeParse(input.manifest)
   if (!parsedManifest.success) {
     const issue = parsedManifest.error.issues[0]
     return err(
@@ -193,7 +192,7 @@ export function encodeHarborAgentPackage(input: {
     )
   }
   const manifest = parsedManifest.data
-  if (!CUSTOM_ADAPTER_ID_REGEX.test(manifest.id)) {
+  if (!isValidAdapterId(manifest.id)) {
     return err(
       createHarborError(
         'INVALID_ARGUMENT',
@@ -214,23 +213,14 @@ export function encodeHarborAgentPackage(input: {
     )
   }
 
-  const normalizedManifest: AgentPluginManifestJson =
-    driver === 'custom'
-      ? { ...manifest, driver: 'custom', entry: './index.mjs' }
-      : (() => {
-          const copy = { ...manifest, driver } as Record<string, unknown>
-          delete copy.entry
-          return copy as AgentPluginManifestJson
-        })()
-
+  const normalizedManifest = normalizePluginManifestForPackage(manifest)
   const bundle = driver === 'custom' ? input.bundle : undefined
   const sha256 = computeHarborAgentPackageContentSha256(normalizedManifest, bundle)
-  const unsignedPayload: Record<string, unknown> = {
-    format: HARBOR_AGENT_PACKAGE_FORMAT,
+  const unsignedPayload = buildUnsignedAgentPackagePayload({
     manifest: normalizedManifest,
-    ...(bundle !== undefined ? { bundle } : {}),
+    bundle,
     sha256
-  }
+  })
 
   let signature: AgentPackageSignature | undefined
   if (input.privateKeyPem) {
@@ -268,7 +258,7 @@ export function encodeHarborAgentPackage(input: {
     return err(
       createHarborError(
         'INVALID_ARGUMENT',
-        `插件包压缩体积 (${compressed.byteLength} bytes) 超出 4 MiB 上限`
+        `插件包压缩体积 (${compressed.byteLength} bytes) 超出 2 MiB 上限`
       )
     )
   }
@@ -293,7 +283,7 @@ export function decodeHarborAgentPackage(
     return err(
       createHarborError(
         'INVALID_ARGUMENT',
-        `插件包体积 (${compressedBytes.byteLength} bytes) 超出 4 MiB 上限`
+        `插件包体积 (${compressedBytes.byteLength} bytes) 超出 2 MiB 上限`
       )
     )
   }
@@ -340,7 +330,7 @@ export function decodeHarborAgentPackage(
   }
 
   const pkg = parsed.data
-  if (!CUSTOM_ADAPTER_ID_REGEX.test(pkg.manifest.id)) {
+  if (!isValidAdapterId(pkg.manifest.id)) {
     return err(
       createHarborError(
         'INVALID_ARGUMENT',
@@ -377,12 +367,11 @@ export function decodeHarborAgentPackage(
       return err(createHarborError('UNAUTHORIZED', `线上插件包 "${pkg.manifest.id}" 缺少官方 Ed25519 签名`))
     }
     const sigCheck = verifyAgentPayloadEd25519(
-      {
-        format: pkg.format,
+      buildUnsignedAgentPackagePayload({
         manifest: pkg.manifest,
-        ...(pkg.bundle !== undefined ? { bundle: pkg.bundle } : {}),
+        bundle: pkg.bundle,
         sha256: pkg.sha256
-      },
+      }),
       pkg.signature,
       options.trustedPublicKeyPems
     )
@@ -399,6 +388,7 @@ export async function installHarborAgentPackageToDirectory(
     readonly hostApiVersion?: string
     readonly minSupportedMajor?: number
     readonly harborVersion?: string
+    readonly keepBackup?: boolean
   }
 ): Promise<
   Result<{
@@ -406,10 +396,11 @@ export async function installHarborAgentPackageToDirectory(
     readonly version: string
     readonly destDir: string
     readonly entryFile?: string
+    readonly backupDir?: string
   }>
 > {
   const id = pkg.manifest.id
-  if (!CUSTOM_ADAPTER_ID_REGEX.test(id)) {
+  if (!isValidAdapterId(id)) {
     return err(createHarborError('INVALID_ARGUMENT', `非法插件 id "${id}"`))
   }
   const resolvedAgentsDir = path.resolve(agentsDir)
@@ -494,7 +485,7 @@ export async function installHarborAgentPackageToDirectory(
       throw cause
     }
 
-    if (movedExisting) {
+    if (movedExisting && !options?.keepBackup) {
       await rm(backupDir, { recursive: true, force: true }).catch(() => {})
     }
 
@@ -502,7 +493,8 @@ export async function installHarborAgentPackageToDirectory(
       pluginId: id,
       version: pkg.manifest.version,
       destDir,
-      ...(entryFile ? { entryFile } : {})
+      ...(entryFile ? { entryFile } : {}),
+      ...(movedExisting && options?.keepBackup ? { backupDir } : {})
     })
   } catch (cause) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
@@ -515,62 +507,95 @@ export async function installHarborAgentPackageToDirectory(
   }
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (lower === 'localhost' || lower === '::1') return true
-  return isIPv4(lower) && lower.startsWith('127.')
+export function assertSafeRegistryUrl(
+  rawUrl: string,
+  options?: { readonly allowLoopback?: boolean }
+): Result<URL> {
+  const checked = validateSafeOnlinePluginUrl(rawUrl, options)
+  if (!checked.ok) {
+    return err(createHarborError('INVALID_ARGUMENT', checked.message))
+  }
+  return ok(checked.url)
 }
 
-export function assertSafeRegistryUrl(rawUrl: string): Result<URL> {
-  let parsed: URL
-  try {
-    parsed = new URL(rawUrl.trim())
-  } catch {
-    return err(createHarborError('INVALID_ARGUMENT', `无效的线上插件源 URL：${rawUrl}`))
-  }
-  if (parsed.username || parsed.password) {
-    return err(createHarborError('INVALID_ARGUMENT', '线上插件源 URL 禁止包含内嵌认证凭据'))
-  }
-  if (parsed.protocol === 'https:') {
-    return ok(parsed)
-  }
-  if (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)) {
-    return ok(parsed)
-  }
-  return err(
-    createHarborError(
-      'INVALID_ARGUMENT',
-      `线上插件源必须使用 HTTPS（仅本机回环测试允许 http://127.0.0.1）：${rawUrl}`
-    )
-  )
+export interface FetchBoundedBytesOptions {
+  readonly allowLoopback?: boolean
+  readonly fetchImpl?: typeof fetch
 }
 
 export async function fetchBoundedBytes(
   rawUrl: string,
   maxBytes: number,
-  timeoutMs = 15_000
+  timeoutMs = 15_000,
+  fetchOptions?: FetchBoundedBytesOptions
 ): Promise<Result<Buffer>> {
-  const urlCheck = assertSafeRegistryUrl(rawUrl)
-  if (!urlCheck.ok) return urlCheck
-
-  let response: Response
-  try {
-    response = await fetch(urlCheck.value, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs)
-    })
-  } catch (cause) {
-    return err(
-      createHarborError(
-        'UNAVAILABLE',
-        `请求线上插件源失败（${rawUrl}）：${cause instanceof Error ? cause.message : String(cause)}`
-      )
-    )
+  const initialCheck = validateSafeOnlinePluginUrl(rawUrl, {
+    allowLoopback: fetchOptions?.allowLoopback
+  })
+  if (!initialCheck.ok) {
+    return err(createHarborError('INVALID_ARGUMENT', initialCheck.message))
   }
 
-  if (response.url) {
-    const finalCheck = assertSafeRegistryUrl(response.url)
-    if (!finalCheck.ok) return finalCheck
+  // Only allow loopback redirects if the initial URL itself was loopback (and caller allowed it).
+  const allowLoopback =
+    fetchOptions?.allowLoopback !== undefined
+      ? fetchOptions.allowLoopback && initialCheck.isLoopback
+      : initialCheck.isLoopback
+  const fetchFn = fetchOptions?.fetchImpl ?? fetch
+
+  let currentUrl = initialCheck.url
+  let response: Response | undefined
+
+  for (let hop = 0; hop <= MAX_ONLINE_PLUGIN_REDIRECT_HOPS; hop += 1) {
+    try {
+      response = await fetchFn(currentUrl, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs)
+      })
+    } catch (cause) {
+      return err(
+        createHarborError(
+          'UNAVAILABLE',
+          `请求线上插件源失败（${rawUrl}）：${cause instanceof Error ? cause.message : String(cause)}`
+        )
+      )
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {})
+      if (hop >= MAX_ONLINE_PLUGIN_REDIRECT_HOPS) {
+        return err(
+          createHarborError(
+            'INVALID_ARGUMENT',
+            `线上插件源重定向次数超出 ${MAX_ONLINE_PLUGIN_REDIRECT_HOPS} 跳上限（${rawUrl}）`
+          )
+        )
+      }
+      const location = response.headers.get('location')?.trim()
+      if (!location) {
+        return err(
+          createHarborError('UNAVAILABLE', `线上插件源返回 HTTP ${response.status} 但缺少 Location 头`)
+        )
+      }
+      let nextHref: string
+      try {
+        nextHref = new URL(location, currentUrl).href
+      } catch {
+        return err(createHarborError('INVALID_ARGUMENT', `无效的重定向目标 URL：${location}`))
+      }
+      const hopCheck = validateSafeOnlinePluginUrl(nextHref, { allowLoopback })
+      if (!hopCheck.ok) {
+        return err(createHarborError('INVALID_ARGUMENT', hopCheck.message))
+      }
+      currentUrl = hopCheck.url
+      continue
+    }
+
+    break
+  }
+
+  if (!response) {
+    return err(createHarborError('UNAVAILABLE', `请求线上插件源未收到响应（${rawUrl}）`))
   }
 
   if (!response.ok) {
@@ -586,6 +611,7 @@ export async function fetchBoundedBytes(
   if (contentLengthHeader) {
     const declared = Number.parseInt(contentLengthHeader, 10)
     if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => {})
       return err(
         createHarborError(
           'INVALID_ARGUMENT',
@@ -640,9 +666,25 @@ export async function fetchVerifiedAgentsIndex(options?: {
   readonly registryUrl?: string
   readonly trustedPublicKeyPems?: readonly string[]
   readonly timeoutMs?: number
-}): Promise<Result<{ readonly index: AgentsIndexV1; readonly registryUrl: string }>> {
+  readonly fetchImpl?: typeof fetch
+}): Promise<
+  Result<{
+    readonly index: AgentsIndexV1
+    readonly registryUrl: string
+    readonly allowLoopback: boolean
+  }>
+> {
   const registryUrl = resolveOnlineRegistryUrl(options?.registryUrl)
-  const fetched = await fetchBoundedBytes(registryUrl, MAX_AGENTS_INDEX_BYTES, options?.timeoutMs)
+  const initialCheck = validateSafeOnlinePluginUrl(registryUrl)
+  if (!initialCheck.ok) {
+    return err(createHarborError('INVALID_ARGUMENT', initialCheck.message))
+  }
+  const allowLoopback = initialCheck.isLoopback
+
+  const fetched = await fetchBoundedBytes(registryUrl, MAX_AGENTS_INDEX_BYTES, options?.timeoutMs, {
+    allowLoopback,
+    fetchImpl: options?.fetchImpl
+  })
   if (!fetched.ok) return fetched
 
   let rawJson: unknown
@@ -669,11 +711,10 @@ export async function fetchVerifiedAgentsIndex(options?: {
   }
 
   const index = parsed.data
-  const unsignedIndex: Record<string, unknown> = {
-    format: HARBOR_AGENTS_INDEX_FORMAT,
-    ...(index.generatedAt !== undefined ? { generatedAt: index.generatedAt } : {}),
+  const unsignedIndex = buildUnsignedAgentsIndexPayload({
+    generatedAt: index.generatedAt,
     plugins: index.plugins
-  }
+  })
 
   const sigRes = verifyAgentPayloadEd25519(
     unsignedIndex,
@@ -682,91 +723,19 @@ export async function fetchVerifiedAgentsIndex(options?: {
   )
   if (!sigRes.ok) return sigRes
 
-  return ok({ index, registryUrl })
-}
-
-export function evaluateOnlineAgentUpdates(
-  index: AgentsIndexV1,
-  catalog: readonly AgentCatalogEntry[],
-  options?: {
-    readonly hostApiVersion?: string
-    readonly minSupportedMajor?: number
-    readonly harborVersion?: string
+  for (const entry of index.plugins) {
+    const dlCheck = validateSafeOnlinePluginUrl(entry.downloadUrl, { allowLoopback })
+    if (!dlCheck.ok) {
+      return err(
+        createHarborError(
+          'INVALID_ARGUMENT',
+          `线上索引插件 "${entry.id}" downloadUrl 不安全：${dlCheck.message}`
+        )
+      )
+    }
   }
-): readonly AgentPluginOnlineUpdateEntry[] {
-  const hostApiVersion = options?.hostApiVersion ?? ADAPTER_API_VERSION
-  const minSupportedMajor = options?.minSupportedMajor ?? MIN_SUPPORTED_ADAPTER_API_MAJOR
-  const harborVersion = options?.harborVersion ?? HARBOR_VERSION
-  const byKind = new Map(catalog.map((entry) => [entry.kind, entry]))
 
-  return index.plugins.map((plugin): AgentPluginOnlineUpdateEntry => {
-    const local = byKind.get(plugin.id)
-    const localVersion = local?.version ?? null
-    const compat = evaluateAdapterCompatibility({
-      adapterApiVersion: plugin.adapterApiVersion,
-      minHarborVersion: plugin.minHarborVersion,
-      hostApiVersion,
-      minSupportedMajor,
-      harborVersion
-    })
-
-    if (!compat.compatible) {
-      return {
-        id: plugin.id,
-        displayName: plugin.displayName,
-        description: plugin.description,
-        ...(plugin.descriptionZh ? { descriptionZh: plugin.descriptionZh } : {}),
-        localVersion,
-        remoteVersion: plugin.version,
-        adapterApiVersion: plugin.adapterApiVersion,
-        ...(plugin.minHarborVersion ? { minHarborVersion: plugin.minHarborVersion } : {}),
-        ...(plugin.icon ? { icon: plugin.icon } : {}),
-        downloadUrl: plugin.downloadUrl,
-        sha256: plugin.sha256,
-        size: plugin.size,
-        status:
-          compat.reason === 'incompatible_plugin_too_old'
-            ? 'incompatible_plugin_too_old'
-            : 'incompatible_host_too_old',
-        message: compat.message
-      }
-    }
-
-    if (!localVersion) {
-      return {
-        id: plugin.id,
-        displayName: plugin.displayName,
-        description: plugin.description,
-        ...(plugin.descriptionZh ? { descriptionZh: plugin.descriptionZh } : {}),
-        localVersion: null,
-        remoteVersion: plugin.version,
-        adapterApiVersion: plugin.adapterApiVersion,
-        ...(plugin.minHarborVersion ? { minHarborVersion: plugin.minHarborVersion } : {}),
-        ...(plugin.icon ? { icon: plugin.icon } : {}),
-        downloadUrl: plugin.downloadUrl,
-        sha256: plugin.sha256,
-        size: plugin.size,
-        status: 'available_install'
-      }
-    }
-
-    const cmp = compareSemver(plugin.version, localVersion)
-    return {
-      id: plugin.id,
-      displayName: plugin.displayName,
-      description: plugin.description,
-      ...(plugin.descriptionZh ? { descriptionZh: plugin.descriptionZh } : {}),
-      localVersion,
-      remoteVersion: plugin.version,
-      adapterApiVersion: plugin.adapterApiVersion,
-      ...(plugin.minHarborVersion ? { minHarborVersion: plugin.minHarborVersion } : {}),
-      ...(plugin.icon ? { icon: plugin.icon } : {}),
-      downloadUrl: plugin.downloadUrl,
-      sha256: plugin.sha256,
-      size: plugin.size,
-      status: cmp !== null && cmp > 0 ? 'update_available' : 'up_to_date'
-    }
-  })
+  return ok({ index, registryUrl, allowLoopback })
 }
 
 export async function downloadVerifiedOnlinePackage(
@@ -774,12 +743,18 @@ export async function downloadVerifiedOnlinePackage(
   options?: {
     readonly trustedPublicKeyPems?: readonly string[]
     readonly timeoutMs?: number
+    readonly allowLoopback?: boolean
+    readonly fetchImpl?: typeof fetch
   }
 ): Promise<Result<HarborAgentPackageV1>> {
   const downloaded = await fetchBoundedBytes(
     entry.downloadUrl,
     MAX_HARBOR_AGENT_PACKAGE_BYTES,
-    options?.timeoutMs
+    options?.timeoutMs,
+    {
+      allowLoopback: options?.allowLoopback,
+      fetchImpl: options?.fetchImpl
+    }
   )
   if (!downloaded.ok) return downloaded
 

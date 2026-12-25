@@ -246,13 +246,10 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 
 远程工作台调用 `daemon.plugins` 或 `hub.manage.confirmDeviceTrust` 前须协商 `workbench-management-v1`。跨机中转逐段检查能力交集，缺少能力时仅拒绝相应操作。能力不代表授权，目标主机仍校验实时信任状态。现有 CLI 与本机后台使用同包入口。
 
-本人可通过可信工作台或人工 CLI 管理目标主机插件。远程工作台仅允许查询状态、按当前 revision 重启或回滚、按 revision 和 generation 启停业务插件。跨机经 `node.call` 转发到选定主机，不通过此通道下载或安装插件代码。所有入口校验操作来源、目标、签名和版本，拒绝受管进程。前端脚本使用随机 revision 地址及 SHA-256 SRI 校验。
+根据 [ADR-0020](../adr/ADR-0020-two-package-protocol-compatibility.md) 与 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)，早期 `plugins-v1` 前后端动态 `<script>` 热补丁与 `/api/plugins` HTTP 脚本路由已退役（请求 `/api/plugins*` 固定返回 `404`）；`daemon.plugins` 完整保留 V1 RPC 协议兼容外壳，专门用于本机或全信任工作台查询与切换内置业务模块（`task`、`bot`）的主机级启停状态（持久化于 `config/business-v1.json`），所有入口严格拒绝受管 Agent 子进程：
 
-- `status` 仅在显式传入 `businessVersion: 1` 时，为 task、bot 增加可选 business。旧宿主缺字段表示未知，离线不视作停用。本人经 CLI 或任一可信工作台可写 `setEnabled`，要求版本 1、id、enabled 和当前 revision、generation。冲突不自动重试。详见[兼容性评审](business-plugin-control.md)。
-- `status` 返回各槽位 id、revision、rollback 和已安装端的 version、hash。frontend 另含 integrity 与 generation。后端单独更新保持前端 generation 不变。
-- `install` 接收 archive 字符串。外层为 payload 字符串和 Base64 编码的 Ed25519 signature，签名对象为原始 payload 的 UTF-8 字节。清单定义在 `contracts/wire/internal/plugins.ts`，要求 id、version、sdk=1、protocol（task 为 3，其他插件为 1）及至少一端 frontend（js、css）或 backend（ESM）。不允许额外字段。
-- `restart`、`rollback`、`uninstall` 接收 id，提供 revision 时校验当前版本。`restart` 可指定 side 为 frontend、backend 或 both。上述操作及 install 成功返回状态列表。并发变更被拒绝。
-- `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`（或轮换 keyring `config/publishers.d/`、`config/publisher-keyring.json`，强制校验属主 UID、禁软链与禁 group/world 写权限），可选签名吊销列表位于 `config/revoked-versions.json`（被吊销版本在 `install`、重启恢复与 `rollback` 全路径均被拒），签名包与当前/上一组版本指针位于 `config/plugins-v1/`。`GET /api/plugins/<id>/<uuid>.js` 绑定本地会话鉴权（接受 `Authorization: Bearer <session>` 或由已认证 `GET /api/plugins` 下发的 `HttpOnly; SameSite=Strict; Path=/api/plugins` Cookie，未授权返回 `401`）；前端加载插件 CSS 前强制校验 `cssIntegrity` SHA-256 完整性。详见[插件发布指南](../guides/usage/plugin-releases.md)。
+- `status` 仅在显式传入 `businessVersion: 1` 时，为 `task`、`bot` 增加可选 `business`（`{ version: 1, generation, enabled, execution }`），各内置槽位 `revision` 固定为 `"builtin"`。旧宿主缺 `business` 字段表示未知，离线不视作停用。本人经可信工作台「设置 → 通用 → 功能模块」或 RPC 可写 `setEnabled`，要求 `businessVersion: 1`、`id`（`task` \| `bot`）、`enabled` 及当前 `revision`、`generation`（CAS 冲突不自动重试）。详见[业务插件控制协议](business-plugin-control.md)。
+- `install`、`restart`、`rollback`、`uninstall`、`assets` 等旧动态热补丁子动作仅保留 V1 协议错误码兼容，不再加载外部前端 JS/CSS；Agent 适配器的 `.harbor-agent` 单文件打包与免重启在线/本地热更统一通过 `agent.plugins` RPC 与 `harbor agent` CLI 提供，详见[动态 Agent 插件系统规范](../guides/contributing/agent-plugin-system.md)。
 
 ## 聊天附件
 

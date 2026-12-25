@@ -337,6 +337,151 @@ describe('M6 & ADR-0023: Release signing, SRI, .harbor-agent online signature ga
     }
   })
 
+  it('SEC-11: blocks HTTPS -> loopback/link-local 302 redirects and loopback downloadUrls in HTTPS indices before any request touches loopback', async () => {
+    const workRoot = await makeTempDir('hb-sec11-ssrf-')
+    const agentsDir = path.join(workRoot, 'agents')
+    const kp = generateKeyPairSync('ed25519')
+    const trustedPriv = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const trustedPub = kp.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+
+    let loopbackHits = 0
+    const loopbackProbe = createServer((_req, res) => {
+      loopbackHits += 1
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"secret":"leaked"}')
+    })
+    loopbackProbe.listen(0, '127.0.0.1')
+    await once(loopbackProbe, 'listening')
+
+    try {
+      const probePort = (loopbackProbe.address() as { port: number }).port
+
+      // Build a real signed index whose downloadUrl maliciously points at http://127.0.0.1:<probePort>
+      const poisonDir = path.join(workRoot, 'poison-dist')
+      await packOnlineAgents({
+        rootDir: process.cwd(),
+        outDir: poisonDir,
+        plugin: 'generic',
+        version: '0.3.0',
+        baseUrl: `http://127.0.0.1:${probePort}`,
+        privateKeyPem: trustedPriv
+      })
+      const signedLoopbackIndexBytes = await readFile(path.join(poisonDir, 'agents-index.json'))
+
+      let redirectTarget = `http://127.0.0.1:${probePort}/secret`
+      let mode: 'redirect' | 'redirect-loop' | 'poison-download-url' = 'redirect'
+
+      const stubFetch: typeof fetch = async (input, init) => {
+        expect(init?.redirect).toBe('manual')
+        const url = input instanceof URL ? input : new URL(String(input))
+        if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') {
+          // If hop validation ever failed to block before fetch, hit the real loopback probe!
+          return fetch(url, init)
+        }
+        if (mode === 'redirect') {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: redirectTarget }
+          })
+        }
+        if (mode === 'redirect-loop') {
+          const hopNum = Number.parseInt(url.searchParams.get('hop') ?? '0', 10) + 1
+          return new Response(null, {
+            status: 302,
+            headers: { Location: `https://plugins.example.com/agents-index.json?hop=${hopNum}` }
+          })
+        }
+        return new Response(signedLoopbackIndexBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+
+      const mgr = createAgentPluginManager({
+        registry: createAgentRegistry(),
+        agentsDir,
+        onlineRegistryUrl: 'https://plugins.example.com/agents-index.json',
+        onlineTrustedPublicKeys: [trustedPub],
+        fetchImpl: stubFetch,
+        importModule: nativeEsmImport
+      })
+
+      // 1. HTTPS -> 302 http://127.0.0.1:<port>/secret blocked with 0 loopback hits
+      redirectTarget = `http://127.0.0.1:${probePort}/secret`
+      const downgradeHttp = await mgr.checkUpdates(true)
+      expect(downgradeHttp.ok).toBe(false)
+      if (!downgradeHttp.ok) {
+        expect(downgradeHttp.error.code).toBe('INVALID_ARGUMENT')
+      }
+      expect(loopbackHits).toBe(0)
+
+      // 2. HTTPS -> 302 https://127.0.0.1:<port>/secret blocked with 0 loopback hits
+      redirectTarget = `https://127.0.0.1:${probePort}/secret`
+      const downgradeHttpsLoopback = await mgr.checkUpdates(true)
+      expect(downgradeHttpsLoopback.ok).toBe(false)
+      expect(loopbackHits).toBe(0)
+
+      // 3. HTTPS -> 302 http://localhost:<port>/secret & [::1] & IPv6-mapped / fe80::/10 link-local & 169.254.169.254 all blocked
+      for (const target of [
+        `http://localhost:${probePort}/secret`,
+        `http://[::1]:${probePort}/secret`,
+        `https://[::ffff:127.0.0.1]:${probePort}/secret`,
+        'https://[::ffff:0.0.0.1]/index.json',
+        'https://[fe81::1]/index.json',
+        'https://[febf::1]/index.json',
+        'http://169.254.169.254/latest/meta-data/',
+        'https://169.254.169.254/latest/meta-data/'
+      ]) {
+        redirectTarget = target
+        const blocked = await mgr.checkUpdates(true)
+        expect(blocked.ok).toBe(false)
+      }
+      for (const directBadUrl of [
+        'https://[::ffff:0.0.0.1]/index.json',
+        'https://[fe81::1]/index.json',
+        'https://[febf::1]/index.json'
+      ]) {
+        const directBlocked = await mgr.checkUpdates(true, directBadUrl)
+        expect(directBlocked.ok).toBe(false)
+      }
+      expect(loopbackHits).toBe(0)
+
+      // 4. Redirect chain > 5 hops rejected cleanly
+      mode = 'redirect-loop'
+      const loopRes = await mgr.checkUpdates(true)
+      expect(loopRes.ok).toBe(false)
+      if (!loopRes.ok) {
+        expect(loopRes.error.message).toContain('5')
+      }
+
+      // 5. Signed HTTPS index containing loopback downloadUrl is rejected before downloading
+      mode = 'poison-download-url'
+      const poisonIndexRes = await mgr.checkUpdates(true)
+      expect(poisonIndexRes.ok).toBe(false)
+      const poisonInstallRes = await mgr.installOnline('generic', true)
+      expect(poisonInstallRes.ok).toBe(false)
+
+      process.env.HARBOR_AGENT_PLUGIN_PUBLIC_KEYS = trustedPub
+      try {
+        const cliPoisonRes = await runAgentCommand({
+          subcommand: 'update',
+          positionals: ['generic'],
+          flags: { registry: 'https://plugins.example.com/agents-index.json' },
+          json: true,
+          harborHome: path.join(workRoot, 'cli-home'),
+          fetchImpl: stubFetch
+        } as Parameters<typeof runAgentCommand>[0])
+        expect(cliPoisonRes.exitCode).toBe(1)
+      } finally {
+        delete process.env.HARBOR_AGENT_PLUGIN_PUBLIC_KEYS
+      }
+
+      expect(loopbackHits).toBe(0)
+    } finally {
+      loopbackProbe.closeAllConnections()
+      loopbackProbe.close()
+    }
+  })
+
   it('enforces package decompression bomb limits, blocks @harbor/* imports in external plugins, and rejects nested symlinks or 0o022 write bits with 0 code execution', async () => {
     const root = await makeTempDir('hb-m6-adapters-')
     const agentsDir = path.join(root, 'agents')

@@ -9,9 +9,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   createAgentPluginManager,
   createAgentRegistry,
+  decodeHarborAgentPackage,
   encodeHarborAgentPackage,
   readModelOptions
 } from '../../../../agent-adapters/index.js'
+import {
+  MAX_HARBOR_AGENT_PACKAGE_BASE64_CHARS,
+  MAX_HARBOR_AGENT_PACKAGE_BYTES
+} from '@harbor/contracts'
 import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
 import { packOnlineAgents } from '../../../../scripts/pack-online-agents.mjs'
 import { nativeEsmImport } from './native-esm-import.js'
@@ -65,8 +70,10 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
     for (const pkg of packed.packages) {
       expect(existsSync(pkg.outPath)).toBe(true)
       expect(pkg.size).toBeGreaterThan(100)
-      expect(pkg.size).toBeLessThan(4 * 1024 * 1024)
+      expect(pkg.size).toBeLessThan(2 * 1024 * 1024)
     }
+    expect(MAX_HARBOR_AGENT_PACKAGE_BYTES).toBe(2 * 1024 * 1024)
+    expect(MAX_HARBOR_AGENT_PACKAGE_BASE64_CHARS).toBeLessThan(4 * 1024 * 1024)
 
     const registry = createAgentRegistry()
     const baselineCodexVersion = registry.getAdapter('codex')!.manifest.version!
@@ -444,5 +451,161 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
       server.closeAllConnections()
       server.close()
     }
+  })
+
+  it('P1-4 & P1-5 & P1-1: enforces 2 MiB package cap, verifies Ed25519 signature on --existing-index merge, cleans stale temp dirs, and serializes concurrent installLink calls', async () => {
+    const root = await makeTempDir('hb-p14-p15-')
+    const outAll = path.join(root, 'out-all')
+    const outSingle = path.join(root, 'out-single')
+
+    // 1. P1-4: > 2 MiB compressed package bytes rejected immediately
+    const oversized = Buffer.alloc(MAX_HARBOR_AGENT_PACKAGE_BYTES + 1, 0x41)
+    const oversizeDecoded = decodeHarborAgentPackage(oversized)
+    expect(oversizeDecoded.ok).toBe(false)
+    if (!oversizeDecoded.ok) {
+      expect(oversizeDecoded.error.message).toContain('2 MiB')
+    }
+
+    // 2. P1-5: packOnlineAgents merges verified --existing-index and rejects tampered/unsigned/rogue indices
+    const trustedKp = generateKeyPairSync('ed25519')
+    const rogueKp = generateKeyPairSync('ed25519')
+    const trustedPriv = trustedKp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const roguePriv = rogueKp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+
+    const initialAll = await packOnlineAgents({
+      rootDir: process.cwd(),
+      outDir: outAll,
+      plugin: 'all',
+      version: '0.2.0',
+      privateKeyPem: trustedPriv
+    })
+    expect(initialAll.index.plugins).toHaveLength(5)
+
+    // Valid single-plugin update merges with verified existing index -> keeps all 5 entries!
+    const mergedSingle = await packOnlineAgents({
+      rootDir: process.cwd(),
+      outDir: outSingle,
+      plugin: 'codex',
+      version: '0.2.5',
+      privateKeyPem: trustedPriv,
+      existingIndexPath: initialAll.indexPath
+    })
+    expect(mergedSingle.index.plugins).toHaveLength(5)
+    expect(mergedSingle.index.plugins.find((p) => p.id === 'codex')?.version).toBe('0.2.5')
+    expect(mergedSingle.index.plugins.find((p) => p.id === 'claude')?.version).toBe('0.2.0')
+
+    // Tampered existing-index.json MUST fail signature verification
+    const tamperedIndexPath = path.join(root, 'tampered-index.json')
+    const tamperedObj = JSON.parse(await readFile(initialAll.indexPath, 'utf8')) as {
+      plugins: Array<{ downloadUrl: string }>
+    }
+    tamperedObj.plugins[0]!.downloadUrl = 'https://evil.example.com/pwn.harbor-agent'
+    await writeFile(tamperedIndexPath, JSON.stringify(tamperedObj), 'utf8')
+    await expect(
+      packOnlineAgents({
+        rootDir: process.cwd(),
+        outDir: path.join(root, 'out-tampered'),
+        plugin: 'codex',
+        version: '0.2.6',
+        privateKeyPem: trustedPriv,
+        existingIndexPath: tamperedIndexPath
+      })
+    ).rejects.toThrow(/signature verification/i)
+
+    // Rogue-key-signed existing-index.json MUST be rejected when packing with trustedPriv
+    const rogueOut = path.join(root, 'out-rogue')
+    const roguePacked = await packOnlineAgents({
+      rootDir: process.cwd(),
+      outDir: rogueOut,
+      plugin: 'generic',
+      version: '0.2.0',
+      privateKeyPem: roguePriv
+    })
+    await expect(
+      packOnlineAgents({
+        rootDir: process.cwd(),
+        outDir: path.join(root, 'out-rogue-merge'),
+        plugin: 'codex',
+        version: '0.2.6',
+        privateKeyPem: trustedPriv,
+        existingIndexPath: roguePacked.indexPath
+      })
+    ).rejects.toThrow(/signature verification/i)
+
+    // 3. P1-1: Startup cleanup removes .staging-* / .backup-* / .rollback-* while preserving .plugin-data,
+    // and concurrent installLink calls serialize without losing entries in agent-links.json
+    const agentsDir = path.join(root, 'managed-agents')
+    const linksFilePath = path.join(root, 'agent-links.json')
+    await mkdir(path.join(agentsDir, '.staging-leftover-123'), { recursive: true, mode: 0o700 })
+    await mkdir(path.join(agentsDir, '.backup-leftover-456'), { recursive: true, mode: 0o700 })
+    await mkdir(path.join(agentsDir, '.rollback-leftover-789'), { recursive: true, mode: 0o700 })
+    await mkdir(path.join(agentsDir, '.plugin-data', 'keep-me'), { recursive: true, mode: 0o700 })
+
+    const linkDirs = await Promise.all(
+      ['conc-a', 'conc-b', 'conc-c'].map(async (id) => {
+        const dir = path.join(root, id)
+        await mkdir(dir, { recursive: true, mode: 0o700 })
+        await writeFile(
+          path.join(dir, 'adapter.json'),
+          JSON.stringify({
+            id,
+            displayName: id,
+            version: '0.1.0',
+            adapterApiVersion: '1.0',
+            description: id,
+            driver: 'pty',
+            defaultCommand: 'sh'
+          }),
+          { mode: 0o600 }
+        )
+        return dir
+      })
+    )
+
+    const registry = createAgentRegistry()
+    const manager = createAgentPluginManager({
+      registry,
+      agentsDir,
+      linksFilePath,
+      importModule: nativeEsmImport
+    })
+
+    const concurrentResults = await Promise.all(
+      linkDirs.map((dir) => manager.installLink(dir, true))
+    )
+    expect(concurrentResults.every((r) => r.ok)).toBe(true)
+
+    const persistedLinks = await manager.getLinkedDirs()
+    expect(persistedLinks).toHaveLength(3)
+    expect(existsSync(path.join(agentsDir, '.staging-leftover-123'))).toBe(false)
+    expect(existsSync(path.join(agentsDir, '.backup-leftover-456'))).toBe(false)
+    expect(existsSync(path.join(agentsDir, '.rollback-leftover-789'))).toBe(false)
+    expect(existsSync(path.join(agentsDir, '.plugin-data', 'keep-me'))).toBe(true)
+
+    // 4. Slow network fetch in checkUpdates MUST NOT hold mutationQueue or block registry.catalog()!
+    let releaseSlowFetch!: (res: Response) => void
+    const slowRegistry = createAgentRegistry()
+    const slowManager = createAgentPluginManager({
+      registry: slowRegistry,
+      agentsDir,
+      linksFilePath,
+      onlineRegistryUrl: 'https://plugins.example.com/agents-index.json',
+      onlineTrustedPublicKeys: [trustedKp.publicKey.export({ type: 'spki', format: 'pem' }).toString()],
+      fetchImpl: () =>
+        new Promise<Response>((resolve) => {
+          releaseSlowFetch = resolve
+        }),
+      importModule: nativeEsmImport
+    })
+    const pendingCheck = slowManager.checkUpdates(true)
+    const catalogWhileFetching = await slowRegistry.catalog()
+    expect(catalogWhileFetching.some((c) => c.kind === 'conc-a')).toBe(true)
+    releaseSlowFetch(
+      new Response(await readFile(initialAll.indexPath), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    )
+    expect((await pendingCheck).ok).toBe(true)
   })
 })

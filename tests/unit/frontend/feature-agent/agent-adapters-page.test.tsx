@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentPluginsResult } from '@harbor/contracts'
 import { AgentPicker, formatRejectedAdapterOptions } from '../../../../frontend/agent-ui/index.js'
 import { t } from '../../../../frontend/design-system/index.js'
-import { AgentAdaptersPage } from '../../../../frontend/feature-agent/index.js'
+import { AgentAdaptersPage, joinBrowseChildPath } from '../../../../frontend/feature-agent/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
@@ -255,8 +255,10 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       Object.defineProperty(fileInput, 'files', { value: [fakeFile], configurable: true })
       await act(async () => {
         fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+        await vi.waitFor(() => {
+          expect(installPkgSpy).toHaveBeenCalledWith(Buffer.from(pkgBytes).toString('base64'), '')
+        })
       })
-      expect(installPkgSpy).toHaveBeenCalledWith(Buffer.from(pkgBytes).toString('base64'), '')
 
       // 2. Click [Check online updates] -> renders [Hot-update to v0.2.0] on Claude & host upgrade warning on Codex
       const checkBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
@@ -402,6 +404,56 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
         await Promise.resolve()
       })
       expect(input.value).toBe('/custom/my-adapter')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('P3-3: joins Windows backslash and POSIX slash remote directory paths accurately during directory browsing', async () => {
+    expect(joinBrowseChildPath('/Users/dev', 'Projects')).toBe('/Users/dev/Projects')
+    expect(joinBrowseChildPath('/', 'Users')).toBe('/Users')
+    expect(joinBrowseChildPath('C:\\', 'Users')).toBe('C:\\Users')
+    expect(joinBrowseChildPath('C:\\Users\\dev', 'Adapters')).toBe('C:\\Users\\dev\\Adapters')
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({
+      ok: true,
+      value: SAMPLE_SNAPSHOT
+    })
+    const listDirsSpy = vi
+      .spyOn(useWorkspacesStore.getState(), 'listDirectories')
+      .mockResolvedValue({
+        ok: true,
+        value: {
+          path: 'C:\\Users\\dev',
+          parent: 'C:\\Users',
+          directories: ['Adapters'],
+          nextOffset: null
+        }
+      })
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
+      })
+      const addBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersAddFolder'))
+      )!
+      await act(async () => addBtn.click())
+
+      const browseBtn = [
+        ...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box button')
+      ].find((b) => b.textContent?.includes(t('prefs.adaptersBrowse')))!
+      await act(async () => browseBtn.click())
+
+      const dirItem = document.querySelector<HTMLButtonElement>('.hb-adapters-browser__item')!
+      expect(dirItem).not.toBeNull()
+      await act(async () => dirItem.click())
+
+      expect(listDirsSpy).toHaveBeenLastCalledWith('C:\\Users\\dev\\Adapters', undefined, undefined, '')
+      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box input')!
+      expect(input.value).toBe('C:\\Users\\dev\\Adapters')
     } finally {
       act(() => root.unmount())
     }

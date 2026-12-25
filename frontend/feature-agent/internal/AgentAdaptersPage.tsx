@@ -56,15 +56,32 @@ function resolveSafeAdapterIconKey(icon: string | undefined, kind: string): Scop
   }
 }
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer)
-  const chunkSize = 0x8000
-  const chunks: string[] = []
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize)
-    chunks.push(String.fromCharCode(...slice))
+function readFileAsBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const result = reader.result
+      if (typeof result !== 'string') {
+        reject(new Error('Failed to read package file as Data URL'))
+        return
+      }
+      const commaIdx = result.indexOf(',')
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result)
+    }
+    reader.onerror = () => {
+      reject(reader.error ?? new Error('Failed to read package file'))
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+export function joinBrowseChildPath(parentPath: string, childName: string): string {
+  const usesBackslash = parentPath.includes('\\') || /^[A-Za-z]:$/.test(parentPath)
+  const sep = usesBackslash ? '\\' : '/'
+  if (parentPath.endsWith('/') || parentPath.endsWith('\\')) {
+    return `${parentPath}${childName}`
   }
-  return btoa(chunks.join(''))
+  return `${parentPath}${sep}${childName}`
 }
 
 function reasonLabelKey(reason: AgentPluginRejectReason): I18nKey {
@@ -259,11 +276,10 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
     setActionBusy(true)
     setInstallingPkg(true)
     try {
-      const buffer = await file.arrayBuffer()
+      const base64 = await readFileAsBase64(file)
       if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) {
         return
       }
-      const base64 = arrayBufferToBase64(buffer)
       const res = await installPluginPackage(base64, activeHost)
       if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) {
         return
@@ -508,8 +524,7 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
               {browseDir.directories.length > 0 ? (
                 <div className="hb-adapters-browser__list">
                   {browseDir.directories.map((dirName) => {
-                    const sep = browseDir.path.endsWith('/') ? '' : '/'
-                    const childPath = `${browseDir.path}${sep}${dirName}`
+                    const childPath = joinBrowseChildPath(browseDir.path, dirName)
                     return (
                       <button
                         key={dirName}

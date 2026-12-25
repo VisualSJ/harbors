@@ -8,9 +8,9 @@
 
 目标主机在已认证的管理入口协商 `businessVersion: 1`，持久化 `task`、`bot` 的启停选择。首次安装和无选择文件的旧安装默认双开。手机、电脑与人工 CLI 使用相同的版本及冲突校验。受管进程不能自行启停插件。
 
-- `daemon.plugins` 的 `status` 查询发行版本。`restart`、`rollback`、`uninstall` 均可能切换代码，不能表示停用。
-- 本地代理的静态资源入口与管理操作分离。脚本 URL 不暴露运行状态。各端通过已认证的目标主机管理入口提交 `setEnabled`。
-- [本地插件脚本](../../scripts/plugins.mjs) 维护严格动作白名单，支持 `enable` 和 `disable`：先读取目标主机状态，再携带 `revision` 与 `generation` 两个版本标识写入，保留既有错误码和权限检查。
+- `daemon.plugins` 的 `status` 查询内置业务模块（`task`、`bot`）的版本与启用状态（固定 `revision: "builtin"`；详见 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)）。
+- 本地工作台与跨机全信任工作台均通过已认证的目标主机 `daemon.plugins` 管理入口提交 `setEnabled`（旧 `/api/plugins` 动态脚本路由与 `scripts/plugins.mjs` 已随 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md) 退役）。
+- 切换启停前先读取目标主机 `status`（`businessVersion: 1`），再携带 `revision` 与 `generation` 两个版本标识发起 CAS 写入，保留既有错误码和权限检查。
 - 跨机管理由目标主机核验本人身份并执行。隐藏本地页面不改变目标主机运行状态。
 
 ---

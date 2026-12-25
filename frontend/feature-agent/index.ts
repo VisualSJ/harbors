@@ -1,5 +1,5 @@
 export { agentPlugin } from './internal/plugin.js'
-export { AgentAdaptersPage } from './internal/AgentAdaptersPage.js'
+export { AgentAdaptersPage, joinBrowseChildPath } from './internal/AgentAdaptersPage.js'
 export { AgentLauncher, type AgentLauncherProps } from './internal/AgentLauncher.js'
 export { GlobalRunPage } from './internal/GlobalRunPage.js'
 export {

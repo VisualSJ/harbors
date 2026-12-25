@@ -298,13 +298,12 @@ describe('M2.1 composite RPC sub-action resolution and authorization', () => {
 })
 
 describe('M2.1 non-RPC actions authorization', () => {
-  it('covers all 10 NON_RPC_AUTHZ_ACTIONS', () => {
+  it('covers all 9 NON_RPC_AUTHZ_ACTIONS', () => {
     expect(Object.values(NON_RPC_AUTHZ_ACTIONS).sort()).toEqual([
       'attachment.read',
       'attachment.upload',
       'event.subscribe',
       'http.localImage',
-      'http.pluginAsset',
       'pty.data',
       'pty.fencedWrite',
       'pty.flow',
@@ -333,11 +332,9 @@ describe('M2.1 non-RPC actions authorization', () => {
 
     // HTTP local resources are strictly local_only for remote devices
     expect(authorizeAction({ subject: remoteWith(FULL_DEVICE_CAPABILITIES), action: NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE })).toMatchObject({ allowed: false, code: 'LOCAL_ONLY' })
-    expect(authorizeAction({ subject: remoteWith(FULL_DEVICE_CAPABILITIES), action: NON_RPC_AUTHZ_ACTIONS.HTTP_PLUGIN_ASSET })).toMatchObject({ allowed: false, code: 'LOCAL_ONLY' })
 
     // Local admin allowed for HTTP local resources
     expect(authorizeAction({ subject: { kind: 'local_admin' }, action: NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE }).allowed).toBe(true)
-    expect(authorizeAction({ subject: { kind: 'local_admin' }, action: NON_RPC_AUTHZ_ACTIONS.HTTP_PLUGIN_ASSET }).allowed).toBe(true)
   })
 })
 

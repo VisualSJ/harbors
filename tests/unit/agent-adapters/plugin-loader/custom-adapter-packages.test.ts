@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -10,8 +11,10 @@ import {
 } from '../../../../agent-adapters/adapter-registry/index.js'
 import {
   loadAgentPluginsFromDirectory,
+  resolveDefaultPluginDataRootDir,
   sanitizePluginAgentEvent
 } from '../../../../agent-adapters/plugin-loader/index.js'
+import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
 import { nativeEsmImport } from './native-esm-import.js'
 
 const tempDirs: string[] = []
@@ -606,5 +609,274 @@ export function createAdapter() {
     expect(events.find((e) => e.type === 'message.delta')?.turnId).toBe(hostTurnId)
     expect(events.find((e) => e.type === 'turn.finished')?.turnId).toBe(hostTurnId)
     await spawned.value.stop()
+  })
+
+  it('CI-1 regression: single-level /tmp/<dir> agentsDir falls back to <agentsDir>/.plugin-data instead of escaping ../../ to /data', async () => {
+    const singleLevelTmp = `/tmp/hb-ci1-single-${randomUUID()}`
+    tempDirs.push(singleLevelTmp)
+    const pkgDir = path.join(singleLevelTmp, 'linux-tmp-agent')
+    await mkdir(pkgDir, { recursive: true, mode: 0o700 })
+
+    expect(resolveDefaultPluginDataRootDir('/tmp/hb-single-dir')).toBe(
+      path.join(path.resolve('/tmp/hb-single-dir'), '.plugin-data')
+    )
+    expect(resolveDefaultPluginDataRootDir('/home/dev/.harbor/config/agents')).toBe(
+      path.resolve('/home/dev/.harbor/data/plugins')
+    )
+
+    await writeFile(
+      path.join(pkgDir, 'adapter.json'),
+      JSON.stringify({
+        id: 'linux-tmp-agent',
+        displayName: 'Linux Tmp Agent',
+        version: '0.1.0',
+        adapterApiVersion: '1.0',
+        description: 'Verifies single-level /tmp dataDir containment',
+        driver: 'custom',
+        entry: './index.mjs',
+        defaultCommand: 'sh'
+      }),
+      { mode: 0o600 }
+    )
+    await writeFile(
+      path.join(pkgDir, 'index.mjs'),
+      `
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+export function createAdapter(ctx) {
+  writeFileSync(join(ctx.dataDir, 'probe.txt'), ctx.dataDir, 'utf8')
+  return {
+    async spawnStructured() {
+      return { ok: false, error: { code: 'UNAVAILABLE', message: 'stub' } }
+    }
+  }
+}
+`,
+      { mode: 0o600 }
+    )
+
+    const registry = createAgentRegistry()
+    const manager = createAgentPluginManager({
+      registry,
+      agentsDir: singleLevelTmp,
+      linksFilePath: path.join(singleLevelTmp, 'agent-links.json'),
+      importModule: nativeEsmImport
+    })
+
+    expect(manager.dataRootDir).toBe(path.join(path.resolve(singleLevelTmp), '.plugin-data'))
+    const snap1 = await manager.snapshot(true)
+    expect(snap1.rejected).toEqual([])
+    expect(
+      existsSync(path.join(singleLevelTmp, '.plugin-data', 'linux-tmp-agent', 'probe.txt'))
+    ).toBe(true)
+
+    // Subsequent rescan skips hidden `.plugin-data` directory without rejecting it
+    const snap2 = await manager.reloadSnapshot(true)
+    expect(snap2.rejected).toEqual([])
+    expect(snap2.catalog.some((c) => c.kind === 'linux-tmp-agent')).toBe(true)
+  })
+
+  it('P1-1: preserves untouched plugin A generation & instance when installing/updating plugin B, and reloads --link plugin on same-version helper edit', async () => {
+    const root = await makeTempDir('hb-p11-isolation-')
+    const agentsDir = path.join(root, 'config', 'agents')
+    const linksFile = path.join(root, 'config', 'agent-links.json')
+    const linkedADir = await makeTempDir('hb-p11-link-a-')
+    const linkedBDir = await makeTempDir('hb-p11-link-b-')
+    await mkdir(agentsDir, { recursive: true, mode: 0o700 })
+
+    let loadCountA = 0
+    const writePluginA = async (helperLabel: string) => {
+      await writeFile(
+        path.join(linkedADir, 'adapter.json'),
+        JSON.stringify({
+          id: 'plugin-a',
+          displayName: 'Plugin A',
+          version: '0.1.0',
+          adapterApiVersion: '1.0',
+          description: 'Linked plugin A',
+          driver: 'custom',
+          entry: './index.mjs',
+          defaultCommand: 'sh',
+          modelInput: 'catalog'
+        }),
+        { mode: 0o600 }
+      )
+      await writeFile(
+        path.join(linkedADir, 'helper.txt'),
+        helperLabel,
+        { mode: 0o600 }
+      )
+      await writeFile(
+        path.join(linkedADir, 'index.mjs'),
+        `
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+export function createAdapter(ctx) {
+  const tag = readFileSync(join(ctx.pluginDir, 'helper.txt'), 'utf8').trim()
+  return {
+    async listModels() { return [{ name: 'a-' + tag, levels: [] }] },
+    async spawnStructured() { throw new Error('unused') }
+  }
+}
+`,
+        { mode: 0o600 }
+      )
+    }
+
+    const writePluginB = async (ver: string) => {
+      await writeFile(
+        path.join(linkedBDir, 'adapter.json'),
+        JSON.stringify({
+          id: 'plugin-b',
+          displayName: 'Plugin B',
+          version: ver,
+          adapterApiVersion: '1.0',
+          description: 'Linked plugin B',
+          driver: 'pty',
+          defaultCommand: 'sh'
+        }),
+        { mode: 0o600 }
+      )
+    }
+
+    await writePluginA('v1')
+    await writePluginB('0.1.0')
+
+    const registry = createAgentRegistry()
+    const manager = createAgentPluginManager({
+      registry,
+      agentsDir,
+      linksFilePath: linksFile,
+      importModule: async (url) => {
+        if (url.includes(path.basename(linkedADir))) {
+          loadCountA += 1
+        }
+        return nativeEsmImport(url)
+      }
+    })
+
+    const resA = await manager.installLink(linkedADir, true)
+    expect(resA.ok).toBe(true)
+    const genAInitial = registry.getGeneration!('plugin-a')
+    const instanceAInitial = registry.getAdapter('plugin-a')
+    expect(loadCountA).toBe(1)
+
+    // Install unrelated plugin B -> plugin A MUST NOT be re-imported or generation-bumped!
+    const resB = await manager.installLink(linkedBDir, true)
+    expect(resB.ok).toBe(true)
+    expect(registry.getGeneration!('plugin-a')).toBe(genAInitial)
+    expect(registry.getAdapter('plugin-a')).toBe(instanceAInitial)
+    expect(loadCountA).toBe(1)
+
+    // Update plugin B & uninstall plugin B -> plugin A STILL untouched!
+    await writePluginB('0.2.0')
+    await manager.snapshot(true)
+    expect(registry.getGeneration!('plugin-a')).toBe(genAInitial)
+    expect(loadCountA).toBe(1)
+
+    // Now edit ONLY helper.txt inside --link plugin A WITHOUT changing version ("0.1.0")!
+    await writeFile(path.join(linkedADir, 'helper.txt'), 'v2-same-semver', { mode: 0o600 })
+    const genBBefore = registry.getGeneration!('plugin-b')
+    await manager.snapshot(true)
+
+    expect(loadCountA).toBe(2)
+    expect(registry.getGeneration!('plugin-a')).toBe(genAInitial + 1)
+    expect(registry.getGeneration!('plugin-b')).toBe(genBBefore)
+    expect((await readModelOptions(registry, 'plugin-a'))[0]?.models).toEqual([
+      { name: 'a-v2-same-semver', levels: [] }
+    ])
+  })
+
+  it('P2-1 & P2-2: enforces strict manifest schema in validate/pack vs lenient runtime loading, ignores .git, and rejects node_modules symlinks consistently', async () => {
+    const root = await makeTempDir('hb-p21-p22-')
+    const pluginDir = path.join(root, 'strict-check-agent')
+    await mkdir(path.join(pluginDir, '.git', 'hooks'), { recursive: true, mode: 0o700 })
+    // Symlink inside .git is ignored by both CLI validate and Daemon loader
+    const gitTarget = path.join(root, 'git-hook-sample')
+    await writeFile(gitTarget, 'echo ok\n', { mode: 0o600 })
+    await symlink(gitTarget, path.join(pluginDir, '.git', 'hooks', 'pre-commit'))
+
+    // 1. Misspelled field (`suportsResume` instead of `supportsResume`) -> rejected by `validate` (.strict()), tolerated by runtime loader (.passthrough())
+    await writeFile(
+      path.join(pluginDir, 'adapter.json'),
+      JSON.stringify({
+        id: 'strict-check-agent',
+        displayName: 'Strict Check Agent',
+        version: '0.1.0',
+        adapterApiVersion: '1.0',
+        description: 'Tests strict vs passthrough schema',
+        driver: 'acp',
+        defaultCommand: 'sh',
+        suportsResume: true
+      }),
+      { mode: 0o600 }
+    )
+
+    const strictVal = await runAgentCommand({
+      subcommand: 'validate',
+      positionals: [pluginDir],
+      flags: {},
+      json: true
+    })
+    expect(strictVal.exitCode).toBe(1)
+    expect(strictVal.error?.message).toContain('suportsResume')
+
+    const runtimeLoad = await loadAgentPluginsFromDirectory(root)
+    expect(runtimeLoad.loaded.map((a) => a.kind)).toEqual(['strict-check-agent'])
+    // Normalized ACP defaults match between contracts normalizer and loader
+    expect(runtimeLoad.loaded[0]?.manifest).toMatchObject({
+      supportsResume: false,
+      supportsInterrupt: true,
+      supportsConfig: true
+    })
+
+    // Fix typo -> CLI validate passes (ignoring .git symlink) and matches normalized ACP defaults
+    await writeFile(
+      path.join(pluginDir, 'adapter.json'),
+      JSON.stringify({
+        id: 'strict-check-agent',
+        displayName: 'Strict Check Agent',
+        version: '0.1.0',
+        adapterApiVersion: '1.0',
+        description: 'Tests strict vs passthrough schema',
+        driver: 'acp',
+        defaultCommand: 'sh'
+      }),
+      { mode: 0o600 }
+    )
+    const fixedVal = await runAgentCommand({
+      subcommand: 'validate',
+      positionals: [pluginDir],
+      flags: {},
+      json: true
+    })
+    expect(fixedVal.exitCode).toBe(0)
+    expect(fixedVal.data).toMatchObject({
+      valid: true,
+      manifest: {
+        supportsResume: false,
+        supportsInterrupt: true,
+        supportsConfig: true
+      }
+    })
+
+    // 2. Add symlink inside node_modules -> BOTH CLI `validate` and Daemon `loadAgentPluginsFromDirectory` reject with `harbor agent pack` hint!
+    await mkdir(path.join(pluginDir, 'node_modules', '.bin'), { recursive: true, mode: 0o700 })
+    await symlink(gitTarget, path.join(pluginDir, 'node_modules', '.bin', 'tool-sym'))
+
+    const valWithNmSymlink = await runAgentCommand({
+      subcommand: 'validate',
+      positionals: [pluginDir],
+      flags: {},
+      json: true
+    })
+    expect(valWithNmSymlink.exitCode).toBe(1)
+    expect(valWithNmSymlink.error?.message).toContain('node_modules')
+    expect(valWithNmSymlink.error?.message).toContain('harbor agent pack')
+
+    const daemonWithNmSymlink = await loadAgentPluginsFromDirectory(root)
+    expect(daemonWithNmSymlink.loaded).toHaveLength(0)
+    expect(daemonWithNmSymlink.rejected[0]?.message).toContain('node_modules')
+    expect(daemonWithNmSymlink.rejected[0]?.message).toContain('harbor agent pack')
   })
 })

@@ -21,6 +21,7 @@ export interface PackOnlineAgentsOptions {
   readonly privateKeyPem?: string
   readonly privateKeyPath?: string
   readonly existingIndexPath?: string
+  readonly trustedPublicKeyPems?: readonly string[]
   readonly generatedAt?: string
 }
 
@@ -38,6 +39,7 @@ export interface PackOnlineAgentsResult {
       readonly version: string
       readonly adapterApiVersion: string
       readonly minHarborVersion?: string
+      readonly driver?: 'custom' | 'acp' | 'pty'
       readonly icon?: string
       readonly downloadUrl: string
       readonly sha256: string
@@ -54,15 +56,20 @@ export interface PackOnlineAgentsResult {
   readonly publicKeyPem: string
 }
 
-export function canonicalizeAgentJson(value: unknown): string
-export function sha256Hex(bytes: Buffer | Uint8Array | string): string
-export function computeEd25519KeyFingerprint(publicKeyPemOrObj: unknown): string
-export function signPayloadEd25519(
-  payloadWithoutSig: Record<string, unknown>,
-  privateKeyPem: string
-): {
-  readonly keyFingerprint: string
-  readonly alg: 'ed25519'
-  readonly sig: string
-}
+export function packSingleBuiltinAdapter(input: {
+  readonly rootDir: string
+  readonly adapterRelDir: string
+  readonly versionOverride?: string
+  readonly privateKeyPem: string
+  readonly baseUrl?: string
+}): Promise<{
+  readonly id: string
+  readonly version: string
+  readonly fileName: string
+  readonly bytes: Buffer
+  readonly fileSha256: string
+  readonly pkg: unknown
+  readonly indexEntry: PackOnlineAgentsResult['index']['plugins'][number]
+}>
+
 export function packOnlineAgents(options?: PackOnlineAgentsOptions): Promise<PackOnlineAgentsResult>

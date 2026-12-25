@@ -29,7 +29,7 @@
 
 ### 2.2 统一 `.harbor-agent` 单文件包、内置引擎同构覆盖与 `ctx.dataDir`
 
-1. **`HarborAgentPackageV1`（`<id>-<version>.harbor-agent`）**：采用 `node:zlib` Gzip 压缩的 UTF-8 JSON 单文件（压缩上限 `4 MiB`，解压上限 `16 MiB`防解压炸弹）：
+1. **`HarborAgentPackageV1`（`<id>-<version>.harbor-agent`）**：采用 `node:zlib` Gzip 压缩的 UTF-8 JSON 单文件（压缩上限 `2 MiB` 以保证 Base64 编码后安全低于 Hub / Peer E2EE `4 MiB` 帧上限，解压上限 `16 MiB` 防解压炸弹）：
    `{ format: "harbor-agent-v1", manifest, bundle?, sha256, signature? }`。
    本地打包（`harbor agent pack`）与本地/跨机全信任传包安装（`installPackage`）校验内容 `sha256` 但不强制要求签名；线上更新通道（`checkUpdates` / `installOnline`）**强制校验官方发布公钥环（Official Ed25519 Keyring）的规范化 JSON 数字签名**。
 2. **内置 5 大引擎同构化与零缓存覆盖/恢复**：
@@ -46,7 +46,7 @@
    - **`online idle` 会话**（无在途 Turn 且无待决审批）：适配器产出新 `generation` 时立即静默 `hibernate` 回收旧子进程，下一条消息自动用新版 Adapter 唤醒；
    - **`running` / `waiting_approval` 在途会话**：不断连、不杀进程，标记 `draining = true` 并凭自身句柄快照保留 `interrupt` 与可恢复退出语义，待当前 Turn 正常结束回到 `idle` 边界时立即自动 `hibernate` 切入新版；
    - **引用归零销毁**：旧版 `IAgentAdapter` 的活跃句柄与在途创建引用归零后调用 `await prevAdapter.dispose?.()`，并清理该 `kind` 的配额与命令缓存。
-3. **严守 `SEC-01` Zero-Egress 的按需在线热更**：严禁任何启动自检或后台定时轮询外网；仅在用户显式点击工作台 `[检查线上更新]` / `[热更至 vX.Y.Z]` 或执行 `harbor agent update` 时，由后端 Daemon 按 HTTPS（或本机回环测试源）拉取 `<= 1 MiB` 的签名索引 `agents-index.json` 与 `<= 4 MiB` 的签名 `.harbor-agent` 包，验签通过后原子热切换并向全端广播 `settings.changed`、`node.changed(topic: "catalog")` 与受影响会话的 `session.updated`。
+3. **严守 `SEC-01` Zero-Egress 的按需在线热更**：严禁任何启动自检或后台定时轮询外网；仅在用户显式点击工作台 `[检查线上更新]` / `[热更至 vX.Y.Z]` 或执行 `harbor agent update` 时，由后端 Daemon 按 HTTPS（`redirect: "manual"` 逐跳防回环/内网降级，仅初始回环测试源放行回环 `http:`）拉取 `<= 1 MiB` 的签名索引 `agents-index.json` 与 `<= 2 MiB` 的签名 `.harbor-agent` 包，验签通过后原子热切换并向全端广播 `settings.changed`、`node.changed(topic: "catalog")` 与受影响会话的 `session.updated`。
 
 ---
 

@@ -103,49 +103,118 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     if (inflight) return inflight
 
     const existingHandle = registry.activeStructured.get(sessionId)
+    let drainingHandoverHandle: ActiveStructuredHandle | undefined
     if (existingHandle) {
-      return existingHandle.stopping
-        ? err(createHarborError('CONFLICT', 'Agent is stopping'))
-        : ok(existingHandle)
+      if (existingHandle.stopping) {
+        return err(createHarborError('CONFLICT', 'Agent is stopping'))
+      }
+      const cur = sessionService.getSession(sessionId)
+      if (
+        existingHandle.draining &&
+        !existingHandle.sending &&
+        !existingHandle.turn &&
+        existingHandle.approvals.size === 0 &&
+        cur &&
+        cur.management === 'active' &&
+        (cur.status === 'idle' || cur.status === 'error') &&
+        registry.canResume(cur)
+      ) {
+        drainingHandoverHandle = existingHandle
+      } else {
+        return ok(existingHandle)
+      }
     }
 
-    const session = sessionService.getSession(sessionId)
     const forRetry = wakeOptions?.forRetry === true
-    const fresh =
-      !session?.externalSessionId &&
-      !session?.resumable &&
-      (forRetry || Boolean(session?.capabilities?.includes('send')))
-    const wakeableStatus =
-      session?.status === 'dormant' ||
-      session?.status === 'error' ||
-      (forRetry && session?.status === 'running')
-    if (
-      !session ||
-      session.agentMode !== 'structured' ||
-      !session.agentKind ||
-      (!fresh && (!session.resumable || !session.externalSessionId)) ||
-      session.management === 'archived' ||
-      !wakeableStatus
-    ) {
-      return err(
-        createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
-      )
-    }
-
-    const adapter = agentRegistry.getAdapter(session.agentKind)
-    if (!adapter?.supportsStructured || (!fresh && !registry.supportsResume(session.agentKind))) {
-      return err(
-        createHarborError(
-          'UNAVAILABLE',
-          `Agent adapter "${session.agentKind}" is unavailable. Install or enable the adapter and retry.`
+    if (!drainingHandoverHandle) {
+      const preSession = sessionService.getSession(sessionId)
+      const preFresh =
+        !preSession?.externalSessionId &&
+        !preSession?.resumable &&
+        (forRetry || Boolean(preSession?.capabilities?.includes('send')))
+      const preWakeable =
+        preSession?.status === 'dormant' ||
+        preSession?.status === 'error' ||
+        (forRetry && preSession?.status === 'running')
+      if (
+        !preSession ||
+        preSession.agentMode !== 'structured' ||
+        !preSession.agentKind ||
+        (!preFresh && (!preSession.resumable || !preSession.externalSessionId)) ||
+        preSession.management === 'archived' ||
+        !preWakeable
+      ) {
+        return err(
+          createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
         )
-      )
+      }
+      const preAdapter = agentRegistry.getAdapter(preSession.agentKind)
+      if (
+        !preAdapter?.supportsStructured ||
+        (!preFresh && !registry.supportsResume(preSession.agentKind))
+      ) {
+        return err(
+          createHarborError(
+            'UNAVAILABLE',
+            `Agent adapter "${preSession.agentKind}" is unavailable. Install or enable the adapter and retry.`
+          )
+        )
+      }
     }
-
-    const externalId = session.externalSessionId
-    const spawnGeneration = agentRegistry.getGeneration?.(session.agentKind) ?? 1
 
     const resumePromise = (async (): Promise<Result<ActiveStructuredHandle>> => {
+      if (drainingHandoverHandle) {
+        const beforeStatus = sessionService.getSession(sessionId)?.status
+        const stopped = await registry.stopHandle(sessionId, drainingHandoverHandle)
+        if (!stopped.ok) return stopped
+        const afterStop = sessionService.getSession(sessionId)
+        if (afterStop && beforeStatus === 'idle' && afterStop.status === 'idle') {
+          const recorded = eventBridge.recordAndPublishEvent(sessionId, afterStop.workspaceId, {
+            type: 'session.status',
+            status: 'dormant',
+            reason: 'Adapter updated; switching to new adapter generation'
+          })
+          if (!recorded.ok) return recorded
+        }
+      }
+
+      const session = sessionService.getSession(sessionId)
+      const fresh =
+        !session?.externalSessionId &&
+        !session?.resumable &&
+        (forRetry || Boolean(session?.capabilities?.includes('send')))
+      const wakeableStatus =
+        session?.status === 'dormant' ||
+        session?.status === 'error' ||
+        (forRetry && session?.status === 'running')
+      if (
+        !session ||
+        session.agentMode !== 'structured' ||
+        !session.agentKind ||
+        (!fresh && (!session.resumable || !session.externalSessionId)) ||
+        session.management === 'archived' ||
+        !wakeableStatus
+      ) {
+        return err(
+          createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
+        )
+      }
+
+      const adapter = agentRegistry.getAdapter(session.agentKind)
+      if (
+        !adapter?.supportsStructured ||
+        (!fresh && !registry.supportsResume(session.agentKind))
+      ) {
+        return err(
+          createHarborError(
+            'UNAVAILABLE',
+            `Agent adapter "${session.agentKind}" is unavailable. Install or enable the adapter and retry.`
+          )
+        )
+      }
+
+      const externalId = session.externalSessionId
+      const spawnGeneration = agentRegistry.getGeneration?.(session.agentKind) ?? 1
       // Snapshot previously selected config values before spawning the fresh process
       const priorConfigOptions = fresh ? [] : getSavedConfig(sessionId)
       const savedConfigSelections = new Map<string, string>()
