@@ -1974,6 +1974,11 @@
   margin-top: 18px;
 }
 
+@container (max-width: 510px) or (max-height: 430px) {
+  /* Keep the trigger and its 20px SVG overhang inside the scrolling dock. */
+  .hb-chat__composer-wrap--with-perch { margin-top: 43px; }
+}
+
 .hb-chat__autocomplete {
   position: absolute;
   left: 0;

@@ -540,10 +540,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const settingsHost = resourceHost(activeBotId || activeWorkspaceId)
   const remoteDefaults = useDefaults(settingsHost && daemonIdentity, settingsHost, reconnectEpoch)
-  const ptyOnlyAgents = useMemo(
-    () => catalog.filter((entry) => !entry.supportsStructured && entry.supportsPty && entry.installed),
-    [catalog]
-  )
   const writableHosts = useMemo(() => network.hosts.filter(host => {
     const peer = nodes.status?.peers.find(p => p.nodeId === host.id)
     return peer && peer.peerGrant !== 'read' && peer.peerGrant !== 'none'
@@ -1322,7 +1318,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     targetKey: JSON.stringify([scope, activePage?.id, tools.focusedSessionId, pageHistory.frame?.view])
   })
   const { handleCreateTaskSession, handleNewProjectChat, handleNewBotChat,
-    handleNewTerminal, handleLaunchPtyPlugin } = commands
+    handleNewTerminal } = commands
   const handleAgentCreated = (session: SessionRecord) => {
     useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session })
     commands.open(session.sessionId)
@@ -1497,19 +1493,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           })}
         </PluginBoundary>
       )) : undefined}
-      onExpandSidebar={() => showSessions()}
-      onSearch={() => {
-        if (overlaySessions) {
-          setSessionsOpen(false)
-        }
-        setSearching(true)
-      }}
-      onOpenSettings={() => {
-        if (overlaySessions) {
-          setSessionsOpen(false)
-        }
-        openSettings({ section: 'appearance', browse: true })
-      }}
     />
   )
 
@@ -2070,13 +2053,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const activeId = activeResource(feature)
     const branch: ResourceBranch = {
       status: id => summaries.get(feature.root + ':' + id) ?? resourceSummary(sessions.filter(row => feature.resourceId(row) === id), localNodeId),
-      wrap(id, name, row, create) {
+      wrap(id, name, row) {
         const key = feature.root + ':' + id
         const expanded = explorer.isExpanded(key, activeId === id)
         if (expanded && !pickerMemory.has(key)) pickerMemory.set(key, {})
         return <ResourceRow key={id} name={name} expanded={expanded}
           readOnly={localConnected && !isHostOffline(id) && !canMutateHost(id)}
-          toggle={() => explorer.expand(key, !expanded, activeId === id)} row={row} create={create}>
+          toggle={() => explorer.expand(key, !expanded, activeId === id)} row={row}>
           {expanded && <SessionBranch feature={feature} id={id} name={name}
             sessions={sessions} sessionsById={sessionsById} workspacesById={workspacesById} botsById={botsById}
             workers={workersByParentSessionId} orphanParents={orphanParentByWorkerId}
@@ -2168,13 +2151,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                       workspaces, projectSessions, onAddProject: handleOpenProjectModal,
                       onSelectProject: handleSelectWorkspace, onRemoveProject: handleRequestRemoveWorkspace,
                       onNewTerminal: handleNewTerminal, onNewProjectChat: handleNewProjectChat,
-                      onImportExternal: handleOpenImportExternal, onPtyAgent: handleLaunchPtyPlugin,
-                      ptyFor: id => {
-                        const host = resourceHost(id)
-                        if (!host) return ptyOnlyAgents
-                        const entries = host === settingsHost ? remoteDefaults.catalog : pluginsByHost[host]?.snapshot?.catalog
-                        return entries?.filter(entry => !entry.supportsStructured && entry.supportsPty && entry.installed) ?? []
-                      }
                     }}>
                       <BotExplorerAdapter.Provider value={{ bots, conversations, onSelectBot: handleSelectBot,
                         onNewBotChat: id => { void handleNewBotChat(id) } }}>

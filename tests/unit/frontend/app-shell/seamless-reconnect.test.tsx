@@ -1040,7 +1040,7 @@ it('browses other resources without selecting, replacing the session or losing i
     const hash = location.hash
     await click('.hb-resource__head > button:first-child')
     await click('.hb-rail-scroll button[aria-label="Bots"]')
-    await click('.hb-scope-rail__top > button:last-child')
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true })) })
     const sameSession = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results button')]
       .find(button => button.textContent?.includes('Chat 1'))
     await act(async () => sameSession!.click())
@@ -1052,7 +1052,13 @@ it('browses other resources without selecting, replacing the session or losing i
     let finish!: (session: SessionRecord) => void
     const delayed = new Promise<SessionRecord>(resolve => { finish = resolve })
     const create = vi.spyOn(useBotsStore.getState(), 'createConversation').mockReturnValueOnce(delayed)
-    await click('.hb-resource__head > .hb-btn')
+    expect(el.querySelector('.hb-resource__head > .hb-btn')).toBeNull()
+    await act(async () => {
+      el.querySelector('.hb-resource__head .hb-sidebar__details')!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 })
+      )
+    })
+    await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click())
     expect(create).toHaveBeenCalledWith(LOCAL_BOT.botId, '')
     await click('.hb-resource__head button[aria-expanded]')
     expect(el.querySelector('.hb-session-picker')?.textContent).toContain('Other')
@@ -1088,7 +1094,7 @@ it('hosts a third session resource with its own selection, membership and create
         select, create: { label: 'sidebar.addProject', run: () => create(ctx.activeId) }
       }),
       Explorer: ({ ctx, select }) => ctx.branch.wrap('today', 'Today',
-        <button data-review onClick={() => select('today')}>Today</button>, null)
+        <button data-review onClick={() => select('today')}>Today</button>)
     }
   }
   const el = document.body.appendChild(document.createElement('div'))

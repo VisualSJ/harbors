@@ -104,6 +104,18 @@ export const agentPlugin = {
       Page: ResourceRootsPage
     }
   ] satisfies SettingSection[],
+  overlays: [
+    {
+      id: 'agent.external-import',
+      render: (ctx) => <AgentExternalImportOverlay ctx={ctx} />
+    }
+  ] satisfies ShellOverlay[]
+} as const
+
+export const usagePlugin = {
+  id: 'harbor.usage',
+  label: 'quota.buttonAria',
+  panels: [],
   chromeWidgets: [
     {
       id: 'agent.quota',
@@ -114,11 +126,5 @@ export const agentPlugin = {
           <QuotaMenu hosts={ctx.hosts} defaultHost={ctx.activeHost} compact={ctx.compact} />
         ) : null
     }
-  ] satisfies ShellChromeWidget[],
-  overlays: [
-    {
-      id: 'agent.external-import',
-      render: (ctx) => <AgentExternalImportOverlay ctx={ctx} />
-    }
-  ] satisfies ShellOverlay[]
+  ] satisfies ShellChromeWidget[]
 } as const
