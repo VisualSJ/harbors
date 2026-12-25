@@ -1,5 +1,12 @@
-import { CHAT_ATTACHMENT_LIMITS as limits, CHAT_IMAGE_TYPES, CHAT_TEXT_TYPES } from '../../primitives/index.js'
-import type { AgentEvent } from './agent-events.js'
+import {
+  CHAT_ATTACHMENT_LIMITS as limits,
+  CHAT_IMAGE_TYPES,
+  CHAT_TEXT_TYPES,
+  type ChatAttachmentMeta
+} from '../../primitives/index.js'
+import type { AgentEvent, WorkerNotice } from './agent-events.js'
+
+const encoder = new TextEncoder()
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -10,18 +17,189 @@ const optionalText = (value: unknown) => value === undefined || text(value)
 const id = (value: unknown) => typeof value === 'string' && !!value.trim()
 const oneOf = (value: unknown, ...allowed: string[]) => typeof value === 'string' && allowed.includes(value)
 
+function parseAttachmentMeta(item: unknown): ChatAttachmentMeta | undefined {
+  if (!object(item)) return undefined
+  const attId = item.id
+  const name = item.name
+  const mimeType = item.mimeType
+  const size = item.size
+  const kind = item.kind
+  if (
+    typeof attId !== 'string' ||
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(attId) ||
+    typeof name !== 'string' ||
+    !name.trim() ||
+    encoder.encode(name).byteLength > 255 ||
+    /[\x00-\x1f\x7f/\\]/.test(name) ||
+    !id(mimeType) ||
+    typeof mimeType !== 'string' ||
+    typeof size !== 'number' ||
+    !Number.isSafeInteger(size) ||
+    size <= 0
+  ) {
+    return undefined
+  }
+  if (kind === 'image') {
+    if (size > limits.image || !oneOf(mimeType, ...CHAT_IMAGE_TYPES)) return undefined
+    return { id: attId, name, mimeType, size, kind: 'image' }
+  }
+  if (kind === 'file') {
+    if (size > limits.file || !oneOf(mimeType, 'application/pdf', ...CHAT_TEXT_TYPES)) {
+      return undefined
+    }
+    return { id: attId, name, mimeType, size, kind: 'file' }
+  }
+  return undefined
+}
+
 function validAttachments(value: unknown) {
   if (value === undefined) return true
   let total = 0
   return Array.isArray(value) && value.length <= limits.count && value.every(item => {
-    if (!object(item) || Object.keys(item).length !== 5 || typeof item.id !== 'string' ||
-        !/^[a-zA-Z0-9_-]{1,128}$/.test(item.id) || typeof item.name !== 'string' || !item.name.trim() ||
-        new TextEncoder().encode(item.name).byteLength > 255 || /[\x00-\x1f\x7f/\\]/.test(item.name) ||
-        !id(item.mimeType) || typeof item.size !== 'number' || !Number.isSafeInteger(item.size) ||
-        item.size <= 0 || (total += item.size) > limits.total) return false
-    return item.kind === 'image' ? item.size <= limits.image && oneOf(item.mimeType, ...CHAT_IMAGE_TYPES)
-      : item.kind === 'file' && item.size <= limits.file && oneOf(item.mimeType, 'application/pdf', ...CHAT_TEXT_TYPES)
+    if (!object(item) || Object.keys(item).length !== 5) return false
+    const parsed = parseAttachmentMeta(item)
+    return !!parsed && (total += parsed.size) <= limits.total
   })
+}
+
+export function sanitizeTurnStartedAttachments(value: unknown): ChatAttachmentMeta[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined
+  const out: ChatAttachmentMeta[] = []
+  let total = 0
+  for (const item of value) {
+    if (out.length >= limits.count) break
+    const parsed = parseAttachmentMeta(item)
+    if (!parsed || total + parsed.size > limits.total) continue
+    total += parsed.size
+    out.push(parsed)
+  }
+  return out.length > 0 ? out : undefined
+}
+
+export function isValidWorkerNotice(value: unknown): value is WorkerNotice {
+  return (
+    object(value) &&
+    id(value.worker) &&
+    text(value.title) &&
+    Number.isSafeInteger(value.seq) &&
+    oneOf(value.outcome, 'completed', 'failed', 'waiting_input', 'interrupted') &&
+    optionalText(value.dispatchId)
+  )
+}
+
+export interface SalvageTurnEnvelopeContext {
+  readonly maxEnvelopeBytes: number
+  readonly sessionId: string
+  readonly workspaceId: string
+  readonly seq: number
+  readonly timestampMs: number
+}
+
+const TRUNCATED_PROMPT_SUFFIX = '\n\n…[内容过长已截断]'
+
+function safeUtf16Prefix(input: string, end: number): string {
+  if (end <= 0) return ''
+  if (end >= input.length) return input
+  const code = input.charCodeAt(end - 1)
+  const safeEnd = code >= 0xd800 && code <= 0xdbff ? end - 1 : end
+  return safeEnd > 0 ? input.slice(0, safeEnd) : ''
+}
+
+export function salvageTurnStartedEvent(
+  raw: unknown,
+  budget?: SalvageTurnEnvelopeContext
+): Extract<AgentEvent, { type: 'turn.started' }> | undefined {
+  if (!object(raw) || raw.type !== 'turn.started' || !id(raw.turnId)) return undefined
+  const turnId = String(raw.turnId).trim()
+  const clientMessageId =
+    typeof raw.clientMessageId === 'string' && raw.clientMessageId
+      ? raw.clientMessageId
+      : undefined
+  const rawAttachments = Array.isArray(raw.attachments) ? raw.attachments : undefined
+  const cleanAttachments = rawAttachments ? sanitizeTurnStartedAttachments(rawAttachments) : undefined
+  const droppedAllAttachments = Boolean(rawAttachments && rawAttachments.length > 0 && !cleanAttachments)
+
+  let userPrompt = typeof raw.userPrompt === 'string' ? raw.userPrompt : undefined
+  if (droppedAllAttachments && (!userPrompt || !userPrompt.trim())) {
+    const firstRaw = rawAttachments?.find(object)
+    const rawName =
+      firstRaw && typeof firstRaw.name === 'string' && firstRaw.name.trim()
+        ? firstRaw.name.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 120)
+        : ''
+    userPrompt = rawName ? `[附件: ${rawName}]` : '[附件]'
+  }
+
+  const notice = isValidWorkerNotice(raw.workerNotice)
+    ? {
+        ...(typeof raw.workerNotice.dispatchId === 'string' && raw.workerNotice.dispatchId
+          ? { dispatchId: raw.workerNotice.dispatchId }
+          : {}),
+        worker: raw.workerNotice.worker,
+        title: raw.workerNotice.title,
+        seq: raw.workerNotice.seq,
+        outcome: raw.workerNotice.outcome
+      }
+    : undefined
+
+  const candidate: Extract<AgentEvent, { type: 'turn.started' }> = {
+    type: 'turn.started',
+    turnId,
+    ...(clientMessageId ? { clientMessageId } : {}),
+    ...(userPrompt !== undefined ? { userPrompt } : {}),
+    ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
+    ...(notice ? { workerNotice: notice } : {})
+  }
+
+  if (!budget) return candidate
+
+  const measure = (ev: Extract<AgentEvent, { type: 'turn.started' }>) =>
+    encoder.encode(
+      JSON.stringify({
+        sessionId: budget.sessionId,
+        workspaceId: budget.workspaceId,
+        seq: budget.seq,
+        timestampMs: budget.timestampMs,
+        event: ev
+      })
+    ).byteLength
+
+  if (measure(candidate) <= budget.maxEnvelopeBytes) {
+    return candidate
+  }
+
+  if (candidate.userPrompt && candidate.userPrompt.length > 0) {
+    const fullPrompt = candidate.userPrompt
+    const minimalWithSuffix: Extract<AgentEvent, { type: 'turn.started' }> = {
+      ...candidate,
+      userPrompt: TRUNCATED_PROMPT_SUFFIX.trimStart()
+    }
+    if (measure(minimalWithSuffix) <= budget.maxEnvelopeBytes) {
+      let lo = 0
+      let hi = fullPrompt.length
+      let best: Extract<AgentEvent, { type: 'turn.started' }> = minimalWithSuffix
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1
+        const prefix = safeUtf16Prefix(fullPrompt, mid)
+        const nextText =
+          prefix.length > 0
+            ? `${prefix}${TRUNCATED_PROMPT_SUFFIX}`
+            : TRUNCATED_PROMPT_SUFFIX.trimStart()
+        const trial: Extract<AgentEvent, { type: 'turn.started' }> = {
+          ...candidate,
+          userPrompt: nextText
+        }
+        if (measure(trial) <= budget.maxEnvelopeBytes) {
+          best = trial
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      return best
+    }
+  }
+
+  return undefined
 }
 
 // Older SQLite databases contain arbitrary JSON. Validate discriminants and the

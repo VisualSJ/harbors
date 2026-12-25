@@ -1,7 +1,9 @@
 import { StringDecoder } from 'node:string_decoder'
 import {
   createHarborError,
+  isValidWorkerNotice,
   ok,
+  sanitizeTurnStartedAttachments,
   type AdapterHostContext,
   type AdapterSafetyCapabilities,
   type AgentAdapterManifest,
@@ -156,18 +158,21 @@ export function sanitizePluginAgentEvent(
       return { type: 'message.delta', turnId, messageId, role, delta }
     }
     case 'turn.started': {
-      const turnId = typeof raw.turnId === 'string' && raw.turnId.length > 0 ? raw.turnId : fallbackTurnId
+      const turnId =
+        typeof raw.turnId === 'string' && raw.turnId.trim().length > 0
+          ? raw.turnId.trim()
+          : fallbackTurnId
+      const sanitizedAttachments =
+        raw.attachments !== undefined ? sanitizeTurnStartedAttachments(raw.attachments) : undefined
       return {
         type: 'turn.started',
         turnId,
-        ...(typeof raw.clientMessageId === 'string' && raw.clientMessageId
-          ? { clientMessageId: raw.clientMessageId }
+        ...(typeof raw.clientMessageId === 'string' && raw.clientMessageId.trim().length > 0
+          ? { clientMessageId: raw.clientMessageId.trim() }
           : {}),
         ...(typeof raw.userPrompt === 'string' ? { userPrompt: raw.userPrompt } : {}),
-        ...(Array.isArray(raw.attachments) ? { attachments: raw.attachments } : {}),
-        ...(isRecord(raw.workerNotice)
-          ? { workerNotice: raw.workerNotice as unknown as Extract<AgentEvent, { type: 'turn.started' }>['workerNotice'] }
-          : {}),
+        ...(sanitizedAttachments ? { attachments: sanitizedAttachments } : {}),
+        ...(isValidWorkerNotice(raw.workerNotice) ? { workerNotice: raw.workerNotice } : {}),
         ...(typeof raw.decisionMessage === 'string' ? { decisionMessage: raw.decisionMessage } : {}),
         ...(Array.isArray(raw.decisionScope)
           ? { decisionScope: raw.decisionScope.filter((x): x is string => typeof x === 'string') }
@@ -442,17 +447,23 @@ export function wrapSanitizedPluginSession(
         return
       }
       if (pendingTurnStart) {
+        const mergedClientMessageId = pendingTurnStart.clientMessageId ?? ev.clientMessageId
+        const mergedUserPrompt =
+          ev.userPrompt !== undefined && ev.userPrompt.length > 0
+            ? ev.userPrompt
+            : pendingTurnStart.userPrompt
+        const mergedAttachments = pendingTurnStart.attachments ?? ev.attachments
+        const {
+          clientMessageId: _prevCid,
+          userPrompt: _prevPrompt,
+          attachments: _prevAttachments,
+          ...restEv
+        } = ev
         ev = {
-          ...ev,
-          ...(ev.clientMessageId === undefined && pendingTurnStart.clientMessageId
-            ? { clientMessageId: pendingTurnStart.clientMessageId }
-            : {}),
-          ...(ev.userPrompt === undefined && pendingTurnStart.userPrompt !== undefined
-            ? { userPrompt: pendingTurnStart.userPrompt }
-            : {}),
-          ...(ev.attachments === undefined && pendingTurnStart.attachments
-            ? { attachments: pendingTurnStart.attachments }
-            : {})
+          ...restEv,
+          ...(mergedClientMessageId ? { clientMessageId: mergedClientMessageId } : {}),
+          ...(mergedUserPrompt !== undefined ? { userPrompt: mergedUserPrompt } : {}),
+          ...(mergedAttachments ? { attachments: mergedAttachments } : {})
         }
         pendingTurnStart = null
       }
@@ -527,21 +538,14 @@ export function wrapSanitizedPluginSession(
       const turnId = nextTurnId()
       synthesizedTurnId = null
       pluginTurnAlias = null
+      const cleanOptionAttachments = options?.attachments?.length
+        ? sanitizeTurnStartedAttachments(options.attachments)
+        : undefined
       pendingTurnStart = {
         type: 'turn.started',
         turnId,
         userPrompt: content,
-        ...(options?.attachments?.length
-          ? {
-              attachments: options.attachments.map(({ id, name, mimeType, size, kind }) => ({
-                id,
-                name,
-                mimeType,
-                size,
-                kind
-              }))
-            }
-          : {}),
+        ...(cleanOptionAttachments ? { attachments: cleanOptionAttachments } : {}),
         ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {})
       }
       try {

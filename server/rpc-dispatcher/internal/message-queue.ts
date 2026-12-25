@@ -392,7 +392,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
       !queueTurn ||
       typeof sid !== 'string' ||
       conn.transport !== 'ws' ||
-      !(conn.clientKind === 'frontend' || conn.multiHost)
+      !(conn.clientKind === 'frontend' || conn.clientKind === 'remote' || conn.multiHost)
     ) {
       return error('Queue unavailable')
     }

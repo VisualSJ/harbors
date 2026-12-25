@@ -1,4 +1,10 @@
-export { isSessionAgentEvent } from './internal/event-shape.js'
+export {
+  isSessionAgentEvent,
+  isValidWorkerNotice,
+  salvageTurnStartedEvent,
+  sanitizeTurnStartedAttachments,
+  type SalvageTurnEnvelopeContext
+} from './internal/event-shape.js'
 export type {
   WorkerNotice,
   AgentStatus,

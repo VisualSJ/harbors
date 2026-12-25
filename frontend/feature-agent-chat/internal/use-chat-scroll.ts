@@ -2,7 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 const AUTO_SCROLL_THRESHOLD_PX = 48
 
-export function useChatScroll(visible: boolean, lastSeq: number | undefined) {
+export function useChatScroll(
+  visible: boolean,
+  lastSeq: number | undefined,
+  optimisticSignal?: string | number
+) {
   const [showJumpButton, setShowJumpButton] = useState(false)
   const feedRef = useRef<HTMLDivElement | null>(null)
   const isPinnedRef = useRef(true)
@@ -12,7 +16,7 @@ export function useChatScroll(visible: boolean, lastSeq: number | undefined) {
     const el = feedRef.current
     if (!visible || !el || !isPinnedRef.current) return
     el.scrollTop = el.scrollHeight
-  }, [visible, lastSeq])
+  }, [visible, lastSeq, optimisticSignal])
 
   const handleFeedScroll = useCallback(() => {
     const el = feedRef.current
@@ -34,7 +38,19 @@ export function useChatScroll(visible: boolean, lastSeq: number | undefined) {
   const pinToBottom = useCallback(() => {
     isPinnedRef.current = true
     setShowJumpButton(false)
-  }, [])
+    const el = feedRef.current
+    if (visible && el) {
+      el.scrollTop = el.scrollHeight
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const nextEl = feedRef.current
+        if (visible && nextEl && isPinnedRef.current) {
+          nextEl.scrollTop = nextEl.scrollHeight
+        }
+      })
+    }
+  }, [visible])
 
   const unpin = useCallback(() => {
     isPinnedRef.current = false

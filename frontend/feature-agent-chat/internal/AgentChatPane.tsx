@@ -183,6 +183,9 @@ function SessionChat({
   const optimisticItems = useAgentsStore((s) =>
     sessionId ? s.optimisticBySession[sessionId] : undefined
   )
+  const optimisticScrollKey = optimisticItems
+    ? optimisticItems.map((it) => `${it.clientMessageId}:${it.status}`).join(',')
+    : ''
   const effectiveCatalog = remoteCatalog ?? catalog
 
   const {
@@ -192,7 +195,7 @@ function SessionChat({
     handleJumpToLatest,
     pinToBottom,
     unpin
-  } = useChatScroll(visible, agentSession?.lastSeq)
+  } = useChatScroll(visible, agentSession?.lastSeq, optimisticScrollKey)
 
   useEffect(() => {
     if (sessionId && visible) return useAgentsStore.getState().retainHistory(sessionId, 'live')
@@ -314,6 +317,7 @@ function SessionChat({
 
     if (insert) {
       if (busy || queue.busy) return
+      pinToBottom()
       if (await queue.update('insert', { content: text, attachments })) {
         for (const item of useAgentsStore.getState().draftsBySession[sessionId] ?? []) {
           if (attachments.some((a) => a.id === item.meta?.id)) {
@@ -336,9 +340,7 @@ function SessionChat({
       : []
 
     setQuotes([])
-    if (placement === 'turn') {
-      pinToBottom()
-    }
+    pinToBottom()
     const okSend = await useAgentsStore.getState().submitOptimisticMessage({
       sessionId,
       rawText,
@@ -724,6 +726,7 @@ function SessionChat({
                 page={history}
                 viewport={feedRef}
                 visible={visible}
+                hideLiveError={isStructured}
                 onEarlier={() => useAgentsStore.getState().loadOlder(sessionId)}
                 onRetry={() => void useAgentsStore.getState().retryHistory(sessionId)}
                 unpin={unpin}
@@ -922,6 +925,15 @@ function SessionChat({
             agentModeLabel={agentModeLabel}
             workspaceName={workspaceName}
             pendingApprovals={pendingApprovals}
+            historySyncError={
+              history?.error && !history.olderFailed
+                ? {
+                    message: history.error,
+                    retrying: history.loading || history.loadingOlder,
+                    onRetry: () => void useAgentsStore.getState().retryHistory(sessionId)
+                  }
+                : null
+            }
             sessionError={sessionError}
             outcomeUnknown={unknown}
             statusErrorReason={statusErrorReason}
