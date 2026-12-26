@@ -87,12 +87,14 @@ function isValidWorkerNoticeItem(value: unknown): value is import('./agent-event
   )
 }
 
+export const MAX_WORKER_NOTICE_BATCH = 32
+
 export function isValidWorkerNotice(value: unknown): value is WorkerNotice {
   return (
     isValidWorkerNoticeItem(value) &&
     (!('batch' in value) ||
       value.batch === undefined ||
-      (Array.isArray(value.batch) && value.batch.length <= 32 && value.batch.every(isValidWorkerNoticeItem)))
+      (Array.isArray(value.batch) && value.batch.length <= MAX_WORKER_NOTICE_BATCH && value.batch.every(isValidWorkerNoticeItem)))
   )
 }
 

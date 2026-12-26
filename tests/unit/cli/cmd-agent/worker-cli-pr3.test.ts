@@ -16,6 +16,19 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('PR 3 harbor worker CLI flags & validation', () => {
+  it('rejects missing or conflicting stop targets before connecting', async () => {
+    const cases: Array<{ flags: Record<string, string | boolean>; positionals: string[] }> = [
+      { flags: {}, positionals: [] },
+      { flags: { all: true, id: 'one' }, positionals: [] },
+      { flags: { all: true }, positionals: ['one'] },
+      { flags: { id: 'one' }, positionals: ['two'] }
+    ]
+    for (const args of cases) {
+      const result = await runAgentCommand({ worker: true, subcommand: 'stop', json: true, ...args })
+      expect(result).toMatchObject({ exitCode: 2, error: { code: 'INVALID_ARGUMENT' } })
+    }
+  })
+
   it('validates invalid --scope, --offset, --limit, and --worktree/--branch flag combinations before RPC', async () => {
     const badScope = await runAgentCommand({
       worker: true,

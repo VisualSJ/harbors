@@ -69,6 +69,25 @@ function safeSuffix(input: string, maxLen: number): string {
   return start < input.length ? input.slice(start) : ''
 }
 
+// The window starts at the requested UTF-16 offset and includes up to two lookahead units.
+// Skip a trailing surrogate at the start. Even a one-unit page must return a whole pair.
+export function dispatchTextPage(window: string, start: number, limit: number, totalChars: number) {
+  const skip = isLowSurrogate(window.charCodeAt(0)) ? 1 : 0
+  const offset = Math.min(start + skip, totalChars)
+  const text = window.slice(skip)
+  const pair = isHighSurrogate(text.charCodeAt(0)) && isLowSurrogate(text.charCodeAt(1))
+  const assistantReply = safePrefix(text, limit === 1 && pair ? 2 : limit)
+  const end = offset + assistantReply.length
+  return {
+    assistantReply,
+    totalChars,
+    truncated: offset > 0 || end < totalChars,
+    offset,
+    limit,
+    nextOffset: end < totalChars ? end : null
+  }
+}
+
 export function createTurnReader(
   storage: ISessionStorage,
   eventBus: IEventBus,
@@ -234,18 +253,6 @@ export function createTurnReader(
     }
 
     if (pageOffset !== undefined) {
-      let sliced = windowBuf
-      // If pageOffset landed on a low surrogate, skip it cleanly
-      let adjustedOffset = pageOffset
-      if (sliced.length > 0 && isLowSurrogate(sliced.charCodeAt(0))) {
-        sliced = sliced.slice(1)
-        adjustedOffset += 1
-      }
-      const cleanSlice = safePrefix(sliced, maxChars)
-      const nextOffset =
-        adjustedOffset + cleanSlice.length < totalChars
-          ? adjustedOffset + cleanSlice.length
-          : null
       return ok({
         sessionId: id,
         workspaceId: session.workspaceId,
@@ -257,12 +264,7 @@ export function createTurnReader(
         turnId: lastTurnId,
         ...(outcome ? { outcome } : {}),
         userPrompt: firstPrompt,
-        assistantReply: cleanSlice,
-        totalChars,
-        truncated: adjustedOffset > 0 || nextOffset !== null,
-        offset: adjustedOffset,
-        limit: maxChars,
-        nextOffset,
+        ...dispatchTextPage(windowBuf, pageOffset, maxChars, totalChars),
         toolCount,
         pendingApprovals: pendingApprovalCount(id),
         ...(incomplete ? { historyIncomplete: true } : {}),

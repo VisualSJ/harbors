@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { MAX_WORKER_NOTICE_BATCH } from '@harbor/contracts'
 import type {
   IEventBus,
   ISessionStorage,
@@ -284,7 +285,8 @@ export function createWorkerNotifications(options: Options) {
         )
       }
 
-      const eligible = group.filter(isItemEligible)
+      // Leave overflow pending. The next delivery window drains it when the parent is ready.
+      const eligible = group.filter(isItemEligible).slice(0, MAX_WORKER_NOTICE_BATCH)
       if (eligible.length === 0 || !isParentReady()) continue
 
       sending.add(parent)

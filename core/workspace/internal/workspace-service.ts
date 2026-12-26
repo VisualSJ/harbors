@@ -385,7 +385,8 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
         path: realTarget,
         branch: branchName,
         repoPath: resolvedRepo,
-        baseCommit: effectiveBaseCommit
+        baseCommit: effectiveBaseCommit,
+        branchCreated: !branchExists.ok
       })
     },
 
@@ -473,11 +474,16 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
         }
       }
 
+      // A user can switch branches in the worktree. Do not touch the old name in that case.
+      const ref = worktree.branchCreated === true && worktree.branch
+        ? await runGit(targetReal, ['symbolic-ref', '--quiet', 'HEAD'])
+        : undefined
+
       const removed = await runGit(repoReal, ['worktree', 'remove', '--', targetReal])
       if (!removed.ok) {
         return { removed: false, reason: 'git_worktree_remove_failed' }
       }
-      if (worktree.branch) {
+      if (ref?.ok && ref.stdout.trim() === 'refs/heads/' + worktree.branch) {
         // Safe '-d' (never '-D') deletes the temporary branch only when Git confirms no unmerged commits remain.
         await runGit(repoReal, ['branch', '-d', '--', worktree.branch]).catch(() => {})
       }

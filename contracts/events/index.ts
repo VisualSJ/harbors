@@ -1,6 +1,7 @@
 export {
   isSessionAgentEvent,
   isValidWorkerNotice,
+  MAX_WORKER_NOTICE_BATCH,
   salvageTurnStartedEvent,
   sanitizeTurnStartedAttachments,
   type SalvageTurnEnvelopeContext

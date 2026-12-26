@@ -322,6 +322,56 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     }
   }
 
+  it('reports startup time and separate session counts', async () => {
+    const f = setupFixture()
+    const res = await f.dispatcher.handler.onRpcRequest(f.uiConn, {
+      id: 'status', method: RPC_METHOD.DAEMON_STATUS, params: {}
+    })
+    expect(res.result).toMatchObject({ running: true, startedAtMs: 1, activeSessions: 0, activePtySessions: 0 })
+    expect(res.result).not.toHaveProperty('uptimeMs')
+  })
+
+  it('keeps borrowed and legacy branches and removes only newly created branches', async () => {
+    const { workspaceService, repoDir } = setupFixture()
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim()
+    git('branch', 'borrowed')
+    for (const branch of ['borrowed', 'legacy', 'switched', 'created']) {
+      const result = await workspaceService.createManagedWorkerWorktree!({ repoPath: repoDir, branch })
+      if (!result.ok) throw Error(result.error.message)
+      expect(result.value.branchCreated).toBe(branch !== 'borrowed')
+      const { path, repoPath, baseCommit } = result.value
+      if (branch === 'switched') git('-C', path, 'switch', '--quiet', '-c', 'different')
+      const metadata = branch === 'legacy' ? { branch, path, repoPath, baseCommit } : result.value
+      expect(await workspaceService.cleanupManagedWorkerWorktree!(metadata)).toEqual({ removed: true })
+      expect(git('branch', '--list', branch)).toBe(branch === 'created' ? '' : branch)
+    }
+  })
+
+  it('waits through a remote approval boundary and reads complete code points', async () => {
+    const f = setupFixture()
+    const { dispatchId } = f.workers.start({
+      parentSessionId: 'parent', workerSessionId: hostKey(REMOTE_HOST, 'remote'),
+      botId: 'bot', title: 'Remote', source: 'bot', beforeSeq: 0, requestId: 'remote'
+    })
+    f.workers.syncRemote(dispatchId, {
+      status: 'waiting_approval', resultSummary: JSON.stringify({ assistantReply: '😀A' })
+    })
+    const wait = await f.dispatcher.handler.onRpcRequest(f.uiConn, {
+      method: RPC_METHOD.WORKER_WAIT, id: 'approval', params: { dispatchIds: [dispatchId, dispatchId], timeoutMs: 100 }
+    })
+    expect(wait.result).toMatchObject({
+      allSettled: true, items: [{ dispatch: { status: 'waiting_approval', finishedAtMs: null } }]
+    })
+    for (const [start, offset, assistantReply, nextOffset] of [
+      [0, 0, '😀', 2], [1, 2, 'A', null], [2, 2, 'A', null], [3, 3, '', null]
+    ] as const) {
+      const res = await f.dispatcher.handler.onRpcRequest(f.uiConn, {
+        id: 'remote-page', method: RPC_METHOD.WORKER_READ, params: { dispatchId, offset: start, limit: 1 }
+      })
+      expect(res.result).toMatchObject({ summary: { offset, assistantReply, nextOffset, totalChars: 3 } })
+    }
+  })
+
   it('supports idle parent one-click worker.stop --all across local & remote child dispatches without self-waking parent', async () => {
     const f = setupFixture()
     const wsRes = await f.workspaceService.registerExisting(f.repoDir, 'main-project')
@@ -379,6 +429,21 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       })
     ).result as SessionRecord
     expect(parentBefore.execution?.activeWorkerCount).toBe(2)
+
+    for (const params of [
+      { parentSessionId: parentId },
+      { parentSessionId: parentId, all: false },
+      { parentSessionId: parentId, all: true, sessionId: localWorker.sessionId }
+    ]) {
+      const res = await f.dispatcher.handler.onRpcRequest(f.uiConn, {
+        id: 'invalid-stop', method: RPC_METHOD.WORKER_STOP, params
+      })
+      expect(res.error?.code).toBe('INVALID_ARGUMENT')
+    }
+    expect(f.workers.get(localWorker.dispatchId)?.finishedAtMs).toBeNull()
+    expect(f.workers.get(remoteWorker.dispatchId)?.finishedAtMs).toBeNull()
+    expect(f.interruptedSessions).toEqual([])
+    expect(f.remoteDelegateCalls.some(c => c.action === 'stop')).toBe(false)
 
     // User clicks "停止在途子任务 (2)" from frontend UI
     const stopAllRes = await f.dispatcher.handler.onRpcRequest(f.uiConn, {
@@ -496,7 +561,7 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
           turnId: 't_1',
           messageId: 'm_w2',
           role: 'assistant',
-          delta: 'Worker 2 completed cleanly'
+          delta: '😀Worker 2 completed cleanly'
         })
         emit2({ type: 'turn.finished', turnId: 't_1', outcome: 'completed' })
         emit2({ type: 'session.status', status: 'idle' })
@@ -566,6 +631,12 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       .summary
     expect(pageSummary.assistantReply.length).toBe(4096)
     expect(pageSummary.limit).toBe(4096)
+
+    const firstCharacter = await f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 'one-unit-page', method: RPC_METHOD.WORKER_READ,
+      params: { dispatchId: w2.dispatchId, offset: 0, limit: 1 }
+    })
+    expect(firstCharacter.result).toMatchObject({ summary: { assistantReply: '😀', nextOffset: 2 } })
 
     // Multi-ID worker.wait --dispatch id1,id2 also works immediately on settled dispatches
     const multiWaitRes = await f.dispatcher.handler.onRpcRequest(botCli, {

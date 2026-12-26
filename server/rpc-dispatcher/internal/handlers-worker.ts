@@ -16,7 +16,12 @@ import {
   type WorkerDispatch,
   type WorkerFailureReason
 } from '@harbor/contracts'
-import { DEFAULT_DISPATCH_READ_LIMIT, MAX_DISPATCH_PAGE_LIMIT, workerDirectory } from '@harbor/core'
+import {
+  DEFAULT_DISPATCH_READ_LIMIT,
+  MAX_DISPATCH_PAGE_LIMIT,
+  dispatchTextPage,
+  workerDirectory
+} from '@harbor/core'
 import {
   asNonEmptyString,
   asOptionalBoolean,
@@ -91,17 +96,8 @@ function formatRemoteSummaryText(
   )
   const totalChars = reply.length
   if (offset !== undefined) {
-    const safeStart = Math.max(0, Math.min(offset, totalChars))
-    const sliced = sliceUtf16Safe(reply.slice(safeStart), maxChars)
-    const nextOffset = safeStart + sliced.length < totalChars ? safeStart + sliced.length : null
-    return {
-      assistantReply: sliced,
-      totalChars,
-      truncated: safeStart > 0 || nextOffset !== null,
-      offset: safeStart,
-      limit: maxChars,
-      nextOffset
-    }
+    const start = Math.min(offset, totalChars)
+    return dispatchTextPage(reply.slice(start, start + maxChars + 2), start, maxChars, totalChars)
   }
   if (totalChars <= maxChars) {
     return { assistantReply: reply, totalChars, truncated: false }
@@ -273,7 +269,13 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       return rpcOk(id, [...remoteItems, ...localItems])
     }
 
-    if (method === RPC_METHOD.WORKER_STOP && (params.all === true || (!worker && Boolean(parent)))) {
+    if (method === RPC_METHOD.WORKER_STOP) {
+      const hasTarget = params.sessionId !== undefined || params.remoteSessionId !== undefined
+      if ((params.all === true && hasTarget) || (params.all !== true && !worker)) {
+        return invalid('worker.stop requires either a sessionId or explicit all: true')
+      }
+    }
+    if (method === RPC_METHOD.WORKER_STOP && params.all === true) {
       if (!parent) return invalid('parentSessionId is required to stop active subtasks')
       const parentSession = sessionService.getSession(parent)
       if (!parentSession) {

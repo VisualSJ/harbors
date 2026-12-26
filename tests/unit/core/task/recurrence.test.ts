@@ -175,6 +175,29 @@ describe('calendar recurrence math', () => {
 })
 
 describe('unified in-place recurring schedule, missed policies, runNow, undo, and confirmMissedRun', () => {
+  it('retains the newest 200 runs after the next invocation', () => {
+    let now = zonedLocalToUtcMs(2026, 6, 1, 8, 0, TZ)
+    const svc = createTaskService(':memory:', { now: () => now })
+    try {
+      const { id } = svc.command({
+        action: 'create', fields: { title: 'Recent runs' },
+        recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: TZ }
+      })
+      const ids: string[] = []
+      for (let i = 0; i < 201; i++) {
+        now += 1000
+        const run = svc.command({ action: 'runNow', id })
+        expect(run.activeCycleRunId).toBeDefined()
+        ids.push(run.activeCycleRunId!)
+        if (i === 199) expect(run.runs).toHaveLength(200)
+        svc.command({ action: 'complete', id })
+      }
+      expect(svc.list()[0]!.runs?.map(r => r.runId)).toEqual(ids.slice(1).reverse())
+    } finally {
+      svc.close()
+    }
+  })
+
   it('coalesces missed periods in-place, enforces overlap forbid while advancing schedule.at, and resets checklist', () => {
     let nowMs = zonedLocalToUtcMs(2026, 6, 1, 8, 0, TZ)
     const svc = createTaskService(':memory:', { now: () => nowMs })
@@ -360,7 +383,7 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
           missedPolicy: 'catch_up_once'
         }
       })
-      nowMs = staleBase + STALE_CUTOFF_MS + 3_600_000
+      nowMs = staleBase + STALE_CUTOFF_MS + 1
       svc.tick(nowMs)
       expect(svc.list().find((t) => t.id === stalePersonal.id)?.activeCycleRunId).toBeDefined()
       expect(svc.list().find((t) => t.id === staleBot.id)?.activeCycleRunId).toBeUndefined()
