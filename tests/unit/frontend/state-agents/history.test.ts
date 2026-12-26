@@ -622,6 +622,27 @@ it('rejects a missing session and inconsistent history boundaries', () => {
   expect(() => pageEvents(page([start], { toSeq: 2, throughSeq: 2 }), id)).toThrow('gap')
 })
 
+it('replays ordinary dormancy but keeps a single Agent switch in order across older pages', () => {
+  const projection = new HistoryProjection()
+  const agentSwitch = { from: 'codex', to: 'claude' }
+  projection.apply([
+    event(3, { type: 'session.status', status: 'dormant', reason: 'Daemon restarted' }),
+    event(4, { type: 'session.status', status: 'dormant', agentSwitch }),
+    event(5, { type: 'turn.started', turnId: 'next', userPrompt: 'Continue' })
+  ], false, true)
+
+  // The interrupted reply straddles two older pages. Only the status needs replay.
+  projection.apply([delta(2, 'partial')], true, true)
+  expect(projection.turns.filter(turn => turn.agentSwitch)).toHaveLength(1)
+  projection.apply([start], true, false)
+  expect(projection.turns).toMatchObject([
+    { turnId: 't', userPrompt: 'Keep this prompt', messages: [{ text: 'partial' }],
+      status: 'interrupted', interruptedByRestart: true },
+    { agentSwitch, startedAtMs: 40 },
+    { turnId: 'next', userPrompt: 'Continue', status: 'running' }
+  ])
+})
+
 it('prepends a previously unseen turn before non-turn events', () => {
   const projection = new HistoryProjection()
   projection.apply([event(2, {
