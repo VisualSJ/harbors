@@ -6,6 +6,7 @@ import type {
   BotMemorySnapshot,
   BotRecord,
   DefaultsStore,
+  ManagedWorkerWorktree,
   PermissionTier,
   ServerEvent,
   SessionRecord,
@@ -62,6 +63,12 @@ export interface ISessionStorage {
   close(): void
 }
 
+export interface CreateManagedWorkerWorktreeInput {
+  readonly repoPath: string
+  readonly branch?: string
+  readonly title?: string
+}
+
 export interface IWorkspaceService {
   list(): readonly WorkspaceInfo[]
   get(workspaceId: WorkspaceId): WorkspaceInfo | undefined
@@ -69,6 +76,11 @@ export interface IWorkspaceService {
   create(input: WorktreeCreateInput): Promise<Result<WorkspaceInfo>>
   update(input: UpdateWorkspaceInput): Promise<Result<WorkspaceInfo>>
   remove(input: WorktreeRemoveInput): Promise<Result<void>>
+  createManagedWorkerWorktree?(input: CreateManagedWorkerWorktreeInput): Promise<Result<ManagedWorkerWorktree>>
+  cleanupManagedWorkerWorktree?(
+    worktree: ManagedWorkerWorktree,
+    excludeSessionId?: SessionId
+  ): Promise<{ readonly removed: boolean; readonly reason?: string }>
 }
 
 export interface IEventBus {

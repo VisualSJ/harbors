@@ -475,7 +475,7 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       expect((await sessionService.deleteSession(parent, true)).ok).toBe(true)
       expect(sessionService.getSession(childRes.value.sessionId)?.createdBySessionId).toBe(parent)
       expect(sessionService.getSession(childRes.value.sessionId)).toMatchObject({
-        status: 'dormant', management: 'active', createdByBotId: botA.botId
+        status: 'dormant', management: 'archived', createdByBotId: botA.botId
       })
       expect(storage.listAgentEvents(childRes.value.sessionId).length).toBeGreaterThan(0)
     } finally {

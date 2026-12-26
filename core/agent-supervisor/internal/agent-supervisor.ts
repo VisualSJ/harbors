@@ -243,6 +243,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     harborHome,
     harborBinDir,
     beforeSessionSpawn: options.beforeSessionSpawn,
+    resolveTaskId: options.resolveTaskId,
     acquireAdapterRef,
     isDisposed
   })
@@ -734,13 +735,14 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             createdBySessionId: null,
             createdByBotId: null,
             sideOfSessionId: input.sideOfSessionId ?? null,
-            ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode) && {
+            ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.managedWorktree) && {
               launch: {
                 ...(effectiveModel ? { model: effectiveModel } : {}),
                 ...(effectiveEffort ? { effort: effectiveEffort } : {}),
                 ...(persistedSafetyMode ? { safetyMode: persistedSafetyMode } : {}),
                 ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
-                ...(runtimeNativeMode ? { runtimeNativeMode } : {})
+                ...(runtimeNativeMode ? { runtimeNativeMode } : {}),
+                ...(input.managedWorktree ? { managedWorktree: input.managedWorktree } : {})
               }
             })
           })
@@ -790,7 +792,11 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             harborHome,
             harborBinDir,
             input.createdByBotId,
-            input.delegatedFrom?.botId ?? null
+            input.delegatedFrom?.botId ?? null,
+            options.resolveTaskId?.({
+              sessionId,
+              createdBySessionId: input.createdBySessionId
+            })
           ),
           commandOverride: input.commandOverride,
           argsOverride: input.argsOverride,
@@ -820,14 +826,15 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           status: hasPrompt ? 'running' : 'idle',
           botId: input.botId ?? null,
           createdBySessionId: input.createdBySessionId,
-          ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.delegatedFrom) && {
+          ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.delegatedFrom || input.managedWorktree) && {
             launch: {
               ...(effectiveModel ? { model: effectiveModel } : {}),
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
               ...(persistedSafetyMode && { safetyMode: persistedSafetyMode }),
               ...(nativeLaunchMode && { nativeLaunchMode }),
               ...(runtimeNativeMode && { runtimeNativeMode }),
-              ...(input.delegatedFrom && { delegatedFrom: input.delegatedFrom })
+              ...(input.delegatedFrom && { delegatedFrom: input.delegatedFrom }),
+              ...(input.managedWorktree && { managedWorktree: input.managedWorktree })
             }
           }),
           createdByBotId: input.createdByBotId ?? null,
@@ -1243,6 +1250,87 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
     hibernate: lifecycle.hibernate,
 
+    async abortExecution(
+      sessionId: SessionId,
+      abortOpts?: {
+        readonly outcome?: 'interrupted' | 'failed'
+        readonly reason?: string
+        readonly forceKill?: boolean
+      }
+    ): Promise<Result<void>> {
+      const outcome = abortOpts?.outcome ?? 'interrupted'
+      const reason =
+        abortOpts?.reason ??
+        (outcome === 'interrupted' ? 'Interrupted by parent session' : 'Aborted by watchdog')
+      if (
+        outcome === 'interrupted' &&
+        !abortOpts?.forceKill &&
+        registry.pendingApprovalCount(sessionId) === 0
+      ) {
+        const currentHandle = registry.activeStructured.get(sessionId)
+        if (
+          currentHandle &&
+          !currentHandle.stopping &&
+          registry.supportsInterrupt(currentHandle.liveSession.agentKind, sessionId)
+        ) {
+          const soft = await sendTurn(sessionId, '', { interrupt: true })
+          if (soft.ok) return ok(undefined)
+        }
+      }
+
+      const cancelledRetry = retryCoordinator?.cancelForStop(sessionId)
+      const handle = registry.activeStructured.get(sessionId)
+      const activeTurnId =
+        handle?.turn?.id ??
+        (() => {
+          const latestStart = storage.latestAgentEvent(sessionId, 'turn.started')
+          if (latestStart?.event.type !== 'turn.started') return undefined
+          const latestEnd = storage.latestAgentEvent(sessionId, 'turn.finished')
+          if (latestEnd && latestEnd.seq > latestStart.seq) return undefined
+          return latestStart.event.turnId
+        })()
+
+      if (handle) {
+        const stopped = await registry.stopHandle(sessionId, handle)
+        if (!stopped.ok) return stopped
+      } else if (!cancelledRetry) {
+        return ok(undefined)
+      }
+
+      const session = sessionService.getSession(sessionId)
+      if (!session || session.management === 'archived') return ok(undefined)
+
+      const turnIdToClose = cancelledRetry?.canonicalTurnId ?? activeTurnId
+      if (turnIdToClose) {
+        eventBridge.recordAndPublishEvent(
+          sessionId,
+          session.workspaceId,
+          {
+            type: 'turn.finished',
+            turnId: turnIdToClose,
+            outcome,
+            ...(outcome === 'failed' ? { errorMessage: reason } : {})
+          },
+          { bypassRetry: true }
+        )
+      }
+      const postSession = sessionService.getSession(sessionId)
+      if (postSession && postSession.management !== 'archived') {
+        const canHibernate = registry.canResume(postSession)
+        eventBridge.recordAndPublishEvent(
+          sessionId,
+          postSession.workspaceId,
+          {
+            type: 'session.status',
+            status: canHibernate ? 'dormant' : 'exited',
+            reason
+          },
+          { ...(!canHibernate ? { permanentExit: true } : {}), bypassRetry: true }
+        )
+      }
+      return ok(undefined)
+    },
+
     async stop(sessionId: SessionId): Promise<Result<void>> {
       const cancelledRetry = retryCoordinator?.cancelForStop(sessionId)
       const handle = registry.activeStructured.get(sessionId)
@@ -1306,6 +1394,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
     refreshIdleTimer:registry.refreshIdleTimer,
     readLatestSummary: history.readLatestSummary,
+    readDispatchSummary: history.readDispatchSummary,
     waitForIdle: history.waitForIdle,
 
     async attachHostedSession(info: HostedProcessInfo): Promise<Result<SessionRecord>> {
@@ -1379,7 +1468,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             harborHome,
             harborBinDir,
             existing.createdByBotId,
-            delegatedBy
+            delegatedBy,
+            options.resolveTaskId?.(existing)
           )
         })
         if (!attached.ok) {

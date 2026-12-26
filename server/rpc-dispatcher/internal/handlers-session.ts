@@ -29,8 +29,14 @@ export function createSessionHandlers(ctx: DispatcherContext): RpcMethodTable {
         )
       case RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT:
         return fromResult(id, sessionService.promoteSideChat(sessionId), withApprovals)
-      case RPC_METHOD.SESSION_STOP:
-        return fromResult(id, await sessionService.stopSession(sessionId), withApprovals)
+      case RPC_METHOD.SESSION_STOP: {
+        const target = sessionService.getSession(sessionId)
+        const stopped = await sessionService.stopSession(sessionId)
+        if (stopped.ok && target?.botId) {
+          ctx.deps.workers?.interruptByParent(sessionId)
+        }
+        return fromResult(id, stopped, withApprovals)
+      }
       case RPC_METHOD.SESSION_ARCHIVE:
         return fromResult(id, await sessionService.archiveSession(sessionId), withApprovals)
       case RPC_METHOD.SESSION_RESTORE:

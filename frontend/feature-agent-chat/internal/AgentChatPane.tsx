@@ -263,6 +263,26 @@ function SessionChat({
   const canInterrupt = !hostOffline && (capabilities?.includes('interrupt') ?? isRunning)
   const canConfigure = !hostOffline && !unavailable && (capabilities?.includes('configure') ?? !isExited)
   const canApprove = !hostOffline && (capabilities?.includes('approve') ?? !isExited)
+  const rawActiveSubtasks =
+    record?.botId && record.management !== 'archived'
+      ? (record.execution?.activeWorkerCount ??
+          (record.execution?.pendingWork &&
+          (record.execution.reason === 'worker' ||
+            ((record.execution.status === 'waiting_approval' ||
+              record.execution.status === 'waiting_input') &&
+              record.execution.sessionId !== sessionId))
+            ? 1
+            : 0))
+      : 0
+  const activeChildTaskCount =
+    !hostOffline &&
+    !isExited &&
+    !isRunning &&
+    !isWaitingApproval &&
+    status !== 'waiting_input' &&
+    rawActiveSubtasks > 0
+      ? rawActiveSubtasks
+      : 0
   const turns = agentSession?.turns ?? []
   const statusErrorReason = resolveFallbackStatusErrorReason(
     status,
@@ -825,6 +845,7 @@ function SessionChat({
                 turns.map((turn, index) => (
                   <TurnView
                     onOpenWorker={turn.workerNotice && workerAction?.(turn.workerNotice.worker)}
+                    resolveWorkerAction={workerAction}
                     sessionId={sessionId}
                     key={turn.turnId}
                     active={isRunning && index === turns.length - 1}
@@ -1003,6 +1024,14 @@ function SessionChat({
             sideChatEnabled={sideChatSupported}
             onSideChatCommand={handleSideChatCommand}
             composerPerch={composerPerch}
+            activeChildTaskCount={activeChildTaskCount}
+            onStopChildTasks={
+              activeChildTaskCount > 0
+                ? () => {
+                    void useAgentsStore.getState().stopChildWorkers(sessionId)
+                  }
+                : undefined
+            }
           />
         ) : null}
       </div>

@@ -8,13 +8,29 @@ import {
   type IEventBus,
   type SessionRecord,
   type SessionExecution,
-  type WorkerDispatch
+  type WorkerDispatch,
+  type WorkerFailureReason
 } from '@harbor/contracts'
+
+export const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 15 * 60 * 1000
+export const DEFAULT_AUTOMATED_APPROVAL_TIMEOUT_MS = 30 * 60 * 1000
+
+export interface WorkerWatchdogOptions {
+  readonly idleTimeoutMs?: number
+  readonly automatedApprovalTimeoutMs?: number
+  readonly now?: () => number
+  readonly isAutomatedParent?: (parentSessionId: string) => boolean
+  readonly isWorkerWaitingApproval?: (workerSessionId: string) => boolean
+  readonly onTimeoutAbort?: (
+    dispatch: WorkerDispatch,
+    reason: 'timeout' | 'approval_timeout'
+  ) => void
+}
 
 const columns = `dispatch_id dispatchId, worker_session_id workerSessionId, parent_session_id parentSessionId,
  bot_id botId, previous_dispatch_id previousDispatchId,
  request_id requestId, source, title, status, turn_id turnId, before_seq beforeSeq, start_seq startSeq,
- end_seq endSeq, error_message errorMessage, result_summary resultSummary, created_at_ms createdAtMs, started_at_ms startedAtMs,
+ end_seq endSeq, error_message errorMessage, failure_reason failureReason, result_summary resultSummary, created_at_ms createdAtMs, started_at_ms startedAtMs,
  finished_at_ms finishedAtMs`
 
 export interface Assignment {
@@ -33,8 +49,10 @@ export function createWorkerService(
   bus: IEventBus,
   deferRecovery = false,
   latestTurn?: (id: string) => { seq: number; id: string } | undefined,
-  hasFollowUp?: (sessionId: string, seq: number, outcome: 'completed' | 'interrupted') => boolean
+  hasFollowUp?: (sessionId: string, seq: number, outcome: 'completed' | 'interrupted') => boolean,
+  watchdog?: WorkerWatchdogOptions
 ) {
+  const nowFn = watchdog?.now ?? Date.now
   const db = new DatabaseSync(path)
   if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;')
   db.exec('PRAGMA busy_timeout = 5000;')
@@ -43,7 +61,7 @@ export function createWorkerService(
     bot_id TEXT NOT NULL, previous_dispatch_id TEXT,
     request_id TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
     turn_id TEXT, before_seq INTEGER NOT NULL DEFAULT 0, start_seq INTEGER, end_seq INTEGER,
-    error_message TEXT, result_summary TEXT, created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, finished_at_ms INTEGER,
+    error_message TEXT, failure_reason TEXT, result_summary TEXT, created_at_ms INTEGER NOT NULL, started_at_ms INTEGER, finished_at_ms INTEGER,
     UNIQUE(parent_session_id,request_id));
     CREATE UNIQUE INDEX IF NOT EXISTS worker_open ON worker_dispatches(worker_session_id) WHERE finished_at_ms IS NULL;
     CREATE INDEX IF NOT EXISTS worker_history ON worker_dispatches(worker_session_id,created_at_ms);
@@ -52,8 +70,14 @@ export function createWorkerService(
   if (!existingCols.has('result_summary')) {
     db.exec('ALTER TABLE worker_dispatches ADD COLUMN result_summary TEXT')
   }
+  if (!existingCols.has('failure_reason')) {
+    db.exec('ALTER TABLE worker_dispatches ADD COLUMN failure_reason TEXT')
+  }
 
   let refresh: ((parent: string) => void) | undefined
+  let cascadeStopListener: ((dispatches: readonly WorkerDispatch[]) => void) | undefined
+  const lastActivityByWorker = new Map<string, number>()
+  const approvalSinceByWorker = new Map<string, number>()
   const dirty = new Set<string>()
   function changed(parent: string) {
     if (!refresh || dirty.has(parent)) return
@@ -104,13 +128,14 @@ export function createWorkerService(
     const id = 'dispatch_' + randomUUID()
     const existing = open(a.workerSessionId)
     checkCapacity(a.botId, a.parentSessionId, a.workerSessionId)
+    const now = nowFn()
     db.exec('BEGIN IMMEDIATE')
     try {
       // A new prompt answering a waiting Turn supersedes its wait without losing the old cursor.
       if (existing) {
         db.prepare(
-          "UPDATE worker_dispatches SET status='interrupted',finished_at_ms=?,end_seq=? WHERE dispatch_id=?"
-        ).run(Date.now(), a.beforeSeq, existing.dispatchId)
+          "UPDATE worker_dispatches SET status='interrupted',failure_reason='interrupted',finished_at_ms=?,end_seq=? WHERE dispatch_id=?"
+        ).run(now, a.beforeSeq, existing.dispatchId)
         outbox.consume(existing.dispatchId, Math.max(a.beforeSeq, existing.beforeSeq + 1))
       }
       db.prepare(
@@ -127,7 +152,7 @@ export function createWorkerService(
         a.source,
         sliceUtf16Safe(a.title.trim(), 160),
         a.beforeSeq,
-        Date.now(),
+        now,
         a.workerSessionId
       )
       db.exec('COMMIT')
@@ -135,19 +160,77 @@ export function createWorkerService(
       db.exec('ROLLBACK')
       throw error
     }
+    lastActivityByWorker.set(a.workerSessionId, now)
+    approvalSinceByWorker.delete(a.workerSessionId)
     liveFinishedTurns.delete(a.workerSessionId)
     dbPostCloseCache.delete(a.workerSessionId)
     remoteRecoveredStatuses.delete(a.workerSessionId)
     changed(a.parentSessionId)
     return get(id)!
   }
-  function fail(id: string, message: string, uncertain = false, seq?: number) {
+  function fail(
+    id: string,
+    message: string,
+    uncertain = false,
+    seq?: number,
+    failureReason: WorkerFailureReason | null = 'execution_error'
+  ) {
+    const target = get(id)
     db.prepare(
-      `UPDATE worker_dispatches SET status=?, error_message=?, finished_at_ms=?,end_seq=?
+      `UPDATE worker_dispatches SET status=?, failure_reason=?, error_message=?, finished_at_ms=?,end_seq=?
       WHERE dispatch_id=? AND finished_at_ms IS NULL`
-    ).run(uncertain ? 'uncertain' : 'failed', message, uncertain ? null : Date.now(), seq ?? null, id)
+    ).run(
+      uncertain ? 'uncertain' : 'failed',
+      uncertain ? null : failureReason,
+      message,
+      uncertain ? null : nowFn(),
+      seq ?? null,
+      id
+    )
+    if (!uncertain && target) {
+      lastActivityByWorker.delete(target.workerSessionId)
+      approvalSinceByWorker.delete(target.workerSessionId)
+    }
     const d = get(id)
     if (d) changed(d.parentSessionId)
+  }
+  function interruptByParent(parentSessionId: string): WorkerDispatch[] {
+    const active = rows('parent_session_id=? AND finished_at_ms IS NULL', parentSessionId)
+    const now = nowFn()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      outbox.retire(parentSessionId)
+      if (active.length > 0) {
+        db.prepare(
+          `UPDATE worker_dispatches
+           SET status='interrupted', failure_reason='interrupted', finished_at_ms=?, end_seq=COALESCE(end_seq, start_seq)
+           WHERE parent_session_id=? AND finished_at_ms IS NULL`
+        ).run(now, parentSessionId)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    for (const item of active) {
+      lastActivityByWorker.delete(item.workerSessionId)
+      approvalSinceByWorker.delete(item.workerSessionId)
+    }
+    changed(parentSessionId)
+    const closed = active.map((item) => get(item.dispatchId) ?? {
+      ...item,
+      status: 'interrupted' as const,
+      failureReason: 'interrupted' as const,
+      finishedAtMs: now
+    })
+    if (closed.length > 0 && cascadeStopListener) {
+      try {
+        cascadeStopListener(closed)
+      } catch {
+        // Runtime process stop callbacks handle their own cleanup errors.
+      }
+    }
+    return closed
   }
   const turns = new Map<string, { seq: number; id: string }>()
   const liveFinishedTurns = new Map<string, { seq: number; outcome: 'completed' | 'failed' }>()
@@ -282,8 +365,11 @@ export function createWorkerService(
       turns.set(worker, { seq, id: event.turnId })
     if (event.type === 'turn.finished' && event.outcome === 'interrupted' &&
         (!current || (current.id === event.turnId && current.seq < seq))) {
-      outbox.retire(worker)
-      changed(worker)
+      const parentHasReplacement =
+        interruptFollowUps.has(worker) || Boolean(hasFollowUp?.(worker, seq, 'interrupted'))
+      if (!parentHasReplacement) {
+        interruptByParent(worker)
+      }
     }
     if (
       ![
@@ -313,6 +399,7 @@ export function createWorkerService(
     const id = d.dispatchId
     if (event.type === 'turn.started' && (!d.startSeq || d.status === 'waiting_input' || !d.turnId)) {
       interruptFollowUps.delete(d.workerSessionId)
+      approvalSinceByWorker.delete(d.workerSessionId)
       db.prepare(
         "UPDATE worker_dispatches SET status='running',turn_id=?,start_seq=COALESCE(start_seq,?),started_at_ms=COALESCE(started_at_ms,?) WHERE dispatch_id=?"
       ).run(event.turnId, seq, at, id)
@@ -334,43 +421,77 @@ export function createWorkerService(
           return
         }
       }
+      const failureReason: WorkerFailureReason | null =
+        event.outcome === 'failed'
+          ? 'execution_error'
+          : event.outcome === 'interrupted'
+            ? 'interrupted'
+            : null
       db.prepare(
-        'UPDATE worker_dispatches SET status=?,end_seq=?,finished_at_ms=?,error_message=? WHERE dispatch_id=?'
-      ).run(event.outcome, seq, at, event.errorMessage ?? null, id)
+        'UPDATE worker_dispatches SET status=?,failure_reason=?,end_seq=?,finished_at_ms=?,error_message=? WHERE dispatch_id=?'
+      ).run(event.outcome, failureReason, seq, at, event.errorMessage ?? null, id)
+      lastActivityByWorker.delete(d.workerSessionId)
+      approvalSinceByWorker.delete(d.workerSessionId)
       outbox.notify(d, seq, event.outcome)
     } else if (event.type === 'agent.exited' && event.confirmed) {
       outbox.notify(d, seq, 'failed')
-      fail(id, 'Agent exited before reporting a result', false, seq)
+      fail(id, 'Agent exited before reporting a result', false, seq, 'execution_error')
     } else if (event.type === 'approval.requested' || event.type === 'approval.resolved') {
+      if (event.type === 'approval.requested') {
+        if (!approvalSinceByWorker.has(d.workerSessionId)) {
+          approvalSinceByWorker.set(d.workerSessionId, nowFn())
+        }
+      } else {
+        approvalSinceByWorker.delete(d.workerSessionId)
+        lastActivityByWorker.set(d.workerSessionId, nowFn())
+      }
       db.prepare('UPDATE worker_dispatches SET status=? WHERE dispatch_id=?').run(
         event.type === 'approval.requested' ? 'waiting_approval' : 'running',
         id
       )
     } else if (event.type === 'session.status' && d.startSeq && d.status !== 'uncertain') {
+      if (event.status === 'waiting_approval') {
+        if (!approvalSinceByWorker.has(d.workerSessionId)) {
+          approvalSinceByWorker.set(d.workerSessionId, nowFn())
+        }
+      } else if (event.status === 'running') {
+        approvalSinceByWorker.delete(d.workerSessionId)
+        lastActivityByWorker.set(d.workerSessionId, nowFn())
+      }
       if (['waiting_input', 'waiting_approval', 'running'].includes(event.status))
         db.prepare('UPDATE worker_dispatches SET status=? WHERE dispatch_id=?').run(event.status, id)
       if (event.status === 'waiting_input') outbox.notify(d, seq, 'waiting_input')
       if (['error', 'exited', 'dormant'].includes(event.status)) {
         outbox.notify(d, seq, 'failed')
-        fail(id, event.reason ?? 'Worker stopped before reporting a result', false, seq)
+        fail(id, event.reason ?? 'Worker stopped before reporting a result', false, seq, 'execution_error')
       }
     }
   }
+  function maxRecordedSeq(workerSessionId: string): number {
+    const queries = getAgentEventsQueries()
+    if (!queries) return 0
+    return Number(queries.maxSeq.get(workerSessionId)?.seq ?? 0)
+  }
   // Reconcile after the process host has given live sessions back to the daemon.
-  function recover(classify?: (dispatch: WorkerDispatch) => 'live' | 'stopped' | undefined) {
+  function recover(
+    classify?: (dispatch: WorkerDispatch) => 'live' | 'stopped' | 'unknown' | undefined
+  ) {
     outbox.recover()
+    const hasAgentEvents = Boolean(getAgentEventsQueries())
     for (const d of rows('finished_at_ms IS NULL')) {
-      for (const e of db
-        .prepare(
-          `SELECT seq,timestamp_ms,event_json FROM agent_events
-        WHERE session_id=? AND seq>? AND json_valid(event_json) AND json_extract(event_json,'$.type')
-        IN ('turn.started','turn.finished','session.status','agent.exited','approval.requested','approval.resolved') ORDER BY seq`
-        )
-        .all(d.workerSessionId, d.beforeSeq)) {
-        const event = JSON.parse(String(e.event_json))
-        // A synthetic session transition is not a Worker result.
-        if (event.type === 'session.status' && event.reason?.startsWith('Daemon restarted')) continue
-        record(d.workerSessionId, Number(e.seq), Number(e.timestamp_ms), event)
+      if (hasAgentEvents) {
+        for (const e of db
+          .prepare(
+            `SELECT seq,timestamp_ms,event_json FROM agent_events
+          WHERE session_id=? AND seq>? AND json_valid(event_json) AND json_extract(event_json,'$.type')
+          IN ('turn.started','turn.finished','session.status','agent.exited','approval.requested','approval.resolved') ORDER BY seq`
+          )
+          .all(d.workerSessionId, d.beforeSeq)) {
+          const event = JSON.parse(String(e.event_json))
+          // A synthetic session transition is not a Worker result.
+          if (event.type === 'session.status' && event.reason?.startsWith('Daemon restarted')) continue
+          record(d.workerSessionId, Number(e.seq), Number(e.timestamp_ms), event)
+        }
       }
       const current = open(d.workerSessionId)
       if (!current || current.dispatchId !== d.dispatchId) continue
@@ -380,30 +501,132 @@ export function createWorkerService(
         ).run('远端离线待核实', d.dispatchId)
         continue
       }
-      const state = classify?.(current)
+      const state = classify ? (classify(current) ?? 'stopped') : 'stopped'
       if (state === 'live') {
         if (current.status === 'uncertain')
           db.prepare("UPDATE worker_dispatches SET status='running',error_message=NULL WHERE dispatch_id=?").run(d.dispatchId)
+        lastActivityByWorker.set(d.workerSessionId, nowFn())
         continue
       }
-      if (state === 'stopped' && current.startSeq && current.source === 'bot') {
-        // Return partial work to the owner for verification, never repeat a Worker assignment.
-        const seq = Number(db.prepare('SELECT max(seq) seq FROM agent_events WHERE session_id=?').get(d.workerSessionId)?.seq)
+      if (state === 'unknown') {
+        fail(d.dispatchId, 'Daemon restarted. Verify the result before continuing.', true)
+        continue
+      }
+      // Confirmed dead Worker subprocess (regardless of pending, tool.started, or waiting_approval):
+      // close cleanly as failed (failureReason: 'daemon_restart') to release concurrency slots and wake parent.
+      const rawSeq = maxRecordedSeq(d.workerSessionId)
+      const endSeq = rawSeq > current.beforeSeq ? rawSeq : (current.startSeq ?? undefined)
+      const noticeSeq = Math.max(rawSeq, current.startSeq ?? 0, current.beforeSeq + 1)
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        fail(
+          d.dispatchId,
+          '服务重启中断了 Worker，请核对已保存的结果，按需在原会话继续。',
+          false,
+          endSeq,
+          'daemon_restart'
+        )
+        outbox.notify(current, noticeSeq, 'failed')
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    }
+    deferRecovery = false
+  }
+  function sweepWatchdog(override?: Partial<WorkerWatchdogOptions>): WorkerDispatch[] {
+    if (deferRecovery) return []
+    const now = (override?.now ?? nowFn)()
+    const idleLimit =
+      override?.idleTimeoutMs ?? watchdog?.idleTimeoutMs ?? DEFAULT_WORKER_IDLE_TIMEOUT_MS
+    const approvalLimit =
+      override?.automatedApprovalTimeoutMs ??
+      watchdog?.automatedApprovalTimeoutMs ??
+      DEFAULT_AUTOMATED_APPROVAL_TIMEOUT_MS
+    const isAutomatedParent = override?.isAutomatedParent ?? watchdog?.isAutomatedParent
+    const isWorkerWaitingApproval =
+      override?.isWorkerWaitingApproval ?? watchdog?.isWorkerWaitingApproval
+    const onTimeoutAbort = override?.onTimeoutAbort ?? watchdog?.onTimeoutAbort
+
+    const timedOut: WorkerDispatch[] = []
+    for (const d of rows('finished_at_ms IS NULL')) {
+      if (d.workerSessionId.startsWith('@')) continue
+      const waitingApproval =
+        d.status === 'waiting_approval' || Boolean(isWorkerWaitingApproval?.(d.workerSessionId))
+      if (waitingApproval) {
+        let since = approvalSinceByWorker.get(d.workerSessionId)
+        if (since === undefined) {
+          since = d.startedAtMs ?? d.createdAtMs
+          approvalSinceByWorker.set(d.workerSessionId, since)
+        }
+        // Interactive sessions pause the idle output watchdog while waiting for human diff/tool review.
+        if (!isAutomatedParent?.(d.parentSessionId)) continue
+        if (approvalLimit > 0 && now - since >= approvalLimit) {
+          const rawSeq = maxRecordedSeq(d.workerSessionId)
+          const endSeq = rawSeq > d.beforeSeq ? rawSeq : (d.startSeq ?? undefined)
+          const noticeSeq = Math.max(rawSeq, d.startSeq ?? 0, d.beforeSeq + 1)
+          db.exec('BEGIN IMMEDIATE')
+          try {
+            fail(
+              d.dispatchId,
+              '无人值守任务等待工具审批超时（30 分钟），已自动中止并释放并发槽位。',
+              false,
+              endSeq,
+              'approval_timeout'
+            )
+            outbox.notify(d, noticeSeq, 'failed')
+            db.exec('COMMIT')
+          } catch (error) {
+            db.exec('ROLLBACK')
+            throw error
+          }
+          const closed = get(d.dispatchId)
+          if (closed) {
+            timedOut.push(closed)
+            try {
+              onTimeoutAbort?.(closed, 'approval_timeout')
+            } catch {
+              // Process abort callbacks handle their own cleanup errors.
+            }
+          }
+        }
+        continue
+      }
+      if (d.status !== 'pending' && d.status !== 'running') continue
+      const lastActive =
+        lastActivityByWorker.get(d.workerSessionId) ?? d.startedAtMs ?? d.createdAtMs
+      if (idleLimit > 0 && now - lastActive >= idleLimit) {
+        const rawSeq = maxRecordedSeq(d.workerSessionId)
+        const endSeq = rawSeq > d.beforeSeq ? rawSeq : (d.startSeq ?? undefined)
+        const noticeSeq = Math.max(rawSeq, d.startSeq ?? 0, d.beforeSeq + 1)
         db.exec('BEGIN IMMEDIATE')
         try {
-          fail(d.dispatchId, '服务重启中断了 Worker，请核对已保存的结果，按需在原会话继续。', false, seq)
-          outbox.notify(current, seq, 'failed')
+          fail(
+            d.dispatchId,
+            '子任务连续无输出超时，已自动中断进程并释放并发槽位。',
+            false,
+            endSeq,
+            'timeout'
+          )
+          outbox.notify(d, noticeSeq, 'failed')
           db.exec('COMMIT')
         } catch (error) {
           db.exec('ROLLBACK')
           throw error
         }
-        continue
+        const closed = get(d.dispatchId)
+        if (closed) {
+          timedOut.push(closed)
+          try {
+            onTimeoutAbort?.(closed, 'timeout')
+          } catch {
+            // Process abort callbacks handle their own cleanup errors.
+          }
+        }
       }
-      const session = db.prepare('SELECT 1 FROM sessions WHERE session_id=?').get(d.workerSessionId)
-      fail(d.dispatchId, 'Daemon restarted. Verify the result before continuing.', !!session)
     }
-    deferRecovery = false
+    return timedOut
   }
   if (!deferRecovery) recover()
   const off = bus.subscribe((e) => {
@@ -412,14 +635,20 @@ export function createWorkerService(
     if (deferRecovery) return
     if (e.kind === 'agent') {
       const { sessionId, seq, timestampMs, event } = e.payload
+      lastActivityByWorker.set(sessionId, nowFn())
       record(sessionId, seq, timestampMs, event)
     }
     if (e.kind === 'session' && e.payload.type === 'session.exited') {
       const d = open(e.payload.sessionId)
       if (d) resolve(d.dispatchId, true)
+      if (rows('parent_session_id=? AND finished_at_ms IS NULL', e.payload.sessionId).length > 0) {
+        interruptByParent(e.payload.sessionId)
+      }
     }
     if (e.kind === 'session' && e.payload.type === 'session.removed') {
       turns.delete(e.payload.sessionId)
+      lastActivityByWorker.delete(e.payload.sessionId)
+      approvalSinceByWorker.delete(e.payload.sessionId)
       liveFinishedTurns.delete(e.payload.sessionId)
       dbPostCloseCache.delete(e.payload.sessionId)
       remoteRecoveredStatuses.delete(e.payload.sessionId)
@@ -526,13 +755,18 @@ export function createWorkerService(
     if (unread?.n) return 'Read pending Worker results before archiving: ' + unread.n
   }
   function resolve(id: string, stopped = false) {
+    const target = get(id)
     const resolved =
       db
         .prepare(
-          "UPDATE worker_dispatches SET status='interrupted',finished_at_ms=? WHERE dispatch_id=? AND finished_at_ms IS NULL AND (status='uncertain' OR ?=1)"
+          "UPDATE worker_dispatches SET status='interrupted',failure_reason='interrupted',finished_at_ms=? WHERE dispatch_id=? AND finished_at_ms IS NULL AND (status='uncertain' OR ?=1)"
         )
-        .run(Date.now(), id, Number(stopped)).changes > 0
+        .run(nowFn(), id, Number(stopped)).changes > 0
     if (resolved) {
+      if (target) {
+        lastActivityByWorker.delete(target.workerSessionId)
+        approvalSinceByWorker.delete(target.workerSessionId)
+      }
       outbox.consume(id, Number.MAX_SAFE_INTEGER)
       const d = get(id)
       if (d) changed(d.parentSessionId)
@@ -542,6 +776,7 @@ export function createWorkerService(
   function execution(session: SessionRecord, approvals: (id: string) => number): SessionExecution {
     const id = session.sessionId
     const work = outstanding.all(id)
+    const activeWorkerCount = work.filter(w => w.finished === null).length
     const waits = work.filter(w => w.status === 'waiting_approval')
     const own = Math.max(approvals(id), Number(session.status === 'waiting_approval'))
     const count = own + waits.reduce((sum, w) => sum + Math.max(1, approvals(String(w.worker))), 0)
@@ -550,8 +785,8 @@ export function createWorkerService(
     const needsVerification = !!unknown
     const pendingWork = work.some(w => w.finished === null || w.notice)
     const failure = work.find(w => w.status === 'failed')
-    const state = (status: SessionExecution['status'], target = id, reason?: SessionExecution['reason']) =>
-      ({ status, sessionId: target, pendingApprovalCount: count, reason, pendingWork, needsVerification, failedWork: !!failure })
+    const state = (status: SessionExecution['status'], target = id, reason?: SessionExecution['reason']): SessionExecution =>
+      ({ status, sessionId: target, pendingApprovalCount: count, activeWorkerCount, reason, pendingWork, needsVerification, failedWork: !!failure })
     if (count) return own ? state('waiting_approval') : state('waiting_approval', String(waits[0]!.worker), 'worker')
     if (session.status === 'waiting_input') return state('waiting_input')
     const input = work.find(w => w.status === 'waiting_input')
@@ -572,6 +807,7 @@ export function createWorkerService(
       beforeSeq?: number
       endSeq?: number
       errorMessage?: string | null
+      failureReason?: WorkerFailureReason | null
       resultSummary?: string | null
     }
   ) {
@@ -587,17 +823,24 @@ export function createWorkerService(
     const noticeSeq = patch.status === 'waiting_input'
       ? beforeSeq + 1
       : Math.max(beforeSeq + 2, patch.endSeq ?? 0)
-    const now = Date.now()
+    const now = nowFn()
     db.exec('BEGIN IMMEDIATE')
     try {
       if (patch.status === 'completed' || patch.status === 'failed' || patch.status === 'interrupted') {
+        const failureReason: WorkerFailureReason | null =
+          patch.status === 'interrupted'
+            ? 'interrupted'
+            : patch.status === 'failed'
+              ? (patch.failureReason ?? 'execution_error')
+              : null
         db.prepare(
           `UPDATE worker_dispatches
-           SET status=?, before_seq=?, start_seq=COALESCE(start_seq, ?), started_at_ms=COALESCE(started_at_ms, ?),
+           SET status=?, failure_reason=?, before_seq=?, start_seq=COALESCE(start_seq, ?), started_at_ms=COALESCE(started_at_ms, ?),
                end_seq=?, finished_at_ms=?, error_message=?, result_summary=COALESCE(?, result_summary)
            WHERE dispatch_id=? AND finished_at_ms IS NULL`
         ).run(
           patch.status,
+          failureReason,
           beforeSeq,
           beforeSeq + 1,
           now,
@@ -607,11 +850,7 @@ export function createWorkerService(
           patch.resultSummary ?? null,
           id
         )
-        if (patch.status !== 'interrupted') {
-          outbox.notify(d, noticeSeq, patch.status === 'completed' ? 'completed' : 'failed')
-        } else {
-          outbox.consume(id, Number.MAX_SAFE_INTEGER)
-        }
+        outbox.notify(d, noticeSeq, patch.status)
       } else {
         db.prepare(
           `UPDATE worker_dispatches
@@ -642,8 +881,25 @@ export function createWorkerService(
 
   return {
     recover,
+    sweepWatchdog,
+    interruptByParent,
+    onCascadeStop(listener: (dispatches: readonly WorkerDispatch[]) => void) {
+      cascadeStopListener = listener
+    },
     checkCapacity,
     openRemote: () => rows("finished_at_ms IS NULL AND worker_session_id LIKE '@%'"),
+    unconsumedByParent: (parent: string) =>
+      db
+        .prepare(
+          `SELECT ${columns} FROM worker_dispatches d
+           WHERE d.parent_session_id=?
+             AND (d.finished_at_ms IS NULL OR EXISTS (
+               SELECT 1 FROM worker_dispatch_notifications n
+               WHERE n.dispatch_id=d.dispatch_id AND n.status IN ('pending','sending','unknown')
+             ))
+           ORDER BY d.rowid ASC`
+        )
+        .all(parent) as unknown as WorkerDispatch[],
     remoteByParent: (parent?: string, botId?: string) => {
       const clauses = ["worker_session_id LIKE '@%'"]
       const args: string[] = []
@@ -696,6 +952,9 @@ export function createWorkerService(
     byParent: (parent: string) => rows('parent_session_id=?', parent),
     close() {
       refresh = undefined
+      cascadeStopListener = undefined
+      lastActivityByWorker.clear()
+      approvalSinceByWorker.clear()
       off()
       db.close()
     }

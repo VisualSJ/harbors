@@ -31,9 +31,17 @@ import type {
 } from '@harbor/contracts'
 import type { RuntimeDiagnostics } from '../../event-bus/index.js'
 import type { ISessionService, UpdateAgentStateInput } from '../../session/index.js'
-import type { AgentTurnSummary } from './history.js'
+import type {
+  AgentDispatchSummary,
+  AgentTurnSummary,
+  DispatchSummaryOptions
+} from './history.js'
 
-export type { AgentTurnSummary } from './history.js'
+export type {
+  AgentDispatchSummary,
+  AgentTurnSummary,
+  DispatchSummaryOptions
+} from './history.js'
 
 export interface RateLimitRetryOptions {
   readonly enabled?: boolean
@@ -63,6 +71,10 @@ export interface AgentSupervisorOptions {
   readonly harborBinDir?: string
   readonly turnContext?: (sessionId: string, content: string) => string
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
+  readonly resolveTaskId?: (session: {
+    readonly sessionId: SessionId
+    readonly createdBySessionId?: SessionId | null
+  }) => string | undefined
   readonly hasQueuedWork?: (sessionId: SessionId) => boolean
   readonly rateLimitRetry?: RateLimitRetryOptions
 }
@@ -83,6 +95,7 @@ export interface CreateStructuredAgentInput {
   readonly createdByBotId?: BotId | null
   readonly sideOfSessionId?: SessionId | null
   readonly delegatedFrom?: SessionDelegationOrigin
+  readonly managedWorktree?: import('@harbor/contracts').ManagedWorkerWorktree
   readonly defaultSafetyMode?: string
   readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
   readonly runtimeNativeMode?: { readonly agent: string; readonly value: string }
@@ -156,10 +169,22 @@ export interface IAgentSupervisor {
   ): Promise<Result<readonly AgentConfigOption[]>>
   hibernate(sessionId: SessionId): Promise<Result<SessionRecord>>
   readLatestSummary(sessionId: SessionId, throughSeq?:number): Result<AgentTurnSummary>
+  readDispatchSummary?(
+    sessionId: SessionId,
+    options: DispatchSummaryOptions
+  ): Result<AgentDispatchSummary>
   waitForIdle(
     sessionId: SessionId,
     options?: { readonly afterSeq?: number; readonly timeoutMs?: number }
   ): Promise<Result<AgentTurnSummary>>
+  abortExecution?(
+    sessionId: SessionId,
+    options?: {
+      readonly outcome?: 'interrupted' | 'failed'
+      readonly reason?: string
+      readonly forceKill?: boolean
+    }
+  ): Promise<Result<void>>
   stop(sessionId: SessionId): Promise<Result<void>>
   probePtySession(sessionId: SessionId): Promise<Result<AgentDetectionResult | null>>
   ingestHook(payload: AgentHookPayload): Result<readonly AgentEventEnvelope[]>
@@ -238,7 +263,11 @@ export function deriveSessionPatch(
       return {
         externalSessionId: event.externalSessionId,
         resumable: event.resumable,
-        ...(event.title && event.title.trim().length > 0 ? { title: event.title.trim() } : {})
+        ...(event.title &&
+        event.title.trim().length > 0 &&
+        (!currentSession || isGenericDefaultTitle(currentSession.title, currentSession.agentKind))
+          ? { title: event.title.trim() }
+          : {})
       }
     case 'session.status':
       return { status: event.status }
@@ -279,7 +308,8 @@ export function buildSessionEnv(
   harborHome: string | undefined,
   harborBinDir: string | undefined,
   worker?: string | null,
-  delegatedBy?: string | null
+  delegatedBy?: string | null,
+  taskId?: string | null
 ): Readonly<Record<string, string>> | undefined {
   const merged: Record<string, string> = {
     ...baseEnv,
@@ -293,6 +323,9 @@ export function buildSessionEnv(
     if (delegatedBy || worker) {
       merged.HARBOR_DELEGATED_BY = delegatedBy || worker || '1'
     }
+  }
+  if (taskId && !merged.HARBOR_TASK_ID) {
+    merged.HARBOR_TASK_ID = taskId
   }
   if (harborHome) {
     merged.HARBOR_HOME = harborHome

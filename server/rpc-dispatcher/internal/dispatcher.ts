@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs'
+import { resolve as resolvePath } from 'node:path'
 import { createQueueHandler } from './message-queue.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
@@ -5,6 +7,7 @@ import {
   formatTaskSessionAuthor,
   hostKey,
   NON_RPC_AUTHZ_ACTIONS,
+  onHostId,
   resourceHost,
   TaskCommandSchema,
   TaskUnmergeRequestSchema,
@@ -14,7 +17,8 @@ import {
   type RpcResponse,
   type ServerEvent,
   type SessionId,
-  type SessionRecord
+  type SessionRecord,
+  type WorkerDispatch
 } from '@harbor/contracts'
 import { RuntimeDiagnostics } from '@harbor/core'
 import { createDefaultAuthzPort } from '../../auth/index.js'
@@ -241,7 +245,33 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     const ids = task.sessionIds?.length ? task.sessionIds : task.sessionId ? [task.sessionId] : []
     const localNodeId = ctx.deps.tasks?.getNodeId()
     const qualified = localNodeId ? hostKey(localNodeId, sessionId) : undefined
-    return ids.some((sid) => sid === sessionId || (qualified !== undefined && sid === qualified))
+    return (
+      task.launchSessionId === sessionId ||
+      (qualified !== undefined && task.launchSessionId === qualified) ||
+      ids.some((sid) => sid === sessionId || (qualified !== undefined && sid === qualified))
+    )
+  }
+
+  function isTaskBoundToSessionOrParent(
+    task: import('@harbor/contracts').TaskRecord,
+    callerSession: SessionRecord
+  ): boolean {
+    if (taskHasSession(task, callerSession.sessionId)) return true
+    if (callerSession.createdBySessionId && taskHasSession(task, callerSession.createdBySessionId)) {
+      return true
+    }
+    return false
+  }
+
+  function isTaskReadableByManagedSession(
+    task: import('@harbor/contracts').TaskRecord,
+    callerSession: SessionRecord
+  ): boolean {
+    if (isTaskVisibleToManagedSession(task, callerSession.sessionId)) return true
+    if (callerSession.createdBySessionId && taskHasSession(task, callerSession.createdBySessionId)) {
+      return true
+    }
+    return false
   }
 
   function isTaskVisibleToManagedSession(
@@ -350,6 +380,61 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   }
 
   let queue!: ReturnType<typeof createQueueHandler>
+  const cascadedDispatches = new Set<string>()
+  deps.workers?.onCascadeStop?.((dispatches: readonly WorkerDispatch[]) => {
+    for (const d of dispatches) {
+      if (cascadedDispatches.has(d.dispatchId)) continue
+      cascadedDispatches.add(d.dispatchId)
+      if (cascadedDispatches.size > 512) {
+        const oldest = cascadedDispatches.values().next().value
+        if (oldest) cascadedDispatches.delete(oldest)
+      }
+      const remoteHost = resourceHost(d.workerSessionId)
+      if (remoteHost) {
+        if (deps.delegatePeer) {
+          const parentBot = deps.botService?.get(d.botId)
+          void deps
+            .delegatePeer(remoteHost, {
+              action: 'stop',
+              sessionId: onHostId(remoteHost, d.workerSessionId),
+              origin: {
+                botId: d.botId,
+                ...(parentBot?.name ? { botName: parentBot.name } : {}),
+                sessionId: d.parentSessionId
+              }
+            })
+            .catch(() => {})
+        }
+        continue
+      }
+      const wId = d.workerSessionId
+      if (deps.queues) {
+        const q = deps.queues.get(wId)
+        q.stopSeq = deps.queueTurn?.(wId).seq
+        delete q.insertSeq
+        if (q.items.length && !q.paused) q.paused = 'stopped'
+        deps.queues.put(wId, q)
+        queue?.publishSnapshot(wId)
+      }
+      if (agentSupervisor.abortExecution) {
+        void agentSupervisor
+          .abortExecution(wId, {
+            outcome: 'interrupted',
+            reason: 'Interrupted with parent session'
+          })
+          .catch(() => {})
+      } else if (agentSupervisor.hasLiveSession?.(wId)) {
+        void agentSupervisor
+          .sendTurn(wId, '', { interrupt: true })
+          .then((res) => {
+            if (!res.ok) return sessionService.stopSession?.(wId)
+          })
+          .catch(() => {})
+      } else if (ptyRuntime.listSessionIds?.()?.includes(wId)) {
+        void sessionService.stopSession?.(wId).catch(() => {})
+      }
+    }
+  })
   const { methods: agents, queued } = createAgentHandlers(ctx, {
     enqueue: (input) => queue.enqueueMessage(input),
     publishSnapshot: (sid) => {
@@ -445,15 +530,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (!callerSession) {
           return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少有效的活跃会话身份，无权读取任务'))
         }
-        const verifiedSessionId = callerSession.sessionId
         const boundOnly = params.boundOnly === true
         return rpcOk(
           id,
           allTasks
             .filter((t) =>
               boundOnly
-                ? taskHasSession(t, verifiedSessionId)
-                : isTaskVisibleToManagedSession(t, verifiedSessionId)
+                ? isTaskBoundToSessionOrParent(t, callerSession)
+                : isTaskReadableByManagedSession(t, callerSession)
             )
             .map((t) => projectTask(t, false))
         )
@@ -841,7 +925,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           method === RPC_METHOD.SETTINGS_SAVE ||
           method === RPC_METHOD.WORKSPACE_UPDATE ||
           method === RPC_METHOD.WORKSPACE_REGISTER ||
-          method === RPC_METHOD.WORKSPACE_CREATE ||
           method === RPC_METHOD.BOT_UPDATE ||
           method === RPC_METHOD.BOT_CREATE ||
           method === RPC_METHOD.BOT_REMOVE ||
@@ -849,6 +932,33 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           method === RPC_METHOD.AGENT_SET_CONFIG
         ) {
           return deny('受管 Agent 进程无权修改全局、工作区、Bot 或会话执行权限与安全配置')
+        }
+        if (method === RPC_METHOD.WORKSPACE_CREATE) {
+          if (!isGenuineBotCaller) {
+            return deny('叶子执行会话无权创建项目 Git Worktree')
+          }
+          const canonicalPath = (p: string): string => {
+            const resolved = resolvePath(p)
+            try {
+              return realpathSync(resolved)
+            } catch {
+              return resolved
+            }
+          }
+          const requestedRepoPath = asNonEmptyString(params.repoPath)
+          const canonicalRequested = requestedRepoPath ? canonicalPath(requestedRepoPath) : undefined
+          const registeredMain = canonicalRequested
+            ? deps.workspaceService.list().find(
+                (w) =>
+                  w.workspaceId !== '__harbor_bots__' &&
+                  w.isMainWorktree &&
+                  (canonicalPath(w.path) === canonicalRequested ||
+                    canonicalPath(w.repoPath) === canonicalRequested)
+              )
+            : undefined
+          if (!registeredMain) {
+            return deny('受管 Bot 会话仅允许基于已注册主项目派生受管 Git Worktree，严禁注册或操作未注册系统目录')
+          }
         }
         if (
           method === RPC_METHOD.TERMINAL_ATTACH ||
@@ -886,10 +996,18 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           if (
             !effectiveFrom ||
             !targetSession ||
-            targetSession.createdBySessionId !== effectiveFrom ||
+            Boolean(targetSession.botId) ||
             targetSession.createdByBotId !== callerSession!.botId
           ) {
             return deny('受管 Agent 进程无权无合法委派上下文跨会话注入提示词（agent.sendTurn）')
+          }
+          if (targetSession.createdBySessionId !== effectiveFrom) {
+            if (
+              deps.workers?.open(targetSession.sessionId) ||
+              (targetSession.activity && targetSession.activity !== 'idle')
+            ) {
+              return deny('该 Worker 当前仍有其他对话的在途未结派发单，无法跨对话抢占')
+            }
           }
           if (conn.managedSessionId) {
             params = {
@@ -945,8 +1063,42 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           }
           const targetId = asNonEmptyString(params.sessionId)
           const targetSession = targetId ? sessionService.getSession(targetId) : undefined
-          if (!targetSession || targetSession.createdBySessionId !== callerSessionId) {
-            return deny('Bot 会话无权操控非本会话派发的无关会话')
+          if (
+            !targetSession ||
+            Boolean(targetSession.botId) ||
+            targetSession.createdByBotId !== callerSession!.botId
+          ) {
+            return deny('Bot 会话无权操控用户手动创建的会话或其他 Bot 的会话')
+          }
+          if (targetSession.createdBySessionId !== callerSessionId) {
+            const canCrossConversationManage =
+              method === RPC_METHOD.AGENT_HIBERNATE || method === RPC_METHOD.SESSION_ARCHIVE
+            if (!canCrossConversationManage) {
+              return deny('Bot 会话无权操控非本会话派发的无关会话')
+            }
+            if (
+              deps.workers?.open(targetSession.sessionId) ||
+              (targetSession.activity && targetSession.activity !== 'idle') ||
+              (method === RPC_METHOD.SESSION_ARCHIVE &&
+                Boolean(deps.workers?.archiveBlocker(targetSession.sessionId)))
+            ) {
+              return deny('该 Worker 当前仍有其他对话的在途未结派发单，无法跨对话休眠或归档')
+            }
+          }
+        }
+        if (method === RPC_METHOD.WORKER_LIST && isGenuineBotCaller && callerSession?.botId) {
+          const botScope = params.scope === 'bot' || params.all === true
+          params = {
+            ...params,
+            botId: callerSession.botId,
+            ...(botScope
+              ? { scope: 'bot', parentSessionId: undefined, fromBotSession: undefined }
+              : conn.managedSessionId
+                ? {
+                    parentSessionId: conn.managedSessionId,
+                    fromBotSession: conn.managedSessionId
+                  }
+                : {})
           }
         }
         if (!isGenuineBotCaller) {
@@ -971,9 +1123,22 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
               parentSessionId: conn.managedSessionId,
               fromBotSession: conn.managedSessionId
             }
-          } else if (method === RPC_METHOD.WORKER_SEND || method === RPC_METHOD.WORKER_STOP) {
+          } else if (
+            method === RPC_METHOD.WORKER_SEND ||
+            method === RPC_METHOD.WORKER_STOP ||
+            method === RPC_METHOD.WORKER_WAIT ||
+            method === RPC_METHOD.WORKER_READ
+          ) {
             const explicitFrom = asNonEmptyString(params.fromBotSession)
             if (explicitFrom && explicitFrom !== conn.managedSessionId) {
+              return deny('受管 Bot 会话不能冒用其他父会话身份操作 Worker')
+            }
+            const explicitParent = asNonEmptyString(params.parentSessionId)
+            if (
+              (method === RPC_METHOD.WORKER_STOP || method === RPC_METHOD.WORKER_WAIT) &&
+              explicitParent &&
+              explicitParent !== conn.managedSessionId
+            ) {
               return deny('受管 Bot 会话不能冒用其他父会话身份操作 Worker')
             }
             params = {

@@ -28,6 +28,10 @@ export interface HibernateWakeDeps {
   readonly harborHome: string | undefined
   readonly harborBinDir: string | undefined
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
+  readonly resolveTaskId?: (session: {
+    readonly sessionId: SessionId
+    readonly createdBySessionId?: SessionId | null
+  }) => string | undefined
   readonly acquireAdapterRef?: (adapter: import('@harbor/contracts').IAgentAdapter) => () => void
   readonly isDisposed: () => boolean
 }
@@ -271,7 +275,8 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
             harborHome,
             harborBinDir,
             session.createdByBotId,
-            session.delegatedFrom?.botId ?? null
+            session.delegatedFrom?.botId ?? null,
+            deps.resolveTaskId?.(session)
           )
         })
 

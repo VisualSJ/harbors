@@ -14,6 +14,12 @@ export {
   parseExplicitWaitMs,
   RATE_LIMIT_CONTINUE_PROMPT
 } from './internal/rate-limit-retry.js'
+export {
+  DEFAULT_DISPATCH_READ_LIMIT,
+  MAX_DISPATCH_PAGE_LIMIT,
+  type AgentDispatchSummary,
+  type DispatchSummaryOptions
+} from './internal/history.js'
 export type {
   IAgentSupervisor
 } from './internal/agent-supervisor.js'

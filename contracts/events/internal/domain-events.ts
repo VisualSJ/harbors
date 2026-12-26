@@ -64,11 +64,20 @@ export interface SessionExecution {
   readonly status: AgentStatus
   readonly sessionId: SessionId
   readonly pendingApprovalCount: number
+  /** Count of unfinished in-flight child Worker/Bot dispatches owned by this parent session. */
+  readonly activeWorkerCount?: number
   /** Independent gates remain visible when a more urgent action takes priority. */
   readonly pendingWork: boolean
   readonly needsVerification: boolean
   readonly failedWork: boolean
   readonly reason?: 'worker' | 'report' | 'uncertain' | 'failure' | 'side'
+}
+
+export interface ManagedWorkerWorktree {
+  readonly path: string
+  readonly branch: string
+  readonly repoPath: string
+  readonly baseCommit: string
 }
 
 export interface SessionDelegationOrigin {
@@ -107,6 +116,7 @@ export interface SessionRecord {
     runtimeNativeMode?: string
     automated?: boolean
     delegatedFrom?: SessionDelegationOrigin
+    managedWorktree?: ManagedWorkerWorktree
   }
   readonly delegatedFrom?: SessionDelegationOrigin
   readonly dispatchStatus?: import('./worker.js').DispatchStatus

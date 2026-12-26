@@ -91,6 +91,21 @@ function formatAgentEventLine(envelope: AgentEventEnvelope): string {
   }
 }
 
+function parseNonNegativeIntFlag(
+  flags: Readonly<Record<string, string | boolean>>,
+  name: string
+): { readonly ok: true; readonly value?: number } | { readonly ok: false; readonly message: string } {
+  const raw = flags[name]
+  if (raw === undefined) return { ok: true }
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) {
+    return { ok: false, message: `Invalid --${name} value: expected non-negative integer` }
+  }
+  const parsed = Number.parseInt(raw.trim(), 10)
+  return Number.isSafeInteger(parsed) && parsed >= 0
+    ? { ok: true, value: parsed }
+    : { ok: false, message: `Invalid --${name} value: expected non-negative integer` }
+}
+
 function parsePositiveIntFlag(
   flags: Readonly<Record<string, string | boolean>>,
   name: string
@@ -200,15 +215,55 @@ export async function runAgentCommand(
     const methods:Record<string,string>={bots:'worker.bots',list:'worker.list',get:'worker.get',stop:'worker.stop',
       dispatches:'worker.dispatches',read:'worker.read',wait:'worker.wait'}
     if(!sub||!Object.hasOwn(methods,sub))return {exitCode:2,error:createHarborError('INVALID_ARGUMENT','Unknown Worker command')}
+    const scopeFlag = stringFlag(input.flags, 'scope')
+    if (scopeFlag !== undefined && scopeFlag !== 'session' && scopeFlag !== 'bot') {
+      return {
+        exitCode: 2,
+        error: createHarborError('INVALID_ARGUMENT', `Invalid --scope "${scopeFlag}". Expected "session" or "bot".`)
+      }
+    }
+    const offsetParsed = parseNonNegativeIntFlag(input.flags, 'offset')
+    if (!offsetParsed.ok) {
+      return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', offsetParsed.message) }
+    }
+    let limitVal: number | undefined
+    if (input.flags.limit !== undefined) {
+      limitVal = parsePositiveIntFlag(input.flags, 'limit')
+      if (limitVal === undefined) {
+        return {
+          exitCode: 2,
+          error: createHarborError('INVALID_ARGUMENT', 'Invalid --limit value: expected positive integer')
+        }
+      }
+    }
+    const allFlag = input.flags.all === true
+    const rawDispatch = stringFlag(input.flags, 'dispatch')
+    const rawDispatchTokens = (rawDispatch ? rawDispatch.split(',') : input.positionals)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const dispatchIds =
+      sub === 'wait' && rawDispatchTokens.length > 1 ? rawDispatchTokens : undefined
+    const singleDispatch =
+      dispatchIds === undefined ? (rawDispatch ?? input.positionals[0]) : undefined
     const client=await connectRpcClient({harborHome:input.harborHome})
     if(!client.ok)return {exitCode:1,error:client.error}
     try{
       const timeoutMs=parsePositiveIntFlag(input.flags,'timeout-ms')??DEFAULT_WAIT_TIMEOUT_MS
       const workspace=stringFlag(input.flags,'workspace','project')
+      const envBotId = sameHome ? process.env.HARBOR_BOT_ID?.trim() : undefined
+      const botId = stringFlag(input.flags, 'bot') ?? (scopeFlag === 'bot' || allFlag ? envBotId : undefined)
       const result=await client.value.call(methods[sub]!,{
-        sessionId:stringFlag(input.flags,'id')??input.positionals[0],
-        dispatchId:stringFlag(input.flags,'dispatch')??input.positionals[0],
-        parentSessionId:parent,fromBotSession:process.env.HARBOR_BOT_SESSION_ID,
+        ...(sub !== 'wait' && sub !== 'read'
+          ? { sessionId: stringFlag(input.flags, 'id') ?? (!allFlag ? input.positionals[0] : undefined) }
+          : { ...(stringFlag(input.flags, 'id') ? { sessionId: stringFlag(input.flags, 'id') } : {}) }),
+        ...(singleDispatch ? { dispatchId: singleDispatch } : {}),
+        ...(dispatchIds ? { dispatchIds } : {}),
+        ...(allFlag ? { all: true } : {}),
+        ...(scopeFlag ? { scope: scopeFlag } : {}),
+        ...(botId ? { botId } : {}),
+        ...(offsetParsed.value !== undefined ? { offset: offsetParsed.value } : {}),
+        ...(limitVal !== undefined ? { limit: limitVal } : {}),
+        parentSessionId:parent,fromBotSession: sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined,
         workspaceId:workspace?await resolveWorkspaceTarget(client.value,workspace):undefined,
         timeoutMs
       },timeoutMs+10000)
@@ -255,6 +310,15 @@ export async function runAgentCommand(
           error: createHarborError(
             'INVALID_ARGUMENT',
             'Specify either --workspace (same-host project Worker) or --bot (Bot delegation), not both.'
+          )
+        }
+      }
+      if (input.flags.worktree !== undefined || input.flags.branch !== undefined) {
+        return {
+          exitCode: 2,
+          error: createHarborError(
+            'INVALID_ARGUMENT',
+            'Bot delegation runs in the target Bot home directory and does not accept --worktree or --branch.'
           )
         }
       }
@@ -409,6 +473,30 @@ export async function runAgentCommand(
     const initialPrompt = stringFlag(input.flags, 'prompt')
     const model = stringFlag(input.flags, 'model')
     const effort = stringFlag(input.flags, 'effort')
+    const useWorktree = Boolean(input.flags.worktree)
+    const branchFlag =
+      stringFlag(input.flags, 'branch') ??
+      (typeof input.flags.worktree === 'string' && input.flags.worktree.trim().length > 0
+        ? input.flags.worktree.trim()
+        : undefined)
+    if (!useWorktree && input.flags.branch !== undefined) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          '--branch requires --worktree. Usage: harbor worker start --workspace <project> --worktree [--branch <name>] --prompt <text>'
+        )
+      }
+    }
+    if (!input.worker && useWorktree) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          '--worktree is a harbor worker start option; for standalone project worktrees use harbor ws create'
+        )
+      }
+    }
     const shouldWait = Boolean(input.flags.wait)
     const waitTimeoutMs =
       parsePositiveIntFlag(input.flags, 'timeout-ms') ?? DEFAULT_WAIT_TIMEOUT_MS
@@ -419,11 +507,13 @@ export async function runAgentCommand(
     try {
       const workspaceId = await resolveWorkspaceTarget(clientRes.value, rawWorkspace)
       const method = input.worker ? RPC_METHOD.WORKER_START : RPC_METHOD.AGENT_CREATE
-      const res = await clientRes.value.call<SessionRecord>(
+      const res = await clientRes.value.call<SessionRecord & { readonly dispatchId?: string }>(
         method,
         {
           workspaceId,
           cwd: stringFlag(input.flags, 'cwd'),
+          ...(useWorktree ? { worktree: true } : {}),
+          ...(branchFlag ? { branch: branchFlag } : {}),
           ...(input.worker?{parentSessionId:parent}:{}),
           requestId:stringFlag(input.flags,'request-id'),
           ...(explicitAgent || !input.worker ? { agentKind } : {}),
@@ -442,6 +532,35 @@ export async function runAgentCommand(
       const session = res.value
 
       if (shouldWait && modeFlag === 'structured') {
+        if (input.worker && session.dispatchId) {
+          const waitRes = await clientRes.value.call<{
+            readonly dispatch: unknown
+            readonly summary?: CliTurnSummary
+          }>(
+            RPC_METHOD.WORKER_WAIT,
+            {
+              dispatchId: session.dispatchId,
+              parentSessionId: parent,
+              fromBotSession: sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined,
+              timeoutMs: waitTimeoutMs
+            },
+            waitTimeoutMs + 10_000
+          )
+          if (!waitRes.ok) return { exitCode: 1, error: waitRes.error }
+          return {
+            exitCode: 0,
+            data: {
+              sessionId: session.sessionId,
+              workspaceId: session.workspaceId,
+              dispatchId: session.dispatchId,
+              session,
+              ...waitRes.value
+            },
+            text: waitRes.value.summary
+              ? formatTurnSummary(waitRes.value.summary)
+              : JSON.stringify(waitRes.value, null, 2)
+          }
+        }
         const waitRes = await clientRes.value.call<CliTurnSummary>(
           RPC_METHOD.AGENT_WAIT_TURN,
           {

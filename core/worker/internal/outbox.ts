@@ -35,8 +35,13 @@ export function createOutbox(db: DatabaseSync, changed: (id: string) => void) {
     for (const row of unknown) {
       const receipt = db.prepare(`SELECT 1 FROM agent_events WHERE session_id=? AND json_valid(event_json)
         AND json_extract(event_json,'$.type')='turn.started'
-        AND json_extract(event_json,'$.workerNotice.dispatchId')=?
-        AND json_extract(event_json,'$.workerNotice.seq')=? LIMIT 1`).get(row.parent!,row.id!,row.seq!)
+        AND (
+          (json_extract(event_json,'$.workerNotice.dispatchId')=? AND json_extract(event_json,'$.workerNotice.seq')=?)
+          OR EXISTS (
+            SELECT 1 FROM json_each(event_json,'$.workerNotice.batch')
+            WHERE json_extract(value,'$.dispatchId')=? AND json_extract(value,'$.seq')=?
+          )
+        ) LIMIT 1`).get(row.parent!, row.id!, row.seq!, row.id!, row.seq!)
       if (receipt) transition(String(row.id), Number(row.seq), 'unknown', 'sent')
     }
   }

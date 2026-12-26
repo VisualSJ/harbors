@@ -24,6 +24,7 @@ import {
 } from '@harbor/agent-adapters'
 import {
   defaultAttachmentCapabilities,
+  hostKey,
   onHostId,
   PROTOCOL_VERSION,
   resolveDefaults,
@@ -80,7 +81,14 @@ export interface StartHarborDaemonOptions {
   readonly lanTlsKeyPath?: string
   readonly processHost?: 'external' | 'inline'
   readonly pluginImportModule?: (moduleUrl: string) => Promise<Record<string, unknown>>
+  readonly workerWatchdog?: {
+    readonly idleTimeoutMs?: number
+    readonly automatedApprovalTimeoutMs?: number
+  }
+  readonly dormantWorkerArchiveMs?: number
 }
+
+export const DEFAULT_DORMANT_WORKER_ARCHIVE_MS = 24 * 60 * 60 * 1000
 
 export interface HarborRuntimePaths {
   readonly harborHome: string
@@ -314,6 +322,12 @@ export async function startHarborDaemon(
       `Harbor agent plugin warning (${sanitizeLogLine(pluginErr.file)}): ${sanitizeLogLine(pluginErr.message)}\n`
     )
   }
+  let resolveAutomatedParent = (_parentId: string) => false
+  let resolveWorkerWaitingApproval = (_workerId: string) => false
+  let abortTimedOutWorker = (
+    _workerId: string,
+    _reason: 'timeout' | 'approval_timeout'
+  ) => {}
   const workers = createWorkerService(
     paths.dbPath,
     eventBus,
@@ -331,8 +345,16 @@ export async function startHarborDaemon(
         return Boolean(started && q.insertSeq === started.seq)
       }
       return false
+    },
+    {
+      idleTimeoutMs: options.workerWatchdog?.idleTimeoutMs,
+      automatedApprovalTimeoutMs: options.workerWatchdog?.automatedApprovalTimeoutMs,
+      isAutomatedParent: (parentId) => resolveAutomatedParent(parentId),
+      isWorkerWaitingApproval: (workerId) => resolveWorkerWaitingApproval(workerId),
+      onTimeoutAbort: (d, reason) => abortTimedOutWorker(d.workerSessionId, reason)
     }
   )
+  let onArchivedCleanup = (_session: import('@harbor/contracts').SessionRecord) => {}
   const sessionService = createSessionService({
     archiveBlocker(id) {
       if (agentSupervisor.pendingApprovalCount(id)) {
@@ -345,6 +367,7 @@ export async function startHarborDaemon(
       }
       return workers.archiveBlocker(id)
     },
+    onSessionArchived: (archived) => onArchivedCleanup(archived),
     types: builtInSessionTypes,
     storage,
     eventBus,
@@ -354,6 +377,10 @@ export async function startHarborDaemon(
     eventBus,
     sessionService
   })
+  let resolveInheritedTaskId = (_session: {
+    readonly sessionId: string
+    readonly createdBySessionId?: string | null
+  }): string | undefined => undefined
   const agentSupervisor = createAgentSupervisor({
     attachmentDir: storage.attachments.inputDirectory,
     defaults: storage.defaults,
@@ -367,6 +394,7 @@ export async function startHarborDaemon(
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
     beforeSessionSpawn: botSync.beforeSessionSpawn,
+    resolveTaskId: (session) => resolveInheritedTaskId(session),
     hasQueuedWork: (sessionId) => {
       const q = storage.queues.get(sessionId)
       return Boolean(!q.paused && (q.sending || q.items.length > 0))
@@ -431,34 +459,15 @@ export async function startHarborDaemon(
   }
   sessionService.markStaleSessionsExited(replayGaps)
 
-  function interruptedByRestart(id: string, seq: number) {
-    const session = sessionService.getSession(id)
-    if (!hostVerified || detached.has(id) || replayGaps.has(id) || !session?.resumable ||
-        session.status !== 'dormant' || session.management === 'archived' ||
-        session.pendingApprovalCount || agentSupervisor.hasLiveSession(id)) return false
-    const tail = storage.latestAgentEvent(id)
-    if (tail?.event.type !== 'session.status' || tail.event.reason !== 'Daemon restarted; session hibernated') return false
-    const start = storage.latestAgentEvent(id, 'turn.started')
-    if (start?.seq !== seq || start.event.type !== 'turn.started') return false
-    const tools = new Set<string>()
-    const approvals = new Set<string>()
-    let cursor = seq
-    for (const {event,seq: next} of storage.listAgentEvents(id, seq)) {
-      if (next !== ++cursor || event.type === 'turn.finished' || event.type === 'agent.exited') return false
-      if (event.type === 'session.status' && ['waiting_input', 'waiting_approval'].includes(event.status)) return false
-      if (event.type === 'tool.started') tools.add(event.toolCallId)
-      if (event.type === 'tool.finished') tools.delete(event.toolCallId)
-      if (event.type === 'approval.requested') approvals.add(event.requestId)
-      if (event.type === 'approval.resolved') approvals.delete(event.requestId)
-    }
-    return cursor === tail.seq && !tools.size && !approvals.size
-  }
-  const recoverWorkers = () => workers.recover(d => {
+  const recoverWorkers = () => workers.recover((d) => {
     const id = d.workerSessionId
-    const start = storage.latestAgentEvent(id, 'turn.started')
-    if (start?.event.type !== 'turn.started' || start.seq !== d.startSeq || start.event.turnId !== d.turnId) return
-    if (agentSupervisor.hasLiveSession(id)) return 'live'
-    if (interruptedByRestart(id, start.seq)) return 'stopped'
+    if (agentSupervisor.hasLiveSession(id) || ptyRuntime.listSessionIds().includes(id)) {
+      return 'live'
+    }
+    if (!hostVerified || detached.has(id)) {
+      return 'unknown'
+    }
+    return 'stopped'
   })
   const workspaceService = createWorkspaceService({
     diagnostics,
@@ -471,6 +480,40 @@ export async function startHarborDaemon(
       return stopped.ok ? { ok: true, value: undefined } : stopped
     }
   })
+  onArchivedCleanup = (archived) => {
+    if (archived.launch?.managedWorktree && workspaceService.cleanupManagedWorkerWorktree) {
+      void workspaceService
+        .cleanupManagedWorkerWorktree(archived.launch.managedWorktree, archived.sessionId)
+        .catch(() => {})
+    }
+  }
+  resolveAutomatedParent = (parentId) =>
+    sessionService.getSession(parentId)?.launch?.automated === true
+  resolveWorkerWaitingApproval = (workerId) =>
+    sessionService.getSession(workerId)?.status === 'waiting_approval' ||
+    agentSupervisor.pendingApprovalCount(workerId) > 0
+  abortTimedOutWorker = (workerId, reason) => {
+    const q = storage.queues.get(workerId)
+    delete q.insertSeq
+    if (q.items.length && !q.paused) {
+      q.paused = 'stopped'
+      storage.queues.put(workerId, q)
+    }
+    const msg =
+      reason === 'approval_timeout'
+        ? 'Approval timed out for automated task'
+        : 'Worker timed out without output events'
+    if (agentSupervisor.abortExecution) {
+      void agentSupervisor
+        .abortExecution(workerId, { outcome: 'failed', reason: msg, forceKill: true })
+        .catch(() => {})
+    } else {
+      void agentSupervisor.stop(workerId).catch(() => {})
+    }
+    if (ptyRuntime.listSessionIds().includes(workerId)) {
+      void ptyRuntime.kill(workerId).catch(() => {})
+    }
+  }
   const bootId = randomUUID()
   const startedAtMs = Date.now()
 
@@ -513,6 +556,28 @@ export async function startHarborDaemon(
     isTaskPluginEnabled: () => taskPluginAvailable()
   }, agentRegistry, { securityAudit })
   const { tasks, bots: botService, releases } = slots
+  resolveInheritedTaskId = ({ sessionId, createdBySessionId }) => {
+    if (!taskPluginAvailable()) return undefined
+    const localNid = tasks.getNodeId()
+    const matchesSession = (t: import('@harbor/contracts').TaskRecord, sid: string): boolean => {
+      if (t.archived) return false
+      const ids = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
+      const qualified = localNid ? hostKey(localNid, sid) : undefined
+      return (
+        t.launchSessionId === sid ||
+        (qualified !== undefined && t.launchSessionId === qualified) ||
+        ids.some((item) => item === sid || (qualified !== undefined && item === qualified))
+      )
+    }
+    const all = tasks.list()
+    const direct = all.find((t) => matchesSession(t, sessionId))
+    if (direct) return direct.id
+    if (createdBySessionId) {
+      const inherited = all.find((t) => matchesSession(t, createdBySessionId))
+      if (inherited) return inherited.id
+    }
+    return undefined
+  }
   workers.onChange(id => {
     const session = sessionService.getSession(id)
     if (session) eventBus.publish({ kind: 'session', payload: { type: 'session.updated', session } })
@@ -1148,6 +1213,44 @@ export async function startHarborDaemon(
   cleanupAttachments()
   const attachmentTimer = setInterval(cleanupAttachments, 3600000)
   attachmentTimer.unref()
+  const dormantArchiveMs =
+    options.dormantWorkerArchiveMs ?? DEFAULT_DORMANT_WORKER_ARCHIVE_MS
+  let sweepingDormantGc = false
+  async function sweepDormantWorkerArchiveGc() {
+    if (sweepingDormantGc || dormantArchiveMs <= 0) return
+    sweepingDormantGc = true
+    try {
+      const now = Date.now()
+      for (const s of sessionService.listSessions()) {
+        if (
+          s.management === 'archived' ||
+          s.keepAlive ||
+          s.sideOfSessionId ||
+          (!s.createdByBotId && !s.delegatedFrom && !s.launch?.delegatedFrom)
+        ) {
+          continue
+        }
+        if (s.status !== 'dormant') continue
+        if (now - s.updatedAtMs < dormantArchiveMs) continue
+        if (
+          agentSupervisor.hasLiveSession(s.sessionId) ||
+          agentSupervisor.pendingApprovalCount(s.sessionId) > 0 ||
+          workers.open(s.sessionId) ||
+          workers.archiveBlocker(s.sessionId)
+        ) {
+          continue
+        }
+        const hasHistory =
+          Boolean(s.externalSessionId) ||
+          Boolean(workers.latest(s.sessionId)?.finishedAtMs) ||
+          storage.lastAgentSeq(s.sessionId) > 0
+        if (!hasHistory) continue
+        await sessionService.archiveSession(s.sessionId).catch(() => {})
+      }
+    } finally {
+      sweepingDormantGc = false
+    }
+  }
   const taskTimer = setInterval(() => {
     if (available('task')) {
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
@@ -1160,9 +1263,18 @@ export async function startHarborDaemon(
         }
       }
     }
+    if (available('bot')) {
+      workers.sweepWatchdog()
+    }
+    void sweepDormantWorkerArchiveGc()
     void reconcileRemoteDispatches()
     tick()
-  }, 1500)
+  }, Math.min(1500, Math.max(50, Math.min(
+    options.workerWatchdog?.idleTimeoutMs ?? 1500,
+    options.workerWatchdog?.automatedApprovalTimeoutMs ?? 1500,
+    options.dormantWorkerArchiveMs ?? 1500,
+    1500
+  ))))
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
     authz,

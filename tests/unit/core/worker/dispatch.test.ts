@@ -397,3 +397,245 @@ it('projects effectiveStatus across post-failure manual recovery (running -> com
     workers.close()
   }
 })
+
+it('cascades parent interruption to all open child dispatches, frees slots, silences outbox, and delivers single remote interrupts', () => {
+  const bus = createEventBus()
+  const cascaded: string[][] = []
+  const workers = createWorkerService(':memory:', bus)
+  workers.onCascadeStop((items) => cascaded.push(items.map((d) => d.dispatchId)))
+  const emit = (sessionId: string, seq: number, event: AgentEvent) =>
+    bus.publish({
+      kind: 'agent',
+      payload: { sessionId, workspaceId: 'repo', timestampMs: Date.now(), seq, event }
+    })
+  try {
+    // 1. User-sourced dispatch does not enqueue bot outbox notifications; single remote interrupt DOES notify parent.
+    const userDispatch = workers.start({
+      workerSessionId: 'w_user',
+      parentSessionId: 'p',
+      botId: 'b',
+      title: 'user-started',
+      requestId: 'u1',
+      source: 'user',
+      beforeSeq: 0
+    })
+    emit('w_user', 1, { type: 'turn.started', turnId: 'tu1' })
+    emit('w_user', 2, { type: 'turn.finished', turnId: 'tu1', outcome: 'completed' })
+    expect(workers.get(userDispatch.dispatchId)?.status).toBe('completed')
+    expect(workers.outbox.due()).toEqual([])
+
+    const remoteSolo = workers.start({
+      workerSessionId: '@peer/w_remote_1',
+      parentSessionId: 'p',
+      botId: 'b',
+      title: 'remote solo',
+      requestId: 'rem1',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    workers.syncRemote(remoteSolo.dispatchId, { status: 'interrupted', endSeq: 4 })
+    expect(workers.get(remoteSolo.dispatchId)).toMatchObject({
+      status: 'interrupted',
+      failureReason: 'interrupted'
+    })
+    expect(workers.outbox.due()).toMatchObject([
+      { dispatchId: remoteSolo.dispatchId, outcome: 'interrupted' }
+    ])
+    workers.outbox.consume(remoteSolo.dispatchId, Number.MAX_SAFE_INTEGER)
+
+    // 2. Parent Stop/Interrupt cascades to all open local & remote child dispatches and suppresses late notifications.
+    emit('p', 1, { type: 'turn.started', turnId: 'parent_turn_1' })
+    const c1 = workers.start({
+      workerSessionId: 'w_c1',
+      parentSessionId: 'p',
+      botId: 'b',
+      title: 'child 1',
+      requestId: 'c1',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    const c2 = workers.start({
+      workerSessionId: 'w_c2',
+      parentSessionId: 'p',
+      botId: 'b',
+      title: 'child 2',
+      requestId: 'c2',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    const c3 = workers.start({
+      workerSessionId: '@peer/w_c3',
+      parentSessionId: 'p',
+      botId: 'b',
+      title: 'remote child 3',
+      requestId: 'c3',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    expect(
+      workers.execution({ sessionId: 'p', status: 'idle' } as never, () => 0).activeWorkerCount
+    ).toBe(3)
+    // Concurrency limit (3 per conversation) is full before parent interrupt
+    expect(() =>
+      workers.start({
+        workerSessionId: 'w_c4',
+        parentSessionId: 'p',
+        botId: 'b',
+        title: 'child 4',
+        requestId: 'c4',
+        source: 'bot',
+        beforeSeq: 0
+      })
+    ).toThrow('concurrency')
+
+    // Interrupt parent turn -> cascades to c1, c2, c3
+    emit('p', 2, { type: 'turn.finished', turnId: 'parent_turn_1', outcome: 'interrupted' })
+    expect(cascaded).toHaveLength(1)
+    expect(cascaded[0]?.sort()).toEqual([c1.dispatchId, c2.dispatchId, c3.dispatchId].sort())
+    for (const id of [c1.dispatchId, c2.dispatchId, c3.dispatchId]) {
+      expect(workers.get(id)).toMatchObject({
+        status: 'interrupted',
+        failureReason: 'interrupted'
+      })
+      expect(workers.get(id)?.finishedAtMs).toEqual(expect.any(Number))
+    }
+    // Direct notify on silenced dispatch is suppressed and parent stays quiet
+    workers.outbox.notify(c1, 99, 'completed')
+    expect(workers.outbox.due()).toEqual([])
+    expect(
+      workers.execution({ sessionId: 'p', status: 'idle' } as never, () => 0).activeWorkerCount
+    ).toBe(0)
+
+    // Slots were freed immediately so a new dispatch can start
+    const afterCascade = workers.start({
+      workerSessionId: 'w_c4',
+      parentSessionId: 'p',
+      botId: 'b',
+      title: 'child 4',
+      requestId: 'c4',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    expect(afterCascade.status).toBe('pending')
+  } finally {
+    workers.close()
+  }
+})
+
+it('enforces idle output watchdog, pauses during interactive waiting_approval, and times out automated waiting_approval', () => {
+  let clock = 1_700_000_000_000
+  const automatedParents = new Set<string>()
+  const aborted: Array<{ id: string; reason: string }> = []
+  const bus = createEventBus()
+  const workers = createWorkerService(':memory:', bus, false, undefined, undefined, {
+    idleTimeoutMs: 900_000,
+    automatedApprovalTimeoutMs: 1_800_000,
+    now: () => clock,
+    isAutomatedParent: (pid) => automatedParents.has(pid),
+    onTimeoutAbort: (d, reason) => aborted.push({ id: d.dispatchId, reason })
+  })
+  const emit = (sessionId: string, seq: number, event: AgentEvent) =>
+    bus.publish({
+      kind: 'agent',
+      payload: { sessionId, workspaceId: 'repo', timestampMs: clock, seq, event }
+    })
+  try {
+    // 1. Running dispatch with heartbeats stays alive; 15 min without events triggers timeout
+    const dRun = workers.start({
+      workerSessionId: 'w_run',
+      parentSessionId: 'p_interactive',
+      botId: 'b',
+      title: 'long build',
+      requestId: 'r_run',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    emit('w_run', 1, { type: 'turn.started', turnId: 't_run' })
+    clock += 600_000 // +10 min
+    expect(workers.sweepWatchdog()).toEqual([])
+    emit('w_run', 2, { type: 'message.delta', turnId: 't_run', messageId: 'm1', role: 'assistant', delta: 'progress' })
+    clock += 600_000 // +10 min since delta (< 15 min)
+    expect(workers.sweepWatchdog()).toEqual([])
+    clock += 300_001 // > 15 min since last delta
+    const timedOut1 = workers.sweepWatchdog()
+    expect(timedOut1.map((d) => d.dispatchId)).toEqual([dRun.dispatchId])
+    expect(workers.get(dRun.dispatchId)).toMatchObject({
+      status: 'failed',
+      failureReason: 'timeout',
+      finishedAtMs: clock
+    })
+    expect(aborted).toContainEqual({ id: dRun.dispatchId, reason: 'timeout' })
+    expect(workers.outbox.due()).toContainEqual(
+      expect.objectContaining({ dispatchId: dRun.dispatchId, outcome: 'failed' })
+    )
+    workers.outbox.consume(dRun.dispatchId, Number.MAX_SAFE_INTEGER)
+
+    // 2. Interactive session in waiting_approval pauses the 15-min timer indefinitely, then resumes fresh 15-min window after approval
+    const dInteractive = workers.start({
+      workerSessionId: 'w_appr_human',
+      parentSessionId: 'p_interactive',
+      botId: 'b',
+      title: 'review diff',
+      requestId: 'r_human',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    emit('w_appr_human', 1, { type: 'turn.started', turnId: 't_h' })
+    emit('w_appr_human', 2, {
+      type: 'approval.requested',
+      turnId: 't_h',
+      requestId: 'ap1',
+      action: 'write',
+      title: 'Edit file',
+      detail: {}
+    })
+    clock += 3_600_000 // 60 minutes waiting for human approval -> must NOT timeout!
+    expect(workers.sweepWatchdog()).toEqual([])
+    expect(workers.get(dInteractive.dispatchId)?.status).toBe('waiting_approval')
+    emit('w_appr_human', 3, {
+      type: 'approval.resolved',
+      requestId: 'ap1',
+      decision: 'allow',
+      resolvedBy: 'user'
+    })
+    clock += 600_000 // 10 min after approval (< 15 min) -> still running!
+    expect(workers.sweepWatchdog()).toEqual([])
+    emit('w_appr_human', 4, { type: 'turn.finished', turnId: 't_h', outcome: 'completed' })
+    expect(workers.get(dInteractive.dispatchId)?.status).toBe('completed')
+    workers.outbox.consume(dInteractive.dispatchId, Number.MAX_SAFE_INTEGER)
+
+    // 3. Automated parent session (launch.automated === true) stuck in waiting_approval > 30 min triggers approval_timeout
+    automatedParents.add('p_cron')
+    const dAuto = workers.start({
+      workerSessionId: 'w_appr_cron',
+      parentSessionId: 'p_cron',
+      botId: 'b',
+      title: 'nightly task',
+      requestId: 'r_cron',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    emit('w_appr_cron', 1, { type: 'turn.started', turnId: 't_c' })
+    emit('w_appr_cron', 2, {
+      type: 'approval.requested',
+      turnId: 't_c',
+      requestId: 'ap_cron',
+      action: 'bash',
+      title: 'Run script',
+      detail: {}
+    })
+    clock += 1_200_000 // 20 min (< 30 min) -> not timed out yet
+    expect(workers.sweepWatchdog()).toEqual([])
+    clock += 600_001 // > 30 min -> approval_timeout!
+    const timedOutAuto = workers.sweepWatchdog()
+    expect(timedOutAuto.map((d) => d.dispatchId)).toEqual([dAuto.dispatchId])
+    expect(workers.get(dAuto.dispatchId)).toMatchObject({
+      status: 'failed',
+      failureReason: 'approval_timeout',
+      finishedAtMs: clock
+    })
+    expect(aborted).toContainEqual({ id: dAuto.dispatchId, reason: 'approval_timeout' })
+  } finally {
+    workers.close()
+  }
+})

@@ -21,6 +21,7 @@ import type {
 
 export interface SessionServiceOptions {
   readonly archiveBlocker?: (id:string)=>string|undefined
+  readonly onSessionArchived?: (session: SessionRecord) => void
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus
   readonly ptyRuntime: IPtyRuntime
@@ -117,7 +118,13 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         (event.type === 'session.status' && ['idle', 'exited', 'dormant'].includes(event.status))))
   }
 
-  const { save, project, canResume, ...lifecycle } = createLifecycle(storage, eventBus, options.types ?? builtInSessionTypes,options.archiveBlocker)
+  const { save, project, canResume, ...lifecycle } = createLifecycle(
+    storage,
+    eventBus,
+    options.types ?? builtInSessionTypes,
+    options.archiveBlocker,
+    options.onSessionArchived
+  )
   lifecycle.registerRuntime({
     kind: 'pty',
     isLive: id => ptyRuntime.listSessionIds().includes(id),

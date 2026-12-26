@@ -17,7 +17,7 @@ const args = {
   beforeSeq: 0
 }
 
-it('reconciles a committed result once, retains uncertain sends and never invents another prompt', () => {
+it('reconciles a committed result once, closes dead restart dispatches as daemon_restart failed and never invents another prompt', () => {
   const dir = mkdtempSync(join(tmpdir(), 'hb-dispatch-'))
   const path = join(dir, 'state.db')
   const db = new DatabaseSync(path)
@@ -40,15 +40,20 @@ it('reconciles a committed result once, retains uncertain sends and never invent
   append.run(2, 20, JSON.stringify({ type: 'turn.finished', turnId: 'turn', outcome: 'completed' }))
   workers = createWorkerService(path, bus)
   expect(workers.get(first.dispatchId)).toMatchObject({ status: 'completed', endSeq: 2 })
-  expect(workers.get(second.dispatchId)?.status).toBe('uncertain')
-  expect(workers.outbox.due()).toHaveLength(1)
+  expect(workers.get(second.dispatchId)).toMatchObject({
+    status: 'failed',
+    failureReason: 'daemon_restart'
+  })
+  expect(workers.get(second.dispatchId)?.finishedAtMs).toEqual(expect.any(Number))
+  expect(workers.outbox.due()).toHaveLength(2)
   expect(workers.context('p')).toContain(first.dispatchId)
   workers.outbox.transition(first.dispatchId, 2, 'pending', 'sending')
+  workers.outbox.consume(second.dispatchId, Number.MAX_SAFE_INTEGER)
   workers.close()
-  workers = createWorkerService(path, bus)
+  workers = createWorkerService(path, bus, true)
+  workers.recover(() => 'unknown')
   expect(workers.outbox.due()).toHaveLength(0)
   expect(workers.byParent('p')).toHaveLength(2)
-  expect(workers.resolve(second.dispatchId)).toBe(true)
   expect(workers.archiveBlocker('p')).toContain('pending')
   workers.outbox.consume(first.dispatchId, 2)
   expect(workers.archiveBlocker('p')).toBeUndefined()
@@ -268,4 +273,97 @@ it('does not write synthetic endSeq on remote sync without summary and advances 
   const done = workers.syncRemote(second.dispatchId, { status: 'completed', endSeq: 15 })
   expect(done).toMatchObject({ status: 'completed', beforeSeq: 13, endSeq: 15 })
   expect(workers.outbox.due()).toMatchObject([{ dispatchId: second.dispatchId, seq: 15, outcome: 'completed' }])
+})
+
+it('recovers dead Workers across pending, tool.started, and approval.requested as daemon_restart failed and matches batch receipts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-restart-states-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'state.db')
+  const db = new DatabaseSync(path)
+  onTestFinished(() => db.close())
+  db.exec('CREATE TABLE agent_events(session_id TEXT,seq INTEGER,timestamp_ms INTEGER,event_json TEXT)')
+  const append = db.prepare('INSERT INTO agent_events VALUES(?,?,?,?)')
+
+  const bus = createEventBus()
+  const before = createWorkerService(path, bus)
+  const dPending = before.start({ ...args, workerSessionId: 'w_pending', requestId: 'r_pending' })
+  const dTool = before.start({ ...args, workerSessionId: 'w_tool', requestId: 'r_tool' })
+  const dAppr = before.start({ ...args, workerSessionId: 'w_appr', requestId: 'r_appr' })
+  before.close()
+
+  append.run('w_tool', 1, 10, JSON.stringify({ type: 'turn.started', turnId: 't_tool' }))
+  append.run(
+    'w_tool',
+    2,
+    20,
+    JSON.stringify({ type: 'tool.started', turnId: 't_tool', toolCallId: 'tc1', toolName: 'bash', input: {} })
+  )
+  append.run('w_appr', 1, 10, JSON.stringify({ type: 'turn.started', turnId: 't_appr' }))
+  append.run(
+    'w_appr',
+    2,
+    20,
+    JSON.stringify({
+      type: 'approval.requested',
+      turnId: 't_appr',
+      requestId: 'req1',
+      action: 'write',
+      title: 'Edit',
+      detail: {}
+    })
+  )
+
+  const after = createWorkerService(path, createEventBus())
+  let afterClosed = false
+  onTestFinished(() => {
+    if (!afterClosed) after.close()
+  })
+  for (const id of [dPending.dispatchId, dTool.dispatchId, dAppr.dispatchId]) {
+    expect(after.get(id)).toMatchObject({
+      status: 'failed',
+      failureReason: 'daemon_restart'
+    })
+    expect(after.get(id)?.finishedAtMs).toEqual(expect.any(Number))
+  }
+  const due = after.outbox.due()
+  expect(due).toHaveLength(3)
+
+  // Verify coalesced batch receipt recovery in outbox.recover()
+  for (const item of due) {
+    expect(after.outbox.transition(item.dispatchId, item.seq, 'pending', 'sending')).toBe(true)
+  }
+  append.run(
+    'p',
+    99,
+    300,
+    JSON.stringify({
+      type: 'turn.started',
+      turnId: 'batch_turn',
+      workerNotice: {
+        worker: 'w_pending',
+        dispatchId: due[0]!.dispatchId,
+        seq: due[0]!.seq,
+        outcome: 'failed',
+        title: 'Review',
+        batch: due.map((it) => ({
+          worker: 'w',
+          dispatchId: it.dispatchId,
+          seq: it.seq,
+          outcome: it.outcome,
+          title: 'Review'
+        }))
+      }
+    })
+  )
+  afterClosed = true
+  after.close()
+
+  const third = createWorkerService(path, createEventBus())
+  onTestFinished(() => third.close())
+  expect(third.outbox.due()).toEqual([])
+  const statuses = db
+    .prepare('SELECT status FROM worker_dispatch_notifications ORDER BY rowid')
+    .all()
+    .map((r) => r.status)
+  expect(statuses).toEqual(['sent', 'sent', 'sent'])
 })

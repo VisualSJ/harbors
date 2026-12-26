@@ -8,11 +8,11 @@
 > 部分条款已由 [ADR-0021](ADR-0021-personal-workbench.md) 取代。下文保留当时决策，现行范围见新决策第 3 节。
 ## 决策
 
-Worker 复用项目 Session。同一 Bot 的不同会话分别协调自己的 Worker。Bot 派发由本机 CLI 带出原会话，服务端按本地连接、来源、当前任务和运行能力校验。具备本机用户权限的程序仍属于受信任客户端。创建来源只作历史记录，不能代替用户授权。沿用单机 SQLite、事件序号与外部续聊标识。普通 PTY 和没有明确父会话的旧记录不推断派发。
+Worker 复用项目 Session。Bot 派发默认按当前父会话隔离视图，同时支持同一 `HARBOR_BOT_ID` 通过 `--scope bot` 跨对话发现并复用/归档当前无在途未结派发单的自有 Worker。Bot 派发由本机 CLI 带出原会话，服务端按本地连接、来源、当前任务和运行能力校验。具备本机用户权限的程序仍属于受信任客户端。父会话绑有 Task 时自动向同机子 Worker 注入 `HARBOR_TASK_ID` 并授予该绑定任务的只读可见性（`harbor task current / get / list`），子 Worker 仍严禁修改任务状态、排期、删除或自验收。沿用单机 SQLite、事件序号与外部续聊标识。普通 PTY 和没有明确父会话的旧记录不推断派发。
 
-Core Worker 服务管理派发、通知状态及并发名额。Server 装配事件订阅、任务检查和通知发送，Task 通过注入的查询检查交付。详情从 Agent 历史按事件边界读取。新请求在调用适配器之前登记，重试使用原 requestId。服务重启核对已提交事件，不能确认的请求不自动重放。通知也在发送前认领。任务切换时保留历史，不给新目标追加旧指令。
+Core Worker 服务管理派发、通知状态、超时看门狗及并发名额。Server 装配事件订阅、批量合并唤醒（300ms 窗口 / 忙碌期积压完结通知一次性合并投递）和栅栏等待（`harbor worker wait --dispatch id1,id2 | --all`）。`worker.read` 聚合派发区间内跨轮次回复，默认按 32 KB 头尾保留智能截断并支持 `--offset` / `--limit` 分页读取，附带结构化 `failureReason`（`timeout | approval_timeout | daemon_restart | interrupted | execution_error | null`）与轻量 Git `changedFiles`。新请求在调用适配器之前登记，重试使用原 requestId。执行看门狗对连续 15 分钟无输出心跳的运行态子派发单自动中断并收口为 `failed (timeout)`（交互式 `waiting_approval` 期间暂停计时；无人值守自动任务卡审批满 30 分钟收口为 `approval_timeout`）。服务重启时若外部 `process-host` 子进程存活则重连恢复 `running`；一旦确认子进程已死，统一收口为终态 `failed (daemon_restart)` 并写入 `finished_at_ms` 释放槽位、通知父会话（仅 Wire 协议保留 `"uncertain"` 兼容历史记录与远端离线待核实）。
 
-可续聊的空闲 Worker 默认两分钟后由后台自动回收子进程内存，下次续派或对话时无感唤醒（前端界面不暴露手动「休眠」或「保活」开关，空闲态统一呈现为「空闲」）。结束工作在工作台收起，保留原聊天与项目。删除 Worker 清理其派发和通知。父会话及 Bot 删除不级联终止工作。
+可续聊的空闲 Worker 与跨机受委派子会话统一在两分钟空闲后由后台自动回收子进程内存并转入 `dormant`（含已完结 `error` 态子 Worker），下次续派或对话时无感唤醒；处于 `dormant` 静置满 24 小时的历史已完结受管子 Worker 由后台自动归档（`management: "archived"`）。对父会话执行中断/停止将级联中断名下全部在途子派发单；父会话归档或删除时自动级联归档名下无活跃派发单的子 Worker（保留聊天历史，若绑定了干净且无独有未合入提交的 `--worktree` 临时目录则自动清理）。删除子 Worker 清理其派发和通知。
 
 ## 升级和回退
 

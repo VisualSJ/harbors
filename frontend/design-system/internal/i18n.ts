@@ -1032,6 +1032,8 @@ export const EN_MESSAGES = {
   'chat.attachmentUnavailable': 'Attachment unavailable',
   'chat.loadingImage': 'Loading image…',
   'chat.stop': 'Interrupt',
+  'chat.waitingSubtasks': 'Waiting for active subtasks',
+  'chat.stopActiveSubtasks': 'Stop active subtasks ({count})',
   'chat.hibernate': 'Hibernate',
   'chat.hibernateTitle':
     'Free background process memory (conversation stays resumable on next message)',
@@ -2249,6 +2251,8 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'chat.attachmentUnavailable': '附件不可用',
   'chat.loadingImage': '图片加载中…',
   'chat.stop': '停止本轮并暂停队列',
+  'chat.waitingSubtasks': '正在等待子任务回调',
+  'chat.stopActiveSubtasks': '停止在途子任务 ({count})',
   'chat.hibernate': '休眠释放',
   'chat.hibernateTitle': '释放后台子进程内存（保留完整上下文，下次发送消息自动唤醒）',
   'chat.copyResponseAria': '复制回复',
