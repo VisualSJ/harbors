@@ -564,9 +564,8 @@ export const EN_MESSAGES = {
 
   // Bots & Long-Term Memory
   'history.loading': 'Loading history…',
-  'history.earlier': 'Load earlier messages',
+  'history.earlier': '↑ View earlier messages',
   'history.incomplete': 'Some events are missing, damaged or too large. Available history is shown.',
-  'history.partial': 'The first turn continues on the previous page.',
   'history.replayGap': 'Output was lost during restart. Check the result before continuing.',
   'history.failed': 'Could not load history.',
   'history.approvals': 'Saved approvals ({count})',
@@ -1871,9 +1870,8 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
 
   // Bots & Long-Term Memory
   'history.loading': '正在读取历史…',
-  'history.earlier': '加载更早的消息',
+  'history.earlier': '↑ 查看更早的消息',
   'history.incomplete': '部分记录缺失、损坏或过大，已显示可读取的内容。',
-  'history.partial': '首轮对话还有更早的内容。',
   'history.replayGap': '重启期间输出超出缓存，部分记录已丢失。请核对执行结果后再继续。',
   'history.failed': '读取历史失败。',
   'history.approvals': '历史审批（{count}）',

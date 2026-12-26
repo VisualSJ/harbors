@@ -10,7 +10,6 @@ interface PageInfo {
   readonly error: string | null
   readonly olderFailed?: boolean
   readonly incomplete: boolean
-  readonly partialStart: boolean
 }
 
 interface Props {
@@ -35,17 +34,17 @@ export function HistoryPager({
   hideLiveError = false
 }: Props) {
   const t = useT()
-  const anchor = useRef<{ row?: HTMLElement; bottom: number; height: number; top: number } | null>(null)
+  const anchor = useRef<{ fill: boolean; row?: HTMLElement; bottom: number; height: number; top: number } | null>(null)
   const generation = useRef(0)
   const busy = !!page?.loadingOlder || !!page?.loading
-  const load = () => {
+  const load = (fill = false) => {
     const el = viewport.current
-    if (!el || !visible || !page?.hasOlder || busy || anchor.current) return
+    if (!el?.clientHeight || !visible || !page?.hasOlder || busy || anchor.current) return
     const top = el.getBoundingClientRect().top
     const row = Array.from(el.querySelectorAll<HTMLElement>('[data-history-row]'))
       .find(item => item.getBoundingClientRect().bottom >= top)
-    anchor.current = { row, bottom: row?.getBoundingClientRect().bottom ?? 0, height: el.scrollHeight, top: el.scrollTop }
-    unpin?.()
+    anchor.current = { fill, row, bottom: row?.getBoundingClientRect().bottom ?? 0, height: el.scrollHeight, top: el.scrollTop }
+    if (!fill) unpin?.()
     const ticket = ++generation.current
     void onEarlier().finally(() => {
       // A second consumer may already have requested this page.
@@ -58,16 +57,24 @@ export function HistoryPager({
     if (!prior || !el || !el.clientHeight) return
     anchor.current = null
     generation.current++
+    if (prior.fill) {
+      el.scrollTop = el.scrollHeight
+      return
+    }
     el.scrollTop = prior.row && el.contains(prior.row)
       ? el.scrollTop + prior.row.getBoundingClientRect().bottom - prior.bottom
       : prior.top + el.scrollHeight - prior.height
   }
+  useLayoutEffect(() => () => {
+    generation.current++
+    anchor.current = null
+  }, [])
   useLayoutEffect(() => {
     if (visible && !busy) restore()
   }, [page, visible, busy])
   useLayoutEffect(() => {
     const el = viewport.current
-    if (!el || !visible || !page?.hasOlder || busy || page.error) return
+    if (!el || !visible || !page?.hasOlder || busy || page.error || page.olderFailed) return
     let previous = el.scrollTop
     function scroll() {
       const next = el!.scrollTop
@@ -75,7 +82,24 @@ export function HistoryPager({
       previous = next
     }
     el.addEventListener('scroll', scroll, { passive: true })
-    return () => el.removeEventListener('scroll', scroll)
+    // A short feed cannot emit an upward scroll. Measure after layout and
+    // again on resize, including when a hidden pane becomes measurable.
+    let frame: number | undefined
+    function measure() {
+      if (frame !== undefined) return
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        if (el!.clientHeight && el!.scrollHeight <= el!.clientHeight) load(true)
+      })
+    }
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(el)
+    measure()
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      observer?.disconnect()
+      el.removeEventListener('scroll', scroll)
+    }
   }, [viewport, visible, page, busy, onEarlier])
 
   if (!page || (page.loading && !page.hasOlder)) return <div role="status" className="hb-history-state">{t('history.loading')}</div>
@@ -87,10 +111,9 @@ export function HistoryPager({
     {page.incomplete && <Banner variant="warning">{t('history.incomplete')}</Banner>}
     {page.hasOlder && (
       <div className="hb-history-state">
-        <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={busy} onClick={load}>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={busy} onClick={() => load()}>
           {t(busy ? 'history.loading' : 'history.earlier')}
         </v-button>
-        {page.partialStart && <span>{t('history.partial')}</span>}
       </div>
     )}
   </>

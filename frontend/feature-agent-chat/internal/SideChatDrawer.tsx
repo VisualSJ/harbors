@@ -256,6 +256,7 @@ export function SideChatDrawer({
               {activeSideId && history ? (
                 <>
                   <HistoryPager
+                    key={activeSideId}
                     page={history}
                     viewport={feedRef}
                     visible={open}

@@ -2,7 +2,7 @@
 import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { DropdownMenu, Field, ListItem, Modal, SegmentedControl } from '../../../../frontend/design-system/index.js'
+import { DropdownMenu, Field, HistoryPager, ListItem, Modal, SegmentedControl } from '../../../../frontend/design-system/index.js'
 
 function mount() {
   const container = document.body.appendChild(document.createElement('div'))
@@ -190,4 +190,77 @@ it('keeps list actions separate and available when navigation is disabled', asyn
   await act(async () => { main.click(); action.click() })
   expect(open).toHaveBeenCalledTimes(1)
   expect(remove).toHaveBeenCalledTimes(1)
+})
+
+it('fills a visible history viewport page by page without unpinning and stops on overflow or failure', () => {
+  const { root, container } = mount()
+  const frames = new Map<number, FrameRequestCallback>()
+  let index = 0
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+    frames.set(++index, fn)
+    return index
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+  let resize = () => {}
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(fn: () => void) { resize = fn }
+    observe() {}
+    disconnect() {}
+  })
+  const flush = () => act(() => {
+    const pending = [...frames.values()]
+    frames.clear()
+    pending.forEach(fn => fn(0))
+  })
+  const viewport = { current: container }
+  let height = 0
+  let content = 200
+  Object.defineProperties(container, {
+    clientHeight: { get: () => height },
+    scrollHeight: { get: () => Math.max(content, height) }
+  })
+  const onEarlier = vi.fn(() => new Promise<void>(() => {}))
+  const unpin = vi.fn()
+  const page = { loading: false, loadingOlder: false, hasOlder: true, error: null, incomplete: false, partialStart: true }
+  function render(changes: { loadingOlder?: boolean; hasOlder?: boolean; error?: string } = {}, visible = true) {
+    act(() => root.render(<HistoryPager viewport={viewport} page={{ ...page, ...changes }} visible={visible}
+      onEarlier={onEarlier} onRetry={() => {}} unpin={unpin} />))
+    flush()
+  }
+  render()
+  expect(container.textContent).toMatch(/^↑ (View earlier messages|查看更早的消息)$/)
+  height = 400
+  resize()
+  flush()
+  expect(onEarlier).toHaveBeenCalledOnce()
+  onEarlier.mockClear()
+  render({ loadingOlder: true })
+  render({ hasOlder: false })
+  render({}, false)
+  expect(onEarlier).not.toHaveBeenCalled()
+  render()
+  resize()
+  flush()
+  render({ loadingOlder: true })
+  expect(onEarlier).toHaveBeenCalledTimes(1)
+  render()
+  expect(onEarlier).toHaveBeenCalledTimes(2)
+  content = 600
+  render()
+  expect(container.scrollTop).toBe(600)
+  expect(onEarlier).toHaveBeenCalledTimes(2)
+  height = 700
+  resize()
+  flush()
+  expect(onEarlier).toHaveBeenCalledTimes(3)
+  expect(unpin).not.toHaveBeenCalled()
+  render({ error: 'offline' })
+  render({ hasOlder: false })
+  expect(onEarlier).toHaveBeenCalledTimes(3)
+  expect(container.textContent).toBe('')
+  content = 900
+  render()
+  act(() => container.querySelector('v-button')!.click())
+  expect(unpin).toHaveBeenCalledOnce()
+  expect(onEarlier).toHaveBeenCalledTimes(4)
 })
