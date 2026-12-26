@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { runAgentCommand } from '../../cli/cmd-agent/index.js'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
 import {
   FRAME_KIND, MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, type AgentEvent, type AgentHistoryPage,
@@ -224,6 +225,67 @@ it('lists 1,000 small offline sessions without message bodies and opens only the
       }
       if (process.env.HARBOR_HISTORY_STATS) console.info('small', sessions.length, payloadBytes, page.events.length)
     })
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+it('scopes managed history to the connection and projects only visible messages', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'hb-visible-'))
+  try {
+    const dir = join(home, 'data')
+    await mkdir(dir, { mode: 0o700 })
+    const storage = createSqliteStorage(join(dir, 'state.db'))
+    const sessionId = 'mine'
+    const workspaceId = 'fixture'
+    storage.upsertSession({
+      sessionId, workspaceId, cwd: home, title: sessionId, agentMode: 'structured', agentKind: 'fixture',
+      management: 'active', status: 'dormant', cols: 80, rows: 24, createdAtMs: 1, updatedAtMs: 1
+    })
+    let seq = 0
+    const push = (event: AgentEvent) => storage.appendAgentEvent({ sessionId, workspaceId, seq: ++seq, timestampMs: 1, event })
+    const turnId = 'secret-id'
+    push({ type: 'turn.started', turnId, userPrompt: 'hello' })
+    for (const role of ['thinking', 'system', 'assistant', 'assistant'] as const) {
+      push({ type: 'message.delta', role, turnId, messageId: 'secret', delta: role === 'assistant' ? 'visible' : 'secret' })
+    }
+    push({ type: 'turn.finished', turnId, outcome: 'completed' })
+    push({ type: 'turn.started', turnId: 'two', userPrompt: 'another' })
+    storage.close()
+    const daemon = await startHarborDaemon({ harborHome: home, wsHost: '127.0.0.1', wsPort: 0 })
+    try {
+      const client = unwrap(await connectRpcClient({ harborHome: home, socketPath: daemon.metadata.socketPath,
+        token: daemon.token, autoStart: false, managedAgent: true, managedSessionId: sessionId }))
+      try {
+        vi.stubEnv('HARBOR_HOME', home)
+        vi.stubEnv('HARBOR_SESSION_ID', sessionId)
+        vi.stubEnv('HARBOR_MANAGED_AGENT', '1')
+        const cli = (positionals: string[]) => runAgentCommand({ subcommand: 'history', json: true,
+          positionals, flags: { search: 'hello' }, harborHome: home })
+        try {
+          expect(await cli([])).toMatchObject({ exitCode: 0, data: { items: [{ text: 'hello' }] } })
+          expect(await cli(['other'])).toMatchObject({ exitCode: 1, error: { code: 'UNAUTHORIZED' } })
+        } finally {
+          vi.unstubAllEnvs()
+        }
+        const history = (query: Record<string, unknown>) => client.call(RPC_METHOD.SESSION_HISTORY, { sessionId, ...query })
+        expect(await history({ sessionId: 'other', fromBotSession: 'other' })).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+        expect((await client.call(RPC_METHOD.AGENT_HISTORY, { sessionId })).ok).toBe(false)
+        expect((await history({ limit: 101 })).ok).toBe(false)
+        const page = unwrap(await history({ from: 1, to: 6, limit: 1 }))
+        expect(page).toMatchObject({ nextBefore: 4, items: [{ seq: 4, text: 'visiblevisible' }] })
+        expect(JSON.stringify(unwrap(await history({})))).not.toContain('secret')
+        expect(unwrap(await history({ recent: 1 }))).toMatchObject({ items: [{ text: 'another' }] })
+        expect(unwrap(await history({ search: 'BLEVIS' }))).toMatchObject({ items: [{ seq: 4 }] })
+        expect(unwrap(await history({ detail: 4, offset: 3 }))).toMatchObject({ items: [{ text: 'iblevisible' }] })
+        expect(unwrap(await history({ detail: 1 }))).toMatchObject({ items: [{ text: 'hello' }] })
+        expect(unwrap(await history({ before: 4 }))).toMatchObject({ items: [{ seq: 1 }] })
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await daemon.shutdown()
+    }
   } finally {
     await rm(home, { recursive: true, force: true })
   }

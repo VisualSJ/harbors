@@ -88,6 +88,12 @@
 
 agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务内追加事件和受影响的会话投影、外部绑定。agent_event_types 与 agent_event_suffix 为可重建的类型索引和已索引后缀，旧库首次按类型查询时从尾部按 128 条一批补建，不在启动时加载全文。物理尾号独立于 JSON 完整性，重启不会复用损坏记录的序号。永久删除同步清理本会话的索引。见 [ADR-0010](../adr/ADR-0010-agent-history.md)。
 
+### 会话的原生引擎绑定
+
+活动引擎继续使用 sessions 的 agent_kind、external_session_id、resumable 和 launch_json。首次更换时从旧字段与最后一次轮次事件建立原绑定，无需迁移。launch_json 中的 agentThreads 按 kind 保存非活动引擎的原生 ID、恢复能力、模型、思考强度、配置事件序号 configSeq 与参与位置 lastActiveSeq。权限以当前会话为准，旁路固定 Plan。旧配置只能在对应引擎恢复时重放。
+
+切换与发送、审批、休眠和归档互斥。先检查目标能力并安全释放原进程，再事务写入带 agentSwitch 的休眠事件和目标投影。switchedAtSeq 是该事件序号。启动后为原生轮次和审批 ID 添加独立前缀。turn.started 和 turn.finished 更新当前 lastActiveSeq。连续切换或读取历史不会推进它。首次发送前重启仍允许懒启动。Claude 通过原生系统提示参数接收交接信息，未声明系统上下文能力的适配器使用 Harbors 的隐藏轮次上下文，记录用户输入前剥离该内容。
+
 ## 本机工作台启动与认证
 
 `harbor start` 使用 CLI 的 Unix RPC 连接启动或复用 daemon，通过 `daemon.status` 读取当前回环 WebSocket 地址。CLI 默认在 127.0.0.1:4310 提供前端生产构建，只接受匹配的 Host，并要求 WebSocket 的 Origin 与该页面完全一致。

@@ -1,0 +1,98 @@
+import { createHarborError, err, ok, type AgentEventEnvelope, type AgentHistoryPage, type AgentHistoryQuery } from '@harbor/contracts'
+
+// Project only human-visible conversation fields. Never serialize raw events, IDs
+// from the provider, tool payloads, approval details, or internal notices.
+export function conversationHistory(
+  params: Record<string, unknown>,
+  read: (query: AgentHistoryQuery) => AgentHistoryPage
+) {
+  const invalid = () => err(createHarborError('INVALID_ARGUMENT', 'Invalid session history query'))
+  for (const key of ['from', 'to', 'recent', 'detail', 'before', 'limit', 'offset']) {
+    const n = params[key]
+    if (n !== undefined && (typeof n !== 'number' || !Number.isSafeInteger(n) || n < (key === 'offset' ? 0 : 1))) return invalid()
+  }
+  const from = Number(params.from ?? 1)
+  const to = Number(params.to ?? Number.MAX_SAFE_INTEGER)
+  const limit = Number(params.limit ?? 30)
+  const recent = Number(params.recent ?? (params.search || params.from || params.to ? Infinity : 5))
+  const offset = Number(params.offset ?? 0)
+  const detail = Number(params.detail ?? 0)
+  const search = params.search ?? ''
+  if (typeof search !== 'string' || search.length > 256 || limit > 100 ||
+      (params.recent && recent > 100) || from > to || (offset && !detail)) return invalid()
+
+  let throughSeq = params.before ? Math.min(to, Number(params.before) - 1) : to
+  const events: AgentEventEnvelope[] = []
+  let incomplete = false
+  let nextBefore: number | undefined
+  let turns = 0
+  // Bound a sparse search even if the log contains millions of tool events.
+  if (detail) {
+    // Reassemble a streamed reply from the first visible delta, including
+    // adjacent chunks across physical pages. Stop at a gap or message boundary.
+    let cursor = detail - 1
+    scan: for (let i = 0; i < 4; i++) {
+      const page = read({ afterSeq: cursor, limit: 500, maxBytes: 2 * 1024 * 1024 })
+      for (const item of page.events) {
+        if (item.seq !== cursor + 1) { incomplete = true; break scan }
+        const first = events[0]?.event
+        const event = item.event
+        if (first && (first.type !== 'message.delta' || event.type !== 'message.delta' ||
+            event.role !== 'assistant' || event.turnId !== first.turnId || event.messageId !== first.messageId)) break scan
+        events.push(item)
+        cursor = item.seq
+        if (event.type !== 'message.delta' || event.role !== 'assistant') break scan
+      }
+      if (page.gaps.length) { incomplete = true; break }
+      if (!page.hasNewer) break
+      if (i === 3) incomplete = true
+    }
+    events.reverse()
+  }
+  for (let pageIndex = 0; !detail && pageIndex < 4 && throughSeq >= from; pageIndex++) {
+    const page = read({ throughSeq, limit: 500, maxBytes: 2 * 1024 * 1024 })
+    incomplete ||= page.gaps.length > 0
+    for (let i = page.events.length - 1; i >= 0; i--) {
+      const item = page.events[i]!
+      if (item.seq < from) break
+      events.push(item)
+      if (item.event.type === 'turn.started' && ++turns >= recent) break
+    }
+    if (turns >= recent || !page.hasOlder || page.fromSeq <= from) {
+      const earliest = events.at(-1)?.seq
+      nextBefore = turns >= recent && earliest && earliest > from ? earliest : undefined
+      break
+    }
+    nextBefore = page.fromSeq
+    throughSeq = page.fromSeq - 1
+  }
+
+  const rows: { seq: number; endSeq: number; role: string; text: string }[] = []
+  let previous: AgentEventEnvelope | undefined
+  for (const item of events.reverse()) {
+    const { event, seq } = item
+    if (event.type === 'turn.started' && !event.workerNotice && event.userPrompt) {
+      rows.push({ seq, endSeq: seq, role: 'user', text: event.userPrompt })
+    } else if (event.type === 'message.delta' && event.role === 'assistant') {
+      const prior = previous?.event
+      if (prior?.type === 'message.delta' && prior.role === 'assistant' &&
+          prior.turnId === event.turnId && prior.messageId === event.messageId && previous!.seq === seq - 1) {
+        const last = rows.at(-1)!
+        last.text += event.delta
+        last.endSeq = seq
+      } else rows.push({ seq, endSeq: seq, role: 'assistant', text: event.delta })
+    } else if (event.type === 'session.status' && event.agentSwitch) {
+      rows.push({ seq, endSeq: seq, role: 'switch', text: event.agentSwitch.from + ' → ' + event.agentSwitch.to })
+    }
+    previous = item
+  }
+  const needle = search.toLowerCase()
+  const matches = rows.filter(row => !needle || row.text.toLowerCase().includes(needle))
+  const selected = matches.slice(-limit)
+  if (matches.length > limit) nextBefore = selected[0]!.seq
+  const items = selected.map(row => {
+    const text = row.text.slice(offset, offset + (detail ? 32768 : 1500))
+    return { ...row, text, truncated: text.length + offset < row.text.length }
+  })
+  return ok({ items, nextBefore, incomplete })
+}

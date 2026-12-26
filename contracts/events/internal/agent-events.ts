@@ -81,6 +81,7 @@ export type AgentEvent =
     }
   | {
       readonly type: 'session.status'
+      readonly agentSwitch?: { readonly from: AgentKind; readonly to: AgentKind }
       readonly status: AgentStatus
       readonly reason?: string
       readonly retry?: AgentTurnRetryInfo

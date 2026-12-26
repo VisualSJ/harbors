@@ -390,7 +390,7 @@ export function createLifecycle(
   }
 
   return {
-    registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, isTransitioning, isRuntimeLive, withRuntimeUse,
+    withExclusiveRuntime: manage, registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, isTransitioning, isRuntimeLive, withRuntimeUse,
     setKeepAlive, renameSession, stopSession, hibernateSession, reclaimIdleRuntime, archiveSession, restoreSession,
     deleteSession
   }

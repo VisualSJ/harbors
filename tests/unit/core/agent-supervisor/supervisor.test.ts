@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createHarborError, err, ok } from '@harbor/contracts'
 import type {
@@ -355,13 +358,15 @@ function gate() {
 }
 
 // Keep retired listeners callable to simulate messages already queued in the adapter.
-function createRuntimeFixture({ defaults = undefined as import('@harbor/contracts').DefaultsStore | undefined, resume = true, idleMs = 0, exitOnSubscribe = false, supportsMode = false, storage = createTestStorage() } = {}) {
+function createRuntimeFixture({ switching = false, defaults = undefined as import('@harbor/contracts').DefaultsStore | undefined, resume = true, idleMs = 0, exitOnSubscribe = false, supportsMode = false, storage = createTestStorage() } = {}) {
   const eventBus = createEventBus()
   const ptyRuntime = createPtyStub()
   const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
   const callbacks: AgentListener[] = []
   const facts: string[] = []
   const calls: string[] = []
+  const spawns: [string, string | undefined][] = []
+  const prompts: string[] = []
   const controls = {
     unavailable: false,
     failSend: false,
@@ -374,29 +379,40 @@ function createRuntimeFixture({ defaults = undefined as import('@harbor/contract
   eventBus.subscribe(e => { if (e.kind === 'session') facts.push(e.payload.type) })
   const agentRegistry: IAgentRegistry = {
     ...createAgentRegistryStub(),
-    getAdapter: () => ({
-      kind: 'fixture',
+    catalog: async () => ['fixture', 'second', 'third'].map(kind => ({
+      kind, displayName: kind, description: '', defaultCommand: kind, source: 'builtin' as const,
+      installed: true, supportsStructured: true, supportsPty: false, resolvedBinaryPath: null
+    })),
+    getAdapter: kind => ({
+      kind,
+      ...(switching && { safetyCapabilities: { enforce: true, supportedModes: ['default', 'plan'] as const } }),
       listModels: async () => [{ name: 'second', levels: ['high'] }],
       supportsStructured: true,
       manifest: {
         kind: 'fixture', displayName: 'fixture', description: 'offline', defaultCommand: 'fixture',
         supportsStructured: true, supportsPty: false, supportsResume: resume, source: 'builtin'
       },
-      async spawnStructured({ sessionId }) {
+      async spawnStructured({ sessionId, resumeExternalSessionId }) {
+        spawns.push([kind, resumeExternalSessionId])
         calls.push('spawn')
         await controls.beforeSpawn
         if (controls.unavailable) return err(createHarborError('UNAVAILABLE', 'Missing CLI'))
         let emit: AgentListener
         return ok({
-          sessionId, agentKind: 'fixture',
+          sessionId, agentKind: kind,
           onEvent(listener) {
             callbacks.push(listener)
             emit = listener
-            emit({ type: 'agent.session_bound', externalSessionId: 'external-1', resumable: true })
+            emit({ type: 'agent.session_bound', externalSessionId: switching ? 'native-' + kind : 'external-1', resumable: true })
             if (exitOnSubscribe) emit({ type: 'agent.exited', agentKind: 'fixture', exitCode: 0, confirmed: true })
             return () => { calls.push('unsubscribe') }
           },
-          async sendTurn() {
+          async sendTurn(content) {
+            prompts.push(content)
+            if (switching && !controls.failSend) {
+              emit({ type: 'turn.started', turnId: 'same-id', userPrompt: content })
+              emit({ type: 'turn.finished', turnId: 'same-id', outcome: 'completed' })
+            }
             calls.push('send')
             await controls.beforeSend
             if (controls.failSend) return err(createHarborError('UNAVAILABLE', 'Offline failure'))
@@ -459,10 +475,117 @@ function createRuntimeFixture({ defaults = undefined as import('@harbor/contract
     if (!res.ok) throw new Error(res.error.message)
     return res.value.sessionId
   }
-  return { storage, eventBus, sessionService, supervisor, callbacks, facts, calls, controls, start, unload, params }
+  return { spawns, prompts, storage, eventBus, sessionService, supervisor, callbacks, facts, calls, controls, start, unload, params }
 }
 
 describe('structured runtime ownership and session coordination', () => {
+  it('switches lazily, preserves participation across silent hops and resumes the original native thread', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hb-switch-'))
+    const file = join(dir, 'state.db')
+    const original = createSqliteStorage(file)
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const first = createRuntimeFixture({ switching: true, supportsMode: true, storage: original })
+    const id = await first.start()
+    expect((await first.supervisor.sendTurn(id, 'one')).ok).toBe(true)
+    const last = first.storage.latestAgentEvent(id, 'turn.finished')!.seq
+    const change = (target: string) => first.supervisor.setConfigOption(id, 'switchAgent', target)
+    expect((await change('missing')).ok).toBe(false)
+    expect((await change('third')).ok).toBe(true)
+    expect((await change('second')).ok).toBe(true)
+    expect(first.spawns).toEqual([['fixture', undefined]])
+    expect(first.prompts).toEqual(['one'])
+    await first.supervisor.dispose()
+    first.sessionService.dispose()
+    original.close()
+    const reopened = createSqliteStorage(file)
+    onTestFinished(() => reopened.close())
+    const second = createRuntimeFixture({ switching: true, supportsMode: true, storage: reopened })
+    const { supervisor, sessionService, prompts, spawns, storage } = second
+    sessionService.markStaleSessionsExited()
+    expect(sessionService.getSession(id)?.status).toBe('dormant')
+    expect(await supervisor.sendTurn(id, 'two')).toMatchObject({ ok: true })
+    expect(prompts[0]).toContain('handoff from fixture')
+    expect(prompts[0]).toContain('harbor session history --from 1')
+    expect((await supervisor.setConfigOption(id, 'switchAgent', 'fixture')).ok).toBe(true)
+    expect(sessionService.getSession(id)?.launch?.lastActiveSeq).toBe(last)
+    expect((await supervisor.sendTurn(id, 'three')).ok).toBe(true)
+    expect(spawns).toEqual([['second', undefined], ['fixture', 'native-fixture']])
+    expect(prompts[1]).toContain('handoff from second')
+    expect(prompts[1]).toContain('--from ' + (last + 1))
+    expect((await supervisor.sendTurn(id, 'four')).ok).toBe(true)
+    expect(prompts[2]).toBe('four')
+    const starts = storage.listAgentEvents(id).map(e => e.event).filter(e => e.type === 'turn.started')
+    expect(new Set(starts.slice(0, 3).map(e => e.turnId)).size).toBe(3)
+    expect(starts.map(e => e.userPrompt)).toEqual(['one', 'two', 'three', 'four'])
+    await supervisor.dispose()
+    sessionService.dispose()
+  })
+
+  it('keeps bot, delegation, worker and side-chat ownership and scopes options to the participating engine', async () => {
+    const { supervisor, sessionService, params, callbacks, start } = createRuntimeFixture({ switching: true, supportsMode: true })
+    const parent = await start()
+    for (const owner of [
+      { botId: 'home' },
+      { botId: 'child', delegatedFrom: { botId: 'origin', sessionId: parent, hostId: 'peer' } },
+      { createdBySessionId: parent, createdByBotId: 'origin' },
+      { sideOfSessionId: parent }
+    ]) {
+      const created = await supervisor.createStructuredAgent({ ...params, ...owner, title: 'kept', defaultSafetyMode: 'plan' })
+      if (!created.ok) throw new Error(created.error.message)
+      const id = created.value.sessionId
+      const config = [{ id: 'model', type: 'select' as const, name: 'Model', currentValue: 'only-A', options: [] }]
+      callbacks.at(-1)!({ type: 'config.updated', options: config })
+      expect(await supervisor.setConfigOption(id, 'switchAgent', 'second')).toMatchObject({ ok: true, value: [] })
+      expect(sessionService.getSession(id)).toMatchObject({
+        ...owner, sessionId: id, title: 'kept', workspaceId: params.workspaceId, cwd: params.cwd,
+        agentKind: 'second', launch: { safetyMode: 'plan' }
+      })
+      if (owner.sideOfSessionId) expect((await supervisor.setConfigOption(id, 'mode', 'bypass')).ok).toBe(false)
+      expect(await supervisor.setConfigOption(id, 'switchAgent', 'fixture')).toMatchObject({ ok: true, value: config })
+      expect(sessionService.getSession(parent)?.agentKind).toBe('fixture')
+    }
+    await supervisor.dispose()
+    sessionService.dispose()
+  })
+
+  it('allows returning to the previous thread when the new provider failed before binding', async () => {
+    const { supervisor, sessionService, callbacks, start } = createRuntimeFixture({ switching: true, supportsMode: true })
+    const id = await start()
+    expect((await supervisor.setConfigOption(id, 'switchAgent', 'second')).ok).toBe(true)
+    expect((await supervisor.sendTurn(id, 'attempt')).ok).toBe(true)
+    sessionService.updateAgentState(id, { externalSessionId: null, resumable: false, status: 'error' })
+    callbacks.at(-1)!({ type: 'agent.exited', agentKind: 'second', confirmed: true, exitCode: 1 })
+    expect(sessionService.getSession(id)?.status).toBe('error')
+    expect((await supervisor.setConfigOption(id, 'switchAgent', 'fixture')).ok).toBe(true)
+    expect(sessionService.getSession(id)?.externalSessionId).toBe('native-fixture')
+    await supervisor.dispose()
+    sessionService.dispose()
+  })
+
+  it('rejects unsafe and concurrent switches and can retry after stop failure', async () => {
+    const { supervisor, sessionService, controls, callbacks, start } = createRuntimeFixture({ switching: true, supportsMode: true })
+    const id = await start()
+    const change = () => supervisor.setConfigOption(id, 'switchAgent', 'second')
+    for (const status of ['running', 'waiting_input', 'waiting_approval'] as const) {
+      callbacks[0]!({ type: 'session.status', status })
+      expect((await change()).ok).toBe(false)
+    }
+    callbacks[0]!({ type: 'session.status', status: 'error' })
+    controls.stopFailure = 'error'
+    expect((await change()).ok).toBe(false)
+    expect(sessionService.getSession(id)?.agentKind).toBe('fixture')
+    controls.stopFailure = 'none'
+    const blocker = gate()
+    controls.beforeStop = blocker.promise
+    const pending = change()
+    expect((await change()).ok).toBe(false)
+    expect((await supervisor.sendTurn(id, 'race')).ok).toBe(false)
+    blocker.release()
+    expect(await pending).toMatchObject({ ok: true })
+    await supervisor.dispose()
+    sessionService.dispose()
+  })
+
   it('keeps a pinned worker awake, then sleeps it at two minutes without sleeping regular chats',async()=>{
     vi.useFakeTimers()
     const {supervisor,sessionService,params,start}=createRuntimeFixture({idleMs:1800000})

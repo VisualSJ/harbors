@@ -891,6 +891,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         )
         const deny = (message: string) => rpcErr(id, createHarborError('UNAUTHORIZED', message))
 
+        if (method === RPC_METHOD.SESSION_HISTORY) {
+          const owner = resolveActiveManagedCallerSession(conn)
+          if (!owner || owner.sessionId !== params.sessionId) return deny('受管 Agent 只能回查本会话')
+        }
+        if ((conn.managedAgent || conn.managedSessionId) &&
+            (method === RPC_METHOD.AGENT_HISTORY || method === RPC_METHOD.AGENT_SUBSCRIBE)) {
+          return deny('受管 Agent 请通过 harbor session history 查阅本会话')
+        }
         if (method === RPC_METHOD.HUB_MANAGE || method === RPC_METHOD.DAEMON_PLUGINS ||
             method === RPC_METHOD.NODE_MANAGE || method === RPC_METHOD.DAEMON_AUTOSTART) {
           return deny('受管进程不能管理设备信任、插件或自启')

@@ -158,6 +158,7 @@ export const RPC_METHOD = {
   AGENT_WAIT_TURN: 'agent.waitTurn',
   AGENT_READ_SUMMARY: 'agent.readSummary',
   AGENT_SUBSCRIBE: 'agent.subscribe',
+  SESSION_HISTORY: 'session.history',
   AGENT_HISTORY: 'agent.history',
   AGENT_UNSUBSCRIBE: 'agent.unsubscribe',
   AGENT_HOOK: 'agent.hook',

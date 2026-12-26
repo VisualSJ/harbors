@@ -161,7 +161,7 @@ export interface RequestPolicy {
 const reads = new Set<RpcMethod>([
   'worker.bots','worker.list','worker.get','worker.dispatches',
   'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'hub.status', 'node.status', 'workspace.directories', 'workspace.files', 'workspace.list',
-  'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.commands', 'agent.quota', 'agent.listExternal',
+  'session.list', 'session.history', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.commands', 'agent.quota', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'task.list', 'task.syncLog', 'task.unmergePreview', 'bot.list', 'bot.getMemory', 'evolution.status'
 ])
@@ -263,6 +263,7 @@ const RPC_AUTHZ_RULES: Readonly<Record<RpcMethod, AuthzActionRule>> = Object.fre
   [RPC_METHOD.AGENT_WAIT_TURN]: Object.freeze({ access: 'personal', isWrite: false, resourceKind: 'session' }),
   [RPC_METHOD.AGENT_READ_SUMMARY]: Object.freeze({ access: 'personal', isWrite: false, resourceKind: 'session' }),
   [RPC_METHOD.AGENT_SUBSCRIBE]: Object.freeze({ access: 'personal', isWrite: false, resourceKind: 'session' }),
+  [RPC_METHOD.SESSION_HISTORY]: Object.freeze({ access: 'personal', isWrite: false, resourceKind: 'session' }),
   [RPC_METHOD.AGENT_HISTORY]: Object.freeze({ access: 'personal', isWrite: false, resourceKind: 'session' }),
   [RPC_METHOD.AGENT_UNSUBSCRIBE]: Object.freeze({ access: 'personal', isWrite: false, resourceKind: 'session' }),
   [RPC_METHOD.AGENT_HOOK]: Object.freeze({ access: 'local_only', isWrite: true, resourceKind: 'system' }),

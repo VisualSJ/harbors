@@ -1,3 +1,4 @@
+import { conversationHistory } from './session-history.js'
 import { workerDirectory } from '@harbor/core'
 import { randomUUID } from 'node:crypto'
 import type { WorkerDispatch } from '@harbor/contracts'
@@ -844,7 +845,15 @@ export function createAgentHandlers(
           createHarborError('INVALID_ARGUMENT', 'sessionId, configId, and value are required')
         )
       }
-      const rejected = denied(id, sessionId, 'configure')
+      if (configId === 'switchAgent') {
+        const record = sessionService.getSession(sessionId)
+        const view = record && withApprovals(record)
+        if (view?.execution?.pendingWork || view?.execution?.pendingApprovalCount || view?.pendingApprovalCount ||
+            workers?.open(sessionId) || ctx.deps.queues?.get(sessionId).items.length) {
+          return rpcErr(id, createHarborError('CONFLICT', '会话还有未完成的审批、派发或排队消息'))
+        }
+      }
+      const rejected = configId === 'switchAgent' ? undefined : denied(id, sessionId, 'configure')
       if (rejected) return rejected
       const session = sessionService.getSession(sessionId)
       if (session?.sideOfSessionId && configId === 'mode') {
@@ -976,6 +985,13 @@ export function createAgentHandlers(
 
     [RPC_METHOD.AGENT_SUBSCRIBE]: handleSubscription,
     [RPC_METHOD.AGENT_UNSUBSCRIBE]: handleSubscription,
+    [RPC_METHOD.SESSION_HISTORY]: ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      if (!sessionId || sessionService.getSession(sessionId)?.agentMode !== 'structured') {
+        return rpcErr(id, createHarborError('NOT_FOUND', 'Structured session not found'))
+      }
+      return fromResult(id, conversationHistory(params, query => agentSupervisor.readAgentHistory(sessionId, query)))
+    },
     [RPC_METHOD.AGENT_HISTORY]: handleSubscription,
 
     [RPC_METHOD.AGENT_HOOK]: ({ id, params }) => {

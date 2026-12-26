@@ -296,6 +296,7 @@ export function createAgentHistory(host: Host) {
           events[0]?.workspaceId ?? snapshot.pendingApprovals?.[0]?.workspaceId ?? '')
         let model = base
         for (const envelope of events) {
+          if (envelope.event.type === 'session.status' && envelope.event.agentSwitch) model = { ...model, availableCommands: [] }
           if (envelope.event.type === 'commands.updated') model = reduceAgentEvent(model, envelope)
         }
         if (repairThrough !== undefined) {

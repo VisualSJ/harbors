@@ -51,7 +51,7 @@ export class HistoryProjection {
       for (const { event } of events) {
         if ('turnId' in event && event.type !== 'approval.requested') touched.add(event.turnId)
       }
-      const replay = [...this.transitions]
+      const replay = this.transitions.filter(({ event }) => event.type !== 'session.status' || !event.agentSwitch)
       for (const id of touched) {
         for (const item of this.perTurn.get(id) ?? []) replay.push(item)
       }
