@@ -564,6 +564,13 @@ export class WorkbenchHost {
     return { status: 'unavailable', reason: 'host_not_ready' }
   }
 
+  // Resource details keep existing tabs mounted, including unsent drafts and live terminals.
+  showScopeHome = (scope: string) => {
+    this.selectedScope = scope
+    const { layout } = this.snapshot
+    if (layout.focused) this.change({ ...layout, focused: null })
+  }
+
   selectScope = (scope: string, preferred?: string, priority?: string) => {
     if (!this.online) return
     this.selectedScope = scope

@@ -94,7 +94,6 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
           pinItem={(id) => ({ id: `pin-${id}`, label: 'Pin', onSelect: () => {} })}
           onAddBot={() => {}}
           onSelectBot={() => {}}
-          onOpenSettings={() => {}}
           onNewChat={() => {}}
           onRemoveBot={() => {}}
         />
@@ -171,7 +170,6 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
           pinItem={(id) => ({ id: `pin-${id}`, label: 'Pin', onSelect: () => {} })}
           onAddBot={() => {}}
           onSelectBot={() => {}}
-          onOpenSettings={() => {}}
           onNewChat={() => {}}
           onRemoveBot={() => {}}
         />

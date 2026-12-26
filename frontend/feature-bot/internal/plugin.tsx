@@ -2,14 +2,12 @@ import { resolveDefaults } from '@harbor/contracts'
 import { useContext, useEffect, useState } from 'react'
 import {
   BotIcon,
-  CpuIcon,
   Select,
   useT
 } from '../../design-system/index.js'
 import {
   BotExplorerAdapter,
   useCollectionOrder,
-  type SettingSection,
   type ShellBotEmptyStateContext,
   type ShellComposerPerchContext,
   type ShellOverlay,
@@ -24,13 +22,9 @@ import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { BotEmptyState } from './BotEmptyState.js'
 import { WorkerMascotPerch } from './BotManagedPopover.js'
 import { CreateBotModal, NewBotConversationModal, RemoveBotModal } from './BotModals.js'
-import { BotProfile } from './BotProfile.js'
-import { BotRunPage } from './BotRunPage.js'
 import { BotSidebarSection } from './BotSidebarSection.js'
 import { WorkerDetails } from './WorkerDetails.js'
 import './bot.css'
-
-const group = { label: 'sidebar.bots', order: 20 } as const
 
 function BotExplorer({ ctx, select }: { ctx: SessionExplorerContext; select: (id: string) => void }) {
   const adapter = useContext(BotExplorerAdapter)!
@@ -60,9 +54,6 @@ function BotExplorer({ ctx, select }: { ctx: SessionExplorerContext; select: (id
         })
       }}
       onNewChat={adapter.onNewBotChat}
-      onOpenSettings={(bot) =>
-        ctx.openSettings({ section: 'bot', target: bot.botId, tab: 'profile' })
-      }
       onRemoveBot={(bot) => useBotsStore.getState().openRemoveModal(bot.botId)}
     />
   )
@@ -190,39 +181,9 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
 
 export const botPlugin = {
   id: 'harbor.bot',
-  requests: ['settings.open'] as const,
   label: 'sidebar.bots' as const,
   panels: [],
-  settings: [
-    {
-      id: 'bot',
-      group: 'runtime',
-      label: 'bot.settings',
-      target: 'bot',
-      aliases: [{ id: 'bot-notes', tab: 'memory' }],
-      navigation: {
-        group,
-        order: 10,
-        icon: BotIcon,
-        tabs: [
-          { tab: 'profile', label: 'bot.profile' },
-          { tab: 'soul', label: 'bot.persona' },
-          { tab: 'memory', label: 'bot.memoryButton' }
-        ]
-      },
-      Page: BotProfile,
-      keywords: 'persona soul memory notes evolution 人格 记忆 资料 笔记'
-    },
-    {
-      id: 'bot-run',
-      group: 'runtime',
-      label: 'prefs.botRun',
-      target: 'bot',
-      navigation: { label: 'prefs.botRunLabel', group, order: 30, icon: CpuIcon },
-      keywords: 'model reasoning effort permission safety default Agent Bot 模型 推理 思考 权限 默认',
-      Page: BotRunPage
-    }
-  ] satisfies SettingSection[],
+  settings: [],
   feature: {
     kind: 'sessions',
     root: 'bot',
@@ -261,5 +222,5 @@ export const botPlugin = {
     }
   ] satisfies ShellSessionDetailSection[],
   renderComposerPerch: (ctx: ShellComposerPerchContext) => <WorkerMascotPerch {...ctx} />,
-  renderBotEmptyState: (ctx: ShellBotEmptyStateContext) => <BotEmptyState {...ctx} />
+  renderBotEmptyState: (ctx: ShellBotEmptyStateContext) => <BotEmptyState key={ctx.bot?.botId} {...ctx} />
 } as const

@@ -1184,7 +1184,7 @@ button.hb-sidebar__heading:hover { color: var(--text-primary); }
   flex: none;
   margin: auto;
   gap: 15px;
-  max-width: 540px;
+  max-width: min(540px, 100%);
 }
 .hb-welcome .hb-empty-state__icon {
   width: 64px;
@@ -1198,6 +1198,7 @@ button.hb-sidebar__heading:hover { color: var(--text-primary); }
   letter-spacing: -0.045em;
 }
 .hb-welcome .hb-empty-state__desc {
+  overflow-wrap: anywhere;
   font-size: 15px;
   color: var(--text-secondary);
   max-width: 410px;

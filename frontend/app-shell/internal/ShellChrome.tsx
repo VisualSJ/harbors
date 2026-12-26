@@ -8,6 +8,7 @@ import {
   ChatIcon,
   EmptyState,
   FolderIcon,
+  ScopeIcon,
   SidebarIcon,
   StatusDot,
   TerminalIcon,
@@ -269,7 +270,7 @@ export function ShellBanners({
 export interface WorkspaceEmptyStateProps {
   readonly sidebarToggle?: ReactNode
   readonly hideTitle?: boolean
-  readonly hasSessions?: boolean
+  readonly onResume?: () => void
   readonly hasWorkspaces: boolean
   readonly activeWorkspace?: WorkspaceInfo
   readonly hostOffline?: boolean
@@ -287,7 +288,7 @@ export interface WorkspaceEmptyStateProps {
 export function WorkspaceEmptyState({
   sidebarToggle,
   hideTitle = false,
-  hasSessions,
+  onResume,
   hasWorkspaces,
   activeWorkspace,
   hostOffline = false,
@@ -338,7 +339,7 @@ export function WorkspaceEmptyState({
   }
 
   const title = activeWorkspace?.name ?? t('sidebar.sessions')
-  const showHeaderContent = !hideTitle || Boolean(activeWorkspace?.path)
+  const showHeaderContent = !hideTitle || Boolean(activeWorkspace?.branch)
 
   return (
     <>
@@ -352,8 +353,8 @@ export function WorkspaceEmptyState({
         {showHeaderContent ? (
           <div className="hb-dock-header" title={activeWorkspace?.path ?? title}>
             {!hideTitle ? <span className="hb-dock-header__title">{title}</span> : null}
-            {activeWorkspace?.path ? (
-              <span className="hb-dock-header__meta">{activeWorkspace.path}</span>
+            {activeWorkspace?.branch ? (
+              <span className="hb-dock-header__meta">{activeWorkspace.branch}</span>
             ) : null}
           </div>
         ) : null}
@@ -365,15 +366,11 @@ export function WorkspaceEmptyState({
       ) : null}
       <div className="hb-welcome">
         <EmptyState
-          icon={<HarborMark size={48} />}
-          title={t(hasSessions ? 'session.tabsClosed' : 'projectEmpty.noSessionTitle')}
-          description={
-            hasSessions
-              ? t('session.reopenHint')
-              : t('projectEmpty.noSessionDesc', {
-                  name: activeWorkspace?.name ?? ''
-                })
-          }
+          icon={<ScopeIcon kind="project" icon={activeWorkspace?.icon} seed={title} size={36} />}
+          title={title}
+          description={activeWorkspace
+            ? activeWorkspace.path
+            : t('projectEmpty.noSessionTitle')}
           actions={
             <div className="hb-welcome__actions">
               <Button
@@ -394,6 +391,11 @@ export function WorkspaceEmptyState({
               >
                 <TerminalIcon size={18} aria-hidden /> {t('sidebar.addTerm')}
               </Button>
+              {onResume && (
+                <Button size="sm" disabled={hostOffline} onClick={onResume}>
+                  {t('session.resumeRecent')}
+                </Button>
+              )}
               {onImportExternal ? (
                 <Button
                   size="sm"

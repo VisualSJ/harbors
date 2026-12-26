@@ -10,8 +10,7 @@ import {
   type WorkerDispatch
 } from '@harbor/contracts'
 import { t, TooltipProvider } from '../../../../frontend/design-system/index.js'
-import { botPlugin, WorkerDetails } from '../../../../frontend/feature-bot/index.js'
-import { settingsPlugin } from '../../../../frontend/feature-settings/index.js'
+import { BotEmptyState, botPlugin, WorkerDetails } from '../../../../frontend/feature-bot/index.js'
 import { botService, useBotsStore } from '../../../../frontend/state-bots/index.js'
 import { SettingsResources } from '../../../../frontend/state-settings/index.js'
 
@@ -38,11 +37,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('harbor.bot unified BotProfile, permission deduplication & WorkerDetails slot', () => {
-  it('omits duplicate safetyMode selector from profile, shows inline empty-name hint & saved status, and routes bot-notes alias to unified MemoryPage', async () => {
+describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', () => {
+  it('omits duplicate safetyMode selector from profile, shows inline empty-name hint & saved status, and opens memory from a saved link', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     useBotsStore.setState({ bots: [SAMPLE_BOT] })
 
+    vi.spyOn(useBotsStore.getState(), 'loadMemory').mockResolvedValue(null)
+    const resume = vi.fn()
     const updateSpy = vi.spyOn(useBotsStore.getState(), 'updateBot').mockImplementation(async (p) => ({
       ...SAMPLE_BOT,
       name: p.name,
@@ -81,25 +82,20 @@ describe('harbor.bot unified BotProfile, permission deduplication & WorkerDetail
             <SettingsResources.Provider
               value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}
             >
-              <settingsPlugin.Center
-                sections={[...botPlugin.settings]}
-                initial={{ section: 'bot', target: 'bot_1', tab: 'profile' }}
-                sources={{
-                  bot: {
-                    placeholder: 'prefs.chooseBot',
-                    current: 'bot_1',
-                    options: [{ value: 'bot_1', label: 'Steward' }]
-                  }
-                }}
-                conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }}
-                onClose={() => {}}
-              />
+              <BotEmptyState bot={SAMPLE_BOT} canEdit canCreate onNewChat={() => {}} onResume={resume} />
             </SettingsResources.Provider>
           </TooltipProvider>
         )
       })
 
-      const page = () => document.querySelector('.hb-pref-page:not([hidden])')!
+      const page = () => document.querySelector('.hb-bot-home__editor')!
+      expect(page()).toBeNull()
+      expect(document.querySelector('.hb-bot-home')?.textContent).toContain(SAMPLE_BOT.purpose)
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('.hb-bot-home__actions button:last-child')!.click()
+        document.querySelector<HTMLButtonElement>('.hb-bot-home header button')!.click()
+      })
+      expect(resume).toHaveBeenCalledOnce()
       // Profile tab must NOT render duplicate safetyMode dropdown
       expect(page().textContent).not.toContain(t('bot.safetyLabel'))
 
@@ -132,26 +128,14 @@ describe('harbor.bot unified BotProfile, permission deduplication & WorkerDetail
         t('common.saved')
       )
 
-      // Navigate via legacy alias { section: 'bot-notes' } -> lands directly on unified MemoryPage tab
+      // Restoring the memory editor bypasses the profile form.
       await act(async () => {
         root.render(
           <TooltipProvider>
             <SettingsResources.Provider
               value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}
             >
-              <settingsPlugin.Center
-                sections={[...botPlugin.settings]}
-                initial={{ section: 'bot-notes', target: 'bot_1' }}
-                sources={{
-                  bot: {
-                    placeholder: 'prefs.chooseBot',
-                    current: 'bot_1',
-                    options: [{ value: 'bot_1', label: 'Steward' }]
-                  }
-                }}
-                conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }}
-                onClose={() => {}}
-              />
+              <BotEmptyState bot={SAMPLE_BOT} canEdit canCreate onNewChat={() => {}} initialEditor="memory" />
             </SettingsResources.Provider>
           </TooltipProvider>
         )

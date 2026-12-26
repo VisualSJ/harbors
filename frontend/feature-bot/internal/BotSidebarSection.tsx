@@ -9,7 +9,6 @@ import {
   Button,
   EmptyState,
   ScopeIcon,
-  SettingsIcon,
   TrashIcon,
   useI18n,
   type DropdownMenuItemSpec,
@@ -35,7 +34,6 @@ export interface BotSidebarSectionProps {
   readonly conversations: (botId: string) => readonly SessionRecord[]
   readonly onAddBot: () => void
   readonly onSelectBot: (botId: string) => void
-  readonly onOpenSettings: (bot: BotRecord) => void
   readonly onChangeIcon?: (bot: BotRecord, icon: ScopeIconKey | null) => void
   readonly onNewChat: (id: string) => void
   readonly onRemoveBot: (bot: BotRecord) => void
@@ -53,7 +51,6 @@ export function BotSidebarSection({
   conversations,
   onAddBot,
   onSelectBot,
-  onOpenSettings,
   onChangeIcon,
   onNewChat,
   sortRows,
@@ -118,10 +115,10 @@ export function BotSidebarSection({
               }
               items.push(
                 {
-                  id: 'settings',
-                  label: t('bot.settings'),
-                  icon: <SettingsIcon size={14} aria-hidden />,
-                  onSelect: () => onOpenSettings(bot)
+                  id: 'home',
+                  label: t('bot.home'),
+                  icon: <BotIcon size={14} aria-hidden />,
+                  onSelect: () => onSelectBot(bot.botId)
                 },
                 pinItem(bot.botId),
                 {

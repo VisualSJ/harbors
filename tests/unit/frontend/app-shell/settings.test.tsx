@@ -8,83 +8,25 @@ import { botPlugin } from '../../../../frontend/feature-bot/index.js'
 import { connectionPlugin } from '../../../../frontend/feature-connection/index.js'
 import { availableSettings, settingsPlugin } from '../../../../frontend/feature-settings/index.js'
 import { NodesContext, publishConnectionRuntime, resetConnectionRuntime } from '../../../../frontend/state-connection/index.js'
-import type { SettingSection } from '../../../../frontend/plugin-api/index.js'
+import { botHomeLink } from '../../../../frontend/app-shell/internal/navigation.js'
 
-it('keeps full Bot settings parity on mobile, deduplicates memory into unified bot(tab="memory"), and preserves bot-notes alias', () => {
-  const mobileSingleHost = { remote: true }
+it('keeps object editors out of global settings on both desktop and mobile', () => {
   const sections = [
-    ...workbenchPlugin.settings,
-    ...connectionPlugin.settings,
-    ...agentPlugin.settings,
-    ...botPlugin.settings
+    ...workbenchPlugin.settings, ...connectionPlugin.settings, ...agentPlugin.settings, ...botPlugin.settings
   ]
-  expect(settingsPlugin.settings).toEqual([])
-  const bot = availableSettings(sections, mobileSingleHost).filter((s) => s.target === 'bot')
-  expect(sections.some((s) => 'target' in s && (s.target as string) === 'project')).toBe(false)
-  expect(bot.map((s) => s.id)).toEqual(['bot', 'bot-run'])
-  const pages: SettingSection[] = bot.map((section) => ({
-    ...section,
-    Page: ({ target, tab }) => <output>{target}:{section.id}:{tab}</output>
-  }))
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const root = createRoot(document.body.appendChild(document.createElement('div')))
-  try {
-    act(() =>
-      root.render(
-        <settingsPlugin.Center
-          sections={pages}
-          initial={{ section: 'bot', target: 'second', tab: 'profile' }}
-          onClose={() => {}}
-          conn={{ state: 'connected' }}
-          sources={{
-            bot: {
-              placeholder: 'prefs.chooseBot',
-              current: 'first',
-              options: ['first', 'second'].map((value) => ({ value, label: value }))
-            }
-          }}
-        />
-      )
-    )
-    const buttons = [...document.querySelectorAll<HTMLButtonElement>('nav button')]
-    expect(
-      buttons.map((button) => {
-        act(() => button.click())
-        return document.querySelector('.hb-pref-page:not([hidden]) output')?.textContent
-      })
-    ).toEqual([
-      'second:bot:profile',
-      'second:bot:soul',
-      'second:bot:memory',
-      'second:bot-run:'
-    ])
-
-    // Legacy 'bot-notes' deep link resolves cleanly to 'bot' with tab='memory'
-    act(() =>
-      root.render(
-        <settingsPlugin.Center
-          sections={pages}
-          initial={{ section: 'bot-notes', target: 'second' }}
-          onClose={() => {}}
-          conn={{ state: 'connected' }}
-          sources={{
-            bot: {
-              placeholder: 'prefs.chooseBot',
-              current: 'first',
-              options: ['first', 'second'].map((value) => ({ value, label: value }))
-            }
-          }}
-        />
-      )
-    )
-    expect(document.querySelector('.hb-pref-page:not([hidden]) output')?.textContent).toBe(
-      'second:bot:memory'
-    )
-  } finally {
-    act(() => root.unmount())
-    document.body.replaceChildren()
-    vi.unstubAllGlobals()
+  for (const remote of [true, false]) {
+    expect(availableSettings(sections, { remote }).some(s => s.target === 'bot')).toBe(false)
   }
+})
+
+it('routes saved Bot locations to the editor on the original Bot home', () => {
+  for (const [section, tab, editor] of [
+    ['bot', 'profile', 'profile'], ['bot', 'soul', 'soul'], ['bot', 'memory', 'memory'],
+    ['bot-notes', undefined, 'memory'], ['bot-run', undefined, 'run']
+  ] as const) {
+    expect(botHomeLink({ section, tab, target: 'second' })).toEqual({ target: 'second', editor })
+  }
+  expect(botHomeLink({ section: 'appearance' })).toBeUndefined()
 })
 
 it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) and resolves autostart/phone/nodes/devices aliases on desktop and mobile', async () => {

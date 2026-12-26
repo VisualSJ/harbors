@@ -157,6 +157,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
   return {
     panel, pluginActions, workbenchActions, hasSelection: Boolean(layout.focused),
     selectScope: host.selectScope,
+    showScopeHome: host.showScopeHome,
     focusedResource: focusedView?.resource,
     requestSettings: host.requestSettings,
     activePlugins: owners.map(owner => owner.plugin),

@@ -6,7 +6,7 @@ import { rememberProjectLaunch } from './project-launch.js'
 import { usePageHistory } from './page-history.js'
 import { useSessionNavigation } from './session-navigation.js'
 import { WorkspaceSearch } from './WorkspaceSearch.js'
-import { readNavigation, saveNavigation } from './navigation.js'
+import { botHomeLink, readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
 import {
   DEFAULT_HOST_BUSINESS_MODULES,
@@ -107,7 +107,7 @@ import {
 } from './app-shell-helpers.js'
 import { WorkspaceSidebar } from './WorkspaceSidebar.js'
 import { SessionBranch } from './SessionBranch.js'
-import { sessionsForPicker, type PickerState } from './SessionPicker.js'
+import type { PickerState } from './SessionPicker.js'
 import { ScopeRail, type RailEntry } from './ScopeRail.js'
 import { SessionDetails } from './SessionDetails.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
@@ -1027,7 +1027,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
     const hashRoute = typeof window !== 'undefined' ? parseRouteHash(window.location.hash) : null
     let appliedHash = false
-    if (hashRoute?.kind === 'plugin') {
+    if (settings && botHomeLink(settings)) {
+      openSettings(settings)
+      appliedHash = true
+    } else if (hashRoute?.kind === 'plugin') {
       const targetPage = pages.find(plugin => plugin.id === hashRoute.pluginId)
       if (targetPage) {
         setActivePage(targetPage)
@@ -1247,13 +1250,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }, [connectionKey, peerProjects, reconnectEpoch])
 
-  // Resolve after Worker tabs have been assigned to their new scope.
-  const [destination, navigate] = useState<{scope: string; preferred?: string; priority?: string}>()
+  // Resolve session deep links after Worker tabs have been assigned to their new scope.
+  const [destination, navigate] = useState<{scope: string; priority?: string}>()
   useLayoutEffect(() => {
     if (!destination) return
-    if (destination.scope === scope && connectionKey) tools.selectScope(scope, destination.preferred, destination.priority)
+    if (destination.scope === scope && connectionKey) {
+      if (destination.priority) tools.selectScope(scope, undefined, destination.priority)
+      else tools.showScopeHome(scope)
+    }
     navigate(undefined)
-  }, [destination, scope, connectionKey, tools.selectScope])
+  }, [destination, scope, connectionKey, tools.selectScope, tools.showScopeHome])
 
   // Restoring a tab or following a link also selects its owner in the sidebar.
   const focusedScope = tools.focusedResource?.tabScope
@@ -1298,15 +1304,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setActivePage(null)
     explorer.align()
     setActiveBot(botId)
-    const chats = [...conversations(botId)].sort((a,b) => b.updatedAtMs - a.updatedAtMs)
-    const pending = chats.find(s => sessionAttentionCount(s) || s.status === 'waiting_input' ||
-      s.execution?.status === 'waiting_input' || s.dispatchStatus === 'waiting_input' ||
-      workersByParentSessionId.get(s.sessionId)?.some(worker =>
-        sessionAttentionCount(worker) || worker.status === 'waiting_input' || worker.dispatchStatus === 'waiting_input'))
-    navigate({ scope: botScope(botId), priority: pending?.sessionId, preferred: chats[0]?.sessionId })
-    if (window.innerWidth <= 960) {
-      setSessionsOpen(true)
-    }
+    tools.showScopeHome(botScope(botId))
+    if (overlaySessions) setSessionsOpen(false)
   }
 
   const handleSelectWorkspace = (workspaceId: string) => {
@@ -1316,15 +1315,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setActiveBot(null)
     explorer.align()
     setActiveWorkspace(workspaceId)
-    const recent = projectSessions.filter(s => s.workspaceId === workspaceId && s.management !== 'archived')
-      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-    const pending = recent.find(s => sessionAttentionCount(s) || s.status === 'waiting_input' ||
-      s.execution?.status === 'waiting_input' || s.dispatchStatus === 'waiting_input')
-    navigate({ scope: projectScope(workspaceId), priority: pending?.sessionId, preferred: recent[0]?.sessionId })
-    if (window.innerWidth <= 960) {
-      setSessionsOpen(true)
-    }
+    tools.showScopeHome(projectScope(workspaceId))
+    if (overlaySessions) setSessionsOpen(false)
   }
+
+  const botLink = botHomeLink(settings)
+  const linkTarget = botLink?.target ?? activeBotId
+  useLayoutEffect(() => {
+    if (!botLink || !connectionKey || restored !== connectionKey) return
+    if (!botEnabled || !linkTarget || !botsById.has(linkTarget)) {
+      openSettings(null)
+      return
+    }
+    if (activePage || activeBotId !== linkTarget || tools.hasSelection) handleSelectBot(linkTarget)
+    if (!canMutateHost(linkTarget)) openSettings(null)
+  }, [settings, connectionKey, restored, botEnabled, linkTarget, botsById, activePage, activeBotId, tools.hasSelection])
 
   const handleOpenImportExternal = (target = activeWorkspaceId) => {
     if (!target || !workspacesById.has(target) || !connectionKey || !canMutateHost(target)) return
@@ -1350,12 +1355,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
 
   const activeBot = activeBotId ? botsById.get(activeBotId) : undefined
-  const selectedResource = activeBotId ? activeBot : activeWorkspace
   const sessionOrder = useSidebarOrder('session')
-  const pickerRows = useMemo(
-    () => selectedResource && sessionsForPicker(sessions, selectedResource, localNodeId),
-    [sessions, selectedResource, localNodeId]
-  )
+  const recentSession = !activePage && !tools.hasSelection
+    ? (activeBotId ? conversations(activeBotId) : projectSessions.filter(s => s.workspaceId === activeWorkspaceId))
+        .filter(s => s.management !== 'archived')
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)[0]
+    : undefined
+  const resumeRecent = recentSession ? () => { handleSelectSession(recentSession.sessionId) } : undefined
 
   const showingSession = presenting && tools.focusedResource?.sessionId === pageSession
   const embeddedPageContextRef = useRef<{
@@ -2210,24 +2216,31 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 <div className="hb-session-area__empty">
                 {activeBotId && botEmptyPlugin?.renderBotEmptyState ? (
                   <PluginBoundary fallback={null}>
-                    {botEmptyPlugin.renderBotEmptyState({
-                      bot: activeBot,
-                      hostLabel: resourceLabel?.(activeBotId),
-                      leading: overlaySessions ? mobileNavTrigger : desktopNavTrigger,
-                      hideTitle: overlaySessions,
-                      hasSessions: !!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0,
-                      hostOffline: isHostOffline(activeBotId),
-                      canCreate: canMutateHost(activeBotId) && tools.supports('structured'),
-                      onNewChat: () => { void handleNewBotChat(activeBotId) }
-                    })}
+                    <SettingsResources.Provider value={{ bots, projects: workspaces, hostLabel, openSession: handleSelectSession }}>
+                      <DefaultsContext.Provider value={defaults}>
+                        {botEmptyPlugin.renderBotEmptyState({
+                          canEdit: canMutateHost(activeBotId),
+                          initialEditor: linkTarget === activeBotId ? botLink?.editor : undefined,
+                          onEditorOpened: () => openSettings(null),
+                          onResume: resumeRecent,
+                          bot: activeBot,
+                          hostLabel: resourceLabel?.(activeBotId),
+                          leading: overlaySessions ? mobileNavTrigger : desktopNavTrigger,
+                          hideTitle: overlaySessions,
+                          hostOffline: !canMutateHost(activeBotId),
+                          canCreate: canMutateHost(activeBotId) && tools.supports('structured'),
+                          onNewChat: () => { void handleNewBotChat(activeBotId) }
+                        })}
+                      </DefaultsContext.Provider>
+                    </SettingsResources.Provider>
                   </PluginBoundary>
                 ) : (
                   <WorkspaceEmptyState
                     sidebarToggle={overlaySessions ? mobileNavTrigger : desktopNavTrigger}
                     hideTitle={overlaySessions}
-                    hasSessions={!!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0}
                     hasWorkspaces={workspaces.length > 0}
                     activeWorkspace={activeWorkspace}
+                    onResume={resumeRecent}
                     hostOffline={!canMutateHost(activeWorkspace?.workspaceId)}
                     connected={conn.state === 'connected'}
                     hasConnectionKey={Boolean(connectionKey)}
@@ -2347,7 +2360,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           )
         })()}
 
-        {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, openSession: (sessionId) => {
+        {settings && !botLink && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, openSession: (sessionId) => {
           const outcome = handleSelectSession(sessionId)
           if (outcome.status === 'unavailable') return outcome
           clearBotError()
@@ -2359,8 +2372,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             workbenchActions={tools.workbenchActions}
             conn={effectiveConn}
             sources={{
-              bot: { placeholder: 'prefs.chooseBot', current: activeBotId ?? undefined,
-                options: bots.map(b => ({ value: b.botId, label: hasConfiguredPeers ? b.name + ' · ' + hostLabel(b.botId) : b.name })) },
               host: {
                 placeholder: 'prefs.targetHost',
                 current: '',
