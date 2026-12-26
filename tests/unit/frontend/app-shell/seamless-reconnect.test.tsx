@@ -1012,21 +1012,72 @@ it('installs a data-only feature, customized rows and a full explorer using one 
   }
 })
 
+const chatPanel: ShellPlugin = {
+  id: 'chat-fixture', label: 'nav.agentChat',
+  panels: [{
+    id: 'chat.view', kind: 'structured', commandId: 'chat.open',
+    menu: { id: 'chat.menu', label: 'nav.agentChat' },
+    async load() { return ({ resource }) => <input data-session={resource.sessionId} /> }
+  }]
+}
+
+it.each([390, 960, 961, 1440])('opens workspace search from the rail and returns to the same work at %ipx', async width => {
+  const { emitSnapshot } = setupShellFixture()
+  vi.stubGlobal('innerWidth', width)
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  const drawer = () => el.querySelector('#hb-workspace-sidebar')?.getAttribute('data-state')
+  const click = (selector: string) => act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
+  const narrow = width <= 960
+  try {
+    await act(async () => root.render(<AppShell plugins={[botPlugin, chatPanel]} />))
+    expect(el.querySelector('.hb-scope-rail')).toBeNull()
+    await act(async () => emitSnapshot({
+      state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 }
+    }))
+    act(() => useTerminalsStore.setState({ sessions: [
+      { ...LOCAL_SESSION, updatedAtMs: Date.now() },
+      { ...LOCAL_SESSION, sessionId: 'older', title: 'Older chat' }
+    ] }))
+    const hash = location.hash
+    const push = vi.spyOn(window.history, 'pushState')
+    const opener = el.querySelector(narrow ? '.hb-mobile-nav-trigger' : '.hb-rail-search')
+    if (narrow) await click('.hb-mobile-nav-trigger')
+    expect(drawer()).toBe('open')
+    await click('.hb-scope-rail__top button[aria-haspopup="dialog"]')
+    const search = document.querySelector<HTMLInputElement>('.hb-workspace-search input[type="search"]')!
+    expect(document.activeElement).toBe(search)
+    expect(drawer()).toBe(narrow ? 'closed' : 'open')
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.hb-search-results')?.textContent).toContain('Chat 1')
+    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')) })
+    expect(document.querySelector('.hb-workspace-search')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+    expect(location.hash).toBe(hash)
+    expect(drawer()).toBe(narrow ? 'closed' : 'open')
+
+    if (narrow) await click('.hb-mobile-nav-trigger')
+    await click('.hb-rail-search')
+    const older = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results button')]
+      .find(button => button.textContent?.includes('Older chat'))
+    await act(async () => older!.click())
+    expect(document.querySelector('.hb-workspace-search')).toBeNull()
+    expect(location.hash).toContain('/session/older')
+    expect(drawer()).toBe(narrow ? 'closed' : 'open')
+    expect(document.activeElement).not.toBe(opener)
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
 it('browses other resources without selecting, replacing the session or losing its draft', async () => {
   const { emitSnapshot } = setupShellFixture()
-  const panel: ShellPlugin = {
-    id: 'chat-fixture', label: 'nav.agentChat',
-    panels: [{
-      id: 'chat.view', kind: 'structured', commandId: 'chat.open',
-      menu: { id: 'chat.menu', label: 'nav.agentChat' },
-      async load() { return ({ resource }) => <input data-session={resource.sessionId} /> }
-    }]
-  }
   const el = document.body.appendChild(document.createElement('div'))
   const root = createRoot(el)
   const click = (selector: string) => act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
   try {
-    await act(async () => root.render(<AppShell plugins={[botPlugin, panel]} />))
+    await act(async () => root.render(<AppShell plugins={[botPlugin, chatPanel]} />))
     await act(async () => emitSnapshot({
       state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
       serverInfo: { authenticated: true, bootId: BOOT_1 }

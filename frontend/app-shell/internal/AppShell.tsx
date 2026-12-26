@@ -261,17 +261,33 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   >(() => {})
   const { focusMode, toggleFocus, sessionsOpen, overlaySessions, setSessionsOpen, showSessions, toggleSessions } = useShellLayout()
   const [searching, setSearching] = useState(false)
+  const drawerOpener = useRef<HTMLButtonElement | null>(null)
+  const searchOpener = useRef<HTMLElement | null>(null)
+  const openSearch = useCallback((trigger?: HTMLButtonElement) => {
+    const origin = overlaySessions && sessionsOpen ? drawerOpener.current : trigger ?? document.activeElement
+    searchOpener.current = origin instanceof HTMLElement ? origin : null
+    if (overlaySessions) setSessionsOpen(false)
+    setSearching(true)
+  }, [overlaySessions, sessionsOpen, setSessionsOpen])
+  useEffect(() => {
+    if (searching) return
+    const origin = searchOpener.current
+    searchOpener.current = null
+    if (origin?.isConnected && document.activeElement === document.body) {
+      origin.focus({ preventScroll: true })
+    }
+  }, [searching])
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
       if (!connectionKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k' ||
         document.querySelector('[role="dialog"]') || e.defaultPrevented ||
         (e.target instanceof Element && e.target.closest('.xterm'))) return
       e.preventDefault()
-      setSearching(true)
+      openSearch()
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [connectionKey])
+  }, [connectionKey, openSearch])
   const [pageSidebarHeader, setPageSidebarHeader] = useState<HTMLDivElement | null>(null)
   const [pageSidebarBody, setPageSidebarBody] = useState<HTMLDivElement | null>(null)
   const [pageTopbarTitle, setPageTopbarTitle] = useState<HTMLDivElement | null>(null)
@@ -287,8 +303,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const markPushNavigation = useCallback(() => {
     navModeRef.current = 'push'
   }, [])
-  useOverlayHistory(searching, () => {
-    setSearching(false)
+  // Search replaces the mobile drawer. Keep one Back entry across the handoff.
+  useOverlayHistory(searching || (overlaySessions && sessionsOpen), () => {
+    if (searching) setSearching(false)
+    else setSessionsOpen(false)
     return true
   })
   const defaults = useDefaults(daemonIdentity, '', reconnectEpoch)
@@ -369,6 +387,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const clearTransientShellUi = () => {
       setSyncFailed(false)
       cancelPendingSessionRef.current(undefined, 'host_not_ready')
+      searchOpener.current = null
       setSearching(false)
       requestPage(undefined)
       setActivePage(null)
@@ -730,7 +749,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       aria-controls="hb-workspace-sidebar"
       aria-label={activeScopeLabel ? `${t('tools.name')} · ${activeScopeLabel}` : t('tools.name')}
       title={activeScopeLabel ?? t('tools.name')}
-      onClick={() => setSessionsOpen(!sessionsOpen)}
+      onClick={event => {
+        drawerOpener.current = event.currentTarget
+        setSessionsOpen(!sessionsOpen)
+      }}
     >
       <MenuIcon size={16} aria-hidden />
       <span>{activeScopeLabel ?? t('nav.allScopes')}</span>
@@ -1450,6 +1472,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const scopeRail = (
     <ScopeRail
+      onSearch={openSearch}
       entries={activeShellPlugins.flatMap<RailEntry>(plugin => {
         const feature = plugin.feature
         if (feature?.kind === 'sessions') return [{
@@ -2089,7 +2112,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     </WorkspaceSidebar>
   )
   function revealSearchTarget() {
-    if (!overlaySessions && !focusMode && !sessionsOpen) showSessions()
+    if (overlaySessions) setSessionsOpen(false)
+    else if (!focusMode && !sessionsOpen) showSessions()
   }
   const searchHostStatuses = useMemo(() => {
     if (!nodes.status?.enabled) return []
@@ -2230,7 +2254,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         {connectionKey && searching && <WorkspaceSearch pages={pages} hosts={network.peerHosts}
           hostStatuses={searchHostStatuses}
           prioritizePages={Boolean(activePage)}
-          close={() => setSearching(false)} show={showPage} items={[
+          close={reason => {
+            if (reason === 'select') searchOpener.current = null
+            setSearching(false)
+          }} show={showPage} items={[
             ...pages.map(page => ({
               label: t(page.label),
               context: 'Harbors',
@@ -2242,14 +2269,14 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               context: ['Bot', !hasConfiguredPeers ? hostLabel(bot.botId) : undefined, searchOfflineSuffix(bot.botId)].filter(Boolean).join(' · '),
               hostBadge: resourceHostBadge?.(bot.botId),
               priority: !activePage && activeBotId === bot.botId,
-              open: () => { revealSearchTarget(); handleSelectBot(bot.botId) }
+              open: () => { handleSelectBot(bot.botId); revealSearchTarget() }
             })),
             ...workspaces.filter(ws => ws.workspaceId !== BOT_INTERNAL_WORKSPACE_ID).map(ws => ({
               label: ws.name,
               context: [t('sidebar.projects'), !hasConfiguredPeers ? hostLabel(ws.workspaceId) : undefined, searchOfflineSuffix(ws.workspaceId)].filter(Boolean).join(' · '),
               hostBadge: resourceHostBadge?.(ws.workspaceId),
               priority: !activePage && !activeBotId && activeWorkspaceId === ws.workspaceId,
-              open: () => { revealSearchTarget(); handleSelectWorkspace(ws.workspaceId) }
+              open: () => { handleSelectWorkspace(ws.workspaceId); revealSearchTarget() }
             })),
             ...sessions.filter(session => !session.sideOfSessionId).map(session => {
               const ownerBot = botsBySession.get(session.sessionId)

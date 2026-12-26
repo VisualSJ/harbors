@@ -30,7 +30,7 @@ export function WorkspaceSearch({
   hosts: readonly import('../../plugin-api/index.js').PeerHost[]
   hostStatuses?: readonly SearchHostStatus[]
   prioritizePages?: boolean
-  close: () => void
+  close: (reason: 'dismiss' | 'select') => void
   show: (page: PagePlugin, id: string, host?: string) => void
 }) {
   const t = useT()
@@ -75,14 +75,14 @@ export function WorkspaceSearch({
             hosts={hosts}
             query={term}
             selected={-1}
-            open={(id, host) => { close(); show(page, id, host) }}
+            open={(id, host) => { close('select'); show(page, id, host) }}
           />
         )
       })
     : null
   const loadingHosts = hostStatuses.filter(h => h.state === 'loading')
   const offlineHosts = hostStatuses.filter(h => h.state === 'offline')
-  return <Modal open title={t('tools.search')} onClose={close} className="hb-workspace-search">
+  return <Modal open title={t('tools.search')} onClose={() => close('dismiss')} className="hb-workspace-search">
     <Input autoFocus type="search" aria-label={t('tools.search')} placeholder={t('tools.search')} value={query}
       onChange={e => { setQuery(e.target.value); select(0) }}
       onKeyDown={e => {
@@ -100,7 +100,7 @@ export function WorkspaceSearch({
     <div ref={resultsRef} className="hb-search-results">
       {prioritizePages && pageMatchesNode}
       {matches.map((item, i) => <button key={i} data-selected={!prioritizePages && index === i ? true : undefined}
-        onClick={() => { close(); item.open() }}>
+        onClick={() => { close('select'); item.open() }}>
         <span>{item.label}</span>
         <small>{item.context}</small>
         {item.hostBadge ? (
