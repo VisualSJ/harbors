@@ -447,11 +447,11 @@ packages:
 
   '@itharbors/ui-core@file:frontend/vendor/itharbors-ui-core-1.2.2.tgz':
     resolution: {integrity: sha512-CsAXFqCGPbygL25T8QaT46AuFZi1IO2oiITLpJZbusQywgJwGCoU8Ang2UEeTFZvPQAqYGf24fInuvkPQkmA4g==, tarball: file:frontend/vendor/itharbors-ui-core-1.2.2.tgz}
-    version: 1.2.1
+    version: 1.2.2
 
   '@itharbors/ui-primitives@file:frontend/vendor/itharbors-ui-primitives-0.3.1.tgz':
     resolution: {integrity: sha512-K0f7BGImYf0LS44cSyTNU8eCCsUnqNyC2aHUZ6xaOMXgJc0lCKa69BocHa0BuQMSTaVGg4zxtYdGYvaxMdb7lw==, tarball: file:frontend/vendor/itharbors-ui-primitives-0.3.1.tgz}
-    version: 0.3.0
+    version: 0.3.1
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
