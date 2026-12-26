@@ -1,7 +1,11 @@
-import { Dialog as RadixDialog } from 'radix-ui'
+import { bindDialog } from '@itharbors/ui-primitives/behaviors/dialog'
+import { createPortal } from 'react-dom'
+import { useId, useLayoutEffect, useMemo, useRef } from 'react'
+import { beginLayer } from './layer-motion.js'
+import { connectForm } from './FormControls.js'
 import type { FormEvent, ReactNode } from 'react'
 import { CloseIcon } from './Icons.js'
-import { Button } from './Button.js'
+
 import { useT } from './i18n.js'
 
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl'
@@ -20,6 +24,7 @@ export interface ModalProps {
   readonly surface?: ModalSurface
   readonly closeOnBackdrop?: boolean
   readonly closeOnEscape?: boolean
+  readonly restoreFocus?: boolean
   readonly closeLabel?: string
   readonly onSubmit?: (event: FormEvent<HTMLFormElement>) => void
   readonly className?: string
@@ -58,6 +63,7 @@ export function Modal({
   surface = 'default',
   closeOnBackdrop = true,
   closeOnEscape = true,
+  restoreFocus = true,
   closeLabel,
   onSubmit,
   className = '',
@@ -67,27 +73,79 @@ export function Modal({
   const resolvedCloseLabel = closeLabel ?? t('common.close')
   const dialogClass = getModalClassName(size, surface, className, maximized)
 
+  const titleId = useId()
+  const subtitleId = useId()
+  const latest = useRef({ onClose, closeOnEscape, closeOnBackdrop })
+  latest.current = { onClose, closeOnEscape, closeOnBackdrop }
+  // Keep ownership of the native top-layer element even when the caller
+  // conditionally removes the whole component. React owns only its contents.
+  const dialog = useMemo(() => open && typeof document !== 'undefined'
+    ? document.createElement('dialog') : null, [open])
+  useLayoutEffect(() => {
+    if (!dialog) return
+    dialog.setAttribute('aria-labelledby', titleId)
+    if (subtitle !== undefined) dialog.setAttribute('aria-describedby', subtitleId)
+    else dialog.removeAttribute('aria-describedby')
+  }, [dialog, titleId, subtitleId, subtitle])
+  useLayoutEffect(() => {
+    if (!dialog) return
+    delete dialog.dataset.layer
+    dialog.className = 'hb-modal-positioner'
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    document.body.appendChild(dialog)
+    // Search owns its opener so navigation can take focus on selection.
+    if (!restoreFocus && document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    const binding = bindDialog(dialog, {
+      closeOnBackdrop: true,
+      beforeClose(reason) {
+        const guard = latest.current
+        if ((reason === 'escape' && guard.closeOnEscape) ||
+            (reason === 'backdrop' && guard.closeOnBackdrop)) guard.onClose()
+        // The owner may refuse to close (busy, dirty draft, or a nested view).
+        return false
+      }
+    })
+    binding.open()
+    const motion = beginLayer(dialog, 'dialog')
+    const disconnect = motion.observe()
+    return () => {
+      disconnect()
+      motion.measure()
+      binding.dispose()
+      // Strict Mode may remount this host within the same commit.
+      dialog.removeAttribute('role')
+      dialog.removeAttribute('aria-modal')
+      dialog.removeAttribute('aria-labelledby')
+      dialog.removeAttribute('aria-describedby')
+      dialog.dataset.layer = 'dialog'
+      dialog.className = 'hb-layer-exit'
+      queueMicrotask(() => {
+        if (dialog.open) return
+        motion.exit(dialog)
+      })
+    }
+  }, [dialog, restoreFocus])
+  if (!dialog) return null
   const content = (
     <>
       <div className="hb-modal__header">
         <div className="hb-modal__header-main">
           {headerLeading ? <div className="hb-modal__header-leading">{headerLeading}</div> : null}
           <div className="hb-modal__title-group">
-            <RadixDialog.Title className="hb-modal__title">{title}</RadixDialog.Title>
+            <div id={titleId} className="hb-modal__title">{title}</div>
             {subtitle !== undefined ? (
-              <RadixDialog.Description className="hb-modal__subtitle">
+              <div id={subtitleId} className="hb-modal__subtitle">
                 {subtitle}
-              </RadixDialog.Description>
+              </div>
             ) : null}
           </div>
         </div>
         <div className="hb-modal__header-actions">
           {headerActions}
-          <RadixDialog.Close asChild>
-            <Button size="sm" variant="ghost" aria-label={resolvedCloseLabel} title={resolvedCloseLabel}>
-              <CloseIcon size={17} aria-hidden />
-            </Button>
-          </RadixDialog.Close>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={onClose} aria-label={resolvedCloseLabel} title={resolvedCloseLabel}>
+            <CloseIcon size={17} aria-hidden />
+          </v-button>
         </div>
       </div>
       <div className="hb-modal__body">{children}</div>
@@ -95,46 +153,11 @@ export function Modal({
     </>
   )
 
-  return (
-    <RadixDialog.Root
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) {
-          onClose()
-        }
-      }}
-    >
-      <RadixDialog.Portal>
-        <RadixDialog.Overlay className="hb-modal-backdrop" />
-        <RadixDialog.Content
-          className="hb-modal-positioner"
-          aria-describedby={subtitle !== undefined ? undefined : undefined}
-          onEscapeKeyDown={(event) => {
-            if (!closeOnEscape) {
-              event.preventDefault()
-            }
-          }}
-          onPointerDownOutside={(event) => {
-            if (!closeOnBackdrop) {
-              event.preventDefault()
-            }
-          }}
-          onInteractOutside={(event) => {
-            if (!closeOnBackdrop) {
-              event.preventDefault()
-            }
-          }}
-        >
-          {onSubmit ? (
-            <form className={dialogClass} onSubmit={onSubmit}>
-              {content}
-            </form>
-          ) : (
-            <div className={dialogClass}>{content}</div>
-          )}
-        </RadixDialog.Content>
-      </RadixDialog.Portal>
-    </RadixDialog.Root>
+  return createPortal(
+    onSubmit
+      ? <form ref={connectForm} className={dialogClass} onSubmit={onSubmit}>{content}</form>
+      : <div className={dialogClass}>{content}</div>,
+    dialog
   )
 }
 
@@ -149,8 +172,8 @@ export function ConfirmDialog({ title, children, confirmLabel, onConfirm, onClos
   return (
     <Modal open size="sm" title={title} onClose={onClose}
       footer={<>
-        <Button onClick={onClose}>{t('common.cancel')}</Button>
-        <Button variant="primary" onClick={() => { onClose(); onConfirm() }}>{confirmLabel}</Button>
+        <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={onClose}>{t('common.cancel')}</v-button>
+        <v-button className="hb-btn hb-btn--primary hb-btn--md" onClick={() => { onClose(); onConfirm() }}>{confirmLabel}</v-button>
       </>}
     >
       {children}

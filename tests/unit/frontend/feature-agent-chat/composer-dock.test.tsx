@@ -211,7 +211,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
         })}
       />
     )
-    expect(turboHtml).toContain('hb-radix-select__trigger--warning')
+    expect(turboHtml).toContain('data-tone="warning"')
     expect(turboHtml).toContain('Turbo')
 
     const autoHtml = renderToStaticMarkup(
@@ -231,7 +231,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
         })}
       />
     )
-    expect(autoHtml).not.toContain('hb-radix-select__trigger--warning')
+    expect(autoHtml).not.toContain('data-tone="warning"')
 
     const t: Parameters<typeof localizeConfigChoiceLabel>[2] = (key) => key
     const modeOpt = {
@@ -301,7 +301,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     expect(html).toContain('hb-chat__composer-card--compact')
     expect(html).toContain('hb-chat__composer-compact-actions')
     expect(html).toContain('hb-chat__compact-mode')
-    expect(html).toContain('>Auto</button>')
+    expect(html).toContain('>Auto</v-button>')
     expect(html).toContain('aria-hidden="true"')
   })
 
@@ -314,7 +314,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     const configBarRule = css.match(/\.hb-chat__config-bar\s*\{[^}]*\}/)?.[0] ?? ''
     expect(footerLeftRule).toContain('flex-wrap: nowrap;')
     expect(configBarRule).toContain('flex-wrap: nowrap;')
-    expect(css).toMatch(/\.hb-chat__config-bar\s+\.hb-radix-select__trigger\s*\{[^}]*min-width:\s*60px/)
+    expect(css).toMatch(/\.hb-chat__config-bar\s+\.hb-select\s*\{[^}]*min-width:\s*60px/)
   })
 
   it('renders loadingModels status pill in the model slot inside .hb-chat__config-bar and modelsFailed banner inside .hb-chat__dock-inner', () => {
@@ -339,7 +339,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     )
     const configBarIdx = botLoadingHtml.indexOf('class="hb-chat__config-bar"')
     const loadingPillIdx = botLoadingHtml.indexOf('hb-chat__config-loading-pill')
-    const turboPillIdx = botLoadingHtml.indexOf('hb-radix-select__trigger--warning', configBarIdx)
+    const turboPillIdx = botLoadingHtml.indexOf('data-tone="warning"', configBarIdx)
     expect(configBarIdx).toBeGreaterThan(-1)
     expect(loadingPillIdx).toBeGreaterThan(configBarIdx)
     expect(turboPillIdx).toBeGreaterThan(loadingPillIdx)
@@ -375,9 +375,9 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
       />
     )
     const projBarIdx = projectLoadingHtml.indexOf('class="hb-chat__config-bar"')
-    const agyIdx = projectLoadingHtml.indexOf('hb-radix-select__trigger--pill', projBarIdx)
+    const agyIdx = projectLoadingHtml.indexOf('hb-select--pill', projBarIdx)
     const projLoadingIdx = projectLoadingHtml.indexOf('hb-chat__config-loading-pill', projBarIdx)
-    const projTurboIdx = projectLoadingHtml.indexOf('hb-radix-select__trigger--warning', projBarIdx)
+    const projTurboIdx = projectLoadingHtml.indexOf('data-tone="warning"', projBarIdx)
     expect(agyIdx).toBeGreaterThan(-1)
     expect(projLoadingIdx).toBeGreaterThan(agyIdx)
     expect(projTurboIdx).toBeGreaterThan(projLoadingIdx)

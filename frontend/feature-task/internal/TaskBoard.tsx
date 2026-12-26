@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { isRecurringSchedule, type TaskRecord, type TaskSessionMirror, type TaskStatus } from '@harbor/contracts'
 import {
-  Button,
   CalendarIcon,
   ClockIcon,
   DropdownMenu,
@@ -277,7 +276,7 @@ export function TaskBoard({
                   className="task-row"
                   onClick={(event) => {
                     const target = event.target as HTMLElement
-                    if (event.currentTarget.contains(target) && !target.closest('button')) onSelect(t.id, t.host ?? '')
+                    if (event.currentTarget.contains(target) && !target.closest('button,v-button')) onSelect(t.id, t.host ?? '')
                   }}
                   data-status={t.status}
                   data-blocked={(!isClosed && isBlocked) || undefined}
@@ -293,11 +292,11 @@ export function TaskBoard({
                             : l('标记完成', 'Mark done')
                     }
                   >
-                    <button
+                    <v-button
                       type="button"
                       className="task-checkbox"
-                      data-checked={isClosed || undefined}
-                      data-blocked={(!isClosed && isBlocked) || undefined}
+                      data-checked={isClosed ? 'true' : undefined}
+                      data-blocked={(!isClosed && isBlocked) ? 'true' : undefined}
                       disabled={!!busy || !canToggleCheck}
                       aria-label={
                         (isClosed
@@ -315,10 +314,10 @@ export function TaskBoard({
                       }}
                     >
                       {isClosed && <CheckIcon size={11} strokeWidth={3} />}
-                    </button>
+                    </v-button>
                   </Tooltip>
 
-                  <button
+                  <v-button
                     type="button"
                     className="task-card"
                     data-task-id={key}
@@ -372,7 +371,7 @@ export function TaskBoard({
                         </small>
                       )}
                     </span>
-                  </button>
+                  </v-button>
 
                   {(onPlan || count || summary || dueInfo || scheduleBadge || canQuickStart || (t.missedScheduleAtMs !== undefined && !isClosed && onConfirmMissedRun)) && (
                     <span className="task-row__trail">
@@ -400,7 +399,7 @@ export function TaskBoard({
                               : l('开始推进', 'Start working')
                           }
                         >
-                          <button
+                          <v-button
                             type="button"
                             className={willLaunchBot ? 'task-row__start task-row__start--bot' : 'task-row__start'}
                             disabled={busy}
@@ -414,7 +413,7 @@ export function TaskBoard({
                           >
                             <PlayIcon size={11} aria-hidden />
                             {willLaunchBot && <span>{l('启动', 'Start')}</span>}
-                          </button>
+                          </v-button>
                         </Tooltip>
                       )}
                       {t.missedScheduleAtMs !== undefined && !isClosed && writable && onConfirmMissedRun && (
@@ -425,9 +424,8 @@ export function TaskBoard({
                               : l('立即补跑该期定时任务', 'Run missed schedule now')
                           }
                         >
-                          <Button
+                          <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                             size="sm"
-                            variant="primary"
                             disabled={busy || isBlocked}
                             onClick={(e) => {
                               e.stopPropagation()
@@ -435,7 +433,7 @@ export function TaskBoard({
                             }}
                           >
                             {l('立即运行', 'Run now')}
-                          </Button>
+                          </v-button>
                         </Tooltip>
                       )}
                       {count && (
@@ -448,7 +446,7 @@ export function TaskBoard({
                       {summary &&
                         (summary.directSessionId && onOpenSession ? (
                           <Tooltip content={summary.preview ?? l('跳转到关联对话', 'Open conversation')}>
-                            <button
+                            <v-button
                               type="button"
                               className="task-bot-pill"
                               data-heat={summary.heat}
@@ -460,7 +458,7 @@ export function TaskBoard({
                             >
                               <StatusDot tone={summary.tone} pulse={summary.pulse} />
                               <span>{pillLabel}</span>
-                            </button>
+                            </v-button>
                           </Tooltip>
                         ) : summary.choices && onOpenSession ? (
                           <DropdownMenu
@@ -470,11 +468,11 @@ export function TaskBoard({
                               onSelect: () => onOpenSession(item.id, item.owner, t)
                             }))}
                             trigger={
-                              <button type="button" className="task-bot-pill" data-heat={summary.heat}
+                              <v-button type="button" className="task-bot-pill" data-heat={summary.heat}
                                 aria-label={l('选择会话', 'Choose session') + ' · ' + pillLabel}>
                                 <StatusDot tone={summary.tone} pulse={summary.pulse} />
                                 <span>{pillLabel}</span>
-                              </button>
+                              </v-button>
                             }
                           />
                         ) : (
@@ -494,9 +492,9 @@ export function TaskBoard({
                           {writable && onPlan && (
                             <PlannedDatePopover value={t.planned} today={today}
                               onSelect={day => onPlan(t, day)}
-                              trigger={<button type="button" className="task-attr-chip" aria-label={l('排期', 'Schedule') + ' ' + t.title}>
+                              trigger={<v-button type="button" className="task-attr-chip" aria-label={l('排期', 'Schedule') + ' ' + t.title}>
                                 <CalendarIcon size={14} />
-                              </button>} />
+                              </v-button>} />
                           )}
                           {onDuplicate && (canPlan?.(t) ?? true) && (
                             <DropdownMenu items={[
@@ -530,9 +528,9 @@ export function TaskBoard({
                                 label: l('取消任务', 'Cancel task'),
                                 onSelect: () => onCancelTask(t)
                               }] : [])
-                            ]} trigger={<button type="button" className="task-attr-chip" aria-label={l('更多操作', 'More actions') + ' ' + t.title}>
+                            ]} trigger={<v-button type="button" className="task-attr-chip" aria-label={l('更多操作', 'More actions') + ' ' + t.title}>
                               <MoreIcon size={15} />
-                            </button>} />
+                            </v-button>} />
                           )}
                         </span>
                       )}
@@ -545,15 +543,14 @@ export function TaskBoard({
               return (
                 <div key={key} className="task-branch" style={{ paddingInlineStart: Math.min(depth, 5) * 16 }}>
                   {expandable ? (
-                    <Button
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                       size="sm"
-                      variant="ghost"
-                      aria-expanded={!collapsed.has(key)}
+                      aria-expanded={String(!collapsed.has(key))}
                       aria-label={(collapsed.has(key) ? l('展开', 'Expand') : l('收起', 'Collapse')) + ' ' + t.title}
                       onClick={() => toggle(key)}
                     >
                       {collapsed.has(key) ? <ChevronRightIcon size={14} /> : <ChevronDownIcon size={14} />}
-                    </Button>
+                    </v-button>
                   ) : (
                     <span />
                   )}

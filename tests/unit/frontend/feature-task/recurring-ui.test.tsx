@@ -146,12 +146,12 @@ it('sorts Scheduled section (missed/error first -> active asc -> paused last), k
   // Auto-selected t-missed shows missed banner, autostart gentle tip, schedule strip, and Run history (6) capped at 5
   expect(el.textContent).toMatch(/错过 .* 预定运行|Missed .* run/)
   expect(el.querySelector('.task-autostart-tip')).not.toBeNull()
-  const settingsBtn = el.querySelector<HTMLButtonElement>('.task-autostart-tip button')!
+  const settingsBtn = el.querySelector<HTMLButtonElement>('.task-autostart-tip :is(button, v-button)')!
   await act(async () => settingsBtn.click())
   expect(openedSettings).toEqual(['autostart'])
 
   // Confirm missed run button dispatches confirmMissedRun
-  const confirmBtn = [...el.querySelectorAll<HTMLButtonElement>('.hb-banner button')].find((b) =>
+  const confirmBtn = [...el.querySelectorAll<HTMLButtonElement>('.hb-banner :is(button, v-button)')].find((b) =>
     /立即运行|Run now/.test(b.textContent || '')
   )!
   await act(async () => confirmBtn.click())
@@ -173,7 +173,7 @@ it('sorts Scheduled section (missed/error first -> active asc -> paused last), k
   await act(async () => personalCheck.click())
   expect(actions.at(-1)).toMatchObject({ action: 'complete', id: 't-personal-active' })
   expect(el.querySelector('.task-undo-toast')?.textContent).toMatch(/已完成本期|Completed this cycle/)
-  await act(async () => el.querySelector<HTMLButtonElement>('.task-undo-toast button')!.click())
+  await act(async () => el.querySelector<HTMLButtonElement>('.task-undo-toast :is(button, v-button)')!.click())
   expect(actions.at(-1)).toMatchObject({ action: 'reopen', id: 't-personal-active' })
 })
 
@@ -211,21 +211,21 @@ it('exposes launch safety selector when creating a recurring Bot task and omits 
   // Open create card
   await act(async () => {
     el.querySelector<HTMLButtonElement>(
-      '.task-sidebar__header-actions button[aria-label*="新建"], .task-sidebar__header-actions button[aria-label*="New"]'
+      '.task-sidebar__header-actions :is(button, v-button)[aria-label*="新建"], .task-sidebar__header-actions :is(button, v-button)[aria-label*="New"]'
     )!.click()
   })
 
   // Open Schedule popover, switch to Recurring, apply -> deadline chip hidden, Assign Bot chip appears
   const schedChip = el.querySelector<HTMLButtonElement>(
-    '.task-inline-card--create button[aria-label*="定时触发"], .task-inline-card--create button[aria-label*="Schedule trigger"]'
+    '.task-inline-card--create :is(button, v-button)[aria-label*="定时触发"], .task-inline-card--create :is(button, v-button)[aria-label*="Schedule trigger"]'
   )!
   await act(async () => schedChip.click())
-  const recurringSegment = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="task-schedule-popover"] button')].find((b) =>
+  const recurringSegment = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="task-schedule-popover"] :is(button, v-button)')].find((b) =>
     /循环定时|Recurring/.test(b.textContent || '')
   )!
   await act(async () => recurringSegment.click())
   const popoverSettingsBtn = document.querySelector<HTMLButtonElement>(
-    '[data-testid="task-schedule-popover"] .task-schedule-popover__autostart button'
+    '[data-testid="task-schedule-popover"] .task-schedule-popover__autostart :is(button, v-button)'
   )!
   expect(popoverSettingsBtn).not.toBeNull()
   await act(async () => popoverSettingsBtn.click())
@@ -233,11 +233,11 @@ it('exposes launch safety selector when creating a recurring Bot task and omits 
 
   // Reopen schedule popover and apply recurring schedule
   await act(async () => schedChip.click())
-  const recurringSegmentAgain = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="task-schedule-popover"] button')].find((b) =>
+  const recurringSegmentAgain = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="task-schedule-popover"] :is(button, v-button)')].find((b) =>
     /循环定时|Recurring/.test(b.textContent || '')
   )!
   await act(async () => recurringSegmentAgain.click())
-  const applyBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-schedule-popover__footer button')].find((b) =>
+  const applyBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-schedule-popover__footer :is(button, v-button)')].find((b) =>
     /确定|Apply/.test(b.textContent || '')
   )!
   await act(async () => {
@@ -249,11 +249,11 @@ it('exposes launch safety selector when creating a recurring Bot task and omits 
   })
 
   expect(
-    el.querySelector('.task-inline-card--create button[aria-label*="截止日期"], .task-inline-card--create button[aria-label*="Deadline"]')
+    el.querySelector('.task-inline-card--create :is(button, v-button)[aria-label*="截止日期"], .task-inline-card--create :is(button, v-button)[aria-label*="Deadline"]')
   ).toBeNull()
 
   // Select Bot on the recurring task -> Launch permission chip appears cleanly!
-  const botChip = el.querySelector<HTMLButtonElement>('.task-inline-card--create button[aria-label*="指派 Bot"], .task-inline-card--create button[aria-label*="Assign Bot"]')
+  const botChip = el.querySelector<HTMLButtonElement>('.task-inline-card--create :is(button, v-button)[aria-label*="指派 Bot"], .task-inline-card--create :is(button, v-button)[aria-label*="Assign Bot"]')
   expect(botChip).not.toBeNull()
   await act(async () => {
     botChip!.click()
@@ -265,6 +265,6 @@ it('exposes launch safety selector when creating a recurring Bot task and omits 
   expect(rdBotOption).toBeDefined()
   await act(async () => rdBotOption!.click())
   expect(
-    el.querySelector('.task-inline-card--create button[aria-label*="权限"], .task-inline-card--create button[aria-label*="permission" i]')
+    el.querySelector('.task-inline-card--create :is(button, v-button)[aria-label*="权限"], .task-inline-card--create :is(button, v-button)[aria-label*="permission" i]')
   ).not.toBeNull()
 })

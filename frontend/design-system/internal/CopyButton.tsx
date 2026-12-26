@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, type ButtonSize, type ButtonVariant } from './Button.js'
+
 import { useT } from './i18n.js'
+
+type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'success' | 'danger'
+type ButtonSize = 'sm' | 'md'
 
 export interface CopyButtonProps {
   readonly text: string
@@ -111,11 +114,9 @@ export function CopyButton({
     result === 'idle' ? ariaLabel ?? resolvedLabel : resolveCopyButtonLabel(copied, feedback, resolvedCopiedLabel)
 
   return (
-    <Button
+    <v-button className={`hb-btn hb-btn--${variant} hb-btn--${size} ${classes}`}
       size={size}
-      variant={variant}
       disabled={disabled || !text}
-      className={classes}
       aria-live="polite"
       aria-label={computedAriaLabel}
       onClick={handleCopy}
@@ -136,6 +137,6 @@ export function CopyButton({
           <span>{resolvedCopiedLabel}</span>
         </span>
       </span>
-    </Button>
+    </v-button>
   )
 }

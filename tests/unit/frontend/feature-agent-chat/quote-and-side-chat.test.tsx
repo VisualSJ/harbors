@@ -16,7 +16,6 @@ import {
   parseUserPromptDisplay
 } from '../../../../frontend/feature-agent-chat/internal/quote-helpers.js'
 import { sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 
@@ -124,7 +123,7 @@ it('renders embedded quote cards and collapses side context inside TurnView', ()
 
   act(() =>
     root.render(
-      <TooltipProvider>
+      <>
         <TurnView
           active={false}
           turn={{
@@ -140,7 +139,7 @@ it('renders embedded quote cards and collapses side context inside TurnView', ()
           onQuote={onQuote}
           onAskInSide={onAskInSide}
         />
-      </TooltipProvider>
+      </>
     )
   )
 
@@ -151,7 +150,7 @@ it('renders embedded quote cards and collapses side context inside TurnView', ()
   expect(codeCard?.textContent).toBe('function run() { return 1 }')
   expect(document.querySelector('.hb-chat__user-body')?.textContent).toBe('Can we simplify this?')
 
-  const sideBtn = document.querySelector<HTMLButtonElement>('.hb-chat__reply-meta button[aria-label*="Side Q&A"], .hb-chat__reply-meta button[aria-label*="旁路问"]')!
+  const sideBtn = document.querySelector<HTMLButtonElement>('.hb-chat__reply-meta :is(button, v-button)[aria-label*="Side Q&A"], .hb-chat__reply-meta :is(button, v-button)[aria-label*="旁路问"]')!
   expect(sideBtn).not.toBeNull()
   act(() => sideBtn.click())
   expect(onAskInSide).toHaveBeenCalledWith(
@@ -176,7 +175,7 @@ it('exposes /btw and /side in slash menu, renders multi-excerpt quote chips, and
   const renderDock = (draft: string) =>
     act(() =>
       root.render(
-        <TooltipProvider>
+        <>
           <ComposerDock
             visible
             focused
@@ -208,7 +207,7 @@ it('exposes /btw and /side in slash menu, renders multi-excerpt quote chips, and
             sideChatEnabled
             onSideChatCommand={onSideChatCommand}
           />
-        </TooltipProvider>
+        </>
       )
     )
 
@@ -354,7 +353,7 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
   // Main header has NO permanent side-chat icon button when there is no active side Q&A
   act(() =>
     root.render(
-      <TooltipProvider>
+      <>
         <AgentChatPane
           sessionId="sess-main"
           record={mainSession}
@@ -364,7 +363,7 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
           onPromoteSideChat={onPromoteSideChat}
           onDeleteSideChat={onDeleteSideChat}
         />
-      </TooltipProvider>
+      </>
     )
   )
   expect(document.querySelector('.hb-chat__side-toggle')).toBeNull()
@@ -372,7 +371,7 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
   // Once an active side Q&A exists, the text capsule appears in the header
   act(() =>
     root.render(
-      <TooltipProvider>
+      <>
         <AgentChatPane
           sessionId="sess-main"
           record={mainSession}
@@ -382,7 +381,7 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
           onPromoteSideChat={onPromoteSideChat}
           onDeleteSideChat={onDeleteSideChat}
         />
-      </TooltipProvider>
+      </>
     )
   )
 
@@ -401,7 +400,7 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
 
   // Click "Quote back to main chat" inside side drawer -> adds quote chip to main composer
   const quoteToMainBtn = drawer.querySelector<HTMLButtonElement>(
-    'button[aria-label*="Quote back to main chat"], button[aria-label*="引用回主对话"]'
+    ':is(button, v-button)[aria-label*="Quote back to main chat"], :is(button, v-button)[aria-label*="引用回主对话"]'
   )!
   expect(quoteToMainBtn).not.toBeNull()
   act(() => quoteToMainBtn.click())
@@ -411,7 +410,7 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
 
   // Click "Clear" -> invokes onDeleteSideChat directly (zero orphan archive)
   const clearBtn = drawer.querySelector<HTMLButtonElement>(
-    'button[aria-label="Clear"], button[aria-label="清空"]'
+    ':is(button, v-button)[aria-label="Clear"], :is(button, v-button)[aria-label="清空"]'
   )!
   expect(clearBtn).not.toBeNull()
   await act(async () => {
@@ -421,7 +420,7 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
 
   // Click "Promote to session" -> invokes onPromoteSideChat and closes drawer (remains mounted with data-state="closed" for smooth exit transition)
   const promoteBtn = drawer.querySelector<HTMLButtonElement>(
-    'button[title*="Promote to session"], button[title*="转为独立会话"]'
+    ':is(button, v-button)[title*="Promote to session"], :is(button, v-button)[title*="转为独立会话"]'
   )!
   expect(promoteBtn).not.toBeNull()
   await act(async () => {
@@ -501,7 +500,7 @@ it('closes the side bottom sheet automatically when quoting back to main on narr
     })
     act(() =>
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane
             sessionId="sess-narrow-main"
             record={mainSession}
@@ -509,7 +508,7 @@ it('closes the side bottom sheet automatically when quoting back to main on narr
             sideSessions={[sideSession]}
             onCreateSideChat={vi.fn(async () => sideSession)}
           />
-        </TooltipProvider>
+        </>
       )
     )
     const toggleBtn = document.querySelector<HTMLButtonElement>('.hb-chat__side-toggle')!
@@ -517,7 +516,7 @@ it('closes the side bottom sheet automatically when quoting back to main on narr
     const drawer = document.querySelector('.hb-side-drawer')!
     expect(drawer.getAttribute('data-state')).toBe('open')
     const quoteToMainBtn = drawer.querySelector<HTMLButtonElement>(
-      'button[aria-label*="Quote back to main chat"], button[aria-label*="引用回主对话"]'
+      ':is(button, v-button)[aria-label*="Quote back to main chat"], :is(button, v-button)[aria-label*="引用回主对话"]'
     )!
     act(() => quoteToMainBtn.click())
     expect(drawer.getAttribute('data-state')).toBe('closed')
@@ -605,13 +604,14 @@ it('offers AGY model, effort, permissions and attachments before the first Bot t
     launch: { model: 'gemini-4-neon', effort: 'high', safetyMode: 'bypass' }
   }
   useAgentsStore.setState({ retainHistory: () => () => {}, chatAttachmentsSupported: true })
-  await act(async () => root.render(<TooltipProvider>
+  await act(async () => root.render(<>
     <AgentChatPane sessionId={session.sessionId} record={session}
       modelOptions={[{ kind: 'antigravity', input: 'catalog', models: [{ name: 'gemini-4-neon', levels: ['low', 'high'] }] }]} />
-  </TooltipProvider>))
+  </>))
   act(() => document.querySelector('textarea')?.focus())
-  expect(document.body.textContent).toContain('gemini-4-neon')
-  expect(document.body.textContent).toContain('Turbo')
+  const labels = [...document.querySelectorAll('v-select')].map(node => node.shadowRoot!.querySelector('[part=value]')?.textContent)
+  expect(labels).toContain('gemini-4-neon')
+  expect(labels).toContain('Turbo')
   expect(document.querySelectorAll('.hb-chat__config-select--model, .hb-chat__config-select--compact').length).toBe(3)
   expect(document.querySelector<HTMLInputElement>('input[type="file"]')?.accept).toContain('image/png')
 })
@@ -662,13 +662,13 @@ it('keeps on-demand model loading pill inside .hb-chat__config-bar and failure b
     useAgentsStore.setState({ retainHistory: () => () => {}, chatAttachmentsSupported: true })
     await act(async () =>
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane
             sessionId={session.sessionId}
             record={session}
             modelOptions={[{ kind: 'antigravity', input: 'catalog', onDemand: true, models: [] }]}
           />
-        </TooltipProvider>
+        </>
       )
     )
     act(() => document.querySelector('textarea')?.focus())
@@ -693,13 +693,13 @@ it('keeps on-demand model loading pill inside .hb-chat__config-bar and failure b
     expect(dockBanner).not.toBeNull()
 
     // Clicking retry inside the dock banner reloads and swaps seamlessly to model Select pill
-    const retryBtn = dockBanner?.querySelector('button')
+    const retryBtn = dockBanner?.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')
     expect(retryBtn).not.toBeNull()
     await act(async () => {
       retryBtn?.click()
     })
     expect(document.querySelector('.hb-chat__dock-inner .hb-banner--danger')).toBeNull()
-    expect(document.querySelector('.hb-chat__config-select--model')?.textContent).toBeTruthy()
+    expect(document.querySelector('.hb-chat__config-select--model')?.shadowRoot!.querySelector('[part=value]')?.textContent).toBeTruthy()
   } finally {
     callHostSpy.mockRestore()
   }

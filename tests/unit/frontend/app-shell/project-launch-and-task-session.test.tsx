@@ -13,7 +13,7 @@ import {
   lastProjectLaunch,
   rememberProjectLaunch
 } from '../../../../frontend/app-shell/internal/project-launch.js'
-import { t, TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { t } from '../../../../frontend/design-system/index.js'
 import { CreateBotModal } from '../../../../frontend/feature-bot/internal/BotModals.js'
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
@@ -140,7 +140,7 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
     try {
       await act(async () => {
         root.render(
-          <TooltipProvider>
+          <>
             <CreateBotModal
               open
               preferred="claude"
@@ -149,7 +149,7 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
               onClose={() => {}}
               onCreated={() => {}}
             />
-          </TooltipProvider>
+          </>
         )
       })
 
@@ -157,11 +157,9 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
       expect(document.body.textContent).toContain('claude-sonnet-4-6 · high')
       const nameInput = document.querySelector<HTMLInputElement>('#hb-bot-name')!
       await act(async () => {
-        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(nameInput), 'value')!.set!.call(
-          nameInput,
-          'CleanBot'
-        )
-        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+        const control = nameInput.shadowRoot?.querySelector('input') ?? nameInput
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value')!.set!.call(control, 'CleanBot')
+        control.dispatchEvent(new Event('input', { bubbles: true }))
       })
       const form = document.querySelector('form')!
       await act(async () => {
@@ -176,50 +174,52 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
       })
 
       // 2. Click [Customize run defaults] -> customize effort & safetyMode and submit!
-      const customizeBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const customizeBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('botModal.customizeDefaults'))
       )!
       await act(async () => {
         customizeBtn.click()
       })
       await act(async () => {
-        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(nameInput), 'value')!.set!.call(
-          nameInput,
-          'CustomBot'
-        )
-        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+        const control = nameInput.shadowRoot?.querySelector('input') ?? nameInput
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value')!.set!.call(control, 'CustomBot')
+        control.dispatchEvent(new Event('input', { bubbles: true }))
       })
 
       const triggers = [
-        ...document.querySelectorAll<HTMLButtonElement>('.hb-bot-inherit-overrides .hb-radix-select__trigger')
+        ...document.querySelectorAll<HTMLButtonElement>('.hb-bot-inherit-overrides .hb-select')
       ]
       expect(triggers).toHaveLength(2) // Effort + Default permissions for Claude text engine
       await act(async () => {
-        triggers[0]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-        triggers[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        triggers[0]!.shadowRoot!.querySelector<HTMLElement>('[part=trigger]')!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+        )
       })
-      const maxOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      expect(triggers[0]!.hasAttribute('open')).toBe(true)
+      const maxOpt = [...triggers[0]!.shadowRoot!.querySelectorAll<HTMLElement>('[role="option"]')].find(
         (el) => el.textContent?.trim() === 'max'
       )!
       await act(async () => {
         maxOpt.click()
       })
       await vi.waitFor(() => {
-        expect(document.querySelector('[role="listbox"]')).toBeNull()
+        expect(document.querySelector('v-select[open]')).toBeNull()
       })
 
       await act(async () => {
-        triggers[1]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-        triggers[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        triggers[1]!.shadowRoot!.querySelector<HTMLElement>('[part=trigger]')!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+        )
       })
-      const planOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+      expect(triggers[1]!.hasAttribute('open')).toBe(true)
+      const planOpt = [...triggers[1]!.shadowRoot!.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
         el.textContent?.includes('Plan')
       )!
       await act(async () => {
         planOpt.click()
       })
       await vi.waitFor(() => {
-        expect(document.querySelector('[role="listbox"]')).toBeNull()
+        expect(document.querySelector('v-select[open]')).toBeNull()
       })
 
       await act(async () => {
@@ -305,7 +305,7 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
     try {
       await act(async () => {
         root.render(
-          <TooltipProvider>
+          <>
             <TaskCenter
               active
               assignees={[
@@ -326,7 +326,7 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
                 return ok(created!)
               }}
             />
-          </TooltipProvider>
+          </>
         )
       })
 
@@ -336,7 +336,7 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
         taskRow.click()
       })
       const newSessBtn = document.querySelector<HTMLButtonElement>(
-        'button[aria-label="新建会话"], button[aria-label="New session"]'
+        ':is(button, v-button)[aria-label="新建会话"], :is(button, v-button)[aria-label="New session"]'
       )!
       await act(async () => {
         newSessBtn.click()

@@ -23,7 +23,6 @@ import {
 } from 'react'
 import {
   Badge,
-  Button,
   ChevronLeftIcon,
   CopyButton,
   DownloadIcon,
@@ -265,14 +264,14 @@ export function FileActions({
     <div className="hb-md__actions">
       <CopyButton text={cleanPath} label={zh ? '复制路径' : 'Copy path'} size="sm" />
       {local && (
-        <Button size="sm" disabled={busy} onClick={() => void run('reveal')}>
+        <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => void run('reveal')}>
           {zh ? '在访达中显示' : 'Show in Finder'}
-        </Button>
+        </v-button>
       )}
       {local && canOpenResource(cleanPath) && (
-        <Button size="sm" disabled={busy} onClick={() => void run('open')}>
+        <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => void run('open')}>
           {zh ? '用默认应用打开' : 'Open with default app'}
-        </Button>
+        </v-button>
       )}
       {errorMessage && <small role="alert">{errorMessage}</small>}
     </div>
@@ -926,16 +925,14 @@ export function PreviewLightboxHost({
           onClose={closePreview}
           headerLeading={
             stack.length > 1 ? (
-              <Button
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-preview__back-btn"
                 size="sm"
-                variant="ghost"
-                className="hb-preview__back-btn"
                 aria-label={l('返回上一文件', 'Back to previous file')}
                 onClick={popPreview}
               >
                 <ChevronLeftIcon size={15} aria-hidden />
                 <span>{l('返回', 'Back')}</span>
-              </Button>
+              </v-button>
             ) : undefined
           }
           title={
@@ -964,14 +961,13 @@ export function PreviewLightboxHost({
               ) : null}
               {showCodeToolbar && data?.textContent !== undefined ? (
                 <>
-                  <Button
+                  <v-button className={`hb-btn hb-btn--${wrapLines ? 'secondary' : 'ghost'} hb-btn--sm`}
                     size="sm"
-                    variant={wrapLines ? 'secondary' : 'ghost'}
-                    aria-pressed={wrapLines}
+                    aria-pressed={String(wrapLines)}
                     onClick={() => setWrapLines((w) => !w)}
                   >
                     {wrapLines ? l('自动折行', 'Wrap') : l('横向滚动', 'No wrap')}
-                  </Button>
+                  </v-button>
                   <CopyButton
                     text={data.textContent}
                     size="sm"
@@ -980,22 +976,21 @@ export function PreviewLightboxHost({
                   />
                 </>
               ) : null}
-              <Button
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                 size="sm"
-                variant="ghost"
                 aria-label={maximized ? l('还原窗口', 'Restore window') : l('最大化窗口', 'Maximize window')}
                 title={maximized ? l('还原窗口', 'Restore window') : l('最大化窗口', 'Maximize window')}
                 onClick={() => setMaximized((m) => !m)}
               >
                 {maximized ? <MinimizeIcon size={15} aria-hidden /> : <MaximizeIcon size={15} aria-hidden />}
-              </Button>
+              </v-button>
             </>
           }
           footer={
             <>
-              <Button variant="ghost" onClick={closePreview}>
+              <v-button className="hb-btn hb-btn--ghost hb-btn--md" onClick={closePreview}>
                 {l('关闭', 'Close')}
-              </Button>
+              </v-button>
               {!actionsOnly &&
               data?.media === 'image' &&
               isOpenableImageLink(data.url, cleanResourcePath ?? data.name) ? (
@@ -1018,8 +1013,7 @@ export function PreviewLightboxHost({
                   <span>{l('下载文件', 'Download')}</span>
                 </a>
               ) : !actionsOnly && !isWeb && data?.metaOnly ? (
-                <Button
-                  variant="primary"
+                <v-button className="hb-btn hb-btn--primary hb-btn--md"
                   disabled={downloading}
                   onClick={() => void triggerDownloadOnDemand()}
                 >
@@ -1029,7 +1023,7 @@ export function PreviewLightboxHost({
                       ? `${l('正在下载…', 'Downloading…')}${formatProgressLabel(downloadProgress)}`
                       : l('下载文件', 'Download')}
                   </span>
-                </Button>
+                </v-button>
               ) : null}
             </>
           }
@@ -1044,17 +1038,17 @@ export function PreviewLightboxHost({
 
           {actionsOnly ? (
             <div className="hb-preview__actions-only">
-              <Button onClick={switchOutOfActionsOnly}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={switchOutOfActionsOnly}>
                 {l('预览和下载', 'Preview and download')}
-              </Button>
+              </v-button>
             </div>
           ) : loadError ? (
             <div className="hb-preview__error">
               <p role="alert">{loadError.message}</p>
               <div className="hb-md__error-actions">
-                <Button onClick={() => setAttempt((n) => n + 1)}>
+                <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => setAttempt((n) => n + 1)}>
                   {t('workbench.retry')}
-                </Button>
+                </v-button>
               </div>
             </div>
           ) : loading || !data ? (

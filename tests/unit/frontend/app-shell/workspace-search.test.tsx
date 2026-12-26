@@ -14,15 +14,15 @@ it('highlights strictly one result and aligns Enter with ArrowDown/ArrowUp when 
     page: {
       Entry: () => null,
       View: () => null,
-      search: ({ query, open }) => (
+      search: ({ query, page }) => (
         <>
           {['task-alpha', 'task-beta']
             .filter((t) => t.includes(query))
             .map((id) => (
-              <button key={id} onClick={() => open(id, '')}>
+              <div key={id} data-page={page} data-id={id} data-value={id} data-host="">
                 <span>{id}</span>
                 <small>Tasks</small>
-              </button>
+              </div>
             ))}
         </>
       )
@@ -54,15 +54,15 @@ it('highlights strictly one result and aligns Enter with ArrowDown/ArrowUp when 
     )
   )
 
-  const input = document.body.querySelector<HTMLInputElement>('.hb-workspace-search input[type=search]')!
+  const input = document.body.querySelector<HTMLInputElement>('.hb-workspace-search v-input[type=search]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'a')
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.shadowRoot!.querySelector('input')!.value = 'a'
+    input.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
   })
 
   // 2 page results (task-alpha, task-beta) followed by 2 session results (session-alpha, session-beta)
   const getSelected = () =>
-    [...document.body.querySelectorAll<HTMLButtonElement>('.hb-search-results button[data-selected]')]
+    [...document.body.querySelectorAll<HTMLButtonElement>('.hb-search-results [data-value][data-active]')]
 
   expect(getSelected()).toHaveLength(1)
   expect(getSelected()[0]?.textContent).toContain('task-alpha')
@@ -125,10 +125,10 @@ it('filters by hostBadge name and renders per-host colored HostLabel pills in Wo
 
   expect(document.body.querySelectorAll('.hb-search-results .hb-node-label')).toHaveLength(2)
 
-  const input = document.body.querySelector<HTMLInputElement>('.hb-workspace-search input[type=search]')!
+  const input = document.body.querySelector<HTMLInputElement>('.hb-workspace-search v-input[type=search]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'mini')
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.shadowRoot!.querySelector('input')!.value = 'mini'
+    input.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
   })
 
   const pills = document.body.querySelectorAll('.hb-search-results .hb-node-label')

@@ -1,22 +1,6 @@
-import { Tooltip as RadixTooltip } from 'radix-ui'
-import { createContext, useContext, useState, type ReactNode } from 'react'
-
-const TooltipProviderPresentContext = createContext(false)
-
-export interface TooltipProviderProps {
-  readonly delayDuration?: number
-  readonly children: ReactNode
-}
-
-export function TooltipProvider({ delayDuration = 220, children }: TooltipProviderProps) {
-  return (
-    <TooltipProviderPresentContext.Provider value={true}>
-      <RadixTooltip.Provider delayDuration={delayDuration} skipDelayDuration={140}>
-        {children}
-      </RadixTooltip.Provider>
-    </TooltipProviderPresentContext.Provider>
-  )
-}
+import { bindPopup } from '@itharbors/ui-primitives/behaviors/popup'
+import { popupExitDuration } from './layer-motion.js'
+import { cloneElement, isValidElement, useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 
 export interface TooltipProps {
   readonly content: ReactNode
@@ -26,36 +10,35 @@ export interface TooltipProps {
   readonly children: ReactNode
 }
 
-export function Tooltip({
-  content,
-  side = 'top',
-  align = 'center',
-  disabled = false,
-  children
-}: TooltipProps) {
-  const hasProvider = useContext(TooltipProviderPresentContext)
-  const [open, setOpen] = useState(false)
-  if (content === undefined || content === null || content === '') {
-    return <>{children}</>
-  }
+export function anchor(node: ReactNode, attributes: Record<string, string | undefined>) {
+  return isValidElement<{ slot?: string }>(node) && typeof node.type === 'string'
+    ? cloneElement(node, { ...attributes, slot: 'anchor' })
+    : <span {...attributes} slot="anchor">{node}</span>
+}
 
-  const root = (
-    <RadixTooltip.Root open={!disabled && open} onOpenChange={setOpen}>
-      <RadixTooltip.Trigger asChild>{children}</RadixTooltip.Trigger>
-      <RadixTooltip.Portal>
-        <RadixTooltip.Content
-          className="hb-tooltip__content"
-          side={side}
-          align={align}
-          sideOffset={6}
-          collisionPadding={10}
-        >
-          {content}
-          <RadixTooltip.Arrow className="hb-tooltip__arrow" width={10} height={5} />
-        </RadixTooltip.Content>
-      </RadixTooltip.Portal>
-    </RadixTooltip.Root>
+export function Tooltip({ content, side = 'top', align = 'center', disabled, children }: TooltipProps) {
+  const id = useId()
+  const popup = useRef<HTMLElementTagNameMap['v-popup']>(null)
+  const active = !disabled && !!content
+  useLayoutEffect(() => {
+    const node = popup.current
+    if (!active || !node) return
+    const binding = bindPopup(node, 'tooltip', { exitDuration: popupExitDuration(node) })
+    const nested = node.querySelector<HTMLElement>(':scope > v-popup[slot="anchor"] > [slot="anchor"]')
+    if (nested) {
+      node.anchorElement = nested
+      nested.addEventListener('focus', binding.open)
+    }
+    return () => {
+      nested?.removeEventListener('focus', binding.open)
+      binding.dispose()
+    }
+  }, [active])
+  return (
+    <v-popup ref={popup} className="hb-float" distance={6}
+      placement={align === 'center' ? side : side + '-' + align}>
+      {anchor(children, active ? { 'aria-describedby': id } : {})}
+      <span id={id} role="tooltip" className="hb-tooltip__content">{content}</span>
+    </v-popup>
   )
-
-  return hasProvider ? root : <TooltipProvider>{root}</TooltipProvider>
 }

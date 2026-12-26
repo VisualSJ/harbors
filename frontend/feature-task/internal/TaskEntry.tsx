@@ -25,10 +25,10 @@ export function TaskEntry({
   const hint = working > 0 ? t('sidebar.attention', { count: working }) : ''
   const label = [t('nav.tasks'), hint].filter(Boolean).join(' · ')
   return (
-    <button
+    <v-button
       type="button"
       className="task-entry"
-      data-compact={compact}
+      data-compact={String(compact)}
       title={compact ? label : undefined}
       aria-label={compact ? label : undefined}
       aria-current={active ? 'page' : undefined}
@@ -39,15 +39,14 @@ export function TaskEntry({
       </span>
       {!compact && <span className="task-entry__label">{t('nav.tasks')}</span>}
       {working > 0 && <Badge variant="neutral" title={hint}>{working}</Badge>}
-    </button>
+    </v-button>
   )
 }
 
-export function TaskSearch({ hosts, query, selected, open }: {
+export function TaskSearch({ hosts, query, page }: {
   hosts?: readonly PeerHost[]
   query: string
-  selected: number
-  open: (id: string, host?: string) => void
+  page: string
 }) {
   const t = useT()
   const { rows } = useTaskList(true, undefined, '', hosts)
@@ -56,15 +55,15 @@ export function TaskSearch({ hosts, query, selected, open }: {
     <>
       {rows
         .filter((row) => ('#' + row.id + ' ' + (row.legacyLocalId ?? '') + ' ' + row.title).toLowerCase().includes(term))
-        .map((row, index) => (
-          <button
+        .map(row => (
+          <div
             key={row.id}
-            data-selected={selected === index}
-            onClick={() => open(String(row.id), '')}
+            data-page={page} data-id={row.id} data-host=""
+            data-value={page + ':' + row.id}
           >
             <span>#{String(row.id).slice(0, 12)} {row.title}</span>
             <small>{t('nav.tasks')}</small>
-          </button>
+          </div>
         ))}
     </>
   )

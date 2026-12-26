@@ -106,8 +106,8 @@ export interface Page {
   search?: ComponentType<{
     hosts: PageProps['hosts']
     query: string
-    selected: number
-    open: (id: string, host?: string) => void
+    /** Results expose data-page, data-id, optional data-host and unique data-value. */
+    page: string
   }>
 }
 
@@ -175,20 +175,21 @@ function adaptFeature(plugin: ShellPlugin): ShellPlugin {
     page: {
       Entry({ active, onSelect }) {
         const t = useT()
-        return <button type="button" className="hb-rail-btn" title={t(plugin.label)}
-          aria-label={t(plugin.label)} aria-current={active || undefined} onClick={onSelect}>
+        return <v-button type="button" className="hb-rail-btn" title={t(plugin.label)}
+          aria-label={t(plugin.label)} aria-current={active ? 'true' : undefined} onClick={onSelect}>
           {feature.icon}
-        </button>
+        </v-button>
       },
       View({ active, request, views = [] }) {
         return <FeatureView feature={feature} views={views} active={active} request={request} />
       },
-      search({ query, open }) {
+      search({ query, page }) {
         const { items } = feature.useCollection()
         return <>{items.filter(row => row.title.toLowerCase().includes(query)).map(row =>
-          <button key={JSON.stringify([row.host, row.id])} onClick={() => open(row.id, row.host)}>
+          <div key={JSON.stringify([row.host, row.id])} data-page={page} data-id={row.id}
+            data-host={row.host} data-value={JSON.stringify([page, row.host, row.id])}>
             {row.title}
-          </button>)}</>
+          </div>)}</>
       }
     }
   }

@@ -1,3 +1,4 @@
+import { setTheme as setElementTheme } from '@itharbors/ui-core'
 import type { ITheme } from '@xterm/xterm'
 import { useCallback, useSyncExternalStore } from 'react'
 
@@ -80,6 +81,7 @@ function applyThemeToDocument(theme: HarborTheme): void {
   const root = document.documentElement
   const scheme = themeColorSchemeValue(theme)
   root.dataset.theme = theme
+  setElementTheme(theme === 'warm' ? 'light' : 'dark')
   root.style.colorScheme = scheme
   syncColorSchemeMeta(scheme)
   const hasComputedBg =

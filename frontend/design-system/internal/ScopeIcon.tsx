@@ -1,5 +1,5 @@
 import { useState, type ComponentType, type ReactNode } from 'react'
-import { Button } from './Button.js'
+
 import {
   AnchorIcon,
   BookOpenIcon,
@@ -26,7 +26,7 @@ import {
   WrenchIcon,
   ZapIcon
 } from './Icons.js'
-import { Popover } from './Overlays.js'
+import { ActionSurface } from './Overlays.js'
 import { useI18n, type I18nKey } from './i18n.js'
 
 export const SCOPE_ICON_KEYS = [
@@ -232,7 +232,7 @@ export function ScopeIconPicker({
   }
 
   return (
-    <Popover
+    <ActionSurface
       open={actualOpen}
       onOpenChange={setOpen}
       align={align}
@@ -249,14 +249,12 @@ export function ScopeIconPicker({
         <div className="hb-scope-icon-picker__header">
           <span className="hb-scope-icon-picker__title">{t('scopeIcon.title')}</span>
           {activeKey !== null && (
-            <Button
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-scope-icon-picker__reset"
               size="sm"
-              variant="ghost"
-              className="hb-scope-icon-picker__reset"
               onClick={() => handleChoose(null)}
             >
               {t('scopeIcon.reset')}
-            </Button>
+            </v-button>
           )}
         </div>
         <div className="hb-scope-icon-picker__grid" role="grid" aria-label={t('scopeIcon.title')}>
@@ -266,7 +264,7 @@ export function ScopeIconPicker({
             const isSelected = activeKey === key
             const isEffectiveDefault = activeKey === null && effectiveKey === key
             return (
-              <button
+              <v-button
                 key={key}
                 type="button"
                 className={
@@ -275,16 +273,16 @@ export function ScopeIconPicker({
                   (isEffectiveDefault ? ' hb-scope-icon-picker__option--default' : '')
                 }
                 aria-label={label}
-                aria-pressed={isSelected || isEffectiveDefault}
+                aria-pressed={String(isSelected || isEffectiveDefault)}
                 title={label}
                 onClick={() => handleChoose(key)}
               >
                 <Icon size={16} strokeWidth={1.75} aria-hidden />
-              </button>
+              </v-button>
             )
           })}
         </div>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }

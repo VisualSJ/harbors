@@ -1,10 +1,8 @@
 import type { WorkspaceInfo } from '@harbor/contracts'
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Banner,
-  Button,
   Field,
-  Input,
   Modal,
   ScopeIcon,
   ScopeIconPicker,
@@ -65,45 +63,35 @@ export function AddProjectModal({ host,hostField,
       ? repoPathInput.trim().length > 0
       : repoPathInput.trim().length > 0 && wsNameInput.trim().length > 0
 
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
   const handleClose = () => {
+    if (pending.current) return
     clearWorkspaceError()
     onClose()
   }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    const trimmedPath = repoPathInput.trim()
-    if (!trimmedPath) return
-
+    if (pending.current || !canSubmitProject) return
+    const repoPath = repoPathInput.trim()
+    const name = wsNameInput.trim()
+    pending.current = true
+    setBusy(true)
     clearWorkspaceError()
-    if (addProjectMode === 'register') {
-      const created = await registerWorkspace({host,
-        repoPath: trimmedPath,
-        name: wsNameInput.trim() || undefined,
-        icon: wsIcon
-      })
+    try {
+      const created = await (addProjectMode === 'register'
+        ? registerWorkspace({ host, repoPath, name: name || undefined, icon: wsIcon })
+        : createWorkspace({ host, repoPath, name, baseRef: baseRefInput.trim() || undefined, icon: wsIcon }))
       if (created) {
         setWsNameInput('')
         setBaseRefInput('')
         setWsIcon(null)
         onCreated()
       }
-      return
-    }
-
-    const trimmedName = wsNameInput.trim()
-    if (!trimmedName) return
-    const created = await createWorkspace({host,
-      repoPath: trimmedPath,
-      name: trimmedName,
-      baseRef: baseRefInput.trim() || undefined,
-      icon: wsIcon
-    })
-    if (created) {
-      setWsNameInput('')
-      setBaseRefInput('')
-      setWsIcon(null)
-      onCreated()
+    } finally {
+      pending.current = false
+      setBusy(false)
     }
   }
 
@@ -116,14 +104,14 @@ export function AddProjectModal({ host,hostField,
       onSubmit={(e) => void handleSubmit(e)}
       footer={
         <>
-          <Button variant="ghost" onClick={handleClose}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--md" disabled={busy} onClick={handleClose}>
             {t('common.cancel')}
-          </Button>
-          <Button variant="primary" type="submit" disabled={!canSubmitProject}>
+          </v-button>
+          <v-button className="hb-btn hb-btn--primary hb-btn--md" type="submit" disabled={busy || !canSubmitProject}>
             {addProjectMode === 'register'
               ? t('projectModal.openFolder')
               : t('projectModal.createWorktree')}
-          </Button>
+          </v-button>
         </>
       }
     >
@@ -170,20 +158,18 @@ export function AddProjectModal({ host,hostField,
                 align="start"
                 tooltip={t('scopeIcon.title')}
                 trigger={
-                  <Button
-                    variant="secondary"
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--md hb-scope-icon-field-btn"
                     size="md"
-                    className="hb-scope-icon-field-btn"
                     aria-label={t('scopeIcon.title')}
                   >
                     <ScopeIcon kind="project" icon={wsIcon} seed={wsNameInput || repoPathInput || 'project'} size={17} />
-                  </Button>
+                  </v-button>
                 }
               />
-              <Input
+              <v-input className="hb-input"
                 id="hb-ws-name"
                 value={wsNameInput}
-                onChange={(e) => setWsNameInput(e.target.value)}
+                oninput={(e) => setWsNameInput(e.detail.value)}
                 placeholder={t('projectModal.displayNamePlaceholder')}
               />
             </div>
@@ -210,21 +196,18 @@ export function AddProjectModal({ host,hostField,
                 align="start"
                 tooltip={t('scopeIcon.title')}
                 trigger={
-                  <Button
-                    variant="secondary"
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--md hb-scope-icon-field-btn"
                     size="md"
-                    className="hb-scope-icon-field-btn"
                     aria-label={t('scopeIcon.title')}
                   >
                     <ScopeIcon kind="project" icon={wsIcon} seed={wsNameInput || repoPathInput || 'project'} size={17} />
-                  </Button>
+                  </v-button>
                 }
               />
-              <Input
+              <v-input className="hb-input hb-input--mono"
                 id="hb-ws-name"
-                monospace
                 value={wsNameInput}
-                onChange={(e) => setWsNameInput(e.target.value)}
+                oninput={(e) => setWsNameInput(e.detail.value)}
                 placeholder={t('projectModal.branchNamePlaceholder')}
                 required
               />
@@ -235,11 +218,10 @@ export function AddProjectModal({ host,hostField,
             htmlFor="hb-ws-base-ref"
             hint={t('projectModal.baseBranchHint')}
           >
-            <Input
+            <v-input className="hb-input hb-input--mono"
               id="hb-ws-base-ref"
-              monospace
               value={baseRefInput}
-              onChange={(e) => setBaseRefInput(e.target.value)}
+              oninput={(e) => setBaseRefInput(e.detail.value)}
               placeholder={t('projectModal.baseBranchPlaceholder')}
             />
           </Field>
@@ -276,12 +258,12 @@ export function RemoveProjectModal({
       size="sm"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--md" onClick={onClose}>
             {t('common.cancel')}
-          </Button>
-          <Button variant="danger" onClick={() => void onConfirm()}>
+          </v-button>
+          <v-button className="hb-btn hb-btn--danger hb-btn--md" onClick={() => void onConfirm()}>
             {t('common.remove')}
-          </Button>
+          </v-button>
         </>
       }
     >

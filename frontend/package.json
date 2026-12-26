@@ -11,11 +11,12 @@
   },
   "dependencies": {
     "@harbor/contracts": "workspace:*",
+    "@itharbors/ui-core": "file:vendor/itharbors-ui-core-1.2.1.tgz",
+    "@itharbors/ui-primitives": "file:vendor/itharbors-ui-primitives-0.3.0.tgz",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
     "lucide-react": "^1.90.0",
     "qrcode.react": "4.2.0",
-    "radix-ui": "^1.8.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zustand": "^5.0.3"

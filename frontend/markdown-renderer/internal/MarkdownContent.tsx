@@ -17,7 +17,7 @@ import {
   useState,
   type ReactNode
 } from 'react'
-import { Button, CopyButton, useI18n, useT } from '../../design-system/index.js'
+import { CopyButton, useI18n, useT } from '../../design-system/index.js'
 import {
   collectPreviewableImages,
   extractExternalImageDomain,
@@ -285,11 +285,11 @@ function ImagePreviewCard({
         {localPath && reader && (
           <div className="hb-md__error-actions">
             {canDirectPreview ? (
-              <Button size="sm" variant="primary" onClick={openInLightbox}>
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={openInLightbox}>
                 {zh ? '点击预览图片' : 'Click to preview'}
-              </Button>
+              </v-button>
             ) : (
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
                 onClick={() => {
                   setImgError(false)
@@ -297,7 +297,7 @@ function ImagePreviewCard({
                 }}
               >
                 {t('workbench.retry')}
-              </Button>
+              </v-button>
             )}
             <FileActions path={localPath} parentFile={parentFile} reader={reader} />
           </div>
@@ -308,7 +308,7 @@ function ImagePreviewCard({
 
   return (
     <figure className="hb-md__img-card">
-      <button
+      <v-button
         type="button"
         className="hb-md__img-trigger"
         aria-label={t('chat.imageZoomAria', { name: displayName })}
@@ -321,7 +321,7 @@ function ImagePreviewCard({
           className="hb-md__img"
           onError={() => setImgError(true)}
         />
-      </button>
+      </v-button>
       <figcaption className="hb-md__img-caption">
         <span className="hb-md__img-name" title={pathLabel}>
           {displayName}
@@ -389,7 +389,7 @@ function InlineImageLink({
   }
 
   return (
-    <button
+    <v-button
       type="button"
       className="hb-md__file-link"
       title={pathLabel}
@@ -426,7 +426,7 @@ function InlineImageLink({
       }}
     >
       {children}
-    </button>
+    </v-button>
   )
 }
 
@@ -908,7 +908,7 @@ export function ResourceLink({
     : cleanPath
 
   return (
-    <button
+    <v-button
       type="button"
       className="hb-md__file-link"
       title={titleHint}
@@ -945,6 +945,6 @@ export function ResourceLink({
       }}
     >
       {children}
-    </button>
+    </v-button>
   )
 }

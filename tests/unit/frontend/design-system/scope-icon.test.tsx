@@ -8,7 +8,6 @@ import {
   SCOPE_ICON_KEYS,
   ScopeIcon,
   ScopeIconPicker,
-  TooltipProvider,
   resolveScopeIconKey
 } from '../../../../frontend/design-system/index.js'
 
@@ -58,7 +57,7 @@ describe('ScopeIcon and ScopeIconPicker', () => {
     const onSelect = vi.fn()
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <ScopeIconPicker
             kind="bot"
             value="anchor"
@@ -71,15 +70,15 @@ describe('ScopeIcon and ScopeIconPicker', () => {
               </button>
             }
           />
-        </TooltipProvider>
+        </>
       )
     })
 
     const grid = document.querySelector('[role="grid"]')
     expect(grid).not.toBeNull()
-    expect(grid!.querySelectorAll('button')).toHaveLength(24)
+    expect(grid!.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).toHaveLength(24)
 
-    const rocketBtn = [...grid!.querySelectorAll('button')].find(
+    const rocketBtn = [...grid!.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')].find(
       (btn) => btn.getAttribute('aria-label') === 'Rocket' || btn.getAttribute('aria-label') === '火箭'
     )
     expect(rocketBtn).toBeDefined()

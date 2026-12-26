@@ -13,7 +13,7 @@
    - **入口顺序**。会话、集合、自定义功能共用 `order`，旧页面可声明 `page.order`。功能轨对已启用入口按数值升序排列，同值保留注册顺序，未声明顺序的入口排在最后。排序只作用于展示，导航和默认资源选择独立处理。
    - **会话资源**。`SessionFeature.root` 是插件声明的资源类型标识。`activeResource` 将当前导航范围和会话映射到选中资源，`resourceId` 决定会话归属，`useActions` 返回选择回调和可选的新建命令。框架提供连接状态、主机权限、打开会话和分支渲染能力。资源默认平铺会话，可声明 `delegation` 嵌套子 Worker 或单列 Worker。内置项目和 Bot 分别通过适配层获取资源列表与管理操作。新增会话集合可复用已有导航目标，无需扩展路由或在壳内增加资源类型分支。
    - **内置功能**。Bot 和项目声明 `sessions` 功能。资源行用 `ResourceBranch` 提供独立的展开、选择和创建动作，按需嵌入共用的 `SessionPicker`。任务声明 `custom` 功能，用 `FeatureContent` 交付任务树、工具栏、对象标题与操作。旧页面仍可通过 `page` 接入。适配后共用 `usePageHistory`，扩展页 URL 只保存不透明视图标识，连接变化或插件停用会清理历史。
-   - **状态归属**。`useShellLayout` 管抽屉和桌面折叠，`ColumnResize` 管栏宽，`useExplorerState` 保存浏览位置和展开状态。选择对象才改变路由。`useSessionCommands` 统一资源行与任务的创建校验，异步完成时按连接、目标、挂载状态和请求序号判断是否仍应打开。`useSessionNavigation` 处理打开、等待、检查和不可用。草稿和进程仍归对应业务状态与面板实例管理。
+   - **状态归属**。`useShellLayout` 管抽屉和桌面折叠，`WorkspaceSidebar` 使用 `v-divider` 和 `bindSplit` 管栏宽，`useExplorerState` 保存浏览位置和展开状态。选择对象才改变路由。`useSessionCommands` 统一资源行与任务的创建校验，异步完成时按连接、目标、挂载状态和请求序号判断是否仍应打开。`useSessionNavigation` 处理打开、等待、检查和不可用。草稿和进程仍归对应业务状态与面板实例管理。
    - **接入验证**。在[外壳集成测试](../../tests/unit/frontend/app-shell/seamless-reconnect.test.tsx)中检索 `data-only feature`，可复验三个入口共用笔记视图、命令及浏览器返回。普通功能只需增加插件清单和实现，并在组合根装配。
 3. **全局贡献**。业务通过语义接口提供能力。
    - `chromeWidgets` 以 `purpose` 区分全局部件与连接控制。当前[工作台外壳](../../frontend/app-shell/internal/AppShell.tsx)把全局部件放在功能轨底部，连接控件放在独立顶栏。建立连接后该顶栏折叠，用户从「设置 → 设备与连接」管理主机。

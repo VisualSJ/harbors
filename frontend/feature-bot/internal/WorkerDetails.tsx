@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Badge,
   Banner,
-  Button,
   ConfirmDialog,
   useI18n,
   type I18nKey
@@ -114,14 +113,14 @@ export function WorkerDetails({
         <strong>{t('worker.details.history')}</strong>
         <Badge>{rows.length}</Badge>
         {resolvedParentId && onOpen && (
-          <Button size="sm" variant="ghost" onClick={() => onOpen(resolvedParentId)}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => onOpen(resolvedParentId)}>
             {t('worker.details.parentChat')}
-          </Button>
+          </v-button>
         )}
         {session.capabilities?.includes('send') && onOpen && (
-          <Button size="sm" onClick={() => onOpen(sessionId)}>
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => onOpen(sessionId)}>
             {t('worker.details.continue')}
-          </Button>
+          </v-button>
         )}
       </div>
       {error && <Banner variant="danger">{error}</Banner>}
@@ -138,13 +137,13 @@ export function WorkerDetails({
             {d.finishedAtMs && ' · ' + Math.ceil((d.finishedAtMs - d.createdAtMs) / 1000) + 's'}
           </p>
           {d.errorMessage && <p>{d.errorMessage}</p>}
-          <Button size="sm" disabled={busy} onClick={() => void readDispatch(d.dispatchId)}>
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => void readDispatch(d.dispatchId)}>
             {t('worker.details.viewResult')}
-          </Button>
+          </v-button>
           {index === 0 && d.status === 'uncertain' && session.activity === 'idle' && canMutate && (
-            <Button size="sm" disabled={busy} onClick={() => setConfirmId(d.dispatchId)}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => setConfirmId(d.dispatchId)}>
               {t('worker.details.confirmStopped')}
-            </Button>
+            </v-button>
           )}
           {result?.id === d.dispatchId && <pre>{result.text}</pre>}
         </details>

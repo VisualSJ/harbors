@@ -12,7 +12,6 @@ import {
 import { ProjectSessionRow } from '../../../../frontend/app-shell/internal/ProjectSessionRow.js'
 import { TurnView } from '../../../../frontend/feature-agent-chat/internal/TurnView.js'
 import { BotHeaderActions } from '../../../../frontend/feature-bot/internal/BotManagedPopover.js'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 
 const mount = () => createRoot(document.body.appendChild(document.createElement('div')))
@@ -82,7 +81,7 @@ it('removes manual Start Worker UI from AppShell, AgentLauncher, and BotHeaderAc
   }
   act(() =>
     root.render(
-      <TooltipProvider>
+      <>
         <BotHeaderActions
           bot={bot}
           managedSessions={[worker]}
@@ -91,7 +90,7 @@ it('removes manual Start Worker UI from AppShell, AgentLauncher, and BotHeaderAc
           onOpenChange={() => {}}
           onOpenSession={() => {}}
         />
-      </TooltipProvider>
+      </>
     )
   )
   expect(document.body.textContent).not.toContain('Start Worker')
@@ -201,7 +200,7 @@ it('keeps Bot SessionPicker strictly limited to clean main sessions (no nested W
 
   act(() =>
     root.render(
-      <TooltipProvider>
+      <>
         <ProjectSessionRow
           session={parentRecord}
           active
@@ -213,7 +212,7 @@ it('keeps Bot SessionPicker strictly limited to clean main sessions (no nested W
           onSelect={() => {}}
           onInspect={() => {}}
         />
-      </TooltipProvider>
+      </>
     )
   )
   const sub = document.querySelector('.hb-sidebar__item-sub--warning')
@@ -362,7 +361,7 @@ it('auto-folds 24h idle chats and exited or 24h idle unpinned terminals into Old
 
   expect(document.body.textContent).not.toContain('Old Idle Chat')
   expect(document.body.textContent).not.toContain('Old Completed Delegation')
-  expect(document.querySelector('input[type="search"]')).toBeNull()
+  expect(document.querySelector('v-input[type="search"]')).toBeNull()
   expect(document.querySelector('.hb-session-picker__active-hint')).toBeNull()
 })
 
@@ -370,7 +369,7 @@ it('renders TurnView workerNotice as a clickable jump button to open historical 
   const onOpenWorker = vi.fn()
   act(() =>
     root.render(
-      <TooltipProvider>
+      <>
         <TurnView
           turn={{
             turnId: 't-1',
@@ -389,7 +388,7 @@ it('renders TurnView workerNotice as a clickable jump button to open historical 
           active={false}
           onOpenWorker={onOpenWorker}
         />
-      </TooltipProvider>
+      </>
     )
   )
 

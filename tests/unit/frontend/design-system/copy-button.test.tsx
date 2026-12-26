@@ -16,7 +16,7 @@ it('reports clipboard denial and only acknowledges a successful retry', async ()
   vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Denied')).mockResolvedValue(undefined)
   const onCopied = vi.fn()
   await act(async () => root.render(<CopyButton text="test" copiedLabel="OK" onCopied={onCopied} />))
-  const button = el.querySelector('button')!
+  const button = el.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')!
   await act(async () => button.click())
   expect(button.getAttribute('aria-label')).toMatch(/复制失败|Copy failed/)
   expect(onCopied).not.toHaveBeenCalled()

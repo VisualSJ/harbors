@@ -1,3 +1,4 @@
+import { connectRadioGroup } from './elements.js'
 import { useHarborLocale, useT, type HarborLocale } from './i18n.js'
 
 export interface LocaleToggleProps {
@@ -14,13 +15,14 @@ export function LocaleToggle({ value, onChange, className = '' }: LocaleTogglePr
 
   return (
     <div
-      role="radiogroup"
+      ref={connectRadioGroup} role="radiogroup"
       aria-label={t('locale.ariaLabel')}
       className={`hb-theme-toggle${className ? ` ${className}` : ''}`}
     >
       <button
         type="button"
         role="radio"
+        tabIndex={active === 'zh' ? 0 : -1}
         aria-checked={active === 'zh'}
         className={`hb-theme-toggle__btn${active === 'zh' ? ' hb-theme-toggle__btn--active' : ''}`}
         onClick={() => handleSelect('zh')}
@@ -31,6 +33,7 @@ export function LocaleToggle({ value, onChange, className = '' }: LocaleTogglePr
       <button
         type="button"
         role="radio"
+        tabIndex={active === 'en' ? 0 : -1}
         aria-checked={active === 'en'}
         className={`hb-theme-toggle__btn${active === 'en' ? ' hb-theme-toggle__btn--active' : ''}`}
         onClick={() => handleSelect('en')}

@@ -1,5 +1,4 @@
-import { Collapsible as RadixCollapsible } from 'radix-ui'
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { ChevronRightIcon } from './Icons.js'
 
 export type DisclosureVariant = 'quiet' | 'card'
@@ -49,8 +48,9 @@ export function Disclosure({
     .filter(Boolean)
     .join(' ')
 
+  const bodyId = useId()
   const trigger = (
-    <RadixCollapsible.Trigger
+    <v-button disabled={disabled} aria-controls={bodyId} aria-expanded={String(isOpen)} onClick={() => handleOpenChange(!isOpen)}
       className={`hb-disclosure__trigger${isOpen ? ' hb-disclosure__trigger--open' : ''}`}
     >
       <ChevronRightIcon
@@ -63,21 +63,16 @@ export function Disclosure({
       {trailing !== undefined ? (
         <span className="hb-disclosure__trailing">{trailing}</span>
       ) : null}
-    </RadixCollapsible.Trigger>
+    </v-button>
   )
 
   return (
-    <RadixCollapsible.Root
-      open={isOpen}
-      onOpenChange={handleOpenChange}
-      disabled={disabled}
-      className={classes}
-    >
+    <div className={classes}>
       {action ? <div className="hb-disclosure__header">{trigger}{action}</div> : trigger}
 
-      <RadixCollapsible.Content className="hb-disclosure__body">
+      {isOpen && <div id={bodyId} className="hb-disclosure__body">
         {children}
-      </RadixCollapsible.Content>
-    </RadixCollapsible.Root>
+      </div>}
+    </div>
   )
 }

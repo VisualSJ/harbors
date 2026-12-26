@@ -15,7 +15,6 @@ import {
   ArrowUpRightIcon,
   Banner,
   BotIcon,
-  Button,
   CalendarIcon,
   CheckIcon,
   ClockIcon,
@@ -26,10 +25,9 @@ import {
   PauseIcon,
   PlayIcon,
   PlusIcon,
-  Popover,
+  ActionSurface,
   RepeatIcon,
   SearchIcon,
-  Select,
   ShieldIcon,
   StarIcon,
   StatusDot,
@@ -155,7 +153,7 @@ export function TaskInlineCreateCard({
 }) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const titleRef = useRef<HTMLInputElement>(null)
+  const titleRef = useRef<HTMLElementTagNameMap['v-input']>(null)
   const [title, setTitle] = useState(initial.title ?? '')
   const [description, setDescription] = useState(initial.description ?? '')
   const [items, setItems] = useState<ChecklistItem[]>(() => parseChecklist(initial.acceptance ?? ''))
@@ -245,9 +243,20 @@ export function TaskInlineCreateCard({
     }
   }
 
+  const submitting = useRef(false)
   async function submit(keepOpen: boolean, startImmediately = false) {
-    const clean = title.trim()
-    if (!clean || busy) return
+    // The native key listener can run before React commits the preceding input.
+    const clean = (titleRef.current?.value ?? title).trim()
+    if (!clean || busy || submitting.current) return
+    submitting.current = true
+    try {
+      await create(clean, keepOpen, startImmediately)
+    } finally {
+      submitting.current = false
+    }
+  }
+
+  async function create(clean: string, keepOpen: boolean, startImmediately: boolean) {
     const fields = buildFields(clean)
     const schedule = buildSchedule(fields)
     if (startImmediately && onCreateAndStart) {
@@ -334,19 +343,19 @@ export function TaskInlineCreateCard({
       {error && <Banner variant="danger">{error}</Banner>}
       <div className="task-inline-card__head">
         <span className="task-checkbox task-checkbox--draft" aria-hidden />
-        <input
+        <v-input
           ref={titleRef}
           className="task-inline-card__title"
           aria-label={l('任务标题', 'Task title')}
           placeholder={initial.parent ? l('添加子任务…', 'New subtask…') : l('新建待办…', 'New To-Do')}
-          maxLength={160}
+          maxlength={160}
           value={title}
-          onChange={(e) => {
-            setTitle(e.target.value)
-            onTitleChange?.(e.target.value)
+          oninput={(e) => {
+            setTitle(e.detail.value)
+            onTitleChange?.(e.detail.value)
           }}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
+          onkeydown={(e) => {
+            if (e.isComposing || e.keyCode === 229 || e.repeat) return
             if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
               e.preventDefault()
               void submit(false)
@@ -362,11 +371,11 @@ export function TaskInlineCreateCard({
             today={today}
             tooltip={l('计划日期', 'Planned day')}
             trigger={
-              <button
+              <v-button
                 type="button"
                 className="task-attr-chip"
-                data-active={!!planned || undefined}
-                data-today={planned === today || undefined}
+                data-active={!!planned ? 'true' : undefined}
+                data-today={planned === today ? 'true' : undefined}
                 aria-label={l('计划日期', 'Planned day')}
               >
                 {planned === today ? (
@@ -375,7 +384,7 @@ export function TaskInlineCreateCard({
                   <CalendarIcon size={13} />
                 )}
                 <span>{planned ? formatShortDay(planned, today, locale) : l('计划日期', 'Planned')}</span>
-              </button>
+              </v-button>
             }
             onSelect={setPlanned}
           />
@@ -386,16 +395,16 @@ export function TaskInlineCreateCard({
               today={today}
               tooltip={l('截止日期', 'Deadline')}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-attr-chip"
-                  data-active={due != null || undefined}
-                  data-urgent={dueInfo?.urgent || undefined}
+                  data-active={due != null ? 'true' : undefined}
+                  data-urgent={dueInfo?.urgent ? 'true' : undefined}
                   aria-label={l('截止日期', 'Deadline')}
                 >
                   <FlagIcon size={13} />
                   <span>{dueInfo ? dueInfo.label : l('截止日期', 'Deadline')}</span>
-                </button>
+                </v-button>
               }
               onSelect={setDue}
             />
@@ -412,58 +421,58 @@ export function TaskInlineCreateCard({
               onOpenSettings={onOpenSettings}
               tooltip={l('定时触发（不定时 / 单次 / 循环）', 'Schedule trigger (None / One-time / Recurring)')}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-attr-chip"
-                  data-active={scheduleDraft.tier !== 'none' || undefined}
+                  data-active={scheduleDraft.tier !== 'none' ? 'true' : undefined}
                   aria-label={l('定时触发', 'Schedule trigger')}
                 >
                   {isRecurringDraft ? <RepeatIcon size={13} /> : <ClockIcon size={13} />}
                   <span>{scheduleBadge ?? l('定时触发', 'Trigger')}</span>
-                </button>
+                </v-button>
               }
               onChange={handleScheduleChange}
             />
           )}
 
-          <button
+          <v-button
             type="button"
             className="task-attr-chip"
-            data-active={priority <= 1 || undefined}
+            data-active={priority <= 1 ? 'true' : undefined}
             aria-label={l('重要', 'Important')}
             onClick={() => setPriority(priority <= 1 ? 2 : 1)}
           >
             <span>{priority <= 1 ? l('! 重要', '! Important') : l('普通优先级', 'Normal')}</span>
-          </button>
+          </v-button>
 
           {tags.map((tag) => (
             <span key={tag} className="task-tag-pill">
               {tag}
-              <button
+              <v-button
                 type="button"
                 aria-label={l('移除标签 ', 'Remove tag ') + tag}
                 onClick={() => setTags(tags.filter((t) => t !== tag))}
               >
                 <CloseIcon size={10} />
-              </button>
+              </v-button>
             </span>
           ))}
 
-          <Popover
+          <ActionSurface
             open={tagOpen}
             onOpenChange={setTagOpen}
             className="task-tag-popover"
             tooltip={l('标签', 'Tags')}
             trigger={
-              <button
+              <v-button
                 type="button"
                 className="task-attr-chip"
-                data-active={tags.length > 0 || undefined}
+                data-active={tags.length > 0 ? 'true' : undefined}
                 aria-label={l('标签', 'Tags')}
               >
                 <TagIcon size={13} />
                 <span>{l('+ 标签', '+ Tag')}</span>
-              </button>
+              </v-button>
             }
           >
             <TagPickerBody
@@ -473,31 +482,31 @@ export function TaskInlineCreateCard({
               setDraft={setTagDraft}
               onChange={setTags}
             />
-          </Popover>
+          </ActionSurface>
 
           {showBotSelector && (
-            <Popover
+            <ActionSurface
               open={botOpen}
               onOpenChange={setBotOpen}
               className="task-bot-popover"
               tooltip={l('指派运行 Bot', 'Assign Bot')}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-attr-chip"
-                  data-active={!!assigneeBotId || undefined}
+                  data-active={!!assigneeBotId ? 'true' : undefined}
                   aria-label={l('指派 Bot', 'Assign Bot')}
                 >
                   <BotIcon size={13} />
                   <span>{assignedBot ?? l('指派 Bot', 'Assign Bot')}</span>
-                </button>
+                </v-button>
               }
             >
               <div className="task-popover-presets">
-                <button
+                <v-button
                   type="button"
                   className="task-popover-preset"
-                  data-active={!assigneeBotId || undefined}
+                  data-active={!assigneeBotId ? 'true' : undefined}
                   onClick={() => {
                     setAssigneeBotId(null)
                     setLaunchSafetyMode(null)
@@ -505,13 +514,13 @@ export function TaskInlineCreateCard({
                   }}
                 >
                   <span>{l('不自动运行（仅提醒）', 'No auto-run (reminder only)')}</span>
-                </button>
+                </v-button>
                 {assignees.map((a) => (
-                  <button
+                  <v-button
                     type="button"
                     key={a.id}
                     className="task-popover-preset"
-                    data-active={assigneeBotId === a.id || undefined}
+                    data-active={assigneeBotId === a.id ? 'true' : undefined}
                     onClick={() => {
                       if (a.id !== assigneeBotId) setLaunchSafetyMode(null)
                       setAssigneeBotId(a.id)
@@ -520,23 +529,23 @@ export function TaskInlineCreateCard({
                   >
                     <BotIcon size={13} />
                     <span>{a.name}</span>
-                  </button>
+                  </v-button>
                 ))}
               </div>
-            </Popover>
+            </ActionSurface>
           )}
 
           {assigneeBotId && (
-            <Popover
+            <ActionSurface
               open={safetyOpen}
               onOpenChange={setSafetyOpen}
               className="task-bot-popover"
               tooltip={l('启动权限档位（模型与思考强度默认继承 Bot）', 'Launch permission (model & effort inherit Bot)')}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-attr-chip"
-                  data-active={!!launchSafetyMode || undefined}
+                  data-active={!!launchSafetyMode ? 'true' : undefined}
                   aria-label={l('启动权限档位', 'Launch permission')}
                 >
                   <ShieldIcon size={13} />
@@ -549,38 +558,38 @@ export function TaskInlineCreateCard({
                         : safetyModeShortLabel(launchSafetyMode as PermissionTier, locale)
                       : l('权限档位', 'Permission')}
                   </span>
-                </button>
+                </v-button>
               }
             >
               <div className="task-popover-presets">
                 {taskLaunchSafetyOptions(assignees.find((a) => a.id === assigneeBotId)).map((opt) => {
                   const val = opt.value === 'inherit' ? null : opt.value
                   return (
-                    <button
+                    <v-button
                       type="button"
                       key={opt.value}
                       className="task-popover-preset"
-                      data-active={launchSafetyMode === val || undefined}
+                      data-active={launchSafetyMode === val ? 'true' : undefined}
                       onClick={() => {
                         setLaunchSafetyMode(val)
                         setSafetyOpen(false)
                       }}
                     >
                       <span>{l(opt.zh, opt.en)}</span>
-                    </button>
+                    </v-button>
                   )
                 })}
               </div>
-            </Popover>
+            </ActionSurface>
           )}
 
           {hostOptions && hostOptions.length > 1 && onHostChange && (
             <div className="task-inline-host">
-              <Select
-                ariaLabel={l('所属主机', 'Host')}
+              <v-select className="hb-select hb-select--default"
+                aria-label={l('所属主机', 'Host')}
                 value={selectedHost || 'local'}
                 options={[...hostOptions]}
-                onValueChange={(v) => onHostChange(v === 'local' ? '' : v)}
+                onchange={({ detail: { value: v } }) => onHostChange(v === 'local' ? '' : v)}
               />
             </div>
           )}
@@ -616,7 +625,7 @@ export function TaskInlineCreateCard({
         {showCreateProgressiveBar && (
           <div className="task-progressive-bar">
             {!hasChecklistSection && (
-              <button
+              <v-button
                 type="button"
                 className="task-progressive-btn"
                 disabled={busy}
@@ -629,7 +638,7 @@ export function TaskInlineCreateCard({
               >
                 <TaskIcon size={12} aria-hidden />
                 <span>{l('+ 检查清单', '+ Checklist')}</span>
-              </button>
+              </v-button>
             )}
             {!hasDependsSection && canPickDepends && (
               <TaskDependencyPopover
@@ -701,25 +710,24 @@ export function TaskInlineCreateCard({
         )}
 
         <div className="task-create-footer">
-          <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={busy} onClick={onCancel}>
             {l('取消', 'Cancel')}
-          </Button>
+          </v-button>
           {assigneeBotId && scheduleDraft.tier === 'none' && !pendingNewSession && sessionIds.length === 0 && onCreateAndStart && (
             <Tooltip content={l('保存并立即启动 Bot 发送完整任务信息', 'Save and launch Bot immediately')}>
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
-                variant="secondary"
                 disabled={busy || !title.trim()}
                 onClick={() => void submit(false, true)}
               >
                 <PlayIcon size={11} aria-hidden />
                 {l('添加并启动', 'Add & Launch')}
-              </Button>
+              </v-button>
             </Tooltip>
           )}
-          <Button size="sm" variant="primary" disabled={busy || !title.trim()} onClick={() => void submit(false)}>
+          <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={busy || !title.trim()} onClick={() => void submit(false)}>
             {l('添加', 'Add')}
-          </Button>
+          </v-button>
         </div>
       </div>
     </div>
@@ -967,9 +975,9 @@ export function TaskInlineEditCard({
                   : l('立即补跑该期定时任务', 'Run missed schedule now')
               }
             >
-              <Button size="sm" variant="primary" disabled={busy || blocked} onClick={() => void commandWithFlush('confirmMissedRun')}>
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={busy || blocked} onClick={() => void commandWithFlush('confirmMissedRun')}>
                 {l('立即运行', 'Run now')}
-              </Button>
+              </v-button>
             </Tooltip>
           )}
         </Banner>
@@ -978,26 +986,26 @@ export function TaskInlineEditCard({
         <Banner variant="danger">
           {task.launchError}{' '}
           {editable && (
-            <Button size="sm" disabled={busy || blocked} onClick={() => void commandWithFlush('reopen')}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy || blocked} onClick={() => void commandWithFlush('reopen')}>
               {l('已核对，重新派发', 'Verified, dispatch again')}
-            </Button>
+            </v-button>
           )}
         </Banner>
       )}
 
       <div className="task-inline-card__head">
         <Tooltip content={checkTooltip}>
-          <button
+          <v-button
             type="button"
             className="task-checkbox"
-            data-checked={isDone || undefined}
-            data-blocked={(!isDone && blocked) || undefined}
+            data-checked={isDone ? 'true' : undefined}
+            data-blocked={(!isDone && blocked) ? 'true' : undefined}
             disabled={!editable || (!isDone && blocked)}
             aria-label={checkTooltip + ' ' + task.title}
             onClick={() => void flushTextIfChanged().then(saved => { if (saved) onToggleComplete() })}
           >
             {isDone && <CheckIcon size={11} strokeWidth={3} />}
-          </button>
+          </v-button>
         </Tooltip>
         <textarea rows={1}
           className="task-inline-card__title"
@@ -1026,12 +1034,12 @@ export function TaskInlineEditCard({
             disabled={!editable}
             tooltip={l('计划日期', 'Planned day')}
             trigger={
-              <button
+              <v-button
                 type="button"
                 className="task-attr-chip"
                 disabled={!editable}
-                data-active={!!task.planned || undefined}
-                data-today={task.planned === today || undefined}
+                data-active={!!task.planned ? 'true' : undefined}
+                data-today={task.planned === today ? 'true' : undefined}
                 aria-label={l('计划日期', 'Planned day')}
               >
                 {task.planned === today ? (
@@ -1040,7 +1048,7 @@ export function TaskInlineEditCard({
                   <CalendarIcon size={13} />
                 )}
                 <span>{task.planned ? formatShortDay(task.planned, today, locale) : l('计划日期', 'Planned')}</span>
-              </button>
+              </v-button>
             }
             onSelect={(planned) => void saveFieldsWithFlush({ planned })}
           />
@@ -1052,17 +1060,17 @@ export function TaskInlineEditCard({
               disabled={!editable}
               tooltip={l('截止日期', 'Deadline')}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-attr-chip"
                   disabled={!editable}
-                  data-active={task.due != null || undefined}
-                  data-urgent={dueInfo?.urgent || undefined}
+                  data-active={task.due != null ? 'true' : undefined}
+                  data-urgent={dueInfo?.urgent ? 'true' : undefined}
                   aria-label={l('截止日期', 'Deadline')}
                 >
                   <FlagIcon size={13} />
                   <span>{dueInfo ? dueInfo.label : l('截止日期', 'Deadline')}</span>
-                </button>
+                </v-button>
               }
               onSelect={(due) => void saveFieldsWithFlush({ due })}
             />
@@ -1081,12 +1089,12 @@ export function TaskInlineEditCard({
               onOpenSettings={onOpenSettings}
               tooltip={l('定时触发（不定时 / 单次 / 循环）', 'Schedule trigger (None / One-time / Recurring)')}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-attr-chip"
                   disabled={!editable}
-                  data-active={!!task.schedule || undefined}
-                  data-paused={task.schedule?.paused || undefined}
+                  data-active={!!task.schedule ? 'true' : undefined}
+                  data-paused={task.schedule?.paused ? 'true' : undefined}
                   aria-label={l('定时触发', 'Schedule trigger')}
                 >
                   {task.schedule?.paused ? (
@@ -1101,7 +1109,7 @@ export function TaskInlineEditCard({
                       ? `${l('已暂停', 'Paused')} · ${scheduleBadge}`
                       : scheduleBadge ?? l('定时触发', 'Trigger')}
                   </span>
-                </button>
+                </v-button>
               }
               onChange={(next) => {
                 if (next.tier === 'none') {
@@ -1122,16 +1130,16 @@ export function TaskInlineEditCard({
           )}
 
           {editable ? (
-            <button
+            <v-button
               type="button"
               className="task-attr-chip"
               disabled={busy}
               aria-label={l('优先级', 'Priority')}
-              data-active={task.priority <= 1 || undefined}
+              data-active={task.priority <= 1 ? 'true' : undefined}
               onClick={() => void saveFieldsWithFlush({ priority: task.priority <= 1 ? 2 : 1 })}
             >
               <span>{task.priority <= 1 ? l('! 重要', '! Important') : l('普通优先级', 'Normal')}</span>
-            </button>
+            </v-button>
           ) : task.priority <= 1 ? (
             <span className="task-attr-chip" data-active="true">
               <span>{l('! 重要', '! Important')}</span>
@@ -1142,34 +1150,34 @@ export function TaskInlineEditCard({
             <span key={tag} className="task-tag-pill">
               {tag}
               {editable && (
-                <button
+                <v-button
                   type="button"
                   aria-label={l('移除标签 ', 'Remove tag ') + tag}
                   onClick={() => void saveFieldsWithFlush({ tags: task.tags.filter((t) => t !== tag) })}
                 >
                   <CloseIcon size={10} />
-                </button>
+                </v-button>
               )}
             </span>
           ))}
 
           {editable && (
-            <Popover
+            <ActionSurface
               open={tagOpen}
               onOpenChange={setTagOpen}
               className="task-tag-popover"
               tooltip={l('标签', 'Tags')}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-attr-chip"
                   disabled={!editable}
-                  data-active={task.tags.length > 0 || undefined}
+                  data-active={task.tags.length > 0 ? 'true' : undefined}
                   aria-label={l('标签', 'Tags')}
                 >
                   <TagIcon size={13} />
                   <span>{l('+ 标签', '+ Tag')}</span>
-                </button>
+                </v-button>
               }
             >
               <TagPickerBody
@@ -1179,7 +1187,7 @@ export function TaskInlineEditCard({
                 setDraft={setTagDraft}
                 onChange={(nextTags) => void saveFieldsWithFlush({ tags: nextTags })}
               />
-            </Popover>
+            </ActionSurface>
           )}
 
           {canChangeBot && Boolean(task.assigneeBotId || task.schedule) && (assignees.length > 0 || !!task.assigneeBotId) &&
@@ -1191,41 +1199,41 @@ export function TaskInlineEditCard({
                 </span>
               ) : null
             ) : (
-              <Popover
+              <ActionSurface
                 open={botOpen}
                 onOpenChange={setBotOpen}
                 className="task-bot-popover"
                 tooltip={l('指派默认启动 Bot', 'Assign Bot')}
                 trigger={
-                  <button
+                  <v-button
                     type="button"
                     className="task-attr-chip"
-                    data-active={!!task.assigneeBotId || undefined}
+                    data-active={!!task.assigneeBotId ? 'true' : undefined}
                     aria-label={l('指派 Bot', 'Assign Bot')}
                   >
                     <BotIcon size={13} />
                     <span>{assignedLabel ?? l('指派 Bot', 'Assign Bot')}</span>
-                  </button>
+                  </v-button>
                 }
               >
                 <div className="task-popover-presets">
-                  <button
+                  <v-button
                     type="button"
                     className="task-popover-preset"
-                    data-active={!task.assigneeBotId || undefined}
+                    data-active={!task.assigneeBotId ? 'true' : undefined}
                     onClick={() => {
                       void saveFieldsWithFlush({ assigneeBotId: null })
                       setBotOpen(false)
                     }}
                   >
                     <span>{l('我自己（个人待办）', 'Myself (Personal)')}</span>
-                  </button>
+                  </v-button>
                   {assignees.map((a) => (
-                    <button
+                    <v-button
                       type="button"
                       key={a.id}
                       className="task-popover-preset"
-                      data-active={task.assigneeBotId === a.id || undefined}
+                      data-active={task.assigneeBotId === a.id ? 'true' : undefined}
                       onClick={() => {
                         void saveFieldsWithFlush({ assigneeBotId: a.id })
                         setBotOpen(false)
@@ -1233,23 +1241,23 @@ export function TaskInlineEditCard({
                     >
                       <BotIcon size={13} />
                       <span>{a.name}</span>
-                    </button>
+                    </v-button>
                   ))}
                 </div>
-              </Popover>
+              </ActionSurface>
             ))}
 
           {!!task.assigneeBotId && editable && (
-            <Popover
+            <ActionSurface
               open={safetyOpen}
               onOpenChange={setSafetyOpen}
               className="task-bot-popover"
               tooltip={l('启动权限档位（模型与思考强度默认继承 Bot）', 'Launch permission (model & effort inherit Bot)')}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-attr-chip"
-                  data-active={!!task.launchSafetyMode || !!task.nativeLaunchMode || undefined}
+                  data-active={!!task.launchSafetyMode || !!task.nativeLaunchMode ? 'true' : undefined}
                   aria-label={l('启动权限档位', 'Launch permission')}
                 >
                   <ShieldIcon size={13} />
@@ -1262,7 +1270,7 @@ export function TaskInlineEditCard({
                         ? safetyModeShortLabel(task.launchSafetyMode, locale)
                         : l('权限档位', 'Permission')}
                   </span>
-                </button>
+                </v-button>
               }
             >
               <div className="task-popover-presets">
@@ -1272,11 +1280,11 @@ export function TaskInlineEditCard({
                     (task.nativeLaunchMode ? `@native:${task.nativeLaunchMode.value}` : task.launchSafetyMode ?? null) ===
                     val
                   return (
-                    <button
+                    <v-button
                       type="button"
                       key={opt.value}
                       className="task-popover-preset"
-                      data-active={activeOpt || undefined}
+                      data-active={activeOpt ? 'true' : undefined}
                       onClick={() => {
                         const agent = assignees.find((a) => a.id === task.assigneeBotId)?.agentKind
                         void saveFieldsWithFlush(
@@ -1288,18 +1296,18 @@ export function TaskInlineEditCard({
                       }}
                     >
                       <span>{l(opt.zh, opt.en)}</span>
-                    </button>
+                    </v-button>
                   )
                 })}
               </div>
-            </Popover>
+            </ActionSurface>
           )}
 
           {busy && <small role="status">{l('正在保存…', 'Saving…')}</small>}
           {!busy && getDirtyTextFields() && (
-            <Button size="sm" variant="secondary" onClick={() => void flushTextIfChanged()}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => void flushTextIfChanged()}>
               {l('保存修改', 'Save changes')}
-            </Button>
+            </v-button>
           )}
           {editable && !task.schedule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
             <div className="task-inline-card__start">
@@ -1310,15 +1318,14 @@ export function TaskInlineEditCard({
                     : l('标记进入进行中', 'Move task to in progress')
                 }
               >
-                <Button
+                <v-button className={`hb-btn hb-btn--${willLaunchBot ? 'primary' : 'secondary'} hb-btn--sm`}
                   size="sm"
-                  variant={willLaunchBot ? 'primary' : 'secondary'}
                   disabled={busy || blocked}
                   onClick={() => void commandWithFlush('start')}
                 >
                   <PlayIcon size={11} aria-hidden />
                   {willLaunchBot ? l('启动 Bot', 'Launch Bot') : l('开始推进', 'Start')}
-                </Button>
+                </v-button>
               </Tooltip>
             </div>
           )}
@@ -1343,24 +1350,22 @@ export function TaskInlineEditCard({
             </span>
             {editable && (
               <span className="task-schedule-strip__actions">
-                <Button
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                   size="sm"
-                  variant="ghost"
                   disabled={busy || blocked || !canRunNow}
                   onClick={() => void commandWithFlush('runNow')}
                 >
                   <PlayIcon size={11} aria-hidden />
                   {l('立即运行一次', 'Run now')}
-                </Button>
-                <Button
+                </v-button>
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                   size="sm"
-                  variant="ghost"
                   disabled={busy}
                   onClick={() => void commandWithFlush(task.schedule?.paused ? 'resume' : 'pause')}
                 >
                   {task.schedule.paused ? <PlayIcon size={11} aria-hidden /> : <PauseIcon size={11} aria-hidden />}
                   {task.schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
-                </Button>
+                </v-button>
               </span>
             )}
           </div>
@@ -1374,13 +1379,13 @@ export function TaskInlineEditCard({
                 : l('本机未开启开机自启，后台停止期间的定时将在下次启动时按错过策略处理。', 'Login autostart is off; due runs follow missed policy on next launch.')}
             </span>
             {onOpenSettings && autostartState.supported && (
-              <button
+              <v-button
                 type="button"
                 className="task-schedule-popover__link"
                 onClick={() => onOpenSettings('autostart')}
               >
                 {l('前往设置开启', 'Enable in settings')}
-              </button>
+              </v-button>
             )}
           </div>
         )}
@@ -1422,7 +1427,7 @@ export function TaskInlineEditCard({
             (!hasNotesSection && Boolean(onStartAddNote))) && (
             <div className="task-progressive-bar">
               {!showChecklist && items.length === 0 && (
-                <button
+                <v-button
                   type="button"
                   className="task-progressive-btn"
                   disabled={busy}
@@ -1435,10 +1440,10 @@ export function TaskInlineEditCard({
                 >
                   <TaskIcon size={12} aria-hidden />
                   <span>{l('+ 检查清单', '+ Checklist')}</span>
-                </button>
+                </v-button>
               )}
               {!isRule && !hasSubtasksSection && onStartAddSubtask && (
-                <button
+                <v-button
                   type="button"
                   className="task-progressive-btn"
                   disabled={busy}
@@ -1447,7 +1452,7 @@ export function TaskInlineEditCard({
                 >
                   <PlusIcon size={12} aria-hidden />
                   <span>{l('+ 子任务', '+ Subtask')}</span>
-                </button>
+                </v-button>
               )}
               {!isRule && task.depends.length === 0 && candidateBlockers.length > 0 && (
                 <TaskDependencyPopover
@@ -1460,7 +1465,7 @@ export function TaskInlineEditCard({
                 />
               )}
               {!hasNotesSection && onStartAddNote && (
-                <button
+                <v-button
                   type="button"
                   className="task-progressive-btn"
                   disabled={busy}
@@ -1469,7 +1474,7 @@ export function TaskInlineEditCard({
                 >
                   <FileTextIcon size={12} aria-hidden />
                   <span>{l('+ 备注', '+ Note')}</span>
-                </button>
+                </v-button>
               )}
             </div>
           )}
@@ -1544,13 +1549,13 @@ export function TaskInlineEditCard({
                   <b>{inlineNotes.length}</b>
                 </span>
                 {onOpenActivity && (
-                  <button
+                  <v-button
                     type="button"
                     className="task-session-list__add"
                     onClick={onOpenActivity}
                   >
                     <span>{l('查看全部动态…', 'All activity…')}</span>
-                  </button>
+                  </v-button>
                 )}
               </div>
               <div className="task-comments-list">
@@ -1641,7 +1646,7 @@ function TaskDependenciesSection({
               className="task-session-item"
               data-heat={isWaiting ? 'warning' : undefined}
             >
-              <button
+              <v-button
                 type="button"
                 className="task-session-item__main"
                 disabled={!onOpenDependency || !info}
@@ -1665,10 +1670,10 @@ function TaskDependenciesSection({
                     {stateText}
                   </span>
                 </span>
-              </button>
+              </v-button>
               {editable && (
                 <Tooltip content={l('移除前置依赖', 'Remove prerequisite')}>
-                  <button
+                  <v-button
                     type="button"
                     className="task-dep-item__remove"
                     disabled={busy}
@@ -1676,7 +1681,7 @@ function TaskDependenciesSection({
                     onClick={() => onChange(depends.filter((id) => id !== depId))}
                   >
                     <CloseIcon size={12} />
-                  </button>
+                  </v-button>
                 </Tooltip>
               )}
             </div>
@@ -1704,7 +1709,7 @@ function ChecklistEditor({
 }) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const inputsRef = useRef<(HTMLInputElement | null)[]>([])
+  const inputsRef = useRef<(HTMLElementTagNameMap['v-input'] | null)[]>([])
   const openedAtRef = useRef(0)
 
   function focusIndex(idx: number) {
@@ -1746,25 +1751,25 @@ function ChecklistEditor({
         </span>
         {!readOnly && (
           <div className="task-session-list__actions">
-            <button
+            <v-button
               type="button"
               className="task-session-list__add"
-              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => e.preventDefault()}
               onClick={appendOrFocusLast}
             >
               <PlusIcon size={12} aria-hidden />
               <span>{l('添加', 'Add')}</span>
-            </button>
+            </v-button>
           </div>
         )}
       </div>
       <div className="task-session-list__rows">
         {items.map((item, index) => (
           <div className="task-session-item task-checklist__row" key={index} data-checked={item.checked || undefined}>
-            <button
+            <v-button
               type="button"
               className="task-checklist__box"
-              data-checked={item.checked || undefined}
+              data-checked={item.checked ? 'true' : undefined}
               disabled={readOnly}
               aria-label={(item.checked ? l('取消勾选 ', 'Uncheck ') : l('勾选 ', 'Check ')) + item.text}
               onClick={() => {
@@ -1773,17 +1778,17 @@ function ChecklistEditor({
               }}
             >
               {item.checked && <CheckIcon size={10} strokeWidth={3} />}
-            </button>
-            <input
+            </v-button>
+            <v-input
               ref={(el) => {
                 inputsRef.current[index] = el
               }}
               className="task-checklist__input"
-              readOnly={readOnly}
+              readonly={readOnly}
               placeholder={l('输入检查项，回车连建…', 'Checklist item, Enter for next…')}
               value={item.text}
-              onChange={(e) => {
-                const next = items.map((it, i) => (i === index ? { ...it, text: e.target.value } : it))
+              oninput={(e) => {
+                const next = items.map((it, i) => (i === index ? { ...it, text: e.detail.value } : it))
                 onChange(next, false)
               }}
               onBlur={() => {
@@ -1802,8 +1807,8 @@ function ChecklistEditor({
                 }
                 onBlurSave?.()
               }}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || readOnly) return
+              onkeydown={(e) => {
+                if (e.isComposing || e.keyCode === 229 || readOnly) return
                 if (e.key === 'Escape') {
                   e.preventDefault()
                   e.stopPropagation()
@@ -1812,7 +1817,7 @@ function ChecklistEditor({
                     if (remaining.length === 0) onCollapseEmpty?.()
                     else onChange(remaining, true)
                   } else {
-                    e.currentTarget.blur()
+                    inputsRef.current[index]?.blur()
                   }
                 } else if (e.key === 'Enter') {
                   e.preventDefault()
@@ -1843,7 +1848,7 @@ function ChecklistEditor({
             />
             {!readOnly && (
               <Tooltip content={l('删除检查项', 'Remove item')}>
-                <button
+                <v-button
                   type="button"
                   className="task-checklist__remove"
                   aria-label={l('删除检查项 ', 'Remove item ') + item.text}
@@ -1854,7 +1859,7 @@ function ChecklistEditor({
                   }}
                 >
                   <CloseIcon size={12} />
-                </button>
+                </v-button>
               </Tooltip>
             )}
           </div>
@@ -1889,14 +1894,14 @@ function TagPickerBody({
 
   return (
     <div className="task-tag-picker">
-      <input
+      <v-input
         className="task-tag-picker__input"
         aria-label={l('输入新标签', 'New tag')}
         placeholder={l('输入标签按回车…', 'Type tag and press Enter…')}
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return
+        oninput={(e) => setDraft(e.detail.value)}
+        onkeydown={(e) => {
+          if (e.isComposing || e.keyCode === 229) return
           if (e.key === 'Enter') {
             e.preventDefault()
             e.stopPropagation()
@@ -1909,18 +1914,18 @@ function TagPickerBody({
           {knownTags.map((tag) => {
             const active = tags.includes(tag)
             return (
-              <button
+              <v-button
                 type="button"
                 key={tag}
                 className="task-tag-pill"
-                data-active={active || undefined}
+                data-active={active ? 'true' : undefined}
                 onClick={() =>
                   onChange(active ? tags.filter((t) => t !== tag) : [...tags, tag])
                 }
               >
                 {active && <CheckIcon size={10} />}
                 <span>{tag}</span>
-              </button>
+              </v-button>
             )
           })}
         </div>
@@ -1965,7 +1970,7 @@ function TaskDependencyPopover({
   }, [allOptions, query])
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
@@ -1974,11 +1979,11 @@ function TaskDependencyPopover({
       className="task-session-popover"
       tooltip={l('前置依赖任务（完成后才能推进）', 'Prerequisite tasks')}
       trigger={
-        <button
+        <v-button
           type="button"
           className={triggerClassName}
           disabled={disabled}
-          data-active={depends.length > 0 || undefined}
+          data-active={depends.length > 0 ? 'true' : undefined}
           aria-label={l('前置依赖', 'Dependencies')}
         >
           <LayersIcon size={12} aria-hidden />
@@ -1988,19 +1993,19 @@ function TaskDependencyPopover({
                 ? l(`前置依赖 · ${depends.length}`, `Deps · ${depends.length}`)
                 : l('+ 前置依赖', '+ Dependency'))}
           </span>
-        </button>
+        </v-button>
       }
     >
       <div className="task-session-picker">
         {allOptions.length > 5 && (
           <div className="task-session-picker__search">
             <SearchIcon size={13} aria-hidden />
-            <input
+            <v-input
               type="search"
               aria-label={l('搜索前置任务', 'Search tasks')}
               placeholder={l('搜索前置任务…', 'Search tasks…')}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              oninput={(e) => setQuery(e.detail.value)}
             />
           </div>
         )}
@@ -2024,13 +2029,13 @@ function TaskDependencyPopover({
                     ? 'muted'
                     : 'idle'
               return (
-                <button
+                <v-button
                   type="button"
                   role="option"
-                  aria-selected={checked}
+                  aria-selected={String(checked)}
                   key={item.id}
                   className="task-session-picker__item"
-                  data-checked={checked || undefined}
+                  data-checked={checked ? 'true' : undefined}
                   onClick={() => {
                     onChange(checked ? depends.filter((id) => id !== item.id) : [...depends, item.id])
                   }}
@@ -2047,12 +2052,12 @@ function TaskDependencyPopover({
                       <span>{statusLabel({ status: item.status }, locale)}</span>
                     </span>
                   </span>
-                </button>
+                </v-button>
               )
             })
           )}
         </div>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }

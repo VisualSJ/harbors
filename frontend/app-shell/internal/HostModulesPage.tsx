@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { RPC_METHOD, type PluginStatus } from '@harbor/contracts'
-import { Badge, Banner, Button, useT } from '../../design-system/index.js'
+import { Badge, Banner, useT } from '../../design-system/index.js'
 import { WorkbenchPluginActionsContext, type SettingsPageProps } from '../../plugin-api/index.js'
 import { sharedProtocolClient } from '../../protocol-client/index.js'
 
@@ -159,14 +159,13 @@ export function HostModulesPage({ target, status }: SettingsPageProps) {
     <section className="hb-pref-form">
       <p>{t('plugins.desc')}</p>
       <div className="hb-pref-card__actions">
-        <Button
+        <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
           size="sm"
-          variant="secondary"
           disabled={busy}
           onClick={() => void loadStatus(host)}
         >
           {t('plugins.refresh')}
-        </Button>
+        </v-button>
       </div>
       <p className="hb-pref-card__desc">{t(host ? 'plugins.remoteHint' : 'plugins.localHint')}</p>
       {errorMessage ? <Banner variant="warning">{errorMessage}</Banner> : null}
@@ -197,14 +196,13 @@ export function HostModulesPage({ target, status }: SettingsPageProps) {
             </div>
             <div className="hb-pref-row__actions">
               {canToggle ? (
-                <Button
+                <v-button className={`hb-btn hb-btn--${enabled ? 'secondary' : 'primary'} hb-btn--sm`}
                   size="sm"
-                  variant={enabled ? 'secondary' : 'primary'}
                   disabled={busy}
                   onClick={() => void handleToggle(item)}
                 >
                   {t(enabled ? 'plugins.disable' : 'plugins.enable')}
-                </Button>
+                </v-button>
               ) : null}
             </div>
           </div>
@@ -217,15 +215,14 @@ export function HostModulesPage({ target, status }: SettingsPageProps) {
           <p className="hb-pref-card__desc">{t('plugins.sessionModulesHint')}</p>
           <div className="hb-pref-card__actions">
             {sessionActions.map((action) => (
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 key={action.id}
                 size="sm"
-                variant="secondary"
                 disabled={busy || sessionActionsDisabled}
                 onClick={action.onSelect}
               >
                 {action.label}
-              </Button>
+              </v-button>
             ))}
           </div>
         </div>

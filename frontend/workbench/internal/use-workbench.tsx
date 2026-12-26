@@ -1,7 +1,7 @@
 import type { DiagnosticBuffer } from '@harbor/contracts'
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  Button, EmptyState, useT, type DropdownMenuItemSpec
+  EmptyState, useT, type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
 import { LayoutSurface } from './LayoutSurface.js'
@@ -139,7 +139,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
         if (item.phase === 'loading') return <div className="hb-panel-loading" role="status">{t('workbench.loading')}</div>
         const retry = (
           <EmptyState title={t('workbench.failed', { label: t(item.definition.menu.label) })}
-            actions={<Button onClick={() => host.retry(item)}>{t('workbench.retry')}</Button>} />
+            actions={<v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => host.retry(item)}>{t('workbench.retry')}</v-button>} />
         )
         if (!item.Panel || item.phase === 'failed') return retry
         return (

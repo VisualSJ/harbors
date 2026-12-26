@@ -81,14 +81,14 @@ export function BotRow({
           side="right"
           align="start"
           trigger={
-            <button
+            <v-button
               type="button"
               className="hb-bot-avatar hb-sidebar__icon-trigger"
               aria-label={changeIconLabel}
               onClick={(e) => e.stopPropagation()}
             >
               {avatarGlyph}
-            </button>
+            </v-button>
           }
         />
       ) : (
@@ -101,10 +101,10 @@ export function BotRow({
   return (
     <div className={'hb-sidebar__row hb-bot-row' + (active ? ' hb-sidebar__row--active' : '')}>
       <div className="hb-sidebar__avatar-slot">{avatarNode}</div>
-      <button
+      <v-button
         type="button"
         className="hb-sidebar__item hb-sidebar__item--with-avatar"
-        aria-current={active || undefined}
+        aria-current={active ? 'true' : undefined}
         disabled={disabled}
         title={rowTooltip}
         onClick={onSelect}
@@ -141,20 +141,20 @@ export function BotRow({
             ) : null}
           </div>
         </div>
-      </button>
+      </v-button>
       {items.length > 0 && (
         <DropdownMenu
           align="end"
           items={items}
           trigger={
-            <button
+            <v-button
               type="button"
               className="hb-sidebar__remove-btn hb-sidebar__details"
               aria-label={menuLabel}
               title={menuLabel}
             >
               <MoreIcon size={15} aria-hidden />
-            </button>
+            </v-button>
           }
         />
       )}

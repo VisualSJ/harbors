@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { SessionRecord } from '@harbor/contracts'
-import { ArchiveIcon, Banner, Button, Modal, Tooltip, TrashIcon, useT } from '../../design-system/index.js'
+import { ArchiveIcon, Banner, Modal, Tooltip, TrashIcon, useT } from '../../design-system/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
 
 interface Props {
@@ -31,10 +31,8 @@ export function SessionGroupAction({ rows, action, name, busy, canMutate, run }:
   return (
     <>
       <Tooltip content={label}>
-        <Button
+        <v-button className={`hb-btn hb-btn--ghost hb-btn--sm ${`hb-session-group-action${action === 'delete' ? ' hb-session-group-action--danger' : ''}`}`}
           size="sm"
-          variant="ghost"
-          className={`hb-session-group-action${action === 'delete' ? ' hb-session-group-action--danger' : ''}`}
           aria-label={label}
           disabled={busy || !ids.length}
           onClick={() => {
@@ -43,20 +41,20 @@ export function SessionGroupAction({ rows, action, name, busy, canMutate, run }:
           }}
         >
           <Icon size={13.5} aria-hidden />
-        </Button>
+        </v-button>
       </Tooltip>
       {pending && (
         <Modal open title={t('session.deleteAll')} onClose={cancel}
           footer={<>
-            <Button onClick={cancel}>{t('common.cancel')}</Button>
-            <Button variant="danger"
+            <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={cancel}>{t('common.cancel')}</v-button>
+            <v-button className="hb-btn hb-btn--danger hb-btn--md"
               disabled={busy || pending.connection !== current || pending.ids.some(id => !eligible.has(id))}
               onClick={() => {
                 cancel()
                 if (pending.connection === sharedProtocolClient.getConnectionSnapshot()) run(pending.ids, 'delete')
               }}>
               {t('session.confirmDelete')}
-            </Button>
+            </v-button>
           </>}>
           <Banner variant="warning">
             {t('session.deleteGroupWarning', { count: pending.ids.length, name })}

@@ -85,7 +85,7 @@ function DraftChipInner({
 
   return (
     <div className="hb-chat__chip" data-status={item.status}>
-      <button
+      <v-button
         type="button"
         className="hb-chat__chip-preview"
         title={previewTitle}
@@ -100,15 +100,15 @@ function DraftChipInner({
         }}
       >
         {info}
-      </button>
+      </v-button>
       {item.status === 'error' && onRetry && (
-        <button type="button" aria-label={t('chat.retryUpload')} onClick={onRetry}>
+        <v-button type="button" aria-label={t('chat.retryUpload')} onClick={onRetry}>
           <RotateCcwIcon size={16} />
-        </button>
+        </v-button>
       )}
-      <button type="button" aria-label={t('common.remove')} onClick={onRemove}>
+      <v-button type="button" aria-label={t('common.remove')} onClick={onRemove}>
         <CloseIcon size={16} />
-      </button>
+      </v-button>
     </div>
   )
 }
@@ -136,7 +136,7 @@ function TurnAttachmentInner({
   const { locale } = useI18n()
   const preview = usePreviewController()
   const load = useAgentsStore((s) => s.loadAttachmentBlob)
-  const thumbnail = useRef<HTMLButtonElement>(null)
+  const thumbnail = useRef<HTMLElementTagNameMap['v-button']>(null)
   const [visible, setVisible] = useState(false)
   const [blob, setBlob] = useState<Blob>()
   const [failed, setFailed] = useState(false)
@@ -207,7 +207,7 @@ function TurnAttachmentInner({
         ? '预览或下载文件'
         : 'Preview or download file'
     return (
-      <button
+      <v-button
         type="button"
         className="hb-chat__chip"
         title={fileTitle}
@@ -225,13 +225,13 @@ function TurnAttachmentInner({
             <EyeIcon size={15} />
           </>
         )}
-      </button>
+      </v-button>
     )
   }
 
   const ready = Boolean(url)
   return (
-    <button
+    <v-button
       type="button"
       ref={thumbnail}
       className={failed ? 'hb-chat__missing' : 'hb-chat__thumbnail'}
@@ -246,7 +246,7 @@ function TurnAttachmentInner({
       ) : (
         t('chat.loadingImage')
       )}
-    </button>
+    </v-button>
   )
 }
 

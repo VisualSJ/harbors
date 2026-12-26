@@ -1,6 +1,6 @@
 import './agent-picker.css'
 import type { AgentCatalogEntry, AgentPluginDiagnostic } from '@harbor/contracts'
-import { Badge, Button, EmptyState, useI18n } from '../../design-system/index.js'
+import { Badge, EmptyState, useI18n } from '../../design-system/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { formatRejectedAdapterOptions } from './selection.js'
 
@@ -26,9 +26,9 @@ export function AgentPicker({ catalog, selected, label, host = '', rejected, onS
         title={loading ? t('agentModal.discoveringTitle') : t('agentModal.noAgentsTitle')}
         description={loading ? t('agentModal.discoveringDesc') : t('agentModal.noAgentsDesc')}
         actions={!loading && (
-          <Button size="sm" variant="secondary" onClick={() => void loadCatalog()}>
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => void loadCatalog()}>
             {t('agentModal.retryDiscovery')}
-          </Button>
+          </v-button>
         )}
       />
     )
@@ -42,11 +42,11 @@ export function AgentPicker({ catalog, selected, label, host = '', rejected, onS
       {catalog.map((entry) => {
         const isSelected = entry.kind === selected?.kind
         return (
-          <button
+          <v-button
             key={entry.kind}
             type="button"
             role="radio"
-            aria-checked={isSelected}
+            aria-checked={String(isSelected)}
             className={`hb-agent-option${
               isSelected ? ' hb-agent-option--selected' : ''
             }${!entry.installed ? ' hb-agent-option--uninstalled' : ''}`}
@@ -66,11 +66,11 @@ export function AgentPicker({ catalog, selected, label, host = '', rejected, onS
               </div>
             </div>
             <span className="hb-agent-option__desc">{locale === 'zh' ? entry.descriptionZh ?? entry.description : entry.description}</span>
-          </button>
+          </v-button>
         )
       })}
       {rejectedOptions.map((item) => (
-        <button
+        <v-button
           key={item.value}
           type="button"
           disabled
@@ -81,7 +81,7 @@ export function AgentPicker({ catalog, selected, label, host = '', rejected, onS
             <span className="hb-agent-option__name">{item.label}</span>
           </div>
           <span className="hb-agent-option__desc">{item.description}</span>
-        </button>
+        </v-button>
       ))}
     </div>
   )

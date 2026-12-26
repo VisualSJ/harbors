@@ -1,4 +1,4 @@
-import { Badge, Button, useI18n, useT } from '../../design-system/index.js'
+import { Badge, useI18n, useT } from '../../design-system/index.js'
 import type { AgentApprovalModel } from '../../state-agents/index.js'
 import { formatApprovalPreview, ShieldIcon } from './chat-helpers.js'
 
@@ -32,23 +32,20 @@ export function ApprovalDock({ approvals, busy, disabled = false, onDecision }: 
                 </strong>
               </div>
               <div className="hb-chat__approval-actions">
-                <Button
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-chat__deny-btn"
                   size="sm"
-                  variant="ghost"
-                  className="hb-chat__deny-btn"
                   disabled={isDisabled}
                   onClick={() => onDecision(item.requestId, 'deny')}
                 >
                   {t('chat.deny')}
-                </Button>
-                <Button
+                </v-button>
+                <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                   size="sm"
-                  variant="primary"
                   disabled={isDisabled}
                   onClick={() => onDecision(item.requestId, 'allow')}
                 >
                   {t('chat.allow')}
-                </Button>
+                </v-button>
               </div>
             </div>
             {preview ? <pre className="hb-chat__approval-preview">{preview}</pre> : null}

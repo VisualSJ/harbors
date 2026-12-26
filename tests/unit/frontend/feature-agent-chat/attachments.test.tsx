@@ -139,7 +139,7 @@ it('renders an attachment-only bubble, enlarges the fetched image and previews/d
 
   // Clicking file attachment chip opens unified lightbox instead of blindly downloading
   await act(async () => {
-    find('button.hb-chat__chip').click()
+    find('v-button.hb-chat__chip').click()
     await Promise.resolve()
     await Promise.resolve()
   })
@@ -198,7 +198,7 @@ it('retains the filename when a history attachment is missing', async () => {
     turnId: 't', messages: [], tools: [], status: 'completed', startedAtMs: 1, attachments: [image, file]
   }} />))
   await act(async () => {
-    find('button.hb-chat__chip').click()
+    find('v-button.hb-chat__chip').click()
     await Promise.resolve()
     await Promise.resolve()
   })
@@ -249,7 +249,7 @@ it('keeps drafts separate across sessions and clears only acknowledged text', as
   send.mockResolvedValueOnce(err(createHarborError('UNAVAILABLE', 'offline')))
   await act(async () => submit().click())
   expect(input().value).toBe('')
-  const returnToInput = Array.from(document.querySelectorAll<HTMLButtonElement>('.hb-chat__optimistic-actions button'))
+  const returnToInput = Array.from(document.querySelectorAll<HTMLButtonElement>('.hb-chat__optimistic-actions :is(button, v-button)'))
     .find((btn) => btn.textContent?.includes('Return to input') || btn.textContent?.includes('退回输入框'))!
   expect(returnToInput).toBeTruthy()
   await act(async () => returnToInput.click())
@@ -288,7 +288,7 @@ it('opens large image preview modal from pending DraftChip without affecting tex
 
   // Closing preview modal via Escape keeps draft text and pending attachment intact
   await act(async () => {
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    document.querySelector('dialog[open]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   })
   expect(document.querySelector('.hb-chat__preview')).toBeNull()
   expect(input().value).toBe('Keep my draft')
@@ -308,7 +308,7 @@ it('opens large image preview modal from pending DraftChip without affecting tex
   })
   expect(document.querySelector('.hb-modal--xl')?.textContent).toContain('doc Heading')
   await act(async () => {
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    document.querySelector('dialog[open]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   })
 
   await act(async () => {

@@ -2,7 +2,8 @@ import './internal/tokens.css'
 import './internal/primitives.css'
 import './internal/materials.css'
 
-export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from './internal/Button.js'
+import './internal/elements.js'
+export { useDrawerMotion } from './internal/layer-motion.js'
 export {
   Badge,
   HOST_TONE_COUNT,
@@ -29,12 +30,10 @@ export {
   type SessionKindIconProps
 } from './internal/SessionKindIcon.js'
 export {
-  Panel,
+  PanelHeader,
   PanelHeaderSlotContext,
-  type PanelHeaderSlot,
-  type PanelProps
-} from './internal/Panel.js'
-export { SplitPane, type SplitPaneProps } from './internal/SplitPane.js'
+  type PanelHeaderSlot
+} from './internal/PanelHeader.js'
 export { ThemeToggle, type ThemeToggleProps } from './internal/ThemeToggle.js'
 export { LocaleToggle, type LocaleToggleProps } from './internal/LocaleToggle.js'
 export {
@@ -65,34 +64,17 @@ export {
   type ModalSize,
   type ModalSurface
 } from './internal/Modal.js'
-export {
-  Field,
-  Input,
-  Textarea,
-  type FieldProps,
-  type InputProps,
-  type TextareaProps
-} from './internal/FormControls.js'
-export {
-  Select,
-  getSelectTriggerClassName,
-  type SelectProps,
-  type SelectOptionItem,
-  type SelectVariant,
-  type SelectTone
-} from './internal/Select.js'
+export { Field, connectForm, resizeTextarea, type FieldProps } from './internal/FormControls.js'
 export {
   Tooltip,
-  TooltipProvider,
   type TooltipProps,
-  type TooltipProviderProps
 } from './internal/Tooltip.js'
 export {
   DropdownMenu,
-  Popover,
+  ActionSurface,
   type DropdownMenuProps,
   type DropdownMenuItemSpec,
-  type PopoverProps
+  type ActionSurfaceProps
 } from './internal/Overlays.js'
 export {
   claimOverlayFrameForNavigation,
@@ -151,4 +133,5 @@ export {
 export { HistoryPager, PastApprovals } from './internal/HistoryPager.js'
 
 export { PluginBoundary } from './internal/PluginBoundary.js'
-export { ColumnResize } from './internal/ColumnResize.js'
+export { bindSplit } from '@itharbors/ui-primitives/behaviors/split'
+export { bindSearch } from '@itharbors/ui-primitives/behaviors/search'

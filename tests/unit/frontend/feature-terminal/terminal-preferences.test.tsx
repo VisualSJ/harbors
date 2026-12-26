@@ -48,7 +48,7 @@ it('exports full harbor.terminal plugin and renders live TerminalPreview with re
     expect(sample).not.toBeNull()
     expect(sample.style.fontSize).toBe('19px')
 
-    const resetBtn = document.querySelector<HTMLButtonElement>('.hb-pref-actions button')!
+    const resetBtn = document.querySelector<HTMLButtonElement>('.hb-pref-actions :is(button, v-button)')!
     act(() => resetBtn.click())
     expect(sample.style.fontSize).toBe(`${DEFAULT_TERMINAL_PREFERENCES.fontSize}px`)
   } finally {

@@ -4,7 +4,7 @@ import {
   ChevronRightIcon,
   CloseIcon,
   FlagIcon,
-  Popover,
+  ActionSurface,
   StarIcon,
   Tooltip,
   useI18n
@@ -88,7 +88,7 @@ export function PlannedDatePopover({
   if (disabled) return tooltip ? <Tooltip content={tooltip}>{trigger}</Tooltip> : <>{trigger}</>
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       tooltip={tooltip}
       onOpenChange={(next) => {
@@ -102,44 +102,44 @@ export function PlannedDatePopover({
       trigger={trigger}
     >
       <div className="task-popover-presets">
-        <button
+        <v-button
           type="button"
           className="task-popover-preset"
-          data-active={value === today || undefined}
+          data-active={value === today ? 'true' : undefined}
           onClick={() => choose(today)}
         >
           <StarIcon size={13} fill="currentColor" className="task-icon--today" />
           <span>{l('今天', 'Today')}</span>
-        </button>
-        <button
+        </v-button>
+        <v-button
           type="button"
           className="task-popover-preset"
-          data-active={value === tomorrow || undefined}
+          data-active={value === tomorrow ? 'true' : undefined}
           onClick={() => choose(tomorrow)}
         >
           <CalendarIcon size={13} />
           <span>{l('明天', 'Tomorrow')}</span>
-        </button>
-        <button
+        </v-button>
+        <v-button
           type="button"
           className="task-popover-preset"
-          data-active={value === nextMon || undefined}
+          data-active={value === nextMon ? 'true' : undefined}
           onClick={() => choose(nextMon)}
         >
           <CalendarIcon size={13} />
           <span>{l('下周一', 'Next Mon')}</span>
-        </button>
+        </v-button>
       </div>
 
       <div className="task-mini-cal">
         <div className="task-mini-cal__head">
-          <button
+          <v-button
             type="button"
             aria-label={l('上个月', 'Previous month')}
             onClick={() => shiftMonth(-1)}
           >
             <ChevronRightIcon size={14} style={{ transform: 'rotate(180deg)' }} />
-          </button>
+          </v-button>
           <strong>
             {locale === 'zh'
               ? `${cursor.year}年${cursor.month + 1}月`
@@ -148,13 +148,13 @@ export function PlannedDatePopover({
                   year: 'numeric'
                 })}
           </strong>
-          <button
+          <v-button
             type="button"
             aria-label={l('下个月', 'Next month')}
             onClick={() => shiftMonth(1)}
           >
             <ChevronRightIcon size={14} />
-          </button>
+          </v-button>
         </div>
         <div className="task-mini-cal__weekdays">
           {weekdays.map((w) => (
@@ -163,27 +163,27 @@ export function PlannedDatePopover({
         </div>
         <div className="task-mini-cal__grid">
           {cells.map((cell) => (
-            <button
+            <v-button
               type="button"
               key={cell.dayStr}
-              data-outside={!cell.inMonth || undefined}
-              data-today={cell.dayStr === today || undefined}
-              data-selected={cell.dayStr === value || undefined}
+              data-outside={!cell.inMonth ? 'true' : undefined}
+              data-today={cell.dayStr === today ? 'true' : undefined}
+              data-selected={cell.dayStr === value ? 'true' : undefined}
               onClick={() => choose(cell.dayStr)}
             >
               {cell.dayNum}
-            </button>
+            </v-button>
           ))}
         </div>
       </div>
 
       {value && (
-        <button type="button" className="task-popover-clear" onClick={() => choose(null)}>
+        <v-button type="button" className="task-popover-clear" onClick={() => choose(null)}>
           <CloseIcon size={12} />
           <span>{l('清除计划日期', 'Clear date')}</span>
-        </button>
+        </v-button>
       )}
-    </Popover>
+    </ActionSurface>
   )
 }
 
@@ -235,7 +235,7 @@ export function DueDatePopover({
   const nextWeek = addDays(today, 7)
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       tooltip={tooltip}
       onOpenChange={(next) => {
@@ -250,44 +250,44 @@ export function DueDatePopover({
       trigger={trigger}
     >
       <div className="task-popover-presets">
-        <button
+        <v-button
           type="button"
           className="task-popover-preset"
-          data-active={selectedDay === today || undefined}
+          data-active={selectedDay === today ? 'true' : undefined}
           onClick={() => chooseDay(today)}
         >
           <FlagIcon size={13} className="task-icon--urgent" />
           <span>{l('今天截止', 'Due today')}</span>
-        </button>
-        <button
+        </v-button>
+        <v-button
           type="button"
           className="task-popover-preset"
-          data-active={selectedDay === tomorrow || undefined}
+          data-active={selectedDay === tomorrow ? 'true' : undefined}
           onClick={() => chooseDay(tomorrow)}
         >
           <FlagIcon size={13} />
           <span>{l('明天', 'Tomorrow')}</span>
-        </button>
-        <button
+        </v-button>
+        <v-button
           type="button"
           className="task-popover-preset"
-          data-active={selectedDay === nextWeek || undefined}
+          data-active={selectedDay === nextWeek ? 'true' : undefined}
           onClick={() => chooseDay(nextWeek)}
         >
           <FlagIcon size={13} />
           <span>{l('一周后', 'In 1 week')}</span>
-        </button>
+        </v-button>
       </div>
 
       <div className="task-mini-cal">
         <div className="task-mini-cal__head">
-          <button
+          <v-button
             type="button"
             aria-label={l('上个月', 'Previous month')}
             onClick={() => shiftMonth(-1)}
           >
             <ChevronRightIcon size={14} style={{ transform: 'rotate(180deg)' }} />
-          </button>
+          </v-button>
           <strong>
             {locale === 'zh'
               ? `${cursor.year}年${cursor.month + 1}月`
@@ -296,13 +296,13 @@ export function DueDatePopover({
                   year: 'numeric'
                 })}
           </strong>
-          <button
+          <v-button
             type="button"
             aria-label={l('下个月', 'Next month')}
             onClick={() => shiftMonth(1)}
           >
             <ChevronRightIcon size={14} />
-          </button>
+          </v-button>
         </div>
         <div className="task-mini-cal__weekdays">
           {weekdays.map((w) => (
@@ -311,42 +311,42 @@ export function DueDatePopover({
         </div>
         <div className="task-mini-cal__grid">
           {cells.map((cell) => (
-            <button
+            <v-button
               type="button"
               key={cell.dayStr}
-              data-outside={!cell.inMonth || undefined}
-              data-today={cell.dayStr === today || undefined}
-              data-selected={cell.dayStr === selectedDay || undefined}
+              data-outside={!cell.inMonth ? 'true' : undefined}
+              data-today={cell.dayStr === today ? 'true' : undefined}
+              data-selected={cell.dayStr === selectedDay ? 'true' : undefined}
               onClick={() => chooseDay(cell.dayStr)}
             >
               {cell.dayNum}
-            </button>
+            </v-button>
           ))}
         </div>
       </div>
 
       <div className="task-popover-hours" role="group" aria-label={l('截止时刻', 'Due time')}>
         {[12, 18, 21, 23].map((h) => (
-          <button
+          <v-button
             type="button"
             key={h}
-            data-active={hour === h || undefined}
+            data-active={hour === h ? 'true' : undefined}
             onClick={() => {
               setHour(h)
               if (selectedDay) onSelect(toTimestamp(selectedDay, h))
             }}
           >
             {h === 23 ? '23:59' : `${String(h).padStart(2, '0')}:00`}
-          </button>
+          </v-button>
         ))}
       </div>
 
       {value != null && (
-        <button type="button" className="task-popover-clear" onClick={() => { onSelect(null); setOpen(false) }}>
+        <v-button type="button" className="task-popover-clear" onClick={() => { onSelect(null); setOpen(false) }}>
           <CloseIcon size={12} />
           <span>{l('清除截止日期', 'Clear deadline')}</span>
-        </button>
+        </v-button>
       )}
-    </Popover>
+    </ActionSurface>
   )
 }

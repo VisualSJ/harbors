@@ -2,9 +2,8 @@ import { useMemo, useState } from 'react'
 import type { NodeStatus } from '@harbor/contracts'
 import {
   Badge,
-  Button,
   HostLabel,
-  Popover,
+  ActionSurface,
   ServerIcon,
   SmartphoneIcon,
   StatusDot,
@@ -74,10 +73,8 @@ export function PhonePairingButton({
           : '')
 
   return (
-    <Button
+    <v-button className={`hb-btn hb-btn--${pendingCount ? 'primary' : 'ghost'} hb-btn--sm hb-topbar__icon-btn`}
       size="sm"
-      variant={pendingCount ? 'primary' : 'ghost'}
-      className="hb-topbar__icon-btn"
       aria-label={label}
       title={label}
       onClick={() => onOpen({ section: pendingCount > 0 ? 'devices' : 'phone' })}
@@ -88,7 +85,7 @@ export function PhonePairingButton({
       <span className="hb-lan-notice" aria-live="polite">
         {pendingCount > 0 && <Badge variant="warning">{pendingCount}</Badge>}
       </span>
-    </Button>
+    </v-button>
   )
 }
 
@@ -169,17 +166,15 @@ export function NodeStatusMenu({
                     : t('conn.disconnected')
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       onOpenChange={setOpen}
       align={compact ? 'start' : 'end'}
       side={compact ? 'right' : 'top'}
       className="hb-node-status"
       trigger={
-        <Button
-          variant="ghost"
+        <v-button className={`hb-btn hb-btn--ghost hb-btn--sm ${compact ? 'hb-rail-btn hb-rail-status-btn' : 'hb-topbar__icon-btn'}`}
           size="sm"
-          className={compact ? 'hb-rail-btn hb-rail-status-btn' : 'hb-topbar__icon-btn'}
           aria-label={t('nodes.devices') + ' · ' + count}
           title={t('nodes.devices') + ' · ' + count}
         >
@@ -187,7 +182,7 @@ export function NodeStatusMenu({
             <ServerIcon size={compact ? 17 : 15} aria-hidden />
           </StatusIcon>
           {!compact && <span>{count}</span>}
-        </Button>
+        </v-button>
       }
     >
       <div className="hb-node-connections">
@@ -233,7 +228,7 @@ export function NodeStatusMenu({
           )
         })}
         <div className="hb-node-connections__actions">
-          <Button
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
             size="sm"
             onClick={() => {
               setOpen(false)
@@ -241,10 +236,10 @@ export function NodeStatusMenu({
             }}
           >
             {t('prefs.devices')}
-          </Button>
+          </v-button>
         </div>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }
 
@@ -272,17 +267,15 @@ export function RemoteHubHostMenu({
   const connMeta = connectionTone(connState, t)
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       onOpenChange={setOpen}
       align={compact ? 'start' : 'end'}
       side={compact ? 'right' : 'top'}
       className="hb-node-status"
       trigger={
-        <Button
-          variant="ghost"
+        <v-button className={`hb-btn hb-btn--ghost hb-btn--sm ${compact ? 'hb-rail-btn hb-rail-status-btn' : 'hb-topbar__icon-btn'}`}
           size="sm"
-          className={compact ? 'hb-rail-btn hb-rail-status-btn' : 'hb-topbar__icon-btn'}
           aria-label={`${t('hub.savedHostsTitle')} · ${currentLabel} · ${connMeta.label}`}
           title={`${t('hub.savedHostsTitle')} · ${currentLabel} · ${connMeta.label}`}
         >
@@ -290,7 +283,7 @@ export function RemoteHubHostMenu({
             <ServerIcon size={compact ? 17 : 15} aria-hidden />
           </StatusIcon>
           {!compact && targets.length >= 2 && <span>{targets.length}</span>}
-        </Button>
+        </v-button>
       }
     >
       <div className="hb-node-connections">
@@ -305,34 +298,32 @@ export function RemoteHubHostMenu({
               {isCurrent ? (
                 <span className="hb-node-grant">{t('hub.currentHostBadge')}</span>
               ) : (
-                <Button
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                   size="sm"
-                  variant="ghost"
                   onClick={() => {
                     setOpen(false)
                     onSelectHost(target.nodeId)
                   }}
                 >
                   {t('hub.connectHost')}
-                </Button>
+                </v-button>
               )}
             </div>
           )
         })}
         <div className="hb-node-connections__actions">
           {targets.length >= 2 && (
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"
-              variant="secondary"
               onClick={() => {
                 setOpen(false)
                 onSwitchHost()
               }}
             >
               {t('hub.switchHost')}
-            </Button>
+            </v-button>
           )}
-          <Button
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
             size="sm"
             onClick={() => {
               setOpen(false)
@@ -340,10 +331,10 @@ export function RemoteHubHostMenu({
             }}
           >
             {t('prefs.devices')}
-          </Button>
+          </v-button>
         </div>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }
 
@@ -394,10 +385,8 @@ export function ConnectionTopbarStatusWidget({
   }
 
   return (
-    <Button
+    <v-button className={`hb-btn hb-btn--${isConnected ? 'ghost' : 'secondary'} hb-btn--sm ${isConnected ? 'hb-topbar__icon-btn' : 'hb-topbar__conn-btn'}`}
       size="sm"
-      variant={isConnected ? 'ghost' : 'secondary'}
-      className={isConnected ? 'hb-topbar__icon-btn' : 'hb-topbar__conn-btn'}
       aria-label={connMeta.label}
       title={connMeta.label}
       onClick={openConnection}
@@ -406,7 +395,7 @@ export function ConnectionTopbarStatusWidget({
         <ServerIcon size={15} aria-hidden />
       </StatusIcon>
       <span className={isConnected ? 'hb-topbar__connected' : undefined}>{connMeta.label}</span>
-    </Button>
+    </v-button>
   )
 }
 
@@ -451,10 +440,10 @@ export function ConnectionRailStatusWidget({
   }
 
   const status = connectionTone(conn.state, t)
-  return <Button variant="ghost" size="sm" className="hb-rail-btn hb-rail-status-btn"
+  return <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-rail-btn hb-rail-status-btn" size="sm"
     title={status.label} aria-label={status.label} onClick={openConnection}>
     <StatusIcon tone={status.tone} pulse={status.pulse}>
       <ServerIcon size={17} aria-hidden />
     </StatusIcon>
-  </Button>
+  </v-button>
 }

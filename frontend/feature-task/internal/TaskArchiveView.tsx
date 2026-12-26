@@ -1,15 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import {
   ArchiveIcon,
   BotIcon,
-  Button,
   CloseIcon,
   ConfirmDialog,
   EmptyState,
   HostLabel,
   RotateCcwIcon,
   SearchIcon,
-  Select,
   Tooltip,
   TrashIcon,
   useI18n,
@@ -119,6 +117,7 @@ export function TaskArchiveView({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
+  const selectAllId = useId()
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [visibleLimit, setVisibleLimit] = useState(ARCHIVE_PAGE_STEP)
   const [batchDeleteConfirmOpen, setBatchDeleteConfirmOpen] = useState(false)
@@ -350,33 +349,32 @@ export function TaskArchiveView({
         <div className="task-archive__top-row">
           <div className="task-archive__segments" role="tablist" aria-label={l('任务筛选', 'Task filters')}>
             {tabs.map(([segment, label, count]) => (
-              <button key={segment} type="button" role="tab" className="task-archive__segment"
-                data-segment={segment} aria-selected={state.segment === segment}
-                data-active={state.segment === segment || undefined}
+              <v-button key={segment} type="button" role="tab" className="task-archive__segment"
+                data-segment={segment} aria-selected={String(state.segment === segment)}
+                data-active={state.segment === segment ? 'true' : undefined}
                 onClick={() => onStateChange({ segment, statusFilter: 'all', botFilter: '', tagFilter: '' })}>
-                {label} <small>{count}</small>
-              </button>
+                <span>{label}</span> <small>{count}</small>
+              </v-button>
             ))}
           </div>
 
           {state.segment === 'unarchived' && writableCount > 0 && (
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"
-              variant="secondary"
               disabled={busy}
               data-archive-all="true"
               onClick={onArchiveAllUnarchived}
             >
               <ArchiveIcon size={13} aria-hidden />
               {l(`全部归档 (${writableCount})`, `Archive all (${writableCount})`)}
-            </Button>
+            </v-button>
           )}
         </div>
 
         <div className="task-archive__filters">
           <div className="task-search task-archive__search">
             <SearchIcon size={14} aria-hidden />
-            <input
+            <v-input
               type="search"
               aria-label={l('搜索全部任务', 'Search all tasks')}
               placeholder={l(
@@ -384,89 +382,83 @@ export function TaskArchiveView({
                 'Search #id, title, description, checklist, tags…'
               )}
               value={state.query}
-              onChange={(e) => onStateChange({ query: e.target.value })}
+              oninput={(e) => onStateChange({ query: e.detail.value })}
             />
             {state.query && (
-              <button
+              <v-button
                 type="button"
                 className="task-search__close"
                 aria-label={l('清除搜索', 'Clear search')}
                 onClick={() => onStateChange({ query: '' })}
               >
                 <CloseIcon size={12} />
-              </button>
+              </v-button>
             )}
           </div>
 
           <div className="task-archive__filter-pills">
-            {state.segment !== 'todo' && state.segment !== 'in_progress' && <Select
-              variant="pill"
-              ariaLabel={l('状态筛选', 'Filter by status')}
+            {state.segment !== 'todo' && state.segment !== 'in_progress' && <v-select className="hb-select hb-select--pill"
+              aria-label={l('状态筛选', 'Filter by status')}
               value={
                 state.segment === 'unarchived' && state.statusFilter === 'open_archived'
                   ? 'all'
                   : state.statusFilter
               }
               options={statusOptions}
-              onValueChange={(v) => onStateChange({ statusFilter: v as ArchiveStatusFilter })}
+              onchange={({ detail: { value: v } }) => onStateChange({ statusFilter: v as ArchiveStatusFilter })}
             />}
 
             {availableTags.length > 0 && (
-              <Select
-                variant="pill"
-                ariaLabel={l('标签筛选', 'Filter by tag')}
+              <v-select className="hb-select hb-select--pill"
+                aria-label={l('标签筛选', 'Filter by tag')}
                 value={state.tagFilter && availableTags.includes(state.tagFilter) ? state.tagFilter : '__all__'}
                 options={tagOptions}
-                onValueChange={(v) => onStateChange({ tagFilter: v === '__all__' ? '' : v })}
+                onchange={({ detail: { value: v } }) => onStateChange({ tagFilter: v === '__all__' ? '' : v })}
               />
             )}
 
             {availableBots.length > 0 && (
-              <Select
-                variant="pill"
-                ariaLabel={l('Bot 筛选', 'Filter by Bot')}
+              <v-select className="hb-select hb-select--pill"
+                aria-label={l('Bot 筛选', 'Filter by Bot')}
                 value={
                   state.botFilter && availableBots.some((b) => b.id === state.botFilter)
                     ? state.botFilter
                     : '__all__'
                 }
                 options={botOptions}
-                onValueChange={(v) => onStateChange({ botFilter: v === '__all__' ? '' : v })}
+                onchange={({ detail: { value: v } }) => onStateChange({ botFilter: v === '__all__' ? '' : v })}
               />
             )}
 
-            <Select
-              variant="pill"
-              ariaLabel={l('排序方式', 'Sort order')}
+            <v-select className="hb-select hb-select--pill"
+              aria-label={l('排序方式', 'Sort order')}
               value={state.sortBy}
               options={sortOptions}
-              onValueChange={(v) => onStateChange({ sortBy: v as ArchiveSortMode })}
+              onchange={({ detail: { value: v } }) => onStateChange({ sortBy: v as ArchiveSortMode })}
             />
           </div>
         </div>
 
         {selectable.length > 0 && (
           <div className="task-archive__batch-bar" data-has-selection={selectedRows.length > 0 || undefined}>
-            <label className="task-archive__select-all">
-              <input
-                type="checkbox"
+            <div className="task-archive__select-all">
+              <v-checkbox id={selectAllId}
                 checked={allFilteredSelected}
                 aria-label={l('全选当前筛选任务', 'Select all filtered tasks')}
-                onChange={toggleSelectAll}
+                onchange={toggleSelectAll}
               />
-              <span>
+              <label htmlFor={selectAllId}>
                 {selectedRows.length > 0
                   ? l(`已选 ${selectedRows.length} 项`, `${selectedRows.length} selected`)
                   : l(`全选 (${selectable.length})`, `Select all (${selectable.length})`)}
-              </span>
-            </label>
+              </label>
+            </div>
 
             {selectedRows.length > 0 && (
               <div className="task-archive__batch-actions">
                 {selectedUnarchived.length > 0 && (
-                  <Button
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                     size="sm"
-                    variant="secondary"
                     disabled={busy}
                     data-batch-action="archive"
                     onClick={() => {
@@ -477,13 +469,12 @@ export function TaskArchiveView({
                   >
                     <ArchiveIcon size={13} aria-hidden />
                     {l(`批量归档 (${selectedUnarchived.length})`, `Archive (${selectedUnarchived.length})`)}
-                  </Button>
+                  </v-button>
                 )}
 
                 {selectedArchived.length > 0 && (
-                  <Button
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                     size="sm"
-                    variant="secondary"
                     disabled={busy}
                     data-batch-action="restore"
                     onClick={() => {
@@ -494,7 +485,7 @@ export function TaskArchiveView({
                   >
                     <RotateCcwIcon size={13} aria-hidden />
                     {l(`批量恢复 (${selectedArchived.length})`, `Restore (${selectedArchived.length})`)}
-                  </Button>
+                  </v-button>
                 )}
 
                 {selectedArchived.length > 0 && (
@@ -508,9 +499,8 @@ export function TaskArchiveView({
                         : undefined
                     }
                   >
-                    <Button
+                    <v-button className="hb-btn hb-btn--danger hb-btn--sm"
                       size="sm"
-                      variant="danger"
                       disabled={busy || batchDeletePlan.orderedRoots.length === 0}
                       data-batch-action="delete"
                       onClick={() => setBatchDeleteConfirmOpen(true)}
@@ -520,13 +510,13 @@ export function TaskArchiveView({
                         `批量永久删除 (${batchDeletePlan.totalDeletedCount})`,
                         `Delete permanently (${batchDeletePlan.totalDeletedCount})`
                       )}
-                    </Button>
+                    </v-button>
                   </Tooltip>
                 )}
 
-                <Button size="sm" variant="ghost" onClick={() => setSelectedKeys(new Set())}>
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => setSelectedKeys(new Set())}>
                   {l('取消选择', 'Clear')}
-                </Button>
+                </v-button>
               </div>
             )}
           </div>
@@ -548,9 +538,8 @@ export function TaskArchiveView({
             }
             actions={
               hasNarrowingCriteria ? (
-                <Button
+                <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                   size="sm"
-                  variant="secondary"
                   onClick={() =>
                     onStateChange({
                       query: '',
@@ -561,7 +550,7 @@ export function TaskArchiveView({
                   }
                 >
                   {l('重置筛选', 'Reset filters')}
-                </Button>
+                </v-button>
               ) : undefined
             }
           />
@@ -590,13 +579,12 @@ export function TaskArchiveView({
                 data-archived={row.archived || undefined}
                 data-selected={isChecked || undefined}
               >
-                <input
-                  type="checkbox"
+                <v-checkbox
                   className="task-archive__checkbox"
                   disabled={!selectableKeys.has(key)}
                   checked={isChecked}
                   aria-label={l('选择任务 ', 'Select task ') + row.title}
-                  onChange={() => toggleSelectOne(key)}
+                  onchange={() => toggleSelectOne(key)}
                 />
 
                 <span className="task-archive__status">
@@ -606,7 +594,7 @@ export function TaskArchiveView({
                   )}
                 </span>
 
-                <button
+                <v-button
                   type="button"
                   className="task-archive__title-btn"
                   data-archive-task-id={key}
@@ -626,7 +614,7 @@ export function TaskArchiveView({
                       {count.done}/{count.total}
                     </small>
                   )}
-                </button>
+                </v-button>
 
                 <span className="task-archive__meta">
                   {badge && <HostLabel name={badge.name} tone={badge.tone} offline={badge.offline} />}
@@ -651,7 +639,7 @@ export function TaskArchiveView({
                   {!row.archived && !unarchivedPoolKeys.has(key) ? null : !row.archived ? (
                     <>
                       <Tooltip content={l('重新打开', 'Reopen')}>
-                        <button
+                        <v-button
                           type="button"
                           className="task-archive__action-btn"
                           disabled={busy || rowReadOnly}
@@ -660,10 +648,10 @@ export function TaskArchiveView({
                         >
                           <RotateCcwIcon size={13} aria-hidden />
                           <span>{l('重新打开', 'Reopen')}</span>
-                        </button>
+                        </v-button>
                       </Tooltip>
                       <Tooltip content={l('归档', 'Archive')}>
-                        <button
+                        <v-button
                           type="button"
                           className="task-archive__action-btn"
                           disabled={busy || rowReadOnly}
@@ -672,13 +660,13 @@ export function TaskArchiveView({
                         >
                           <ArchiveIcon size={13} aria-hidden />
                           <span>{l('归档', 'Archive')}</span>
-                        </button>
+                        </v-button>
                       </Tooltip>
                     </>
                   ) : (
                     <>
                       <Tooltip content={l('恢复任务', 'Restore')}>
-                        <button
+                        <v-button
                           type="button"
                           className="task-archive__action-btn"
                           disabled={busy || rowReadOnly}
@@ -687,7 +675,7 @@ export function TaskArchiveView({
                         >
                           <RotateCcwIcon size={13} aria-hidden />
                           <span>{l('恢复', 'Restore')}</span>
-                        </button>
+                        </v-button>
                       </Tooltip>
                       <Tooltip
                         content={
@@ -699,7 +687,7 @@ export function TaskArchiveView({
                               )
                         }
                       >
-                        <button
+                        <v-button
                           type="button"
                           className="task-archive__action-btn task-archive__action-btn--danger"
                           disabled={busy || rowReadOnly || !delInfo.allowed}
@@ -708,7 +696,7 @@ export function TaskArchiveView({
                         >
                           <TrashIcon size={13} aria-hidden />
                           <span>{l('删除', 'Delete')}</span>
-                        </button>
+                        </v-button>
                       </Tooltip>
                     </>
                   )}
@@ -718,13 +706,13 @@ export function TaskArchiveView({
           })}
 
           {remainingCount > 0 && (
-            <button
+            <v-button
               type="button"
               className="task-archive__load-more"
               onClick={() => setVisibleLimit((n) => n + ARCHIVE_PAGE_STEP)}
             >
               {l(`加载更多（剩余 ${remainingCount} 项）`, `Load more (${remainingCount} remaining)`)}
-            </button>
+            </v-button>
           )}
         </div>
       )}

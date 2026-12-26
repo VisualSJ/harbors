@@ -65,13 +65,13 @@ describe('TerminalPane mobile parity & auxiliary key bar', () => {
       expect(document.querySelector('.hb-terminal__canvas')?.getAttribute('data-readonly')).toBe('true')
       expect(document.querySelector('.hb-terminal__keys')).toBeNull()
 
-      const takeBtn = controlBar?.querySelector('button')
+      const takeBtn = controlBar?.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')
       act(() => {
         takeBtn?.click()
       })
       expect(document.querySelector('.hb-terminal__canvas')?.getAttribute('data-readonly')).toBe('false')
       expect(document.querySelector('.hb-terminal__control')?.textContent).toContain(t('terminal.releaseControl'))
-      const keyButtons = [...document.querySelectorAll<HTMLButtonElement>('.hb-terminal__keys button')]
+      const keyButtons = [...document.querySelectorAll<HTMLButtonElement>('.hb-terminal__keys :is(button, v-button)')]
       expect(keyButtons.map(b => b.textContent)).toEqual(['Esc', 'Tab', 'Ctrl+C', '↑', '↓', '←', '→'])
     } finally {
       act(() => root.unmount())

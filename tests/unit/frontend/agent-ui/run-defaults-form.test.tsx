@@ -75,13 +75,13 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
       expect(onStatusChange).toHaveBeenLastCalledWith(false, false)
 
       // Click Restore defaults -> creates dirty draft with empty values
-      const restoreBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const restoreBtn = [...container.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.restore'))
       )!
       await act(async () => restoreBtn.click())
       expect(onStatusChange).toHaveBeenLastCalledWith(true, false)
 
-      const saveBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      const saveBtn = [...container.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find(
         (b) => b.textContent === t('common.save')
       )!
       await act(async () => {
@@ -163,29 +163,31 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
       })
 
       // Displays "Follow Codex CLI default (current: gpt-5-codex)" while allowing independent effort override
-      expect(container.textContent).toContain(
+      expect(container.querySelectorAll('v-select')[1]?.shadowRoot?.querySelector('[part=value]')?.textContent).toContain(
         t('prefs.followPluginDefault', { plugin: 'Codex CLI', value: 'gpt-5-codex' })
       )
-      const triggers = [...container.querySelectorAll<HTMLButtonElement>('.hb-radix-select__trigger')]
+      const triggers = [...container.querySelectorAll<HTMLButtonElement>('.hb-select')]
       // [0] = Agent, [1] = Model, [2] = Effort, [3] = Safety
       expect(triggers).toHaveLength(4)
 
       // Override ONLY effort to 'xhigh' while Model remains on '@inherit'
       await act(async () => {
-        triggers[2]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-        triggers[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        triggers[2]!.shadowRoot!.querySelector<HTMLElement>('[part=trigger]')!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+        )
       })
-      const xhighOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      expect(triggers[2]!.hasAttribute('open')).toBe(true)
+      const xhighOpt = [...triggers[2]!.shadowRoot!.querySelectorAll<HTMLElement>('[role="option"]')].find(
         (el) => el.textContent?.trim() === 'xhigh'
       )!
       await act(async () => {
         xhighOpt.click()
       })
       await vi.waitFor(() => {
-        expect(document.querySelector('[role="listbox"]')).toBeNull()
+        expect(document.querySelector('v-select[open]')).toBeNull()
       })
 
-      const saveBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      const saveBtn = [...container.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find(
         (b) => b.textContent === t('common.save')
       )!
       await act(async () => {

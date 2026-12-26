@@ -102,10 +102,10 @@ export function ReasoningDisclosure({
 
   return (
     <div className={`hb-chat-reasoning${inWorkBlock ? ' hb-chat-reasoning--in-workblock' : ''}`}>
-      <button
+      <v-button
         type="button"
         className={`hb-chat-row hb-chat-reasoning__trigger${open ? ' hb-chat-row--open' : ''}`}
-        aria-expanded={open}
+        aria-expanded={String(open)}
         onClick={handleToggle}
       >
         <ChevronIcon open={open} />
@@ -122,7 +122,7 @@ export function ReasoningDisclosure({
             {excerpt}
           </span>
         ) : null}
-      </button>
+      </v-button>
 
       {open ? (
         <div className="hb-chat-reasoning__body">

@@ -8,12 +8,14 @@
 
 业务模块使用[设计系统公开入口](../../frontend/design-system/index.ts)与语义变量。禁止在业务样式、组件或图标中硬编码色值。精确色值、字号和时长以 [tokens.css](../../frontend/design-system/internal/tokens.css) 为准。材质和降级见 [materials.css](../../frontend/design-system/internal/materials.css)，通用控件样式见 [primitives.css](../../frontend/design-system/internal/primitives.css)。
 
+[控件注册](../../frontend/design-system/internal/elements.ts)在首次 React 渲染前加载，JSX 类型只参与编译。主题模块把 `dark` 和 `warm` 分别映射至 `data-ui-theme` 的 `dark` 和 `light`，保留原有偏好键和终端色板。`tokens.css` 将语义变量映射到 `--ui-*`，`primitives.css` 通过公开的 `::part` 调整内层控件。两种本地包共用前端构建产物，启动时不联网加载控件、字体或主题。
+
 ## 按视觉职责选 Token
 
 | 场景 | 首选变量 | 判断依据 |
 | --- | --- | --- |
 | 外层、导航、正文 | `--bg-app`、`--bg-sidebar`、`--bg-panel`、`--bg-subtle` | 两条导航和正文靠相邻表面与细分隔线区分，避免每行再套卡片 |
-| 输入、浮层与抽屉 | `--bg-input`、`--bg-panel`、`--bg-elevated`、`--backdrop-scrim` | 输入位置稳定；所有覆盖式抽屉、移动半屏底卡与模态浮层**必须使用不透明实色表面（`--bg-panel` / `--bg-elevated`）并按需配 `--backdrop-scrim` 暗化遮罩**，严禁透明背景导致浮层文字与底下正文穿透重叠 |
+| 输入、浮层与抽屉 | `--bg-input`、`--bg-panel`、`--bg-elevated`、`--overlay-fill`、`--backdrop-scrim` | 输入位置稳定。选择列表、菜单、弹出面板、覆盖式抽屉、移动半屏底卡与模态浮层**必须使用不透明实色表面（`--bg-panel` / `--bg-elevated`）**，按需配 `--backdrop-scrim` 暗化遮罩。无论是否支持背景模糊，底层文字与轮廓均不得透出。 |
 | 悬停、选中、焦点 | `--bg-hover`、`--bg-active`、`--border-focus` | 移走鼠标后仍能识别当前对象，键盘焦点单独可见 |
 | 分隔与边界 | `--border-subtle`、`--border-default`、`--border-strong` | 列间、输入边界、强分隔依次增强 |
 | 正文与辅助文字 | `--text-primary`、`--text-secondary`、`--text-muted` | 标题和关键动作优先可读。路径、时间可弱化，错误原因不能只靠弱色 |

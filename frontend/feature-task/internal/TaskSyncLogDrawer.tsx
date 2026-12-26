@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { TaskSyncLogResponse, TaskUnmergePreview, TaskUnmergeRequest } from '@harbor/contracts'
-import { Banner, Button, Modal, useI18n } from '../../design-system/index.js'
+import { Banner, Modal, useI18n } from '../../design-system/index.js'
 import { tasks as taskApi } from '../../state-tasks/index.js'
 
 export function TaskSyncLogDrawer({
@@ -133,22 +133,20 @@ export function TaskSyncLogDrawer({
                       <span className="task-sync-log__rolled">{l('已回滚', 'Rolled back')}</span>
                     ) : (
                       <>
-                        <Button
+                        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                           size="sm"
-                          variant="ghost"
                           disabled={busy}
                           onClick={() => void openPreview({ batchId: batch.batchId })}
                         >
                           {l('回滚此批次', 'Rollback batch')}
-                        </Button>
-                        <Button
+                        </v-button>
+                        <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                           size="sm"
-                          variant="secondary"
                           disabled={busy}
                           onClick={() => void openPreview({ fromNodeId: batch.peerNodeId })}
                         >
                           {l('剥离此设备全部', 'Purge all from peer')}
-                        </Button>
+                        </v-button>
                       </>
                     )}
                   </div>
@@ -170,8 +168,7 @@ export function TaskSyncLogDrawer({
           }}
           footer={
             <>
-              <Button
-                variant="ghost"
+              <v-button className="hb-btn hb-btn--ghost hb-btn--md"
                 disabled={busy}
                 onClick={() => {
                   setPreview(null)
@@ -179,10 +176,10 @@ export function TaskSyncLogDrawer({
                 }}
               >
                 {l('取消', 'Cancel')}
-              </Button>
-              <Button variant="danger" disabled={busy} onClick={() => void executeUnmerge()}>
+              </v-button>
+              <v-button className="hb-btn hb-btn--danger hb-btn--md" disabled={busy} onClick={() => void executeUnmerge()}>
                 {l('确认断连并剥离', 'Disconnect & purge')}
-              </Button>
+              </v-button>
             </>
           }
         >
@@ -206,10 +203,9 @@ export function TaskSyncLogDrawer({
             </p>
             {preview.dirtyLocally.length > 0 ? (
               <label className="task-sync-log__check">
-                <input
-                  type="checkbox"
+                <v-checkbox
                   checked={keepDirty}
-                  onChange={(e) => setKeepDirty(e.target.checked)}
+                  onchange={(e) => setKeepDirty(e.detail.checked)}
                 />
                 <span>
                   {l(
@@ -221,10 +217,9 @@ export function TaskSyncLogDrawer({
             ) : null}
             {preview.activeLocalSessions.length > 0 ? (
               <label className="task-sync-log__check">
-                <input
-                  type="checkbox"
+                <v-checkbox
                   checked={stopSessions}
-                  onChange={(e) => setStopSessions(e.target.checked)}
+                  onchange={(e) => setStopSessions(e.detail.checked)}
                 />
                 <span>
                   {l(

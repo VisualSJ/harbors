@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, EmptyState, SearchIcon, Select, SessionKindIcon, useI18n } from '../../design-system/index.js'
+import { EmptyState, SearchIcon, SessionKindIcon, useI18n } from '../../design-system/index.js'
 import type { TaskLinkedSessionOption } from './task-view.js'
 
 type Row = TaskLinkedSessionOption
@@ -50,18 +50,21 @@ export function AllSessions({ sessions, hostName, offline, open }: {
   }
   function filter(key: 'host' | 'bot' | 'project' | 'state' | 'archive', label: string, items: Map<string, string>) {
     if (!items.size && !filters[key]) return null
-    return <Select variant="pill" ariaLabel={label} value={filters[key] || '*'}
+    return <v-select className="hb-select hb-select--pill" aria-label={label} value={filters[key] || '*'}
       options={[{ value: '*', label }, ...Array.from(items, ([value, label]) => ({ value, label }))]}
-      onValueChange={v => change({ ...(key === 'host' ? { project: '', bot: '' } : {}), [key]: v === '*' ? '' : v })} />
+      onchange={({ detail: { value } }) => change({
+        ...(key === 'host' ? { project: '', bot: '' } : {}),
+        [key]: value === '*' ? '' : value
+      })} />
   }
   return (
     <section className="task-archive task-session-list" aria-label={l('全部会话', 'All sessions')}>
       <div className="task-archive__filters">
         <div className="task-search task-archive__search">
           <SearchIcon size={14} aria-hidden />
-          <input type="search" aria-label={l('搜索全部会话', 'Search all sessions')}
+          <v-input type="search" aria-label={l('搜索全部会话', 'Search all sessions')}
             placeholder={l('搜索会话、Bot、项目或主机…', 'Search sessions, bots, projects or hosts…')}
-            value={filters.query} onChange={e => change({ query: e.target.value })} />
+            value={filters.query} oninput={e => change({ query: e.detail.value })} />
         </div>
         <div className="task-archive__filter-pills">
           {filter('host', l('全部主机', 'All hosts'), hosts)}
@@ -76,7 +79,7 @@ export function AllSessions({ sessions, hostName, offline, open }: {
       {!matches.length ? <EmptyState title={l('没有匹配的会话', 'No matching sessions')} /> :
         <div className="task-archive__list">
           {matches.slice(0, filters.limit).map(s => (
-            <button className="task-archive__row task-session-list__row" type="button" key={s.id}
+            <v-button className="task-archive__row task-session-list__row" type="button" key={s.id}
               disabled={offline(s.host) && !s.archived} onClick={() => open(s.id)}>
               <SessionKindIcon kind={s.kind} size={16} />
               <span className="task-session-list__text">
@@ -86,12 +89,12 @@ export function AllSessions({ sessions, hostName, offline, open }: {
               <span className="task-archive__arch-pill">
                 {s.archived ? l('已归档', 'Archived') : labels[state(s)]}
               </span>
-            </button>
+            </v-button>
           ))}
         </div>}
-      {filters.limit < matches.length && <Button size="sm" onClick={() => change({ limit: filters.limit + pageSize })}>
+      {filters.limit < matches.length && <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => change({ limit: filters.limit + pageSize })}>
         {l('加载更多', 'Load more')} ({matches.length - filters.limit})
-      </Button>}
+      </v-button>}
     </section>
   )
 }

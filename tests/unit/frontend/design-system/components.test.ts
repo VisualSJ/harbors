@@ -7,7 +7,6 @@ import { getBannerRole } from '../../../../frontend/design-system/internal/Banne
 import { resolveCopyButtonLabel } from '../../../../frontend/design-system/internal/CopyButton.js'
 import { getModalClassName } from '../../../../frontend/design-system/internal/Modal.js'
 import { getNextSegmentedValue, type SegmentedOption } from '../../../../frontend/design-system/internal/SegmentedControl.js'
-import { getSelectTriggerClassName } from '../../../../frontend/design-system/internal/Select.js'
 
 function hasNativeSelect(node: ts.Node): boolean {
   if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -56,16 +55,19 @@ describe('design-system primitive helpers', () => {
     expect(resolveCopyButtonLabel(true, 'Copy response', 'Response copied')).toBe('Response copied')
   })
 
-  it('computes Radix Select trigger class names for default and pill tones', () => {
-    expect(getSelectTriggerClassName()).toBe(
-      'hb-radix-select__trigger hb-radix-select__trigger--default'
-    )
-    expect(getSelectTriggerClassName('pill', 'accent')).toBe(
-      'hb-radix-select__trigger hb-radix-select__trigger--pill hb-radix-select__trigger--accent'
-    )
-    expect(getSelectTriggerClassName('pill', 'warning', { className: 'extra' })).toBe(
-      'hb-radix-select__trigger hb-radix-select__trigger--pill hb-radix-select__trigger--warning extra'
-    )
+  it('exposes distinct field, toolbar and safety tones on direct v-select hosts', () => {
+    const root = fileURLToPath(new URL('../../../../frontend/', import.meta.url))
+    const css = readFileSync(path.join(root, 'design-system/internal/primitives.css'), 'utf8')
+    expect(css).toMatch(/\.hb-select\s*\{[^}]*align-items: stretch;/)
+    expect(css).toMatch(/v-select\.hb-select::part\(trigger\)\s*\{[^}]*padding-inline:/)
+    expect(css).toMatch(/v-select\.hb-select::part\(base\)\s*\{[^}]*margin: -1px;/)
+    expect(css).toContain('.hb-select--default {')
+    expect(css).toContain('.hb-select--pill {')
+    expect(css).toContain('.hb-select[data-tone="accent"] {')
+    expect(css).toContain('.hb-select[data-tone="warning"] {')
+    const composer = readFileSync(path.join(root, 'feature-agent-chat/internal/ComposerDock.tsx'), 'utf8')
+    expect(composer).toMatch(/<v-select[^>]*hb-select--pill[^>]*data-tone=\{tone\}/)
+    expect(composer).toContain('hb-chat__config-select--model')
   })
 
   it('detects paired and self-closing native tags without flagging Select or comments', () => {
@@ -130,6 +132,10 @@ describe('design-system primitive helpers', () => {
     expect(appShellCss).toMatch(/\.hb-rail-scroll\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
     expect(appShellCss).toMatch(/\.hb-sidebar__list\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
     expect(lanCss).toMatch(/\.hb-pair\s*\{[^}]*overscroll-behavior:\s*contain;/)
+    // Coarse-pointer hit testing belongs to v-button. Never override its parts.
+    expect(tokensCss).not.toMatch(/v-button::part\(base\)[^{]*\{[^}]*pointer-events:/)
+    expect(tokensCss).toMatch(/v-button::part\(base\), v-button::part\(label\)\s*\{[^}]*display: contents;/)
+    expect(primitivesCss).toMatch(/\.hb-column-resize\s*\{[^}]*height: auto;[^}]*align-self: stretch;[^}]*touch-action: none;/)
     expect(primitivesCss).toMatch(/\.hb-modal__body\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
     expect(terminalCss).toMatch(
       /\.hb-terminal\s+\.xterm\s+\.xterm-viewport\s*\{[^}]*overscroll-behavior-y:\s*contain;/
@@ -139,7 +145,7 @@ describe('design-system primitive helpers', () => {
     )
 
     // Pure backdrop scrims block touch bleed-through
-    expect(primitivesCss).toMatch(/\.hb-modal-backdrop\s*\{[^}]*touch-action:\s*none;/)
+    expect(primitivesCss).toMatch(/\.hb-modal-positioner::backdrop\s*\{[^}]*touch-action:\s*none;/)
     expect(appShellCss).toMatch(/\.hb-session-scrim\s*\{[^}]*touch-action:\s*none;/)
     expect(appShellCss).toMatch(/\.hb-sidebar-scrim\s*\{[^}]*touch-action:\s*none;/)
     expect(agentChatCss).toMatch(/\.hb-side-drawer__backdrop\s*\{[^}]*touch-action:\s*none;/)
@@ -245,7 +251,17 @@ describe('design-system primitive helpers', () => {
     expect(offlinePill).not.toContain('data-host-tone')
   })
 
-  it('binds DropdownMenu max-height to its own Radix available-height variable and keeps desktop menu items compact (34px) while scaling coarse/mobile targets (42px)', () => {
+  it('keeps select lists, menus and popovers opaque even when backdrop blur is supported', () => {
+    const css = readFileSync(new URL('../../../../frontend/design-system/internal/materials.css', import.meta.url), 'utf8')
+    const surfaces = css.match(/\.hb-menu__content,\s*\.hb-popover__content,\s*v-select::part\(popup\)\s*\{([^}]*)\}/)?.[1]
+    expect(surfaces).toMatch(/background:[^;]*var\(--overlay-fill\);/)
+    // Include overrides in @supports and accessibility media queries.
+    const fills = [...css.matchAll(/--overlay-fill:\s*([^;]+);/g)]
+    expect(fills.length).toBeGreaterThan(0)
+    for (const [, fill] of fills) expect(fill).toMatch(/^var\(--bg-(panel|elevated)\)$/)
+  })
+
+  it('binds DropdownMenu max-height to the viewport independently of the selection list and keeps desktop menu items compact (34px) while scaling coarse/mobile targets (42px)', () => {
     const feRoot = fileURLToPath(new URL('../../../../frontend/', import.meta.url))
     const primitivesCss = readFileSync(
       path.join(feRoot, 'design-system/internal/primitives.css'),
@@ -256,19 +272,14 @@ describe('design-system primitive helpers', () => {
       'utf8'
     )
 
-    // Shared overlay group must NOT force --radix-select-content-available-height onto .hb-menu__content
-    const sharedOverlayBlock =
-      primitivesCss.match(
-        /\.hb-radix-select__content,\s*\.hb-menu__content,\s*\.hb-popover__content\s*\{[^}]*\}/
-      )?.[0] ?? ''
-    expect(sharedOverlayBlock).not.toContain('--radix-select-content-available-height')
-
-    expect(primitivesCss).toMatch(
-      /\.hb-radix-select__content\s*\{\s*max-height:\s*min\(var\(--radix-select-content-available-height,/
-    )
-    expect(primitivesCss).toMatch(
-      /\.hb-menu__content\s*\{\s*max-height:\s*min\(var\(--radix-dropdown-menu-content-available-height,\s*calc\(100dvh\s*-\s*32px\)\),\s*calc\(100dvh\s*-\s*32px\)\);/
-    )
+    const sharedOverlayBlock = primitivesCss.match(
+      /v-select::part\(popup\),\s*\.hb-menu__content,\s*\.hb-popover__content\s*\{[^}]*\}/
+    )?.[0]
+    expect(sharedOverlayBlock).toBeDefined()
+    expect(sharedOverlayBlock).not.toContain('max-height')
+    expect(sharedOverlayBlock).not.toContain('min-width')
+    expect(primitivesCss).toMatch(/v-select::part\(listbox\)\s*\{[^}]*max-height:\s*min\(320px, 50dvh\)/)
+    expect(primitivesCss).toMatch(/\.hb-menu__content\s*\{\s*max-height:\s*calc\(100dvh - 32px\);/)
 
     // Desktop fine-pointer .hb-menu__item uses compact 34px min-height, and coarse/narrow media query comes AFTER it
     const desktopMenuItemIdx = materialsCss.search(
@@ -278,7 +289,7 @@ describe('design-system primitive helpers', () => {
     expect(materialsCss).not.toContain('min-height: 40px;')
 
     const coarseMediaMatch = materialsCss.match(
-      /@media\s*\(pointer:\s*coarse\),\s*\(max-width:\s*720px\)\s*\{\s*\.hb-menu__item,\s*\.hb-radix-select__item\s*\{\s*min-height:\s*42px;\s*\}\s*\}/
+      /@media\s*\(pointer:\s*coarse\),\s*\(max-width:\s*720px\)\s*\{\s*\.hb-menu__item,\s*v-select::part\(option\)\s*\{\s*min-height:\s*42px;\s*\}\s*\}/
     )
     expect(coarseMediaMatch).not.toBeNull()
     expect(materialsCss.indexOf(coarseMediaMatch![0])).toBeGreaterThan(desktopMenuItemIdx)

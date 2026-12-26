@@ -8,7 +8,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Badge,
   Banner,
-  Button,
   EmptyState,
   Modal,
   SegmentedControl,
@@ -120,18 +119,17 @@ export function AgentLauncher({
       size="md"
       footer={
         <>
-          <Button
-            variant="secondary"
+          <v-button className="hb-btn hb-btn--secondary hb-btn--md"
             disabled={loadingExternal || busy || !connected}
             onClick={() =>
               void loadExternalSessions(workspaceId, filterKind === 'all' ? undefined : filterKind)
             }
           >
             {loadingExternal ? t('common.refreshing') : t('agentModal.importRefresh')}
-          </Button>
-          <Button variant="ghost" disabled={busy} onClick={close}>
+          </v-button>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--md" disabled={busy} onClick={close}>
             {t('common.close')}
-          </Button>
+          </v-button>
         </>
       }
     >
@@ -186,14 +184,13 @@ export function AgentLauncher({
                     {item.externalSessionId}
                   </span>
                 </div>
-                <Button
+                <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                   size="sm"
-                  variant="primary"
                   disabled={busy || !connected || !supportsStructured}
                   onClick={() => void handleImportExternal(item)}
                 >
                   {isImporting ? t('agentModal.importing') : t('agentModal.importButton')}
-                </Button>
+                </v-button>
               </div>
             )
           })}
