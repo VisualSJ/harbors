@@ -136,16 +136,19 @@ describe('project session tree', () => {
   })
 
   it('routes each menu action to its own project, includes copy-path, and omits removed project settings', () => {
-    const actions = { onTerminal: vi.fn(), onAgent: vi.fn(), canCreateAgent: true, canCreateTerminal: true }
+    const actions = { onImportExternal: vi.fn(), onTerminal: vi.fn(), onAgent: vi.fn(), canCreateAgent: true, canCreateTerminal: true }
     const menuA = projectMenu('a', actions, t, '/Users/dev/alpha')
     const menuB = projectMenu('b', actions, t, '/Users/dev/beta')
     menuB.find(item => item.id === 'terminal')!.onSelect()
     menuA.find(item => item.id === 'agent')!.onSelect()
+    menuB.find(item => item.id === 'import')!.onSelect()
+    expect(actions.onImportExternal).toHaveBeenCalledWith('b')
     expect(actions.onTerminal.mock.calls).toEqual([['b']])
     expect(actions.onAgent.mock.calls).toEqual([['a']])
     expect(menuA.find(item => item.id === 'copy-path')?.label).not.toContain('/Users/dev/alpha')
     expect(menuA.some(item => item.id === 'settings')).toBe(false)
     const disabled = projectMenu('b', { ...actions, canCreateAgent: false }, t)
+    expect(disabled.find(item => item.id === 'import')?.disabled).toBe(true)
     expect(disabled.find(item => item.id === 'agent')?.disabled).toBe(true)
     expect(disabled.find(item => item.id === 'terminal')?.disabled).toBe(false)
   })
@@ -332,7 +335,7 @@ describe('project session tree', () => {
       /\.hb-project__title-row\s+\.hb-sidebar__item-title\s*\{\s*flex:\s*1;\s*min-width:\s*0;\s*\}/
     )
 
-    // 4. Unified New Chat (ChatIcon) across projectMenu and WorkspaceEmptyState
+    // 4. New Chat belongs to the project menu
     const menuItems = projectMenu(
       'a',
       {
@@ -352,15 +355,12 @@ describe('project session tree', () => {
         activeWorkspace: alpha,
         connected: true,
         hasConnectionKey: true,
-        supportsStructured: true,
-        supportsPty: true,
         onOpenProject: vi.fn(),
         onCreateBot: vi.fn(),
-        onAddAgent: vi.fn(),
-        onAddTerminal: vi.fn()
       })
     )
-    expect(emptyWorkspaceHtml).toContain('lucide-message-square')
+    expect(emptyWorkspaceHtml).not.toContain(t('sidebar.addAgent'))
+    expect(emptyWorkspaceHtml).toContain(alpha.path)
 
     // 5. ProjectSessionRow uses SessionKindIcon (ChatIcon for native chat, BotIcon for delegated worker)
     const nativeChat: SessionRecord = {
@@ -417,8 +417,8 @@ it('keeps navigation and creation accessible before the first project exists', (
   const html = renderToStaticMarkup(createElement(WorkspaceEmptyState, {
     sidebarToggle: createElement('button', {}, 'Browse resources'),
     hasWorkspaces: false, hideTitle: true, connected: true, hasConnectionKey: true,
-    supportsStructured: false, supportsPty: false, onOpenProject: vi.fn(),
-    onCreateBot: vi.fn(), onAddAgent: vi.fn(), onAddTerminal: vi.fn()
+    onOpenProject: vi.fn(),
+    onCreateBot: vi.fn()
   }))
   expect(html).toContain('Browse resources')
   expect(html.match(/<button/g)).toHaveLength(3)

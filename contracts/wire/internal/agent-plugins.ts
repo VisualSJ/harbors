@@ -750,6 +750,12 @@ export function validateSafeOnlinePluginUrl(
   }
 }
 
+// The CLI installer never interprets a plugin-supplied command or registry.
+export function cliInstallArgs(kind: string): string[] | undefined {
+  const pkg = kind === 'codex' ? '@openai/codex' : kind === 'claude' ? '@anthropic-ai/claude-code' : undefined
+  return pkg ? ['install', '-g', pkg, '--registry=https://registry.npmjs.org'] : undefined
+}
+
 export const AgentPluginsParamsSchema = z
   .object({
     action: z
@@ -760,9 +766,16 @@ export const AgentPluginsParamsSchema = z
         'installPackage',
         'uninstall',
         'checkUpdates',
-        'installOnline'
+        'installOnline',
+        'installCli'
       ])
       .optional(),
+    confirmCli: z.literal(true).optional(),
+    expectedPackage: z.object({
+      version: z.string().min(1).max(128),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      downloadUrl: z.string().url().max(2048)
+    }).strict().optional(),
     targetPath: z.string().trim().min(1).max(4096).optional(),
     dir: z.string().trim().min(1).max(4096).optional(),
     pluginId: z.string().trim().min(1).max(128).optional(),
@@ -772,6 +785,8 @@ export const AgentPluginsParamsSchema = z
     registryUrl: z.string().trim().url().max(2048).optional()
   })
   .strict()
+  .refine(p => p.action !== 'installCli' || (p.confirmCli && !!cliInstallArgs(p.pluginId ?? '') &&
+    Object.keys(p).every(key => ['action', 'confirmCli', 'pluginId'].includes(key))))
 
 export type AgentPluginsParams = z.infer<typeof AgentPluginsParamsSchema>
 

@@ -256,8 +256,8 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
     // Recurring in_progress task is excluded from workingCount badge (only `p1` counts -> 1)
     expect(onAttentionChange).toHaveBeenLastCalledWith(1)
 
-    // Closed subtask under open parent `p1` does NOT leak into closedRoots -> bottom archive bar hidden (0 standalone closed/archived)
-    expect(el.querySelector('[data-archive-entry="true"]')).toBeNull()
+    // Closed subtask under open parent `p1` does NOT leak into closedRoots -> all tasks entry remains available
+    expect(el.querySelector('[data-archive-entry="true"]')).not.toBeNull()
 
     // Left tree hides `s-exited` on open task `p1`, showing only `s-live` and `s-attn`
     const treeSessionTitles = [...el.querySelectorAll('.task-tree__session-title')].map((n) => n.textContent)
@@ -401,9 +401,9 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
 
     await act(async () => root.render(<TaskCenter active />))
 
-    // Bottom entry shows 3 roots total (2 unarchived closed roots + 1 archived root)
+    // Bottom entry shows 4 roots total (1 open + 2 unarchived closed roots + 1 archived root)
     const entryBtn = el.querySelector<HTMLButtonElement>('[data-archive-entry="true"]')!
-    expect(entryBtn.querySelector('.task-tree__archive-count')?.textContent).toBe('3')
+    expect(entryBtn.querySelector('.task-tree__archive-count')?.textContent).toBe('4')
 
     // Sidebar search displays "(匹配 N 项)" on bottom entry and carries search term into TaskArchiveView
     await act(async () => {

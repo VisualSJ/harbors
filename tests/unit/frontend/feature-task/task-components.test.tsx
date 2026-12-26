@@ -480,8 +480,6 @@ describe('TaskTree linked session compact display & detail state color alignment
           inProgressRoots={[activeTask]}
           upcomingRoots={[]}
           todoRoots={[]}
-          closedRoots={[]}
-          archivedRoots={[]}
           today="2026-12-24"
           searching={false}
           relations={relations}

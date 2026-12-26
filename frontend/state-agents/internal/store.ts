@@ -17,6 +17,7 @@ import {
   type AgentConfigOption,
   type AgentKind,
   type AgentPluginsResult,
+  type AgentPluginOnlineUpdateEntry,
   type AgentQuotaEvent,
   type AgentQuotaSnapshot,
   type ExternalAgentSessionSummary,
@@ -138,8 +139,9 @@ export interface AgentsState extends AgentHistoryActions {
   installPluginLink: (targetPath: string, host?: string) => Promise<Result<AgentPluginsResult>>
   installPluginPackage: (packageBase64: string, host?: string) => Promise<Result<AgentPluginsResult>>
   checkPluginUpdates: (host?: string, registryUrl?: string) => Promise<Result<AgentPluginsResult>>
+  installCli: (pluginId: string, host: string) => Promise<Result<AgentPluginsResult>>
   installOnlinePlugin: (
-    pluginId: string,
+    entry: AgentPluginOnlineUpdateEntry,
     host?: string,
     registryUrl?: string
   ) => Promise<Result<AgentPluginsResult>>
@@ -1276,10 +1278,23 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       }))
     return res
   },
-  installOnlinePlugin: async (pluginId, host = '', registryUrl) => {
+  installCli: async (pluginId, host) => {
+    const input = { action: 'installCli', pluginId, confirmCli: true } as const
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    const gen = generation
+    const res = host
+      ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input, 125_000)
+      : await sharedProtocolClient.call<AgentPluginsResult>(RPC_METHOD.AGENT_PLUGINS, input, 125_000)
+    if (res.ok && gen === generation && connection === sharedProtocolClient.getConnectionSnapshot()) {
+      await get().loadPlugins(host)
+    }
+    return res
+  },
+  installOnlinePlugin: async (entry, host = '', registryUrl) => {
     const input = {
       action: 'installOnline' as const,
-      pluginId,
+      pluginId: entry.id,
+      expectedPackage: { version: entry.remoteVersion, sha256: entry.sha256, downloadUrl: entry.downloadUrl },
       ...(registryUrl ? { registryUrl } : {})
     }
     const res = host

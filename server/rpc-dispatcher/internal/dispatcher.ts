@@ -368,7 +368,11 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     )
   }
 
+  const remoteStops = new Map<string, Promise<void>>()
   const ctx: DispatcherContext = {
+    async waitForRemoteStops(ids) {
+      await Promise.all(ids.map(id => remoteStops.get(id)))
+    },
     deps,
     connections,
     control,
@@ -383,29 +387,33 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const cascadedDispatches = new Set<string>()
   deps.workers?.onCascadeStop?.((dispatches: readonly WorkerDispatch[]) => {
     for (const d of dispatches) {
+      const remoteHost = resourceHost(d.workerSessionId)
+      if (remoteHost) {
+        if (remoteStops.has(d.dispatchId)) continue
+        const sessionId = onHostId(remoteHost, d.workerSessionId)
+        const stop = async () => {
+          const parentBot = deps.botService?.get(d.botId)
+          const result = await deps.delegatePeer?.(remoteHost, {
+            action: 'stop', sessionId,
+            origin: {
+              botId: d.botId,
+              ...(parentBot?.name ? { botName: parentBot.name } : {}),
+              sessionId: d.parentSessionId
+            }
+          })
+          if (result?.sessionId === sessionId && result.status === 'interrupted') {
+            deps.workers?.resolve(d.dispatchId, true)
+          }
+        }
+        // The dispatch already records a pending stop. A transport failure leaves it retryable.
+        remoteStops.set(d.dispatchId, stop().catch(() => {}).finally(() => remoteStops.delete(d.dispatchId)))
+        continue
+      }
       if (cascadedDispatches.has(d.dispatchId)) continue
       cascadedDispatches.add(d.dispatchId)
       if (cascadedDispatches.size > 512) {
         const oldest = cascadedDispatches.values().next().value
         if (oldest) cascadedDispatches.delete(oldest)
-      }
-      const remoteHost = resourceHost(d.workerSessionId)
-      if (remoteHost) {
-        if (deps.delegatePeer) {
-          const parentBot = deps.botService?.get(d.botId)
-          void deps
-            .delegatePeer(remoteHost, {
-              action: 'stop',
-              sessionId: onHostId(remoteHost, d.workerSessionId),
-              origin: {
-                botId: d.botId,
-                ...(parentBot?.name ? { botName: parentBot.name } : {}),
-                sessionId: d.parentSessionId
-              }
-            })
-            .catch(() => {})
-        }
-        continue
       }
       const wId = d.workerSessionId
       if (deps.queues) {
@@ -984,6 +992,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (method === RPC_METHOD.MEMORY) {
           const action = asNonEmptyString(params.action)
           const targetBotId = asNonEmptyString(params.bot)
+          if (action === 'review' || action === 'repair' || action === 'restore') {
+            return deny('记忆修复仅限个人工作台')
+          }
           if (action !== 'read' && action !== 'list') {
             if (!isGenuineBotCaller || !targetBotId || targetBotId !== callerSession!.botId) {
               return deny('受管 Agent 进程无权写入或删除非本 Bot 的记忆')
@@ -1030,6 +1041,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             params.action === 'installPackage' ||
             params.action === 'uninstall' ||
             params.action === 'checkUpdates' ||
+            params.action === 'installCli' ||
             params.action === 'installOnline' ||
             params.action === 'reload')
         ) {

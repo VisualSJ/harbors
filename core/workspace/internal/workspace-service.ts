@@ -79,6 +79,13 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
   const homeDir = options.homeDir ?? os.homedir()
 
   return {
+    async currentBranch(workspaceId) {
+      const ws = storage.getWorkspace(workspaceId)
+      if (!ws || removing.has(workspaceId)) return undefined
+      const repo = await isGitRepo(ws.path)
+      return repo.ok && repo.value ? getCurrentBranch(ws.path) : ''
+    },
+
     list(): readonly WorkspaceInfo[] {
       return storage.listWorkspaces()
     },
@@ -116,7 +123,7 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
 
       const gitRepo = await isGitRepo(resolvedPath)
       if (!gitRepo.ok) return gitRepo
-      const branch = gitRepo.value ? await getCurrentBranch(resolvedPath) : 'main'
+      const branch = gitRepo.value ? await getCurrentBranch(resolvedPath) : ''
       const realResolved = await fs.realpath(resolvedPath).catch(() => resolvedPath)
       let isMainWorktree = true
       if (gitRepo.value) {

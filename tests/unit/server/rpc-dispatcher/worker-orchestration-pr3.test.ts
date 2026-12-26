@@ -68,7 +68,7 @@ function makeConn(
 }
 
 describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, task inheritance, worktrees & same-Bot cross-chat ops', () => {
-  function setupFixture() {
+  function setupFixture(offline = () => false) {
     const rootDir = makeTempDir('hb-pr3-rpc-')
     const repoDir = join(rootDir, 'project-repo')
     const unregisteredDir = join(rootDir, 'unregistered-repo')
@@ -271,6 +271,7 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       resolvePeerHost: () => REMOTE_HOST,
       delegatePeer: async (_host, input) => {
         remoteDelegateCalls.push({ action: input.action, sessionId: input.sessionId })
+        if (offline()) throw Error('Offline')
         return {
           hostId: REMOTE_HOST,
           hostName: 'Remote Mac',
@@ -472,6 +473,27 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       })
     ).result as SessionRecord
     expect(parentAfter.execution?.activeWorkerCount).toBe(0)
+  })
+
+  it('keeps failed remote stops retryable and confirms the dispatch only after acknowledgement', async () => {
+    let offline = true
+    const f = setupFixture(() => offline)
+    const bot = await f.botService.create({ name: 'Origin', agentKind: 'codex' })
+    if (!bot.ok) throw Error(bot.error.message)
+    const parent = await f.botService.createSession(bot.value.botId)
+    if (!parent.ok) throw Error(parent.error.message)
+    const parentSessionId = parent.value.sessionId
+    const d = f.workers.start({ workerSessionId: hostKey(REMOTE_HOST, 'remote'), parentSessionId,
+      botId: bot.value.botId, requestId: 'dispatch', source: 'bot', title: 'Remote', beforeSeq: 0 })
+    const stop = (id: string) => f.dispatcher.handler.onRpcRequest(f.uiConn, {
+      id, method: RPC_METHOD.WORKER_STOP, params: { parentSessionId, all: true }
+    })
+    expect((await stop('offline')).error?.code).toBe('OUTCOME_UNKNOWN')
+    expect(f.workers.openRemote()).toMatchObject([{ dispatchId: d.dispatchId, status: 'uncertain' }])
+    offline = false
+    expect((await stop('retry')).result).toMatchObject({ stoppedCount: 1 })
+    expect(f.workers.get(d.dispatchId)?.status).toBe('interrupted')
+    expect(f.workers.outbox.due()).toEqual([])
   })
 
   it('supports worker.wait barriers (--dispatch id1,id2 & --all) and worker.read cross-turn aggregation, >2MiB smart truncation, pagination & changedFiles', async () => {

@@ -227,6 +227,10 @@ export function statusLabel(t: Pick<TaskRecord, 'status'>, locale: 'zh' | 'en') 
 }
 
 export interface TaskLinkedSessionOption {
+  readonly archived?: boolean
+  readonly project?: { id: string; name: string }
+  readonly bot?: { id: string; name: string }
+  readonly agentKind?: string
   readonly id: string
   readonly host: string
   readonly title: string

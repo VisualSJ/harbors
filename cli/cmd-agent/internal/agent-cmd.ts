@@ -755,14 +755,14 @@ export async function runAgentCommand(
     if (!client.ok) return { exitCode: 1, error: client.error }
     try {
       const res = await client.value.call<{
-        items: { seq: number; endSeq: number; role: string; text: string; truncated: boolean }[]
+        items: { seq: number; endSeq: number; role: string; text: string; truncated: boolean; nextDetail?: number }[]
         nextBefore?: number
         incomplete: boolean
       }>(RPC_METHOD.SESSION_HISTORY, query)
       if (!res.ok) return { exitCode: 1, error: res.error }
       const lines = res.value.items.map(row =>
         `[#${row.seq}–${row.endSeq}] ${row.role}: ${JSON.stringify(row.text)}` +
-        (row.truncated ? ` … --detail ${row.seq} --offset ${Number(query.offset ?? 0) + row.text.length}` : ''))
+        (row.nextDetail ? ` … --detail ${row.nextDetail} --offset 0` : row.truncated ? ` … --detail ${row.seq} --offset ${Number(query.offset ?? 0) + row.text.length}` : ''))
       if (res.value.nextBefore) lines.push('More: --before ' + res.value.nextBefore)
       if (res.value.incomplete) lines.push('Incomplete history')
       return { exitCode: 0, data: res.value, text: lines.join('\n') }

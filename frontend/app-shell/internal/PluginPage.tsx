@@ -59,6 +59,10 @@ export interface PageCreateSessionRequest {
 }
 
 export interface PageSessionOption {
+  readonly archived?: boolean
+  readonly project?: { id: string; name: string }
+  readonly bot?: { id: string; name: string }
+  readonly agentKind?: string
   readonly id: string
   readonly host: string
   readonly title: string

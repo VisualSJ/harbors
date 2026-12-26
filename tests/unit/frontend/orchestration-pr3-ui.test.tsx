@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ok, RPC_METHOD, type SessionRecord } from '@harbor/contracts'
 import { pickerGroups } from '../../../frontend/app-shell/internal/SessionPicker.js'
 import { TooltipProvider } from '../../../frontend/design-system/index.js'
+import { WorkerMascotPerch } from '../../../frontend/feature-bot/index.js'
 import { AgentChatPane } from '../../../frontend/feature-agent-chat/index.js'
 import { sharedProtocolClient } from '../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../frontend/state-agents/index.js'
@@ -92,7 +93,7 @@ describe('PR 3 Frontend UX: SessionPicker dormant Worker noise reduction & idle 
     expect(completedIds).toContain('w_dormant_failed')
   })
 
-  it('renders one-click Stop active subtasks (N) button when parent Bot chat is idle waiting for child callbacks and calls worker.stop --all', async () => {
+  it('renders one-click Stop all subtasks (N) button when parent Bot chat is idle waiting for child callbacks and calls worker.stop --all', async () => {
     const callSpy = vi
       .spyOn(sharedProtocolClient, 'call')
       .mockImplementation(async (method: string) => {
@@ -156,12 +157,37 @@ describe('PR 3 Frontend UX: SessionPicker dormant Worker noise reduction & idle 
     expect(bar).not.toBeNull()
     const stopBtn = bar?.querySelector('button')
     expect(stopBtn).not.toBeNull()
-    expect(stopBtn?.textContent).toMatch(/Stop active subtasks \(2\)|停止在途子任务 \(2\)/)
+    expect(stopBtn?.textContent).toMatch(/Stop all subtasks \(2\)|停止全部子任务 \(2\)/)
 
     await act(async () => {
       stopBtn?.click()
     })
 
+    expect(callSpy).toHaveBeenCalledWith(RPC_METHOD.WORKER_STOP, {
+      parentSessionId: 'sess_parent_idle',
+      all: true
+    })
+    callSpy.mockClear()
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <AgentChatPane sessionId="sess_parent_idle" record={idleParentWithActiveChildren}
+            sessionTitle="Steward" visible focused composerPerch={
+              <WorkerMascotPerch currentSessionId="sess_parent_idle" onOpenSession={() => {}}
+                workers={['a', 'b'].map(sessionId => ({
+                  sessionId, title: sessionId, status: 'running', dispatchStatus: 'running',
+                  pendingApprovalCount: 0, updatedAtMs: 1, scopeKind: 'project',
+                  scopeLabel: 'Demo', agentKind: 'codex', relativeTime: '1m'
+                }))} />
+            } />
+        </TooltipProvider>
+      )
+    })
+    expect(document.querySelector('.hb-chat__subtask-bar')).toBeNull()
+    await act(async () => document.querySelector<HTMLButtonElement>('.hb-worker-perch')!.click())
+    const action = document.querySelector<HTMLButtonElement>('.hb-worker-popover__footer button')!
+    expect(action.textContent).toBe(stopBtn?.textContent)
+    await act(async () => action.click())
     expect(callSpy).toHaveBeenCalledWith(RPC_METHOD.WORKER_STOP, {
       parentSessionId: 'sess_parent_idle',
       all: true

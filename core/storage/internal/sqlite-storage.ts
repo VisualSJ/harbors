@@ -774,6 +774,20 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         seq => history.atOrBefore(sessionId, seq))
     },
 
+    saveBotDefaults(row, expectedAgent, nextAgent, updatedAtMs) {
+      let saved = false
+      transaction(db, () => {
+        const current = getBotStmt.get(row.id)
+        if (row.scope !== 'bot' || current?.agent_kind !== expectedAgent || !defaults.save(row)) return
+        if (nextAgent !== expectedAgent) {
+          db.prepare('UPDATE bots SET agent_kind=?, updated_at_ms=? WHERE bot_id=?')
+            .run(nextAgent, updatedAtMs, row.id)
+        }
+        saved = true
+      })
+      return saved
+    },
+
     upsertBot(bot: BotRecord): void {
       upsertBotStmt.run(
         bot.botId,

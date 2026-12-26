@@ -59,9 +59,9 @@ export function AgentPicker({ catalog, selected, label, host = '', rejected, onS
                   <Badge variant="accent">{t('agentModal.pluginBadge')}</Badge>
                 ) : null}
                 {entry.installed ? (
-                  <Badge variant="success">{t('agentModal.installedBadge')}</Badge>
+                  <Badge variant="success">{t('agent.ready')}</Badge>
                 ) : (
-                  <Badge variant="neutral">{t('agentModal.notInstalledBadge')}</Badge>
+                  <Badge variant="neutral">{t(entry.kind === 'acp' ? 'agent.configure' : 'agent.missing')}</Badge>
                 )}
               </div>
             </div>

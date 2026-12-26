@@ -591,12 +591,17 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
     expect(legacyRes.ok).toBe(true)
     if (!legacyRes.ok) return
     activeSessions.push(legacyRes.value)
-    const argRows1 = (await readFile(argvLog, 'utf8'))
-      .trim()
-      .split('\n')
-      .map((l) => JSON.parse(l) as string[])
-      .filter((a) => !a.includes('--version'))
-    expect(argRows1).toHaveLength(1)
+    // spawnStructured can resolve before the child has appended its arguments.
+    const waitForArgs = (log: string, count: number) => vi.waitFor(async () => {
+      const rows = (await readFile(log, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as string[])
+        .filter((args) => !args.includes('--version'))
+      expect(rows).toHaveLength(count)
+      return rows
+    }, { timeout: 3000 })
+    const argRows1 = await waitForArgs(argvLog, 1)
     expect(argRows1[0]).not.toContain('--effort')
 
     // 2. Unknown `--effort` startup stderr automatically retries via legacy-stream without `--effort`
@@ -617,12 +622,7 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
     expect(fallbackRes.ok).toBe(true)
     if (!fallbackRes.ok) return
     activeSessions.push(fallbackRes.value)
-    const argRows2 = (await readFile(fallbackLog, 'utf8'))
-      .trim()
-      .split('\n')
-      .map((l) => JSON.parse(l) as string[])
-      .filter((a) => !a.includes('--version'))
-    expect(argRows2).toHaveLength(2)
+    const argRows2 = await waitForArgs(fallbackLog, 2)
     expect(argRows2[0]).toContain('--effort')
     expect(argRows2[1]).not.toContain('--effort')
   })

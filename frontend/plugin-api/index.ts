@@ -23,6 +23,7 @@ export {
 } from './internal/page-slots.js'
 export {
   BotExplorerAdapter,
+  ComposerPerchAction,
   SessionHostStatusContext,
   SessionPresentation,
   WorkbenchPluginActionsContext,

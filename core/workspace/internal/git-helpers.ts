@@ -44,10 +44,10 @@ export async function getCurrentBranch(dirPath: string): Promise<string> {
     if (sym.ok && sym.stdout.trim() !== '') {
       return sym.stdout.trim()
     }
-    return 'main'
+    return ''
   }
   const branch = res.stdout.trim()
-  return branch === '' ? 'detached' : branch
+  return !branch || branch === 'HEAD' ? 'detached' : branch
 }
 
 export async function listGitWorktrees(repoPath: string): Promise<readonly string[]> {

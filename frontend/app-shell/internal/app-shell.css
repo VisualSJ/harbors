@@ -419,6 +419,24 @@
   .hb-welcome__actions .hb-btn { min-height: 36px; }
 }
 
+.hb-project-home { flex: 1; min-height: 0; overflow: auto; background: var(--bg-panel); }
+.hb-project-home article { max-width: 760px; margin-inline: auto; padding: clamp(16px, 5cqi, 40px); overflow-wrap: anywhere; }
+.hb-project-home header { display: flex; align-items: center; gap: 14px; }
+.hb-project-home h2 { flex: 1; min-width: 0; margin: 0; font-size: 21px; }
+.hb-project-home h3 { font-size: 16px; }
+.hb-project-home dl {
+  display: grid;
+  grid-template-columns: minmax(0, 28%) minmax(0, 1fr);
+  gap: 16px;
+  align-items: baseline;
+  padding-block: 22px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.hb-project-home dt { color: var(--text-muted); }
+.hb-project-home dd { margin: 0; user-select: text; }
+
 .hb-welcome {
   flex: 1;
   min-height: 0;

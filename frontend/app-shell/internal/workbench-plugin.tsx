@@ -27,6 +27,7 @@ export const ProjectExplorerAdapter = createContext<{
   readonly onSelectProject: (id: string) => void
   readonly onRemoveProject: (workspace: WorkspaceInfo) => void
   readonly onNewTerminal: (id: string) => void
+  readonly onImportExternal: (id: string) => void
   readonly onNewProjectChat: (id: string) => void
 } | null>(null)
 
@@ -53,6 +54,7 @@ function ProjectExplorer({ ctx, select }: { ctx: SessionExplorerContext; select:
     onRemove={project.onRemoveProject}
     onTerminal={project.onNewTerminal}
     onAgent={project.onNewProjectChat}
+    onImportExternal={project.onImportExternal}
   />
 }
 

@@ -1,23 +1,25 @@
 import { resolveDefaults, resourceHost, type BotRecord } from '@harbor/contracts'
 import { useCallback, useContext, useEffect, useState } from 'react'
 import {
-  Banner, BookOpenIcon, Button, ChatIcon, ChevronRightIcon, Modal, PlusIcon,
+  Banner, BookOpenIcon, Button, ChevronRightIcon, Modal,
   ScopeIcon, SettingsIcon, useOverlayHistory, useT
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
 import type { ShellBotEmptyStateContext } from '../../plugin-api/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
+import { soulSections } from './soulSections.js'
 import { BotRunPage } from './BotRunPage.js'
 import { BotSettings } from './BotSettings.js'
 import { MemoryPage } from './MemoryPage.js'
 
-type Editor = NonNullable<ShellBotEmptyStateContext['initialEditor']>
+type Editor = NonNullable<ShellBotEmptyStateContext['initialEditor']> | 'role' | 'style'
 const headings = {
-  profile: 'bot.profile', soul: 'bot.wayOfWorking', memory: 'bot.memoryButton', run: 'bot.newDefaults'
+  profile: 'bot.profile', soul: 'bot.fullSoul', role: 'bot.role', style: 'bot.wayOfWorking', memory: 'bot.memoryButton', run: 'bot.newDefaults'
 } as const
 
-function BotEditor({ bot, editor, close, hostLabel }: {
+function BotEditor({ bot, editor, close, hostLabel, offline }: {
+  offline: boolean
   bot: BotRecord
   editor: Editor
   close: () => void
@@ -60,23 +62,26 @@ function BotEditor({ bot, editor, close, hostLabel }: {
         <Button onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</Button>
         <Button variant="danger" disabled={busy} onClick={close}>{t('prefs.discard')}</Button>
       </> : undefined}>
-      <div className="hb-bot-home__editor">
+      {offline && <Banner variant="info" layout="strip">{t('nodes.hostOfflineReadonly')}</Banner>}
+      <fieldset disabled={offline} className="hb-bot-home__editor">
         {editor === 'run' ? <BotRunPage {...props} />
           : editor === 'memory' ? <MemoryPage {...props} />
-          : <BotSettings bot={bot} initialTab={editor} status={status} />}
-      </div>
+          : <BotSettings bot={bot} initialTab={editor === 'profile' ? 'profile' : 'soul'}
+              section={editor === 'role' || editor === 'style' ? editor : undefined} status={status} />}
+      </fieldset>
     </Modal>
   )
 }
 
 export function BotHome({
-  bot, hostLabel, hostOffline, canCreate, canEdit, onNewChat, onResume, initialEditor, onEditorOpened
+  bot, hostLabel, hostOffline, canEdit, initialEditor, onEditorOpened
 }: ShellBotEmptyStateContext & { bot: BotRecord }) {
   const t = useT()
   const [editor, setEditor] = useState<Editor>()
   const { botId } = bot
   const editable = Boolean(canEdit && !hostOffline)
   const snapshot = useBotsStore(s => s.memoryByBot[botId])
+  const sections = snapshot && soulSections(snapshot.soulMarkdown)
   const loading = useBotsStore(s => s.loadingMemoryByBot[botId])
   const load = useBotsStore(s => s.loadMemory)
   const error = useBotsStore(s => s.error)
@@ -93,10 +98,7 @@ export function BotHome({
     .filter(Boolean).join(' · ')
 
   useEffect(() => {
-    if (!editable) {
-      setEditor(undefined)
-      return
-    }
+    if (!editable) return
     if (initialEditor) {
       setEditor(initialEditor)
       onEditorOpened?.()
@@ -122,17 +124,22 @@ export function BotHome({
             {t('bot.editProfile')}
           </Button>
         </header>
-        <div className="hb-bot-home__actions">
-          <Button size="sm" variant="primary" disabled={!canCreate} onClick={onNewChat}>
-            <PlusIcon size={16} aria-hidden />{t('bot.newChat')}
-          </Button>
-          {onResume && <Button size="sm" disabled={hostOffline} onClick={onResume}>
-            <ChatIcon size={16} aria-hidden />{t('session.resumeRecent')}
-          </Button>}
-        </div>
-        <section>
+        {sections ? (['role', 'style'] as const).map(key => (
+          <section key={key}>
+            <div className="hb-bot-home__heading">
+              <h3>{t(headings[key])}</h3>
+              <Button size="sm" variant="ghost" disabled={!editable || loading}
+                aria-label={t('bot.editSection', { name: t(headings[key]) })} onClick={() => setEditor(key)}>
+                {t('bot.editWay')}
+              </Button>
+            </div>
+            <MarkdownContent content={sections[key].body} loadImages={false} />
+            {key === 'style' && <Button size="sm" variant="ghost" disabled={!editable || loading}
+              onClick={() => setEditor('soul')}>{t('bot.fullSoul')}</Button>}
+          </section>
+        )) : <section>
           <div className="hb-bot-home__heading">
-            <h3>{t('bot.wayOfWorking')}</h3>
+            <h3>SOUL.md</h3>
             <Button size="sm" variant="ghost" disabled={!editable || loading} onClick={() => setEditor('soul')}>
               {t('bot.editWay')}
             </Button>
@@ -144,7 +151,7 @@ export function BotHome({
                   {error} <Button size="sm" variant="ghost" onClick={() => void load(botId)}>{t('common.refresh')}</Button>
                 </Banner>
               : <p>{emptyInstructions}</p>}
-        </section>
+        </section>}
         <Button className="hb-bot-home__row" variant="ghost" disabled={!editable} onClick={() => setEditor('run')}>
           <SettingsIcon size={17} aria-hidden /><strong>{t('bot.newDefaults')}</strong>
           <span>{summary}</span><ChevronRightIcon size={16} aria-hidden />
@@ -155,7 +162,7 @@ export function BotHome({
           <ChevronRightIcon size={16} aria-hidden />
         </Button>
       </article>
-      {editor && editable && <BotEditor bot={bot} editor={editor} hostLabel={hostLabel} close={() => setEditor(undefined)} />}
+      {editor && <BotEditor offline={!editable} bot={bot} editor={editor} hostLabel={hostLabel} close={() => setEditor(undefined)} />}
     </div>
   )
 }

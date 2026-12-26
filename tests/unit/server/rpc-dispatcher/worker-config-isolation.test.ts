@@ -663,3 +663,21 @@ it('unlocks effort for Claude text engine and Codex without model, preserves plu
     safetyMode: 'plan'
   })
 })
+
+it('serializes defaults against Bot changes and rejects stale or removed targets without partial writes', async () => {
+  const { botService, storage } = createWorkerHarness()
+  const created = await botService.create({ name: 'Old', purpose: 'Old', agentKind: 'claude' })
+  if (!created.ok) throw Error(created.error.message)
+  const botId = created.value.botId
+  const row = { scope: 'bot' as const, id: botId, version: 0, values: { model: 'gpt-5-codex' } }
+  const profile = botService.update({ botId, name: 'New', purpose: 'New purpose' })
+  const switchAgent = botService.saveDefaults!(row, 'claude', 'codex')
+  expect((await profile).ok).toBe(true)
+  expect((await switchAgent).ok).toBe(true)
+  expect(botService.get(botId)).toMatchObject({ name: 'New', purpose: 'New purpose', agentKind: 'codex' })
+  expect((await botService.saveDefaults!(row, 'codex', 'claude')).ok).toBe(false)
+  expect(botService.get(botId)?.agentKind).toBe('codex')
+  expect((await botService.remove(botId)).ok).toBe(true)
+  expect((await botService.saveDefaults!(row, 'codex', 'claude')).ok).toBe(false)
+  expect(storage.defaults.list().find(r => r.id === botId)).toBeUndefined()
+})

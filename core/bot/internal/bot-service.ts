@@ -184,6 +184,22 @@ export function createBotService(options: BotServiceOptions): IBotService {
       return ok(bot)
     },
 
+    saveDefaults(row, expectedAgent, nextAgent) {
+      return withBot<void>(row.id, async (bot) => {
+        if (!storage.saveBotDefaults) return err(createHarborError('UNAVAILABLE', 'Bot settings unavailable'))
+        const updatedAtMs = Math.max(Date.now(), bot.updatedAtMs + 1)
+        if (bot.agentKind !== expectedAgent || !storage.saveBotDefaults(row, expectedAgent, nextAgent, updatedAtMs)) {
+          return err(createHarborError('CONFLICT', 'Bot settings changed on another device'))
+        }
+        if (nextAgent !== expectedAgent) {
+          eventBus.publish({ kind: 'bot', payload: {
+            type: 'bot.updated', bot: { ...bot, agentKind: nextAgent, updatedAtMs }
+          } })
+        }
+        return ok(undefined)
+      })
+    },
+
     update(input) {
       return withBot(input.botId, async (existing) => {
         const name = input.name.trim()
@@ -197,7 +213,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
         const agentChanged = nextAgentKind !== existing.agentKind
 
         let settingsChanged = false
-        if ((agentChanged && !input.skipDefaultsCleanup) || input.safetyMode !== undefined) {
+        if (agentChanged || input.safetyMode !== undefined) {
           if (storage.defaults) {
             const currentRow = storage.defaults
               .list()
@@ -205,7 +221,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
             const nextValues: import('@harbor/contracts').RunDefaults = {
               ...(currentRow?.values ?? {})
             }
-            if (agentChanged && !input.skipDefaultsCleanup) {
+            if (agentChanged) {
               delete nextValues.agent
               delete nextValues.model
               delete nextValues.effort

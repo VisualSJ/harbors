@@ -136,6 +136,10 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.method === 'turn/interrupt') {
+    if (process.env.MOCK_REJECT_INTERRUPT === '1') {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Interrupt refused' } });
+      return;
+    }
     send({ jsonrpc: '2.0', id: msg.id, result: {} });
     send({
       jsonrpc: '2.0',
@@ -490,6 +494,26 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
       expect(finishes).toHaveLength(3)
       expect(finishes[2]?.outcome).toBe('interrupted')
     })
+  })
+
+  it('propagates interrupt rejection without starting a replacement turn', async () => {
+    const dir = await makeTempDir('hb-codex-interrupt-')
+    const rpcLog = path.join(dir, 'rpc.jsonl')
+    const result = await createCodexAdapter().spawnStructured({
+      sessionId: 'reject-interrupt', workspaceId: 'ws', cwd: dir,
+      commandOverride: await createMockCodexBinary(dir),
+      env: { MOCK_RPC_LOG: rpcLog, MOCK_REJECT_INTERRUPT: '1' }
+    })
+    if (!result.ok) throw Error(result.error.message)
+    const session = result.value
+    activeSessions.push(session)
+    expect((await session.sendTurn('hang-for-interrupt')).ok).toBe(true)
+    for (const prompt of ['', 'replacement']) {
+      expect(await session.sendTurn(prompt, { interrupt: true })).toMatchObject({
+        ok: false, error: { message: 'Interrupt refused' }
+      })
+    }
+    expect((await readFile(rpcLog, 'utf8')).match(/"turn\/start"/g)).toHaveLength(1)
   })
 
   it('persists pendingApprovals across processHost detach/attachStructured and drains approvals when switched to bypass', async () => {

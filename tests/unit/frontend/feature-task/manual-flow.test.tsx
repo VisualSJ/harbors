@@ -155,7 +155,7 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
   })
   expect(db.list()[0]?.status).toBe('done')
   expect(document.querySelector('[data-archive-entry="true"]')).not.toBeNull()
-  expect(document.querySelector('[data-archive-quick="true"]')).not.toBeNull()
+  expect(document.querySelector('[data-archive-quick="true"]')).toBeNull()
   expect(document.querySelector('.task-entry .hb-badge')).toBeNull()
   expect(document.querySelector('.task-undo-toast')).not.toBeNull()
 

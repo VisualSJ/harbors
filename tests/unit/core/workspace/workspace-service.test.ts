@@ -42,6 +42,8 @@ async function createTree() {
 it('unregisters existing folders without removing files and rejects fake worktree creation', async () => {
   const { service, repoPath } = ctx
   const ws = unwrap(await service.registerExisting(repoPath))
+  expect(ws.branch).toBe('')
+  expect(await service.currentBranch!(ws.workspaceId)).toBe('')
   expect((await service.create({ repoPath, name: 'demo' })).ok).toBe(false)
   unwrap(await service.remove({ workspaceId: ws.workspaceId }))
   expect(service.list()).toEqual([])
@@ -89,4 +91,12 @@ it('reconciles interrupted removal without replaying deletes', async () => {
   await recoverWorkspaceRemovals(ctx)
   await recoverWorkspaceRemovals(ctx)
   expect(ctx.service.list()).toEqual([])
+})
+
+it('inspects the live branch without changing worktree ownership metadata', async () => {
+  await createTree()
+  const ws = unwrap(await ctx.service.registerExisting(ctx.repoPath))
+  ctx.git('switch', '-q', '-c', 'feature')
+  expect(await ctx.service.currentBranch!(ws.workspaceId)).toBe('feature')
+  expect(ctx.service.get(ws.workspaceId)?.branch).toBe('main')
 })

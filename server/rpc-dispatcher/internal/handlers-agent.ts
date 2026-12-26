@@ -328,6 +328,7 @@ export function createAgentHandlers(
         action === 'installPackage' ||
         action === 'uninstall' ||
         action === 'checkUpdates' ||
+        action === 'installCli' ||
         action === 'installOnline'
 
       if (requiresManage && !canManageLocal) {

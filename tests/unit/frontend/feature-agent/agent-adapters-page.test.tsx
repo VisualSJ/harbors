@@ -271,12 +271,15 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       expect(afterCheckText).toContain(t('prefs.adaptersHotUpdateTo', { version: '0.2.0' }))
       expect(afterCheckText).toContain('Requires Harbors >= 2.0.0')
 
-      // 3. Click [Hot-update to v0.2.0] -> triggers installOnlinePlugin('claude', '')
+      // 3. Bind the update to the exact package the user selected.
       const hotUpdateBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersHotUpdateTo', { version: '0.2.0' }))
       )!
       await act(async () => hotUpdateBtn.click())
-      expect(installOnlineSpy).toHaveBeenCalledWith('claude', '')
+      expect(installOnlineSpy).toHaveBeenCalledWith(expect.objectContaining({
+        id: 'claude', remoteVersion: '0.2.0', sha256: 'a'.repeat(64),
+        downloadUrl: 'https://itharbors.github.io/plugins/claude-0.2.0.harbor-agent'
+      }), '')
     } finally {
       act(() => root.unmount())
     }

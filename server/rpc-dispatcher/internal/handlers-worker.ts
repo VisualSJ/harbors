@@ -284,13 +284,20 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       if (source && parent !== source) {
         return conflict('Only the originating Bot conversation may stop its subtasks')
       }
-      const stoppedDispatches = workers.interruptByParent(parent)
+      const affected = workers.interruptByParent(parent)
+      await ctx.waitForRemoteStops?.(affected.map(d => d.dispatchId))
+      const stoppedDispatches = affected.filter(d => workers.get(d.dispatchId)?.status === 'interrupted')
       const refreshedParent = sessionService.getSession(parent)
       if (refreshedParent) {
         ctx.deps.eventBus.publish({
           kind: 'session',
           payload: { type: 'session.updated', session: refreshedParent }
         })
+      }
+      const pending = affected.filter(d => workers.get(d.dispatchId)?.finishedAtMs === null)
+      if (pending.length) {
+        return rpcErr(id, createHarborError('OUTCOME_UNKNOWN',
+          `已停止 ${stoppedDispatches.length} 个子任务，另有 ${pending.length} 个远端停止待确认，请核实或重试`))
       }
       return rpcOk(id, {
         parentSessionId: parent,
@@ -859,11 +866,14 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       }
       if (method === RPC_METHOD.WORKER_STOP) {
         try {
-          await ctx.deps.delegatePeer(remoteWorkerHost, {
+          const result = await ctx.deps.delegatePeer(remoteWorkerHost, {
             action: 'stop',
             sessionId: remoteSessionId,
             origin
           })
+          if (result.sessionId !== remoteSessionId || result.status !== 'interrupted') {
+            return rpcErr(id, createHarborError('OUTCOME_UNKNOWN', '远端停止待确认，请核实或重试'))
+          }
         } catch (e) {
           return conflict(e instanceof Error ? e.message : '远端停止失败')
         }

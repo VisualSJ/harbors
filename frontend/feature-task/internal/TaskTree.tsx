@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { isRecurringSchedule, resourceHost, type TaskSessionMirror } from '@harbor/contracts'
 import {
-  ArchiveIcon,
+  BoardIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -170,16 +170,11 @@ export interface TaskTreeProps {
   readonly inProgressRoots: readonly HostedTask[]
   readonly upcomingRoots: readonly HostedTask[]
   readonly todoRoots: readonly HostedTask[]
-  readonly closedRoots: readonly HostedTask[]
-  readonly archivedRoots: readonly HostedTask[]
   readonly today: string
   readonly searching: boolean
   readonly matchedKeys?: ReadonlySet<string>
   readonly archiveActive?: boolean
-  readonly closedUnarchivedRootCount?: number
-  readonly archivedRootCount?: number
   readonly matchedArchiveCount?: number
-  readonly archiveReadOnly?: boolean
   readonly creatingDraftTitle?: string
   readonly busy?: boolean
   readonly relations: ReturnType<typeof taskRelations>
@@ -197,8 +192,8 @@ export interface TaskTreeProps {
   readonly onOpen: (task: HostedTask, sessionId?: string) => void
   readonly onComplete: (task: HostedTask) => void
   readonly onReopen: (task: HostedTask) => void
+  readonly sessionsEntry?: ReactNode
   readonly onOpenArchiveView?: () => void
-  readonly onArchiveAllClosed?: () => void
 }
 
 export function TaskTree({
@@ -206,16 +201,11 @@ export function TaskTree({
   inProgressRoots,
   upcomingRoots,
   todoRoots,
-  closedRoots,
-  archivedRoots,
   today,
   searching,
   matchedKeys,
   archiveActive = false,
-  closedUnarchivedRootCount,
-  archivedRootCount,
   matchedArchiveCount,
-  archiveReadOnly = false,
   creatingDraftTitle,
   busy,
   relations,
@@ -233,8 +223,8 @@ export function TaskTree({
   onOpen,
   onComplete,
   onReopen,
-  onOpenArchiveView,
-  onArchiveAllClosed
+  sessionsEntry,
+  onOpenArchiveView
 }: TaskTreeProps) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -604,13 +594,7 @@ export function TaskTree({
   }
 
   const hasOpenTasks = inProgressRoots.length > 0 || upcomingRoots.length > 0 || todoRoots.length > 0
-  const effectiveClosedCount = closedUnarchivedRootCount ?? closedRoots.length
-  const effectiveArchivedCount = archivedRootCount ?? archivedRoots.length
-  const totalArchiveCount = effectiveClosedCount + effectiveArchivedCount
-  const showArchiveBar = Boolean(
-    onOpenArchiveView &&
-      (totalArchiveCount > 0 || archiveActive || (searching && (matchedArchiveCount ?? 0) > 0))
-  )
+  const totalCount = allRows.filter(row => !row.parent || !relations.byKey.has(taskKey(row, row.parent))).length
 
   const isInProgressExpanded = searching || inProgressOpen
   const isUpcomingExpanded = searching || upcomingOpen
@@ -685,8 +669,9 @@ export function TaskTree({
         </>
       )}
 
-      {showArchiveBar && (
+      {onOpenArchiveView && (
         <div className="task-tree__archive-bar">
+          {sessionsEntry}
           <button
             type="button"
             className="task-tree__archive-btn"
@@ -695,28 +680,16 @@ export function TaskTree({
             aria-current={archiveActive ? 'page' : undefined}
             onClick={onOpenArchiveView}
           >
-            <ArchiveIcon size={13} aria-hidden />
-            <span className="task-tree__archive-label">{l('已结束与归档', 'Closed & Archived')}</span>
+            <BoardIcon size={13} aria-hidden />
+            <span className="task-tree__archive-label">{l('全部任务', 'All tasks')}</span>
             {searching && (matchedArchiveCount ?? 0) > 0 ? (
               <small className="task-tree__archive-match">
                 {l(`(匹配 ${matchedArchiveCount} 项)`, `(${matchedArchiveCount} matches)`)}
               </small>
             ) : (
-              <small className="task-tree__archive-count">{totalArchiveCount}</small>
+              <small className="task-tree__archive-count">{totalCount}</small>
             )}
           </button>
-          {effectiveClosedCount > 0 && onArchiveAllClosed && (
-            <button
-              type="button"
-              className="task-tree__archive-quick"
-              data-archive-quick="true"
-              disabled={Boolean(busy || archiveReadOnly)}
-              title={l('归档全部未归档的已结束任务', 'Archive all closed tasks')}
-              onClick={onArchiveAllClosed}
-            >
-              {l('一键归档', 'Archive all')}
-            </button>
-          )}
         </div>
       )}
     </nav>

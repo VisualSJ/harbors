@@ -89,7 +89,8 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
   )
   const activeDefaults = creationHost ? remoteDefaults : localDefaults
   const launchRows = activeDefaults?.data?.rows ?? []
-  const launchCatalog = creationHost ? remoteDefaults.catalog : catalog
+  const snapshot = useAgentsStore(s => s.pluginsByHost[creationHost]?.snapshot)
+  const launchCatalog = creationHost ? snapshot?.catalog ?? remoteDefaults.catalog : catalog
   const structuredCatalog = launchCatalog.filter((entry) => entry.supportsStructured)
   const launchModels = activeDefaults?.data?.modelOptions
 
@@ -129,6 +130,7 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
         models={launchModels}
         defaultsRows={launchRows}
         host={creationHost}
+        hostName={creationHost ? ctx.writableHosts.find(h => h.id === creationHost)?.name : ctx.localName}
         hostField={hostField}
         open={createModalOpen}
         preferred={resolveDefaults(launchRows, {}).agent}

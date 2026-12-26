@@ -1,3 +1,4 @@
+import { ComposerPerchAction } from '../../plugin-api/index.js'
 import { QueueStrip, type QueueControl } from './QueueStrip.js'
 import {
   normalizePermissionTier,
@@ -918,6 +919,12 @@ export function ComposerDock({
     }
   }
 
+  const stopChildren = !minimalSideChat && !hostOffline && !isExited && activeChildTaskCount > 0 && onStopChildTasks ? (
+    <Button size="sm" variant="secondary" disabled={busy || Boolean(queue?.busy)} onClick={onStopChildTasks}>
+      {t('chat.stopActiveSubtasks', { count: activeChildTaskCount })}
+    </Button>
+  ) : null
+
   return (
     <div
       className="hb-chat__dock"
@@ -1025,20 +1032,13 @@ export function ComposerDock({
           </Banner>
         ) : null}
 
-        {!minimalSideChat && !hostOffline && !isExited && activeChildTaskCount > 0 && onStopChildTasks ? (
+        {!composerPerch && stopChildren ? (
           <div className="hb-chat__subtask-bar" role="status" aria-live="polite">
             <span className="hb-chat__subtask-bar-label">
               <StatusDot tone="running" pulse />
               <span>{t('chat.waitingSubtasks')}</span>
             </span>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy || Boolean(queue?.busy)}
-              onClick={onStopChildTasks}
-            >
-              {t('chat.stopActiveSubtasks', { count: activeChildTaskCount })}
-            </Button>
+            {stopChildren}
           </div>
         ) : null}
 
@@ -1062,7 +1062,9 @@ export function ComposerDock({
           }`}
           data-autocomplete-open={isMenuOpen || undefined}
         >
-          {!minimalSideChat && composerPerch ? composerPerch : null}
+          {!minimalSideChat && composerPerch ? (
+            <ComposerPerchAction.Provider value={stopChildren}>{composerPerch}</ComposerPerchAction.Provider>
+          ) : null}
           {isMenuOpen ? (
             <div
               className="hb-chat__autocomplete"

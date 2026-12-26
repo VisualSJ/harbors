@@ -1,4 +1,4 @@
-import { createHarborError, err, ok, type AgentEventEnvelope, type AgentHistoryPage, type AgentHistoryQuery } from '@harbor/contracts'
+import { sliceUtf16Safe, createHarborError, err, ok, type AgentEventEnvelope, type AgentHistoryPage, type AgentHistoryQuery } from '@harbor/contracts'
 
 // Project only human-visible conversation fields. Never serialize raw events, IDs
 // from the provider, tool payloads, approval details, or internal notices.
@@ -24,6 +24,7 @@ export function conversationHistory(
   let throughSeq = params.before ? Math.min(to, Number(params.before) - 1) : to
   const events: AgentEventEnvelope[] = []
   let incomplete = false
+  let continuation: number | undefined
   let nextBefore: number | undefined
   let turns = 0
   // Bound a sparse search even if the log contains millions of tool events.
@@ -39,13 +40,18 @@ export function conversationHistory(
         const event = item.event
         if (first && (first.type !== 'message.delta' || event.type !== 'message.delta' ||
             event.role !== 'assistant' || event.turnId !== first.turnId || event.messageId !== first.messageId)) break scan
+        // Reserve the last verified adjacent delta as a continuation cursor.
+        // Never point the caller at the next message or across a gap.
+        if (i === 3 && page.hasNewer && item === page.events.at(-1)) {
+          continuation = item.seq
+          break scan
+        }
         events.push(item)
         cursor = item.seq
         if (event.type !== 'message.delta' || event.role !== 'assistant') break scan
       }
       if (page.gaps.length) { incomplete = true; break }
       if (!page.hasNewer) break
-      if (i === 3) incomplete = true
     }
     events.reverse()
   }
@@ -91,8 +97,12 @@ export function conversationHistory(
   const selected = matches.slice(-limit)
   if (matches.length > limit) nextBefore = selected[0]!.seq
   const items = selected.map(row => {
-    const text = row.text.slice(offset, offset + (detail ? 32768 : 1500))
-    return { ...row, text, truncated: text.length + offset < row.text.length }
+    const text = sliceUtf16Safe(row.text.slice(offset), detail ? 32768 : 1500)
+    const nextDetail = continuation && offset + text.length >= row.text.length ? continuation : undefined
+    return {
+      ...row, text, truncated: Boolean(continuation) || text.length + offset < row.text.length,
+      ...(nextDetail ? { nextDetail } : {})
+    }
   })
   return ok({ items, nextBefore, incomplete })
 }

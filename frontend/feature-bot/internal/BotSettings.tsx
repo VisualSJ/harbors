@@ -1,4 +1,5 @@
 import type { BotMemorySnapshot, BotRecord } from '@harbor/contracts'
+import { soulSections } from './soulSections.js'
 import { useEffect, useRef, useState } from 'react'
 import {
   Badge,
@@ -24,13 +25,14 @@ import {
 export type BotTab = 'profile' | 'soul'
 
 interface Props {
+  readonly section?: 'role' | 'style'
   readonly bot: BotRecord
   readonly initialTab: BotTab
   readonly hidden?: boolean
   readonly status: SettingsPageProps['status']
 }
 
-export function BotSettings({ bot, initialTab, hidden = false, status }: Props) {
+export function BotSettings({ section, bot, initialTab, hidden = false, status }: Props) {
   const t = useT()
   const { locale } = useHarborLocale()
   const tab = initialTab
@@ -75,6 +77,7 @@ export function BotSettings({ bot, initialTab, hidden = false, status }: Props) 
     bot.name !== original.name ||
     bot.purpose !== original.purpose ||
     (bot.icon ?? null) !== baselineIcon
+  const part = section && files ? soulSections(files.soulMarkdown)?.[section] : undefined
   const soulChanged = Boolean(files && soul !== files.soulMarkdown)
   const dirty = profileChanged || soulChanged
   const needsFiles = !hidden && tab === 'soul' && !files
@@ -308,11 +311,11 @@ export function BotSettings({ bot, initialTab, hidden = false, status }: Props) 
             monospace
             rows={13}
             className="hb-bot-memory__editor"
-            value={soul}
+            value={part ? part.read(soul) : soul}
             disabled={saving}
             onChange={(event) => {
               setSaved(false)
-              setSoul(event.target.value)
+              setSoul(part ? part.replace(event.target.value) : event.target.value)
             }}
           />
           <p className="hb-modal-mode-hint">{t('botMemoryModal.soulHint')}</p>
