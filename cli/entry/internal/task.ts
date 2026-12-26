@@ -5,7 +5,6 @@ import {
   isRecurringSchedule,
   RPC_METHOD,
   TaskCommandSchema,
-  TaskRecurrenceSafetySchema,
   TaskRecurrenceSchema,
   TaskStatusSchema,
   TaskUnmergeRequestSchema,
@@ -186,8 +185,6 @@ function matchTaskRef(rows: readonly TaskRecord[], ref?: string): TaskRecord | u
 
 function parseCliRecurrence(
   flag: (key: string) => string | undefined,
-  nativeLaunchMode?: { agent: string; value: string },
-  allowStandaloneSafety = false
 ):
   | { readonly ok: true; readonly recurrence?: TaskRecurrence }
   | { readonly ok: false; readonly message: string } {
@@ -197,8 +194,7 @@ function parseCliRecurrence(
   const daysRaw = flag('days')?.trim()
   const domRaw = flag('day-of-month')?.trim()
   const onMissRaw = flag('on-miss')?.trim()
-  const safety = flag('safety')?.trim()
-  if (!every && !time && !timeZone && !daysRaw && !domRaw && !onMissRaw && (allowStandaloneSafety || !safety)) {
+  if (!every && !time && !timeZone && !daysRaw && !domRaw && !onMissRaw) {
     return { ok: true }
   }
   if (!every) {
@@ -264,10 +260,9 @@ function parseCliRecurrence(
     ...(time ? { timeOfDay: time } : {}),
     ...(timeZone ? { timeZone } : {}),
     ...(missedPolicy ? { missedPolicy } : {}),
-    ...(nativeLaunchMode ? { nativeLaunchMode } : safety ? { launchSafetyMode: safety } : {})
   })
   if (!parsed.success) {
-    return { ok: false, message: 'Invalid recurrence flags. Check --time HH:mm, --days 1..7, --day-of-month 1..31|last, --safety tier' }
+    return { ok: false, message: 'Invalid recurrence flags. Check --time HH:mm, --days 1..7, --day-of-month 1..31|last' }
   }
   return { ok: true, recurrence: parsed.data }
 }
@@ -317,6 +312,9 @@ export async function runTask(
     if (!flag('title')?.trim()) {
       return invalid('Use --title <title> to create a task')
     }
+  }
+  if ('native-mode' in input.flags || 'safety' in input.flags) {
+    return invalid('--safety and --native-mode are no longer supported. Tasks inherit Bot permissions. Configure permissions in Bot settings.')
   }
 
   if (sub === 'rename' || (managed && sub === 'edit')) {
@@ -431,32 +429,6 @@ export async function runTask(
   if (flag('planned') !== undefined) fields.planned = flag('planned') || null
   if (flag('due') !== undefined) fields.due = flag('due') ? Date.parse(flag('due')!) : null
   if (flag('bot') !== undefined) fields.assigneeBotId = flag('bot') || null
-  const rawNative = flag('native-mode')?.trim()
-  const separator = rawNative?.indexOf(':') ?? -1
-  const native = rawNative && separator > 0 && rawNative.slice(separator + 1).trim()
-    ? { agent: rawNative.slice(0, separator).trim(), value: rawNative.slice(separator + 1).trim() }
-    : undefined
-  if ('native-mode' in input.flags && (!native || 'safety' in input.flags ||
-      !['create', 'edit', 'schedule', 'run-now'].includes(sub) || (sub === 'schedule' && !flag('every')))) {
-    return invalid('Use --native-mode <agent>:<value> without --safety (schedule requires --every)')
-  }
-  if (native && (sub === 'create' || sub === 'edit') && !flag('every')?.trim()) {
-    fields.nativeLaunchMode = native
-    fields.launchSafetyMode = null
-  }
-  if ((sub === 'create' || sub === 'edit') && flag('safety') !== undefined && !flag('every')?.trim()) {
-    fields.nativeLaunchMode = null
-    const rawSafety = flag('safety')!.trim()
-    if (!rawSafety) {
-      fields.launchSafetyMode = null
-    } else {
-      const parsedSafety = TaskRecurrenceSafetySchema.safeParse(rawSafety)
-      if (!parsedSafety.success) {
-        return invalid('Invalid --safety. Expected plan|default|accept-edits|auto|bypass')
-      }
-      fields.launchSafetyMode = parsedSafety.data
-    }
-  }
   if ((sub === 'create' || sub === 'edit') && flag('session') !== undefined) {
     fields.sessionIds = flag('session')!
       .split(',')
@@ -494,7 +466,7 @@ export async function runTask(
   }
   const recParsed =
     sub === 'schedule' || sub === 'create' || sub === 'edit'
-      ? parseCliRecurrence(flag, native, sub === 'create' || sub === 'edit')
+      ? parseCliRecurrence(flag)
       : { ok: true as const }
   if (!recParsed.ok) return invalid(recParsed.message)
   const action =
@@ -520,8 +492,6 @@ export async function runTask(
     action,
     ...(explicitTargetRef && sub !== 'import' ? { id: explicitTargetRef } : {}),
     ...(sub === 'complete' && input.flags['end-recurrence'] ? { endRecurrence: true } : {}),
-    ...(sub === 'run-now' && native ? { runNowNativeLaunchMode: native } : {}),
-    ...(sub === 'run-now' && flag('safety') !== undefined ? { runNowSafetyMode: flag('safety') || null } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(sub === 'link' || sub === 'unlink' ? { sessionId: flag('session') } : {}),
     note: resolvedNote,

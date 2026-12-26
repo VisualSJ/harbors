@@ -397,3 +397,21 @@ it('binds settings pages to their registered owner and releases them on disable'
   expect(host.start(plugin('new-owner', { settings: [section] }))).toBeTypeOf('function')
   host.dispose()
 })
+
+it('gives only registered inspection settings a live metadata reader, without opening a panel', () => {
+  const host = new WorkbenchHost(vi.fn())
+  const section = { id: 'diagnostics', group: 'service', label: 'dev.title', Page: () => null } as const
+  const stop = host.start(plugin('diagnostic', { settings: [section], inspect: true }))!
+  host.start(plugin('other', { settings: [{ ...section, id: 'other-page' }] }))
+  host.sync('boot', [])
+  const [dev, other] = host.getSnapshot().owners
+  const inspect = host.settingsFor(dev!)[0]!.inspect!
+  expect(host.settingsFor(other!)[0]!.inspect).toBeUndefined()
+  expect(inspect().plugins.map(p => p.id)).toEqual(['diagnostic', 'other'])
+  expect(inspect().panels).toEqual([])
+  host.sync(null, [])
+  expect(() => inspect()).toThrow('FORBIDDEN')
+  host.sync('boot', [])
+  stop()
+  expect(() => inspect()).toThrow('FORBIDDEN')
+})

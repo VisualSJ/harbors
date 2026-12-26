@@ -116,6 +116,7 @@ export {
 } from './internal/CopyButton.js'
 export {
   Disclosure,
+  TreeDisclosure,
   type DisclosureProps,
   type DisclosureVariant
 } from './internal/Disclosure.js'
@@ -132,6 +133,20 @@ export {
 } from './internal/theme.js'
 export { HistoryPager, PastApprovals } from './internal/HistoryPager.js'
 
-export { PluginBoundary } from './internal/PluginBoundary.js'
+export { PluginBoundary, type PluginBoundaryProps } from './internal/PluginBoundary.js'
+export {
+  STALE_CHUNK_RELOAD_COOLDOWN_MS,
+  acquireUnloadProtection,
+  useUnloadProtection,
+  hasActiveUnloadProtection,
+  installVitePreloadErrorRecovery,
+  isDynamicChunkLoadError,
+  reloadCurrentPage,
+  resetChunkReloadStateForTest,
+  setChunkReloadHandlerForTest,
+  tryAutoReloadForStaleChunk
+} from './internal/chunk-reload.js'
 export { bindSplit } from '@itharbors/ui-primitives/behaviors/split'
-export { bindSearch } from '@itharbors/ui-primitives/behaviors/search'
+export { SessionTreeRow } from './internal/SessionTreeRow.js'
+export { ListItem, type ListItemProps } from './internal/ListItem.js'
+export { NavigationMemory, useNavigationGroup, useNavigationScroll, NavigationTree, NavigationGroup, NavigationItem, SidebarFooterItem } from './internal/NavigationTree.js'

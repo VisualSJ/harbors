@@ -630,7 +630,7 @@ it('passes full structured prompt context with upstream previews and cleans up o
   expect(kickoff).toHaveBeenCalledTimes(1)
 })
 
-it('forwards launchSafetyMode on remote Bot launch and records launchFailed to stop silent retries on error', async () => {
+it('inherits remote Bot permissions and records launchFailed to stop silent retries on error', async () => {
   const remoteHost = 'a'.repeat(64)
   const startRemoteConversation = vi
     .fn<NonNullable<TaskBotLauncher['startRemoteConversation']>>()
@@ -653,7 +653,6 @@ it('forwards launchSafetyMode on remote Bot launch and records launchFailed to s
     fields: {
       title: 'Remote audit',
       assigneeBotId: `@${remoteHost}/bot_remote`,
-      launchSafetyMode: 'plan'
     }
   })
   tasks.command({ action: 'start', id: task.id })
@@ -672,14 +671,13 @@ it('forwards launchSafetyMode on remote Bot launch and records launchFailed to s
     expect.stringMatching(/^sess_task_/),
     'Remote audit',
     'Remote audit',
-    { safetyMode: 'plan', personalOwner: true }
+    undefined
   )
 
   // Subsequent ticks must NOT keep hammering the remote host while launchError is set
   host.tick()
   expect(startRemoteConversation).toHaveBeenCalledTimes(1)
 
-  // Reopen retries and succeeds with safetyMode forwarded
   tasks.command({ action: 'reopen', id: task.id })
   host.tick()
   await vi.waitFor(() =>
@@ -930,6 +928,8 @@ it('uses per-run reservedSessionId for cross-host recurring runs so cycle 2 neve
   await vi.waitFor(() => expect(reservedIds).toHaveLength(1))
   await vi.waitFor(() => expect(tasks.list()[0]?.status).toBe('todo'))
 
+  expect(startRemoteConversation).toHaveBeenCalledWith(peer, 'bot-r', reservedIds[0],
+    expect.any(String), expect.any(String), { automated: true })
   // Cycle 2 on next day gets a distinct per-run reservedSessionId!
   clock += 24 * 3_600_000
   host.tick()

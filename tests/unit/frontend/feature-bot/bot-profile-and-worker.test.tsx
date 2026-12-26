@@ -131,6 +131,8 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
         expect(document.querySelector('.hb-bot-home')?.textContent).not.toContain(t('session.resumeRecent'))
         document.querySelector<HTMLElementTagNameMap['v-button']>('.hb-bot-home header v-button')!.click()
       })
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(page().closest('.hb-bot-page')).not.toBeNull()
       // Profile tab must NOT render duplicate safetyMode dropdown
       expect(page().textContent).not.toContain(t('bot.safetyLabel'))
 
@@ -157,6 +159,10 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
           )
         })
       }
+      await act(async () => document.querySelector<HTMLButtonElement>('.hb-bot-page .hb-dock-bar v-button')!.click())
+      expect(document.querySelector('.hb-bot-page__guard')).not.toBeNull()
+      await act(async () => document.querySelector<HTMLButtonElement>('.hb-bot-page__guard v-button')!.click())
+      expect(nameInput.value).toBe('Steward Pro')
       await reconnect(false)
       expect(page().hasAttribute('disabled')).toBe(true)
       expect(page().querySelector<HTMLElementTagNameMap['v-input']>('#bot-profile-name')!.value).toBe('Steward Pro')

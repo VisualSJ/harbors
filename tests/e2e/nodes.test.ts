@@ -547,7 +547,7 @@ it('pairs personal hosts directly during SAS pairing and preserves trust across 
     await expect(b.send(A, { op: 'workbench', method: 'diagnostics.read', params: {} })).resolves.toMatchObject({ result: { runtime: expect.any(Object) } })
     const targetBot = await a.call<BotRecord>('bot.create', { name: 'Personal task target', agentKind: 'task-fixture', safetyMode: 'plan' })
     const task = await b.call<TaskRecord>('task.change', { action: 'create', fields: {
-      title: 'Personal cross-host task', assigneeBotId: hostKey(A, targetBot.botId), launchSafetyMode: 'bypass'
+      title: 'Personal cross-host task', assigneeBotId: hostKey(A, targetBot.botId)
     } })
     await b.call('task.change', { action: 'start', id: task.id, version: task.version })
     await vi.waitFor(async () => {
@@ -555,7 +555,7 @@ it('pairs personal hosts directly during SAS pairing and preserves trust across 
       expect(current?.launchError).toBeUndefined()
       expect(current?.sessionIds?.length).toBeGreaterThan(0)
       const session = await a.call<{ launch?: { safetyMode?: string } }>('session.get', { sessionId: onHostId(A, current!.sessionIds![0]!) })
-      expect(session.launch?.safetyMode).toBe('bypass')
+      expect(session.launch?.safetyMode).toBe('plan')
     }, { timeout: 8000 })
     // Simulate the previous on-disk format, which had no local ID pin.
     const nodeDir = join(a.daemon.paths.dataDir, 'nodes')

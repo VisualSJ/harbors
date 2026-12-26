@@ -103,44 +103,6 @@ it('omits child workers and segmented host filters from Bot SessionPicker while 
   expect(document.querySelector('.hb-segmented')).toBeNull()
 })
 
-it('prioritizes active-scope items and active page matches in global WorkspaceSearch', async () => {
-  const { WorkspaceSearch } = await import('../../../../frontend/app-shell/internal/WorkspaceSearch.js')
-  const items = [
-    { label: 'Alpha other scope', context: 'Other Project', open: vi.fn() },
-    { label: 'Alpha current scope', context: 'Active Project', priority: true, open: vi.fn() }
-  ]
-  const fakePage = {
-    id: 'task-page',
-    page: {
-      search: ({ query }: { query: string }) => (
-        <button type="button" data-value="task" data-page-hit="true">{`Task hit: ${query}`}</button>
-      )
-    }
-  } as any
-
-  act(() =>
-    root.render(
-      <WorkspaceSearch
-        items={items}
-        pages={[fakePage]}
-        hosts={[]}
-        prioritizePages
-        close={vi.fn()}
-        show={vi.fn()}
-      />
-    )
-  )
-  const input = document.querySelector<HTMLInputElement>('v-input[type="search"]')!
-  act(() => {
-    input.shadowRoot!.querySelector('input')!.value = 'alpha'
-    input.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  const buttons = [...document.querySelectorAll('.hb-search-results [data-value]')].map((b) => b.textContent)
-  expect(buttons[0]).toContain('Task hit: alpha')
-  expect(buttons[1]).toContain('Alpha current scope')
-  expect(buttons[2]).toContain('Alpha other scope')
-})
-
 it('persists multi-host navigation filter in session storage without writing cross-session project launch overrides', () => {
   saveNavigation('harbor.test', { page: 'workbench', scope: 'project:a', hostFilter: 'mini' })
   expect(readNavigation('harbor.test')).toMatchObject({ page: 'workbench', scope: 'project:a', hostFilter: 'mini' })

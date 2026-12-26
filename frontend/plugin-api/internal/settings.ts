@@ -22,7 +22,16 @@ export type SettingField = {
   value: string | number | boolean
   change: (value: string) => void
 }
+export interface WorkbenchInspection {
+  readonly plugins: readonly { readonly id: string; readonly subscriptions: number }[]
+  readonly panels: readonly {
+    readonly id: string; readonly pluginId: string; readonly visible: boolean; readonly subscriptions: number
+  }[]
+}
+
 export interface SettingsPageProps {
+  readonly active?: boolean
+  readonly inspect?: () => WorkbenchInspection
   target: string
   tab?: string
   close: () => void
@@ -33,6 +42,7 @@ export interface SettingsContext {
   readonly remote: boolean
 }
 export interface SettingSection {
+  readonly inspect?: () => WorkbenchInspection
   id: string
   label: I18nKey
   group: 'device' | 'runtime' | 'service'

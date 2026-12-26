@@ -28,13 +28,11 @@ describe('ScopeRail and clickable scope row icons', () => {
     const onSelectBot = vi.fn()
     const onSelectWorkspace = vi.fn()
     const onOpenSettings = vi.fn()
-    const onSearch = vi.fn()
 
     act(() => {
       root.render(
         <>
           <ScopeRail
-            onSearch={onSearch}
             entries={[
               { id: 'bot', order: 10, label: 'Bots', icon: 'B', pending: true, count: 2, active: true, select: onSelectBot },
               { id: 'project', order: 20, label: 'Projects', icon: 'P', running: true, select: onSelectWorkspace },
@@ -71,11 +69,12 @@ describe('ScopeRail and clickable scope row icons', () => {
     act(() => wsBtn.click())
     expect(onSelectWorkspace).toHaveBeenCalledTimes(1)
 
-    expect(rail.querySelector('.hb-rail-brand[aria-label="Harbors"] svg')).not.toBeNull()
-    const search = rail.querySelector<HTMLButtonElement>('.hb-scope-rail__top :is(button, v-button)[aria-haspopup="dialog"]')!
-    expect(search.getAttribute('aria-label')).toBeTruthy()
-    act(() => search.click())
-    expect(onSearch).toHaveBeenCalledTimes(1)
+    const logo = rail.querySelector<HTMLElement>('.hb-rail-brand[aria-label="Harbors"]')!
+    expect(logo.querySelector('svg')).not.toBeNull()
+    expect(logo.getAttribute('role')).toBe('img')
+    expect(logo.hasAttribute('aria-current')).toBe(false)
+    expect(logo.closest('button, v-button, a, [role="button"], [tabindex="0"]')).toBeNull()
+    expect(rail.querySelector('.hb-scope-rail__top :is(button, v-button)')).toBeNull()
     const footerBtn = rail.querySelector<HTMLButtonElement>('.hb-rail-footer :is(button, v-button)')!
     act(() => footerBtn.click())
     expect(onOpenSettings).toHaveBeenCalledWith({ section: 'appearance', browse: true })

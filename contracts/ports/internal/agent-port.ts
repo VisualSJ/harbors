@@ -20,6 +20,7 @@ export interface StructuredAgentSpawnOptions {
   readonly cwd: string
   readonly model?: string
   readonly effort?: string
+  readonly codexNetwork?: import('../../events/index.js').CodexNetwork
   readonly safetyMode?: PermissionTier
   /** An adapter-declared native mode to apply before the first turn. */
   readonly nativeLaunchMode?: string

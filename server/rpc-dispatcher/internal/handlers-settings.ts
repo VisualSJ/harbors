@@ -45,7 +45,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           rpcErr(id, createHarborError('NOT_FOUND', 'Settings target unavailable'))
 
         const catalog = await agentSupervisor.catalog()
-        const { agent, modelAgent, model, effort, safetyMode, nativeLaunchMode } = row.values
+        const { agent, modelAgent, model, effort, safetyMode, nativeLaunchMode, codexNetwork } = row.values
 
         let targetKind: string | undefined
         let targetBot: ReturnType<NonNullable<typeof botService>['get']> | undefined
@@ -56,6 +56,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           if (
             model !== undefined ||
             effort !== undefined ||
+            codexNetwork !== undefined ||
             safetyMode !== undefined ||
             nativeLaunchMode !== undefined ||
             modelAgent !== undefined
@@ -101,6 +102,10 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           }
         }
 
+        if (codexNetwork !== undefined) {
+          if (targetKind !== 'codex' || !['restricted', 'localhost', 'enabled'].includes(codexNetwork)) return invalid()
+          normalizedValues.codexNetwork = codexNetwork
+        }
         if (targetKind) {
           const catalogEntry = catalog.find((a) => a.kind === targetKind)
           if (safetyMode && nativeLaunchMode) return invalid()
@@ -168,16 +173,18 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
         const prevRow = store.list().find((r) => r.scope === row.scope && r.id === row.id)
         const isEnablingBypass = normalizedValues.safetyMode === 'bypass'
         const isLeavingBypass = prevRow?.values.safetyMode === 'bypass' && !isEnablingBypass
-        if (isEnablingBypass && securityAudit) {
+        const networkChanged = prevRow?.values.codexNetwork !== normalizedValues.codexNetwork
+        if ((isEnablingBypass || networkChanged) && securityAudit) {
           await securityAudit.record({
             actionClass: 'privilege_increase',
             category: 'settings',
-            action: 'settings.save.bypass',
+            action: isEnablingBypass ? 'settings.save.bypass' : 'settings.save.network',
             outcome: 'allowed',
             subject: auditSubjectForConn(conn),
             target: auditTarget,
             meta: {
               scope: row.scope,
+              ...(networkChanged ? { codexNetwork: normalizedValues.codexNetwork ?? 'inherit' } : {}),
               safetyMode: normalizedValues.safetyMode,
               version: row.version
             }

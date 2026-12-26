@@ -40,28 +40,16 @@ it('allows CLI pairing approvals directly without --full-trust, tolerates legacy
   })
 })
 
-it('keeps native task, recurrence and single-run modes distinct', async () => {
-  const native = { agent: 'custom', value: 'review:quick' }
+it('rejects task permission flags before sending a command', async () => {
   const mode = { 'native-mode': 'custom:review:quick' }
   const task = (subcommand: string, flags: Record<string, string>) =>
     runTask({ subcommand, flags, positionals: subcommand === 'create' ? [] : ['123'] })
   expect((await task('edit', { ...mode, safety: 'plan' })).exitCode).toBe(2)
   expect((await task('edit', { 'native-mode': 'bad' })).exitCode).toBe(2)
   expect(call).not.toHaveBeenCalled()
-  await task('create', { ...mode, title: 'Review' })
-  expect(call).toHaveBeenLastCalledWith('task.change', expect.objectContaining({
-    fields: expect.objectContaining({ nativeLaunchMode: native, launchSafetyMode: null })
-  }))
-  await task('edit', { safety: 'plan' })
-  expect(call).toHaveBeenLastCalledWith('task.change', expect.objectContaining({
-    fields: expect.objectContaining({ nativeLaunchMode: null, launchSafetyMode: 'plan' })
-  }))
-  await task('schedule', { ...mode, every: 'daily' })
-  expect(call).toHaveBeenLastCalledWith('task.change', expect.objectContaining({
-    recurrence: expect.objectContaining({ nativeLaunchMode: native })
-  }))
-  await task('run-now', mode)
-  expect(call).toHaveBeenLastCalledWith('task.change', expect.objectContaining({
-    action: 'runNow', runNowNativeLaunchMode: native
-  }))
+  expect((await task('create', { ...mode, title: 'Review' })).exitCode).toBe(2)
+  expect((await task('edit', { safety: 'plan' })).exitCode).toBe(2)
+  expect((await task('schedule', { ...mode, every: 'daily' })).exitCode).toBe(2)
+  expect((await task('run-now', mode)).exitCode).toBe(2)
+  expect(call).not.toHaveBeenCalled()
 })

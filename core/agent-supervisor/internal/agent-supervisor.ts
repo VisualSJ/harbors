@@ -792,6 +792,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         ? undefined : explicitSafety ?? botPolicyTier ?? defaults.safetyMode
       // Capture defaults once. Later edits to Bot defaults belong to future sessions.
       const persistedSafetyMode = effectiveLaunchSafety
+      const codexNetwork = input.sideOfSessionId ? undefined : defaults.codexNetwork
 
       const preSpawnCapCheck = checkAdapterSafetyCapabilities(
         adapter.safetyCapabilities,
@@ -845,10 +846,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             createdBySessionId: null,
             createdByBotId: null,
             sideOfSessionId: input.sideOfSessionId ?? null,
-            ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.managedWorktree) && {
+            ...((effectiveModel || effectiveEffort || input.automated || codexNetwork || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.managedWorktree) && {
               launch: {
                 ...(effectiveModel ? { model: effectiveModel } : {}),
                 ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+                ...(input.automated ? { automated: true } : {}),
+                ...(codexNetwork ? { codexNetwork } : {}),
                 ...(persistedSafetyMode ? { safetyMode: persistedSafetyMode } : {}),
                 ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
                 ...(runtimeNativeMode ? { runtimeNativeMode } : {}),
@@ -892,6 +895,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           cwd: input.cwd,
           model: effectiveModel,
           effort: effectiveEffort,
+          ...(codexNetwork ? { codexNetwork } : {}),
           ...(effectiveLaunchSafety ? { safetyMode: effectiveLaunchSafety } : {}),
           ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
           isBotHome: Boolean(input.botId),
@@ -936,10 +940,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           status: hasPrompt ? 'running' : 'idle',
           botId: input.botId ?? null,
           createdBySessionId: input.createdBySessionId,
-          ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.delegatedFrom || input.managedWorktree) && {
+          ...((effectiveModel || effectiveEffort || input.automated || codexNetwork || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.delegatedFrom || input.managedWorktree) && {
             launch: {
               ...(effectiveModel ? { model: effectiveModel } : {}),
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+              ...(input.automated && { automated: true }),
+              ...(codexNetwork && { codexNetwork }),
               ...(persistedSafetyMode && { safetyMode: persistedSafetyMode }),
               ...(nativeLaunchMode && { nativeLaunchMode }),
               ...(runtimeNativeMode && { runtimeNativeMode }),
@@ -1178,6 +1184,22 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             !current.externalSessionId &&
             !current.resumable &&
             (current.status === 'dormant' || current.status === 'error')
+          // On return to a previous thread the old engine's mode was deliberately
+          // removed from history. Edit the next launch without waking the thread.
+          const awaitingHandoff = configId === 'mode' && current?.management === 'active' &&
+            current.agentMode === 'structured' && current.status === 'dormant' &&
+            current.launch?.switchedAtSeq && (current.launch.lastActiveSeq ?? 0) < current.launch.switchedAtSeq
+          if (awaitingHandoff && current.agentKind) {
+            const tier = normalizePermissionTier(value, current.agentKind)
+            const caps = agentRegistry.getAdapter(current.agentKind)?.safetyCapabilities
+            if (!tier || !caps?.enforce || !caps.supportedModes.includes(tier)) {
+              return err(createHarborError('CONFLICT', '目标 Agent 无法保证所选权限档位'))
+            }
+            const updated = sessionService.updateAgentState(sessionId, {
+              launch: { ...current.launch, safetyMode: tier, nativeLaunchMode: undefined, runtimeNativeMode: undefined }
+            })
+            return updated.ok ? ok(history.config(sessionId)) : updated
+          }
           if (
             isFreshBlank &&
             (configId === 'agent' ||
@@ -1230,6 +1252,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                   ...current.launch,
                   model: targetDefaults.model,
                   effort: targetDefaults.effort,
+                  codexNetwork: current.sideOfSessionId ? undefined : targetDefaults.codexNetwork,
                   safetyMode: nextSafetyMode,
                   nativeLaunchMode: nextNativeMode,
                   runtimeNativeMode: undefined

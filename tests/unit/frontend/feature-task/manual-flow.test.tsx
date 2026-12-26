@@ -488,7 +488,7 @@ it('starts a new Bot or Project session from Task Detail with task prompt pre-fi
     document.querySelector<HTMLButtonElement>(`[data-task-id=":${created.id}"]`)!.click()
   })
   const menuTrigger = document.querySelector<HTMLButtonElement>(
-    ':is(button, v-button)[aria-label="视图与搜索"], :is(button, v-button)[aria-label="View & search"]'
+    ':is(button, v-button)[aria-label="任务操作"], :is(button, v-button)[aria-label="Task actions"]'
   )!
   await act(async () => {
     menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))

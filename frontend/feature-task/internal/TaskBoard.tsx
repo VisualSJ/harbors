@@ -1,3 +1,4 @@
+import { TaskCompletionButton } from './TaskCompletionButton.js'
 import { useState } from 'react'
 import { isRecurringSchedule, type TaskRecord, type TaskSessionMirror, type TaskStatus } from '@harbor/contracts'
 import {
@@ -5,7 +6,6 @@ import {
   ClockIcon,
   DropdownMenu,
   MoreIcon,
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   FileTextIcon,
@@ -255,7 +255,6 @@ export function TaskBoard({
               const isClosed = t.status === 'done' || t.status === 'cancelled'
               const isRecurring = isRecurringSchedule(t.schedule)
               const writable = (canPlan?.(t) ?? true) && canEditTask(t)
-              const canToggleCheck = isClosed ? Boolean(onReopen && writable) : Boolean(onComplete && writable && !isBlocked)
               const canQuickStart = Boolean(
                 onStart &&
                   writable &&
@@ -281,41 +280,9 @@ export function TaskBoard({
                   data-status={t.status}
                   data-blocked={(!isClosed && isBlocked) || undefined}
                 >
-                  <Tooltip
-                    content={
-                      !isClosed && isBlocked
-                        ? hint?.text ?? l('等待前置任务完成', 'Waiting on prerequisites')
-                        : isClosed
-                          ? l('重新打开', 'Reopen')
-                          : isRecurring
-                            ? l('完成本期', 'Complete this cycle')
-                            : l('标记完成', 'Mark done')
-                    }
-                  >
-                    <v-button
-                      type="button"
-                      className="task-checkbox"
-                      data-checked={isClosed ? 'true' : undefined}
-                      data-blocked={(!isClosed && isBlocked) ? 'true' : undefined}
-                      disabled={!!busy || !canToggleCheck}
-                      aria-label={
-                        (isClosed
-                          ? l('重新打开', 'Reopen')
-                          : isRecurring
-                            ? l('完成本期', 'Complete this cycle')
-                            : l('标记完成', 'Mark done')) +
-                        ' ' +
-                        t.title
-                      }
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (isClosed) onReopen?.(t)
-                        else onComplete?.(t)
-                      }}
-                    >
-                      {isClosed && <CheckIcon size={11} strokeWidth={3} />}
-                    </v-button>
-                  </Tooltip>
+                  <TaskCompletionButton task={t} blocked={isBlocked} blockedHint={hint?.text}
+                    disabled={!!busy || !writable || !(isClosed ? onReopen : onComplete)}
+                    onToggle={() => isClosed ? onReopen?.(t) : onComplete?.(t)} />
 
                   <v-button
                     type="button"

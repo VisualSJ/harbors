@@ -1,3 +1,4 @@
+import { TaskCompletionButton } from './TaskCompletionButton.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   buildTaskPromptContext,
@@ -28,7 +29,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CloseIcon,
   ConfirmDialog,
   Disclosure,
   DropdownMenu,
@@ -37,7 +37,6 @@ import {
   MoreIcon,
   PlusIcon,
   RotateCcwIcon,
-  SearchIcon,
   SessionKindIcon,
   SortIcon,
   StatusDot,
@@ -49,6 +48,7 @@ import {
   type HostBadgeMeta,
   TrashIcon,
   type DropdownMenuItemSpec,
+  useUnloadProtection,
   useI18n
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
@@ -63,7 +63,6 @@ import {
   DEFAULT_ARCHIVE_VIEW_STATE,
   TaskArchiveView,
   belongsToOpenUnarchivedParent,
-  type ArchiveSegment,
   type TaskArchiveViewState
 } from './TaskArchiveView.js'
 import { TaskTree, sortOpenRootTasks, taskPath, type TaskSortMode } from './TaskTree.js'
@@ -83,7 +82,6 @@ import {
   duplicateTaskFields,
   formatTaskDate,
   formatTaskHistoryAuthor,
-  matchesTaskSearch,
   needsAttention,
   newestTaskFirst,
   recentlyUpdatedTaskFirst,
@@ -97,9 +95,8 @@ import {
   type TaskLinkedSessionOption
 } from './task-view.js'
 
-import { AllSessions } from './AllSessions.js'
 
-type TaskLayoutMode = 'list' | 'board' | 'archive' | 'sessions'
+type TaskLayoutMode = 'list' | 'board' | 'archive'
 
 function readSelection(key?: string) {
   if (!key) return
@@ -116,7 +113,7 @@ function readSelection(key?: string) {
             : undefined,
       host: id(saved.selectedHost),
       layout: (
-        saved.layout === 'sessions' || saved.layout === 'board' || saved.layout === 'archive' ? saved.layout : 'list'
+        saved.layout === 'board' || saved.layout === 'archive' ? saved.layout : 'list'
       ) as TaskLayoutMode,
       sort: (
         saved.sort === 'priority' || saved.sort === 'due' || saved.sort === 'created'
@@ -198,8 +195,6 @@ export interface Props {
     readonly host: string
     readonly icon?: string | null
     readonly agentKind?: string | null
-    readonly supportedSafetyModes?: readonly import('@harbor/contracts').PermissionTier[]
-    readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[]
   }[]
   workspaces?: readonly {
     readonly id: string
@@ -214,8 +209,6 @@ export interface Props {
     readonly targetId: string
     readonly title: string
     readonly prefillPrompt?: string
-    readonly safetyMode?: import('@harbor/contracts').PermissionTier
-    readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
   }) => Promise<Result<SessionRecord>>
   onSessionPrefill?: (sessionId: string, prompt: string | null, options?: { readonly consume?: boolean }) => void
   onOpenSettings?: (section: string) => void
@@ -248,7 +241,6 @@ export function TaskCenter({
 
   const [saved] = useState(() => readSelection(storageKey))
   const body = useRef<HTMLDivElement>(null)
-  const searchInputRef = useRef<HTMLElementTagNameMap['v-input']>(null)
   const subtaskInputRef = useRef<HTMLElementTagNameMap['v-input']>(null)
   const commentInputRef = useRef<HTMLTextAreaElement>(null)
   const sectionOpenedAtRef = useRef(0)
@@ -294,10 +286,14 @@ export function TaskCenter({
     setAddingSubtask(false)
   }
   const [inlineComment, setInlineComment] = useState('')
+  const [dirtyEdits, setDirtyEdits] = useState(false)
+  const updateDraftProtection = useCallback(() => {
+    setDirtyEdits(Array.from(drafts.current.values()).some(d =>
+      d.title !== undefined || d.description !== undefined || !!d.items || !!d.tagDraft))
+  }, [])
+  useUnloadProtection(dirtyEdits || !!subtaskDraft || Array.from(notes.current.values()).some(Boolean))
   const [addingNote, setAddingNote] = useState(false)
 
-  const [query, search] = useState('')
-  const [searchOpen, setSearchOpen] = useState(false)
   const [archiveViewState, setArchiveViewState] = useState<TaskArchiveViewState>(DEFAULT_ARCHIVE_VIEW_STATE)
   const [returnToArchive, setReturnToArchive] = useState(false)
   const returnToArchiveRef = useRef(returnToArchive)
@@ -611,18 +607,7 @@ export function TaskCenter({
       ? l('设备未连接', 'Device offline')
       : ''
 
-  const { views, progress, progressByHost, relations } = taskView(allRows, query, 'anytime', today)
-  const lowerQuery = query.trim().toLowerCase()
-  const hasCriteria = lowerQuery.length > 0
-
-  const matchedKeys = useMemo(
-    () =>
-      hasCriteria
-        ? new Set(allRows.filter((r) => matchesTaskSearch(r, lowerQuery)).map((r) => taskKey(r)))
-        : undefined,
-    [allRows, hasCriteria, lowerQuery]
-  )
-
+  const { views, progress, progressByHost, relations } = taskView(allRows, '', 'anytime', today)
   const allStandaloneClosed = useMemo(
     () =>
       allRows.filter(
@@ -653,34 +638,12 @@ export function TaskCenter({
         .sort(recentlyUpdatedTaskFirst),
     [allArchived, allArchivedKeys]
   )
-  const matchedArchiveCount = hasCriteria ? allRows.filter(row => matchesTaskSearch(row, lowerQuery)).length : 0
-
   const mirrorOptions = { sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
   const attention = descendantAttention(relations.byKey, mirrorOptions)
 
   // Build unified three-section open roots (In progress -> Scheduled -> To do)
-  const openCandidates = [...views.anytime]
+  const openCandidates = views.anytime
   const openKeys = new Set(openCandidates.map((t) => taskKey(t)))
-  if (hasCriteria) {
-    for (const row of allRows) {
-      if (row.archived || (row.status !== 'done' && row.status !== 'cancelled')) continue
-      if (!matchesTaskSearch(row, lowerQuery)) continue
-      let pid = row.parent
-      const seen = new Set([taskKey(row)])
-      while (pid) {
-        const pKey = taskKey(row, pid)
-        if (seen.has(pKey)) break
-        seen.add(pKey)
-        const p = relations.byKey.get(pKey)
-        if (!p || p.archived) break
-        if ((p.status === 'todo' || p.status === 'in_progress') && !openKeys.has(pKey)) {
-          openKeys.add(pKey)
-          openCandidates.push(p)
-        }
-        pid = p.parent
-      }
-    }
-  }
   const openRootsRaw = openCandidates.filter((t) => !t.parent || !openKeys.has(taskKey(t, t.parent)))
   const {
     inProgress: inProgressRoots,
@@ -692,17 +655,6 @@ export function TaskCenter({
     sortMode
   })
   const orderedOpenRoots = [...inProgressRoots, ...upcomingRoots, ...todoRoots]
-
-  const standaloneLogbook = views.logbook.filter((t) => !belongsToOpenUnarchivedParent(t, relations.byKey))
-  const closedKeys = new Set(standaloneLogbook.map((t) => taskKey(t)))
-  const closedRoots = standaloneLogbook
-    .filter((t) => !t.parent || !closedKeys.has(taskKey(t, t.parent)))
-    .sort(recentlyUpdatedTaskFirst)
-
-  const archivedKeys = new Set(views.archive.map((t) => taskKey(t)))
-  const archivedRoots = views.archive
-    .filter((t) => !t.parent || !archivedKeys.has(taskKey(t, t.parent)))
-    .sort(recentlyUpdatedTaskFirst)
 
   const openRootsRef = useRef(orderedOpenRoots)
   openRootsRef.current = orderedOpenRoots
@@ -718,7 +670,7 @@ export function TaskCenter({
     selection && allRows.find((row) => row.id === selection.id && (row.host ?? '') === selection.host)
   const isCreateCanvas = Boolean(viewingCreate && creating)
   const selected = !isCreateCanvas
-    ? explicitSelected ?? orderedOpenRoots[0] ?? closedRoots[0] ?? archivedRoots[0]
+    ? explicitSelected ?? orderedOpenRoots[0] ?? allClosedRoots[0] ?? allArchivedRoots[0]
     : undefined
   const selectedKeyRef = useRef<string | null>(null)
   selectedKeyRef.current = selected ? taskKey(selected) : null
@@ -783,17 +735,12 @@ export function TaskCenter({
   const clearSelectionRef = useRef(clearSelection)
   clearSelectionRef.current = clearSelection
 
-  function openArchiveView(options?: { segment?: ArchiveSegment; transferSearch?: boolean }) {
+  function openArchiveView() {
     setNavigationError('')
     setViewingCreate(false)
     setReturnToArchive(false)
     if (selection?.sessionId) clearSelection(true)
-    const transferredQuery = options?.transferSearch ? query.trim() : ''
-    setArchiveViewState({
-      ...DEFAULT_ARCHIVE_VIEW_STATE,
-      segment: options?.segment ?? 'all',
-      query: transferredQuery
-    })
+    setArchiveViewState(DEFAULT_ARCHIVE_VIEW_STATE)
     setLayout('archive')
     shellSlots?.onNavigate?.()
   }
@@ -932,10 +879,6 @@ export function TaskCenter({
         if ((e.key === 'n' || e.key === 'N') && !isCreateCanvas) {
           e.preventDefault()
           openCreateCard()
-        } else if (e.key === '/') {
-          e.preventDefault()
-          setSearchOpen(true)
-          queueMicrotask(() => searchInputRef.current?.focus())
         }
       }
     }
@@ -1159,22 +1102,12 @@ export function TaskCenter({
     if (!latest) return
     const prefillPrompt =
       targetType !== 'terminal' ? computeTaskPrefillPrompt(latest, targetId) : undefined
-    const taskNativeMode =
-      targetType === 'bot'
-        ? (latest.nativeLaunchMode ?? latest.schedule?.recurrence?.nativeLaunchMode)
-        : undefined
-    const taskSafetyMode =
-      targetType === 'bot' && !taskNativeMode
-        ? (latest.launchSafetyMode ?? latest.schedule?.recurrence?.launchSafetyMode)
-        : undefined
     setError('', String(taskId))
     const createdResult = await onCreateSession({
       targetType,
       targetId,
       title: latest.title,
       prefillPrompt,
-      ...(taskSafetyMode ? { safetyMode: taskSafetyMode } : {}),
-      ...(taskNativeMode ? { nativeLaunchMode: taskNativeMode } : {})
     })
     if (!mounted.current) return
     if (!createdResult.ok) {
@@ -1314,56 +1247,10 @@ export function TaskCenter({
     [allRows, creating]
   )
 
-  const emptyTitle = hasCriteria ? l('没有匹配的任务', 'No matching tasks') : l('暂无待办任务', 'No open tasks')
+  const emptyTitle = l('暂无待办任务', 'No open tasks')
 
-  const overflowMenuItems: DropdownMenuItemSpec[] = [
-    {
-      id: 'search',
-      label: searchOpen ? l('收起搜索', 'Hide search') : l('搜索任务', 'Search tasks'),
-      onSelect: () => {
-        const next = !searchOpen
-        setSearchOpen(next)
-        if (next) queueMicrotask(() => searchInputRef.current?.focus())
-        else search('')
-      }
-    },
-    {
-      id: 'layout-detail',
-      label:
-        layout === 'list'
-          ? '✓ ' + l('任务与详情视图', 'Tasks & detail')
-          : l('任务与详情视图', 'Tasks & detail'),
-      onSelect: () => {
-        setReturnToArchive(false)
-        setLayout('list')
-      }
-    },
-    {
-      id: 'layout-board',
-      label:
-        layout === 'board'
-          ? '✓ ' + l('三泳道看板', 'Kanban board')
-          : l('三泳道看板', 'Kanban board'),
-      onSelect: () => {
-        if (selection?.sessionId) clearSelection(true)
-        setViewingCreate(false)
-        setReturnToArchive(false)
-        setLayout('board')
-      }
-    },
-    ...(allArchivedRoots.length > 0 || allClosedRoots.length > 0 || layout === 'archive'
-      ? [
-          {
-            id: 'archived',
-            label:
-              layout === 'archive' && archiveViewState.segment === 'archived'
-                ? '✓ ' + l('已归档任务', 'Archived tasks')
-                : l('已归档任务…', 'Archived tasks…'),
-            onSelect: () => openArchiveView({ segment: 'archived' })
-          }
-        ]
-      : []),
-    ...(selected && !isCreateCanvas && layout === 'list' && !stale(selected.host ?? '')
+  const taskActions: DropdownMenuItemSpec[] =
+    selected && !isCreateCanvas && layout === 'list' && !stale(selected.host ?? '')
       ? [
           ...(!selected.archived && selected.schedule
             ? [
@@ -1466,13 +1353,7 @@ export function TaskCenter({
               ]
             : [])
         ]
-      : []),
-    {
-      id: 'sync-log',
-      label: l('同步与合并记录…', 'Sync & merge log…'),
-      onSelect: () => setSyncLogOpen(true)
-    }
-  ]
+      : []
 
   const sortOptions: readonly { readonly id: TaskSortMode; readonly label: string }[] = [
     { id: 'smart', label: l('智能推荐', 'Smart') },
@@ -1504,21 +1385,6 @@ export function TaskCenter({
           </v-button>
         }
       />
-      <Tooltip content={searchOpen ? l('收起搜索', 'Hide search') : l('搜索任务 (/)', 'Search tasks (/)')}>
-        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-          size="sm"
-          data-active={searchOpen || query.length > 0 ? 'true' : undefined}
-          aria-label={searchOpen ? l('收起搜索', 'Hide search') : l('搜索任务', 'Search tasks')}
-          onClick={() => {
-            const next = !(searchOpen || query.length > 0)
-            setSearchOpen(next)
-            if (next) queueMicrotask(() => searchInputRef.current?.focus())
-            else search('')
-          }}
-        >
-          <SearchIcon size={15} aria-hidden />
-        </v-button>
-      </Tooltip>
       <Tooltip content={layout === 'board' && !isCreateCanvas ? l('返回任务详情', 'Back to task detail') : l('看板总览', 'Board overview')}>
         <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
           size="sm"
@@ -1561,68 +1427,13 @@ export function TaskCenter({
         </div>
       )}
 
-      {(searchOpen || query.length > 0) && (
-        <div className="task-sidebar__controls">
-          <div className="task-search">
-            <SearchIcon size={14} aria-hidden />
-            <v-input
-              ref={searchInputRef}
-              type="search"
-              aria-label={l('搜索', 'Search')}
-              placeholder={l('搜索任务、备注、已完成记录…', 'Search tasks, notes, history…')}
-              value={query}
-              oninput={(e) => {
-                search(e.detail.value)
-              }}
-              onkeydown={(e) => {
-                if (e.key === 'Escape') {
-                  search('')
-                  setSearchOpen(false)
-                }
-              }}
-            />
-            <v-button
-              type="button"
-              className="task-search__close"
-              aria-label={l('关闭搜索', 'Close search')}
-              onClick={() => {
-                search('')
-                setSearchOpen(false)
-              }}
-            >
-              <CloseIcon size={12} />
-            </v-button>
-          </div>
-        </div>
-      )}
-
       <TaskTree
         allRows={allRows}
         inProgressRoots={inProgressRoots}
         upcomingRoots={upcomingRoots}
         todoRoots={todoRoots}
         today={today}
-        searching={hasCriteria}
-        matchedKeys={matchedKeys}
         archiveActive={layout === 'archive' && !isCreateCanvas}
-        sessionsEntry={onOpenSession && (
-          <v-button type="button" className="task-tree__archive-btn" data-sessions-entry="true"
-            data-active={layout === 'sessions' && !isCreateCanvas ? 'true' : undefined}
-            aria-current={layout === 'sessions' && !isCreateCanvas ? 'page' : undefined}
-            onClick={() => {
-              if (selection?.sessionId) clearSelection(true)
-              setNavigationError('')
-              setViewingCreate(false)
-              setReturnToArchive(false)
-              setLayout('sessions')
-              shellSlots?.onNavigate?.()
-            }}>
-            <SessionKindIcon kind="project" size={13} />
-            <span className="task-tree__archive-label">{l('全部会话', 'All sessions')}</span>
-            <small className="task-tree__archive-count">{directory.length}</small>
-          </v-button>
-        )}
-        matchedArchiveCount={matchedArchiveCount}
         creatingDraftTitle={isCreateCanvas ? draftTitlePreview : undefined}
         busy={pendingKeys.size > 0}
         relations={relations}
@@ -1630,7 +1441,7 @@ export function TaskCenter({
         progressByHost={progressByHost}
         attention={attention}
         error={selection?.sessionId ? navigationError || error : undefined}
-        emptyText={emptyTitle}
+        emptyText={loaded && !loadError ? emptyTitle : ''}
         selection={effectiveSelection}
         sessionsById={sessionsById}
         botName={botName}
@@ -1644,17 +1455,17 @@ export function TaskCenter({
         onReopen={(row) => {
           void mutateTask(row.host ?? '', { action: 'reopen', id: row.id, version: row.version })
         }}
-        onOpenArchiveView={() => openArchiveView({ transferSearch: hasCriteria && matchedArchiveCount > 0 })}
+        onOpenArchiveView={openArchiveView}
       />
     </div>
   )
 
-  const headerOverflowMenu = (
+  const headerOverflowMenu = taskActions.length > 0 && (
     <DropdownMenu
-      items={overflowMenuItems}
-      tooltip={l('更多操作与视图', 'More actions & views')}
+      items={taskActions}
+      tooltip={l('任务操作', 'Task actions')}
       trigger={
-        <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={l('视图与搜索', 'View & search')}>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={l('任务操作', 'Task actions')}>
           <MoreIcon size={17} />
         </v-button>
       }
@@ -1688,11 +1499,6 @@ export function TaskCenter({
     <span className="task-topbar-title">
       <BoardIcon size={15} aria-hidden />
       <span>{l('看板总览', 'Board overview')}</span>
-    </span>
-  ) : layout === 'sessions' ? (
-    <span className="task-topbar-title">
-      <SessionKindIcon kind="project" size={15} />
-      <span>{l('全部会话', 'All sessions')}</span>
     </span>
   ) : layout === 'archive' ? (
     <span className="task-topbar-title">
@@ -1745,11 +1551,11 @@ export function TaskCenter({
     ? canPermanentlyDeleteTask(allRows, selected)
     : { allowed: false, descendantCount: 0 }
 
-  const topbarRight = !selection?.sessionId ? (
+  const topbarRight = !selection?.sessionId && (isCreateCanvas || layout !== 'archive') ? (
     <div className="task-topbar-actions">
       {isCreateCanvas ? (
         <small className="task-topbar-hint">{l('Enter 创建 · ⌘Enter 连建 · Esc 取消', 'Enter add · ⌘Enter next · Esc cancel')}</small>
-      ) : layout !== 'list' ? (
+      ) : layout === 'board' ? (
         <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
           size="sm"
           onClick={() => {
@@ -1953,6 +1759,7 @@ export function TaskCenter({
             }
           }}
           drafts={drafts.current}
+          onDraftChange={updateDraftProtection}
         />
 
         {pendingSessions.length > 0 && (
@@ -1994,23 +1801,16 @@ export function TaskCenter({
             const childSummary = summarizeTaskSessions(child, mirrorOptions, attention.get(childKey))
             return (
               <div key={child.id} className="task-subtask-row" data-status={child.status}>
-                <v-button
-                  type="button"
-                  className="task-checkbox"
-                  data-checked={childClosed ? 'true' : undefined}
-                  data-blocked={(!childClosed && childBlocked) ? 'true' : undefined}
-                  disabled={!editable || (!childClosed && childBlocked) || pendingKeys.has(childKey)}
-                  aria-label={(childClosed ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + child.title}
-                  onClick={() => {
+                <TaskCompletionButton task={child} blocked={childBlocked}
+                  disabled={!editable || pendingKeys.has(childKey)}
+                  onToggle={() => {
                     if (childClosed) {
                       void mutateTask(child.host ?? '', { action: 'reopen', id: child.id, version: child.version })
                     } else {
                       void handleCompleteWithUndo(child)
                     }
                   }}
-                >
-                  {childClosed && <CheckIcon size={11} strokeWidth={3} />}
-                </v-button>
+                />
 
                 <v-button
                   type="button"
@@ -2526,16 +2326,7 @@ export function TaskCenter({
               </div>
             )}
 
-            {isCreateCanvas ? null : layout === 'sessions' ? (
-              <AllSessions sessions={directory} hostName={hostName}
-                offline={id => Boolean(hosts.find(h => h.id === id)?.offline)}
-                open={id => {
-                  setNavigationError('')
-                  const outcome = onOpenSessionRef.current?.(id)
-                  if (outcome?.status === 'unavailable') setNavigationError(unavailableSessionMessage(outcome.reason))
-                  else if (outcome?.status === 'opened') shellSlots?.onNavigate?.()
-                }} />
-            ) : !loaded ? (
+            {isCreateCanvas ? null : !loaded ? (
               !loadError && <p role="status">{l('正在加载任务…', 'Loading tasks…')}</p>
             ) : layout === 'board' ? (
               <TaskBoard
@@ -2631,6 +2422,7 @@ export function TaskCenter({
               />
             ) : layout === 'archive' ? (
               <TaskArchiveView
+                onOpenSyncLog={() => setSyncLogOpen(true)}
                 allRows={allRows}
                 state={archiveViewState}
                 onStateChange={(patch) => setArchiveViewState((prev) => ({ ...prev, ...patch }))}
@@ -2680,30 +2472,15 @@ export function TaskCenter({
               <EmptyState
                 icon={<LayersIcon size={28} />}
                 title={emptyTitle}
-                description={
-                  !hasCriteria
-                    ? l(
-                        '按 N 或点击左栏右上角「＋」新建任务，回车 1 秒创建。',
-                        'Press N or click "+" in the sidebar to capture a task in 1 second.'
-                      )
-                    : undefined
-                }
+                description={l(
+                  '按 N 或点击左栏右上角「＋」新建任务，回车 1 秒创建。',
+                  'Press N or click "+" in the sidebar to capture a task in 1 second.'
+                )}
                 actions={
-                  hasCriteria ? (
-                    <v-button className="hb-btn hb-btn--secondary hb-btn--md"
-                      onClick={() => {
-                        search('')
-                        setSearchOpen(false)
-                      }}
-                    >
-                      {l('清除搜索', 'Clear search')}
-                    </v-button>
-                  ) : (
-                    <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => openCreateCard()}>
-                      <PlusIcon size={14} />
-                      {l('新建任务', 'New task')}
-                    </v-button>
-                  )
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => openCreateCard()}>
+                    <PlusIcon size={14} />
+                    {l('新建任务', 'New task')}
+                  </v-button>
                 }
               />
             )}

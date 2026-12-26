@@ -79,14 +79,12 @@ export interface TaskBotLauncher {
     title: string,
     prompt: string,
     options?: {
-      readonly safetyMode?: PermissionTier
-      readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
-      readonly personalOwner?: boolean
+      readonly automated?: boolean
     }
   ): Promise<RemoteLaunch | null>
 }
 
-function resolveTaskLaunchModes(task: TaskRecord): {
+function resolveLegacyTaskLaunchModes(task: TaskRecord): {
   safetyMode?: PermissionTier
   nativeLaunchMode?: { readonly agent: string; readonly value: string }
 } {
@@ -256,7 +254,9 @@ export function createBusinessPlugins(
         isRemote ? undefined : taskLauncher.readSessionPreview,
         { isCrossHost: isRemote, shareSessionPreviews: !isRemote }
       )
-      const resolvedModes = resolveTaskLaunchModes(ready)
+      const resolvedModes = resolveLegacyTaskLaunchModes(ready)
+      const isAutomatedCalendarRun =
+        isRecurringSchedule(ready.schedule) && ready.schedule?.recurrence?.mode !== 'after_completion'
       const title = buildTaskSessionTitle(ready)
       const launchId = ready.activeLaunchId ?? ready.id
 
@@ -270,6 +270,11 @@ export function createBusinessPlugins(
         if (pending) {
           if (!taskLauncher.probeRemoteConversation || backoff.shouldSkip(ready.id)) continue
         } else if (taskLauncher.isLedgerPeer?.(targetHost) || !taskLauncher.startRemoteConversation) continue
+        if (!pending && (resolvedModes.safetyMode || resolvedModes.nativeLaunchMode)) {
+          tasks.launchFailed(ready.id, qualifiedReserved,
+            '跨主机任务不再支持旧版权限，请在任务详情改用 Bot 默认权限后重试', ready.activeLaunchId)
+          continue
+        }
         launchingTasks.add(ready.id)
         activeRunning++
         const prompt = formatTaskPrompt(ready, promptContext, {
@@ -277,11 +282,7 @@ export function createBusinessPlugins(
           maxLength: MAX_DELEGATE_PROMPT_LENGTH
         })
         const rawBotId = onHostId(targetHost, ready.assigneeBotId)
-        const launchOptions = {
-          ...(resolvedModes.safetyMode ? { safetyMode: resolvedModes.safetyMode } : {}),
-          ...(resolvedModes.nativeLaunchMode ? { nativeLaunchMode: resolvedModes.nativeLaunchMode } : {}),
-          personalOwner: true
-        }
+        const launchOptions = isAutomatedCalendarRun ? { automated: true } : undefined
         void (async () => {
           let releaseTask: (() => void) | undefined
           let shouldReconcile = false
@@ -350,8 +351,6 @@ export function createBusinessPlugins(
       launchingTasks.add(ready.id)
       activeRunning++
       const prompt = formatTaskPrompt(ready, promptContext)
-      const isAutomatedCalendarRun =
-        isRecurringSchedule(ready.schedule) && ready.schedule?.recurrence?.mode !== 'after_completion'
       const launchOptions =
         resolvedModes.safetyMode || resolvedModes.nativeLaunchMode || isAutomatedCalendarRun
           ? {

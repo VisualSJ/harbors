@@ -37,6 +37,6 @@ flowchart LR
 | 与长期角色协作 | 从 [Bot](features/bot.md) 打开一段对话。人格、长期记忆和角色默认值属于 Bot，临时配置属于当前会话。 |
 | 跟进委派 | 从父会话输入框右上沿趴着的半透明小机器人（展开头顶 Worker 列表浮层）、正文委派通知或目标项目进入 [Worker](features/worker.md)；身处子 Worker 时可从顶栏 `← 主会话` 胶囊或小机器人浮层一键切回主对话。同一子会话可以承接多次派发，查看历史不重新执行。 |
 | 管理个人事项 | [任务中心](features/task.md)独立维护事项和关联。停止使用看板不影响原会话。 |
-| 辨认执行位置 | 多机时按名称旁的主机标识或全局搜索定位。[设备与连接](features/multi-host.md)管理配对和路径。 |
+| 辨认执行位置 | 多机时按名称旁的主机标识定位。[设备与连接](features/multi-host.md)管理配对和路径。 |
 
 产品入口沿用 Worker 名称。会话与一次派发的生命周期见[模块职责](../architecture/module-responsibilities.md)。

@@ -168,11 +168,6 @@ export function TaskSchedulePopover({
     }
     const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(timeOfDay) ? timeOfDay : '09:00'
     const baseMissed = hasBot ? missedPolicy : 'catch_up_once'
-    const preservedLaunch = hasBot && existingRec?.nativeLaunchMode
-      ? { nativeLaunchMode: existingRec.nativeLaunchMode }
-      : hasBot && existingRec?.launchSafetyMode
-        ? { launchSafetyMode: existingRec.launchSafetyMode }
-        : {}
     let rec: TaskRecurrence
     if (pattern === 'after_completion') {
       rec = {
@@ -181,7 +176,6 @@ export function TaskSchedulePopover({
         timeOfDay: cleanTime,
         timeZone,
         missedPolicy: baseMissed,
-        ...preservedLaunch
       }
     } else if (pattern === 'weekdays') {
       rec = {
@@ -190,7 +184,6 @@ export function TaskSchedulePopover({
         timeOfDay: cleanTime,
         timeZone,
         missedPolicy: baseMissed,
-        ...preservedLaunch
       }
     } else if (pattern === 'weekly') {
       const sortedDays = [...new Set(daysOfWeek)].filter((d) => d >= 1 && d <= 7).sort((a, b) => a - b)
@@ -201,7 +194,6 @@ export function TaskSchedulePopover({
         timeOfDay: cleanTime,
         timeZone,
         missedPolicy: baseMissed,
-        ...preservedLaunch
       }
     } else if (pattern === 'monthly') {
       rec = {
@@ -214,7 +206,6 @@ export function TaskSchedulePopover({
         timeOfDay: cleanTime,
         timeZone,
         missedPolicy: baseMissed,
-        ...preservedLaunch
       }
     } else {
       rec = {
@@ -224,7 +215,6 @@ export function TaskSchedulePopover({
         timeOfDay: cleanTime,
         timeZone,
         missedPolicy: baseMissed,
-        ...preservedLaunch
       }
     }
     onChange({ tier: 'recurring', recurrence: rec })
@@ -471,8 +461,8 @@ export function TaskSchedulePopover({
             {hasBot && isRemoteBot && (
               <p className="task-schedule-popover__hint">
                 {l(
-                  '跨主机 Bot 由归属主机按时单点触发；模型与思考强度默认继承该 Bot，启动权限可直接在属性栏调整。',
-                  'Remote Bot triggers on its owning host. Model & effort inherit from the Bot; adjust permission in the attribute bar.'
+                  '跨主机定时由 Bot 所在主机触发，模型、思考强度和权限默认继承该 Bot 的配置。',
+                  'The Bot’s host runs the schedule using the Bot’s model, effort and permissions by default.'
                 )}
               </p>
             )}

@@ -57,7 +57,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('PR 2 project launch persistence, CreateBotModal zero-shadowing defaults, and Task manual session safety forwarding', () => {
+describe('PR 2 project launch persistence, CreateBotModal zero-shadowing defaults, and Bot defaults for task sessions', () => {
   it('persists project localStorage { agent, model, effort } (including effort without model) while taking permission from target plugin defaults', () => {
     const rows: readonly DefaultsRow[] = [
       { scope: 'global', id: '', version: 1, values: { agent: 'codex' } },
@@ -239,7 +239,7 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
     }
   })
 
-  it('forwards Task launchSafetyMode when manually clicking "+ New session" for a Bot on a Task card', async () => {
+  it('uses Bot defaults when manually adding a session to a legacy task', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const dir = mkdtempSync(join(tmpdir(), 'task-manual-safety-'))
     const db = createTaskService(join(dir, 'tasks.db'))
@@ -248,7 +248,6 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
       fields: {
         title: 'Audit deployment pipeline',
         assigneeBotId: 'bot_claude',
-        launchSafetyMode: 'plan'
       }
     })
 
@@ -259,7 +258,7 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
       return () => {}
     })
     vi.spyOn(sharedProtocolClient, 'callHost').mockImplementation(async (_host, method, p: any) => {
-      if (method === 'task.list') return { ok: true, value: structuredClone(db.list()) }
+      if (method === 'task.list') return { ok: true, value: db.list().map(task => ({ ...task, launchSafetyMode: 'bypass' })) }
       if (method === 'task.change') return { ok: true, value: structuredClone(db.command(p)) }
       return { ok: true, value: {} }
     })
@@ -319,10 +318,7 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
                 capturedRequests.push(req)
                 const created = await useBotsStore
                   .getState()
-                  .createConversation(req.targetId, req.title, {
-                    ...(req.safetyMode ? { safetyMode: req.safetyMode } : {}),
-                    ...(req.nativeLaunchMode ? { nativeLaunchMode: req.nativeLaunchMode } : {})
-                  })
+                  .createConversation(req.targetId, req.title)
                 return ok(created!)
               }}
             />
@@ -352,15 +348,15 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
       expect(capturedRequests[0]).toMatchObject({
         targetType: 'bot',
         targetId: 'bot_claude',
-        safetyMode: 'plan'
       })
+      expect(capturedRequests[0]).not.toHaveProperty('safetyMode')
+      expect(capturedRequests[0]).not.toHaveProperty('nativeLaunchMode')
       expect(rpcCallSpy).toHaveBeenCalledWith(
         'bot.createSession',
-        expect.objectContaining({
+        {
           botId: 'bot_claude',
           title: 'Audit deployment pipeline',
-          safetyMode: 'plan'
-        })
+        }
       )
     } finally {
       act(() => root.unmount())

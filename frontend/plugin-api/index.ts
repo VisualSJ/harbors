@@ -1,4 +1,5 @@
 export type {
+  WorkbenchInspection,
   SettingAlias,
   SettingField,
   SettingSection,
@@ -13,8 +14,11 @@ export {
 } from './internal/messages.js'
 export {
   PageShellSlotsContext,
+  SubpageLeaveContext,
+  type SubpageLeave,
   PageSlotPortal,
   usePageShellSlots,
+  type PageSessionOption,
   type OpenSessionOutcome,
   type OpenSessionUnavailableReason,
   type PageNavigationOpenOptions,

@@ -530,7 +530,7 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
         document.querySelector<HTMLButtonElement>(`[data-task-id=":${seedTask.id}"]`)!.click()
       })
       const menuTrigger = document.querySelector<HTMLButtonElement>(
-        ':is(button, v-button)[aria-label="视图与搜索"], :is(button, v-button)[aria-label="View & search"]'
+        ':is(button, v-button)[aria-label="任务操作"], :is(button, v-button)[aria-label="Task actions"]'
       )!
       await act(async () => {
         menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))

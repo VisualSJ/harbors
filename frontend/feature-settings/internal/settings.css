@@ -33,75 +33,25 @@
   .hb-settings-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* The outer dialog never measures a plugin's content to determine its size. */
-.hb-modal-positioner:has(.hb-prefs) {
-  width: 100vw;
-  max-width: none;
-}
-.hb-modal.hb-prefs {
-  width: 100%;
-  height: var(--hb-window-height, 100dvh);
-  max-height: var(--hb-window-height, 100dvh);
-  border: 0;
-  border-radius: 0;
+.hb-pref-layout, .hb-pref-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
 }
-.hb-prefs > .hb-modal__body { padding: 0; flex: 1; overflow: hidden; }
-.hb-prefs .hb-pref-layout {
-  display: grid;
-  grid-template-columns: clamp(210px, 20vw, 280px) minmax(0,1fr);
-  height: 100%;
-  min-height: 0;
-}
-.hb-pref-layout > nav {
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  background: var(--glass-fill);
-  backdrop-filter: var(--glass-filter);
-  -webkit-backdrop-filter: var(--glass-filter);
-  border-right: 1px solid var(--border-default);
-  padding: 14px 10px;
-}
-.hb-pref-layout > nav h4 {
-  margin: 16px 10px 6px;
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: .055em;
-}
-.hb-pref-layout > nav :is(button, v-button), .hb-pref-back {
+.hb-pref-main { flex-direction: column; }
+.hb-pref-confirm {
   display: flex;
   align-items: center;
-  gap: 10px;
-  border: 0;
-  font: inherit;
-  font-size: 13px;
-  color: var(--text-secondary);
-  background: transparent;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  width: 100%;
-  text-align: left;
-  cursor: pointer;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-default);
 }
-.hb-pref-layout > nav :is(button, v-button):hover { background: var(--bg-hover); }
-.hb-pref-layout > nav :is(button, v-button)[aria-current] {
-  color: var(--text-primary);
-  background: var(--bg-active);
-  font-weight: 600;
-}
-.hb-pref-back { display: none; }
-.hb-pref-main { display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
-.hb-pref-main > header {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 14px 22px;
-  min-height: 60px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.hb-pref-main > header h2 { margin: 0 auto 0 0; font-size: 18px; font-weight: 600; }
-.hb-pref-main > header .hb-select { max-width: 52%; }
+.hb-pref-confirm span { margin-inline-end: auto; }
+.hb-select.hb-pref-target { max-width: min(42vw, 280px); }
 .hb-pref-page:not([hidden]) {
   display: flex;
   flex-direction: column;
@@ -129,7 +79,7 @@
   font-size: 13px;
   margin: 0;
 }
-.hb-pref-main > p, .hb-pref-layout > nav p { padding: 22px; }
+.hb-pref-main > p { padding: 22px; }
 .hb-pref-actions {
   margin-top: auto;
   display: flex;
@@ -285,45 +235,6 @@
 .hb-pref-page .hb-theme-samples { width: min(100%, 460px); }
 
 @media(max-width: 720px) {
-  .hb-modal-positioner:has(.hb-prefs) { width: 100vw; }
-  .hb-modal.hb-prefs:not(.hb-modal--security) {
-    height: var(--hb-window-height,100dvh);
-    max-height: var(--hb-window-height,100dvh);
-    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
-    border-radius: 0;
-    border: 0;
-  }
-  .hb-prefs .hb-pref-layout { grid-template-columns: minmax(0,1fr); }
-  .hb-pref-layout[data-list=true] .hb-pref-main,
-  .hb-pref-layout[data-list=false] > nav { display: none; }
-  .hb-pref-back {
-    display: inline-flex;
-    width: auto;
-    flex: 0 0 auto;
-    padding: 6px 8px 6px 0;
-    color: var(--accent-fg);
-  }
-  .hb-pref-main > header {
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    padding: 10px 16px;
-    min-height: 52px;
-  }
-  .hb-pref-main > header h2 {
-    flex: 1 1 auto;
-    min-width: 0;
-    margin: 0;
-    font-size: 16px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .hb-pref-main > header .hb-select {
-    flex: 1 1 100%;
-    max-width: 100%;
-    width: 100%;
-  }
   .hb-pref-page:not([hidden]) { padding: 16px 16px 0; }
-  .hb-pref-layout > nav :is(button, v-button) { min-height: 44px; }
   .hb-pref-actions { gap: 6px; }
 }

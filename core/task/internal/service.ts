@@ -703,8 +703,12 @@ export function createTaskService(
         throw Error('受管会话仅允许受控创建待办草稿、修改任务标题或添加备注')
       }
     }
-    if (input.runNowSafetyMode !== undefined && input.action !== 'runNow') throw Error('本次运行模式仅适用于立即运行')
-    if (input.runNowNativeLaunchMode && (input.action !== 'runNow' || input.runNowSafetyMode !== undefined)) throw Error('请选择一种本次运行模式')
+    // Older clients can clear persisted overrides, but cannot set new ones.
+    if (
+      input.fields?.launchSafetyMode != null || input.fields?.nativeLaunchMode != null ||
+      input.recurrence?.launchSafetyMode != null || input.recurrence?.nativeLaunchMode != null ||
+      input.runNowSafetyMode !== undefined || input.runNowNativeLaunchMode !== undefined
+    ) throw Error('任务已统一继承 Bot 权限，请在 Bot 默认设置中调整')
     const note = input.note?.trim() ?? ''
     if (input.action === 'create') {
       if (!input.fields?.title?.trim()) throw Error('请填写任务标题')
@@ -728,10 +732,6 @@ export function createTaskService(
         created.schedule = buildSchedule(input, Boolean(created.assigneeBotId), nowMs)
         if (isRec) {
           created.due = null
-          syncLaunchModesFromSchedule(created)
-          if (created.assigneeBotId && (created.launchSafetyMode || created.nativeLaunchMode)) {
-            syncScheduleLaunchModesFromTask(created)
-          }
         }
         log(created, 'schedule', note, 'user', undefined, nowMs)
       }
@@ -774,6 +774,8 @@ export function createTaskService(
     const prevSnap = structuredClone(current)
     const candidate = rows.map((t) => (t.id === current.id ? structuredClone(t) : t))
     const task = candidate.find((t) => t.id === current.id)!
+    // Lift old recurrence-only settings before a command can remove or replace the schedule.
+    if (!task.launchSafetyMode && !task.nativeLaunchMode) syncLaunchModesFromSchedule(task)
     const extraMutated: { prev?: TaskRecord; next: TaskRecord }[] = []
 
     if (input.action === 'runNow') {
@@ -792,13 +794,6 @@ export function createTaskService(
       delete task.lastCompletedCycle
       delete task.dispatchRequestedAtMs
       delete task.pendingLaunchOverride
-      if (input.runNowNativeLaunchMode) {
-        task.pendingLaunchOverride = { nativeLaunchMode: input.runNowNativeLaunchMode }
-      } else if (input.runNowSafetyMode === null) {
-        task.pendingLaunchOverride = { mode: 'inherit' }
-      } else if (input.runNowSafetyMode !== undefined) {
-        task.pendingLaunchOverride = { safetyMode: input.runNowSafetyMode }
-      }
       if (!isRecurringSchedule(task.schedule)) {
         delete task.schedule
       }
@@ -894,8 +889,6 @@ export function createTaskService(
             due: task.due,
             source: task.source,
             assigneeBotId: task.assigneeBotId ?? null,
-            launchSafetyMode: task.launchSafetyMode ?? null,
-            nativeLaunchMode: task.nativeLaunchMode ?? null,
             ...resolvedFields
           })
           if (merged.parent === task.id || merged.depends.includes(task.id)) {
@@ -915,25 +908,25 @@ export function createTaskService(
             resolvedFields.sessionRefs !== undefined
               ? { ...(task.sessionRefs ?? {}), ...resolvedFields.sessionRefs }
               : task.sessionRefs
-          const { launchSafetyMode: nextSafetyMode, nativeLaunchMode: nextNativeMode, ...restMerged } = merged
-          if (nextSafetyMode && nextNativeMode) throw Error('请选择一种启动模式')
+          const clearLegacy = (merged.assigneeBotId ?? null) !== (task.assigneeBotId ?? null) ||
+            resolvedFields.launchSafetyMode === null || resolvedFields.nativeLaunchMode === null
+          const { launchSafetyMode, nativeLaunchMode, ...restMerged } = merged
           Object.assign(task, restMerged)
-          if (nextSafetyMode) task.launchSafetyMode = nextSafetyMode
-          else delete task.launchSafetyMode
-          if (nextNativeMode) task.nativeLaunchMode = nextNativeMode
-          else delete task.nativeLaunchMode
+          if (clearLegacy) {
+            if ((task.launchSafetyMode || task.nativeLaunchMode || task.pendingLaunchOverride) &&
+                (prevSnap.activeLaunchId || canDispatch(prevSnap))) {
+              throw Error('任务正在派发，请等待派发结束或退回待办后再改用 Bot 默认权限')
+            }
+            delete task.launchSafetyMode
+            delete task.nativeLaunchMode
+            delete task.pendingLaunchOverride
+            syncScheduleLaunchModesFromTask(task)
+          }
           syncSessions(
             task,
             resolvedFields.sessionIds !== undefined ? (merged.sessionIds ?? []) : existingSessions,
             mergedRefs
           )
-          if (
-            resolvedFields.launchSafetyMode !== undefined ||
-            resolvedFields.nativeLaunchMode !== undefined ||
-            resolvedFields.assigneeBotId !== undefined
-          ) {
-            syncScheduleLaunchModesFromTask(task)
-          }
         }
         if (input.at !== undefined || input.minutes !== undefined || input.recurrence !== undefined) {
           const candidateSched = buildSchedule(input, Boolean(task.assigneeBotId), nowMs, task.schedule)
@@ -950,7 +943,7 @@ export function createTaskService(
             : candidateSched
           if (isRecurringSchedule(task.schedule)) {
             task.due = null
-            syncLaunchModesFromSchedule(task)
+            syncScheduleLaunchModesFromTask(task)
           }
         }
         if (isRecurringSchedule(task.schedule)) {
@@ -1284,7 +1277,6 @@ export function createTaskService(
         task.schedule = nextSched
         if (isRecurringSchedule(task.schedule)) {
           task.due = null
-          syncLaunchModesFromSchedule(task)
           if (task.assigneeBotId && (task.launchSafetyMode || task.nativeLaunchMode)) {
             syncScheduleLaunchModesFromTask(task)
           }
@@ -2372,7 +2364,7 @@ export function createTaskService(
       next.launchError = message
       next.launchSessionId = sessionId
       delete next.activeLaunchId
-      delete next.pendingLaunchOverride
+      // A failed dispatch did not consume a legacy one-shot setting. linkSession clears it on success.
       delete next.dispatchRequestedAtMs
       if (next.activeCycleRunId) {
         const curRun = (next.runs ?? []).find((r) => r.runId === next.activeCycleRunId)

@@ -10,8 +10,7 @@ export function BotEmptyState(props: BotEmptyStateProps) {
   const title = bot ? t('bot.home') : t('sidebar.bots')
   const showHeaderContent = !hideTitle || Boolean(hostLabel)
 
-  return (
-    <>
+  const heading = (<>
       <div className="hb-dock-bar" data-focused="true">
         {leading && (
           <>
@@ -31,11 +30,12 @@ export function BotEmptyState(props: BotEmptyStateProps) {
           {t('nodes.hostOfflineReadonly')}
         </Banner>
       ) : null}
-      {bot ? <BotHome key={bot.botId} {...props} bot={bot} /> : (
+    </>)
+  return bot ? <BotHome key={bot.botId} {...props} bot={bot} heading={heading} /> : (
+    <>{heading}
         <div className="hb-welcome">
           <EmptyState icon={<BotIcon size={32} aria-hidden />} title={title} description={t('bot.emptyDesc')} />
         </div>
-      )}
     </>
   )
 }

@@ -5,7 +5,7 @@ import * as terminals from './state-terminals/index.js'
 import * as workspaces from './state-workspaces/index.js'
 
 import { sessionView } from './plugin-api/index.js'
-import { StrictMode, useContext, useState } from 'react'
+import { StrictMode, Suspense, lazy, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
 import { agentPlugin, usagePlugin } from './feature-agent/index.js'
 import { botPlugin } from './feature-bot/index.js'
@@ -35,6 +35,8 @@ function resetClientStores() {
   terminals.useTerminalsStore.getState().reset()
   workspaces.useWorkspacesStore.getState().reset()
 }
+
+const DeveloperTools = lazy(async () => ({ default: (await import('./feature-developer/index.js')).DeveloperTools }))
 
 const plugins: readonly ShellPlugin[] = [
   usagePlugin,
@@ -77,46 +79,40 @@ const plugins: readonly ShellPlugin[] = [
     id: 'harbor.developer',
     label: 'dev.title',
     inspect: true,
-    panels: [
-      {
-        id: 'developer.viewer',
-        kind: 'workbench',
-        commandId: 'developer.open',
-        menu: { id: 'developer.tools', label: 'dev.title', icon: <CpuIcon size={15} aria-hidden /> },
-        load: async () => {
-          const { DeveloperTools } = await import('./feature-developer/index.js')
-          return function DeveloperPanel({ visible, inspect, connectionKey }) {
-            const hosts = connection.useWritableHostOptions()
-            const connected = connection.useConnectionSnapshot().state === 'connected'
-            const [host, setHost] = useState('')
-            const offline = Boolean(host && !hosts.some((item) => item.id === host))
-            return (
-              <DeveloperTools
-                key={host}
-                visible={visible && !offline}
-                connected={connected}
-                inspect={inspect}
-                connectionKey={connectionKey}
-                host={host}
-                hosts={hosts}
-                offline={offline}
-                onHostChange={setHost}
-                readClient={(after) => clientDiagnostics.read({ after, limit: 500 })}
-                readServer={(after, signal) =>
-                  sharedProtocolClient.callHost<DiagnosticsSnapshot>(
-                    host,
-                    RPC_METHOD.DIAGNOSTICS_READ,
-                    { after, limit: 500 },
-                    5000,
-                    { signal }
-                  )
-                }
-              />
-            )
-          }
-        }
+    panels: [],
+    settings: [{
+      id: 'developer',
+      label: 'dev.title',
+      group: 'service',
+      target: 'host',
+      keywords: 'diagnostics trace 调用链 诊断 性能',
+      navigation: {
+        group: { label: 'dev.title', order: 40 },
+        order: 1, icon: CpuIcon,
+        tabs: [{ tab: 'feed', label: 'dev.feed' }, { tab: 'runtime', label: 'dev.runtime' }]
+      },
+      Page({ active, target, tab, inspect }) {
+        const conn = connection.useConnectionSnapshot()
+        const bootId = conn.serverInfo?.bootId
+        const connectionKey = typeof bootId === 'string' ? bootId : conn.wsUrl ?? ''
+        return (
+          <Suspense fallback={null}>
+            <DeveloperTools
+              key={JSON.stringify([connectionKey, target])}
+              visible={!!active}
+              runtime={tab === 'runtime'}
+              connected={conn.state === 'connected'}
+              inspect={inspect}
+              connectionKey={connectionKey}
+              readClient={after => clientDiagnostics.read({ after, limit: 500 })}
+              readServer={(after, signal) => sharedProtocolClient.callHost<DiagnosticsSnapshot>(
+                target, RPC_METHOD.DIAGNOSTICS_READ, { after, limit: 500 }, 5000, { signal }
+              )}
+            />
+          </Suspense>
+        )
       }
-    ]
+    }]
   }
 ]
 

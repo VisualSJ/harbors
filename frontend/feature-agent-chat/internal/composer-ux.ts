@@ -336,21 +336,21 @@ export function applyAutocompleteSelection(
   }
 }
 
+export function isModeOption(option: AgentConfigOption) {
+  const key = (option.category ?? option.id).trim().toLowerCase()
+  return option.id === 'mode' || key === 'mode' || key === 'permission_mode' || key === 'approval_policy'
+}
+
 export function cycleNextPermissionMode(
   configOptions: readonly AgentConfigOption[]
 ): { readonly configId: string; readonly nextValue: string } | null {
-  const modeOpt = configOptions.find(
-    (opt) => opt.id === 'mode' || opt.category?.trim().toLowerCase() === 'mode'
-  )
-  if (!modeOpt || modeOpt.options.length < 2) return null
-  const safeOptions = modeOpt.options
-  if (safeOptions.length === 0) return null
-  if (safeOptions.length === 1) {
-    const only = safeOptions[0]!
-    return only.value === modeOpt.currentValue ? null : { configId: modeOpt.id, nextValue: only.value }
-  }
+  const modeOpt = configOptions.find(isModeOption)
+  if (!modeOpt) return null
+  const safeOptions = modeOpt.options.filter(choice => !choice.disabled)
+  if (!safeOptions.length) return null
   const currentIdx = safeOptions.findIndex((c) => c.value === modeOpt.currentValue)
-  const nextIdx = currentIdx === -1 ? 0 : (currentIdx + 1) % safeOptions.length
+  if (currentIdx < 0) return null
+  const nextIdx = (currentIdx + 1) % safeOptions.length
   const nextChoice = safeOptions[nextIdx]
   if (!nextChoice || nextChoice.value === modeOpt.currentValue) return null
   return { configId: modeOpt.id, nextValue: nextChoice.value }
@@ -501,9 +501,7 @@ export function deriveGhostSuggestion(
     return null
   }
 
-  const modeOpt = ctx.configOptions.find(
-    (opt) => opt.id === 'mode' || opt.category?.trim().toLowerCase() === 'mode'
-  )
+  const modeOpt = ctx.configOptions.find(isModeOption)
   const currentTier = normalizePermissionTier(modeOpt?.currentValue, ctx.agentKind)
   const stateKey = computeGhostStateKey({
     turns: ctx.turns,

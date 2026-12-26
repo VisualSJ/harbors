@@ -94,6 +94,7 @@ interface AppServerSessionControllerOptions {
   readonly cwd: string
   readonly command: string
   readonly config?: CodexConfigController
+  readonly codexNetwork?: StructuredAgentSpawnOptions['codexNetwork']
   readonly initialSafetyMode?: PermissionTier
   readonly replyOnly?: boolean
   readonly reattachFrom?: HostedProcessInfo
@@ -105,6 +106,7 @@ function buildAppServerController(
 ) {
   const reattach = opts.reattachFrom
   const custom = asRecord(reattach?.meta.custom)
+  const network = opts.codexNetwork ?? custom?.codexNetwork
   const replyOnly = opts.replyOnly === true
   let startupPhase = reattach === undefined
   const startupStderr = createBoundedOutputCollector(MAX_STARTUP_STDERR_BYTES)
@@ -209,6 +211,7 @@ function buildAppServerController(
         configOptions: buildConfigOptions(),
         custom: {
           driver: 'app-server',
+          ...(network ? { codexNetwork: network } : {}),
           turnCounter,
           status: currentStatus,
           ...(state.activeCodexTurnId ? { activeCodexTurnId: state.activeCodexTurnId } : {}),
@@ -649,6 +652,8 @@ function buildAppServerController(
         emitEvent({ type: 'session.status', status: 'running' })
 
         const turnPolicy = mapCodexTurnSafetyPolicy(safetyMode, {
+          networkAccess: network === 'localhost' || network === 'enabled'
+            ? true : network === 'restricted' ? false : undefined,
           readOnly: turnOptions?.readOnly,
           replyOnly
         })
@@ -878,6 +883,24 @@ function buildAppServerController(
 
     await proc.write(encodeAppServerNotification('initialized', {}))
 
+    // Older CLIs can silently ignore unknown -c overrides. Never start a
+    // network-enabled local-only thread without verifying the effective proxy.
+    if (network === 'localhost') {
+      const features = await sendStartupRpc(4, 'experimentalFeature/list', { limit: 300 }, MODEL_LIST_TIMEOUT_MS)
+      const config = await sendStartupRpc(5, 'config/read', {}, MODEL_LIST_TIMEOUT_MS)
+      const flags = features.ok && asRecord(features.value.result)?.data
+      const effective = config.ok ? asRecord(asRecord(config.value.result)?.config) : null
+      const proxy = asRecord(asRecord(effective?.features)?.network_proxy)
+      const domains = asRecord(proxy?.domains)
+      const enabled = Array.isArray(flags) && flags.some(f => f?.name === 'network_proxy' && f.enabled === true)
+      if (!enabled || proxy?.enabled !== true || proxy.allow_local_binding !== false ||
+          !domains || domains.localhost !== 'allow' || domains['127.0.0.1'] !== 'allow' ||
+          Object.keys(domains).length !== 2) {
+        await proc.terminate()
+        return { ok: false, error: createHarborError('UNAVAILABLE', '无法确认 Codex 仅本机网络代理，已阻止启动。请检查 CLI 版本及代理配置。') }
+      }
+    }
+
     // Query dynamic model catalog over local stdio RPC, merging with local cache fallback.
     const modelListRes = await sendStartupRpc(
       2,
@@ -1012,6 +1035,17 @@ export async function createAppServerSession(
     (await resolveCodexBinary({ env })) ??
     'codex'
   const args = ['app-server', '--listen', 'stdio://']
+  const codexNetwork = !options.replyOnly && (options.safetyMode === 'auto' || options.safetyMode === 'accept-edits')
+    ? options.codexNetwork : undefined
+  if (codexNetwork) {
+    args.push('-c', 'sandbox_workspace_write.network_access=' + (codexNetwork !== 'restricted'))
+    if (codexNetwork === 'localhost') {
+      args.push('-c', 'features.network_proxy.enabled=true',
+        '-c', 'features.network_proxy.allow_local_binding=false',
+        '-c', 'features.network_proxy.enable_socks5_udp=false',
+        '-c', 'features.network_proxy.domains={"localhost"="allow","127.0.0.1"="allow"}')
+    }
+  }
   const localModels = await readLocalCodexModelsCache(env.CODEX_HOME)
   const config = createCodexConfigFromEntries(localModels, options.model, options.effort)
 
@@ -1046,6 +1080,7 @@ export async function createAppServerSession(
     cwd: options.cwd,
     command,
     config,
+    codexNetwork,
     initialSafetyMode: options.replyOnly ? 'plan' : options.safetyMode,
     replyOnly: options.replyOnly
   })

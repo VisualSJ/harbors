@@ -16,6 +16,8 @@ import {
 import { HistoryProjection, pageEvents } from './history-projection.js'
 
 export interface AgentHistoryState {
+  /** Independent of timeline loading. Only a current live subscription can confirm controls. */
+  readonly configReady: boolean
   readonly loading: boolean
   readonly loadingOlder: boolean
   readonly hasOlder: boolean
@@ -43,6 +45,7 @@ interface Host {
 }
 
 const initial: AgentHistoryState = {
+  configReady: false,
   loading: false, loadingOlder: false, hasOlder: false, partialStart: false, incomplete: false,
   error: null, olderFailed: false, approvals: []
 }
@@ -184,9 +187,9 @@ export function createAgentHistory(host: Host) {
     channel.applied.length = 0
     channel.approvalTraces.clear()
     channel.missed = 0
-    const model = preserveApprovals ? undefined : host.current(channel.id)
-    publish(channel, { loading: false, loadingOlder: false },
-      model?.approvals.length ? { ...model, approvals: [] } : undefined)
+    const model = host.current(channel.id)
+    publish(channel, { loading: false, loadingOlder: false, configReady: false },
+      model ? { ...model, configOptions: [], approvals: preserveApprovals ? model.approvals : [] } : undefined)
   }
 
   async function request(channel: Channel, version: number, query: AgentHistoryQuery, subscribe = false) {
@@ -225,7 +228,7 @@ export function createAgentHistory(host: Host) {
     channel.olderFailed = older && channel.ready
     const model = older ? undefined : host.current(channel.id)
     publish(channel, {
-      ...(older ? { loadingOlder: false } : { loading: false }),
+      ...(older ? { loadingOlder: false } : { loading: false, configReady: false }),
       olderFailed: channel.olderFailed,
       error: error instanceof Error ? error.message : String(error)
     }, model?.approvals.length ? { ...model, approvals: [] } : undefined)
@@ -265,11 +268,7 @@ export function createAgentHistory(host: Host) {
     clearAutoRetry(channel, false)
     channel.syncing = true
     channel.olderFailed = false
-    if (initialLoad) {
-      publish(channel, { loading: true, olderFailed: false, error: null })
-    } else if (channel.view.error !== null || channel.view.olderFailed) {
-      publish(channel, { olderFailed: false, error: null })
-    }
+    publish(channel, { loading: initialLoad, configReady: false, olderFailed: false, error: null })
     let snapshot: AgentHistoryPage | undefined
     let through = repairThrough
     let refreshPending = false
@@ -296,7 +295,10 @@ export function createAgentHistory(host: Host) {
           events[0]?.workspaceId ?? snapshot.pendingApprovals?.[0]?.workspaceId ?? '')
         let model = base
         for (const envelope of events) {
-          if (envelope.event.type === 'session.status' && envelope.event.agentSwitch) model = { ...model, availableCommands: [] }
+          if (envelope.event.type === 'session.status' && envelope.event.agentSwitch) {
+            model = { ...model, agentKind: envelope.event.agentSwitch.to, availableCommands: [], configOptions: [] }
+            if (repairThrough !== undefined) refreshPending = true
+          }
           if (envelope.event.type === 'commands.updated') model = reduceAgentEvent(model, envelope)
         }
         if (repairThrough !== undefined) {
@@ -314,7 +316,7 @@ export function createAgentHistory(host: Host) {
           model = {
             ...model,
             approvals: approvalSnapshot(snapshot, model),
-            configOptions: snapshot.configOptions ?? model.configOptions
+            configOptions: snapshot.configOptions ?? []
           }
         }
         if (caughtUp) {
@@ -331,6 +333,8 @@ export function createAgentHistory(host: Host) {
           if (!refreshPending) model = consumeQueued(channel, model, hasOlder)
         }
         publish(channel, {
+          configReady: caughtUp && channel.registered && !refreshPending &&
+            !channel.queued.size && channel.missed <= channel.cursor,
           loading: initialLoad ? !caughtUp : false, hasOlder, partialStart: first ? page.partialStart : channel.view.partialStart,
           incomplete: channel.view.incomplete || page.gaps.length > 0
         }, updateBody(channel, model))
@@ -485,7 +489,11 @@ export function createAgentHistory(host: Host) {
       }
       if (channel.syncing || !current) return
       if (envelope.seq !== channel.cursor + 1) schedule(channel)
-      else publish(channel, {}, updateBody(channel, consumeQueued(channel, current)))
+      else {
+        const model = consumeQueued(channel, current)
+        publish(channel, { configReady: channel.registered && !channel.queued.size && channel.missed <= channel.cursor },
+          updateBody(channel, model))
+      }
     },
     notifyHistoryGap(id: SessionId, seq: number) {
       const channel = liveChannel(id)

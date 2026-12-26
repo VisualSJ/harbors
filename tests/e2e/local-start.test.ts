@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { createHmac } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -5,6 +6,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { WebSocket } from 'ws'
+import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  decodeJsonPayload,
+  encodeJsonFrame,
+  FRAME_KIND,
+  FrameDecoder,
+  RPC_METHOD,
+  type RpcResponse
+} from '@harbor/contracts'
+import { createHubWebHost } from '../../hub/index.js'
 import { runWorkbench } from '../../cli/cmd-daemon/index.js'
 import { startHarborDaemon } from '../../server/index.js'
 
@@ -158,6 +171,111 @@ it('requires local confirmation, remembers the browser and rejects wrong origins
     expect((await prove('previous challenge')).status).toBe(401)
     expect(await (await prove(challenge)).json()).toEqual({ session })
     expect(confirm).toHaveBeenCalledTimes(2)
+  } finally {
+    await daemon.shutdown()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+it('injects harbor-build-id from dist/index.html and signals buildIdMismatch after an in-place frontend rebuild', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'hb-build-id-'))
+  const daemon = await startHarborDaemon({ harborHome: home, wsPort: 0 })
+  try {
+    await writeFile(
+      join(home, 'index.html'),
+      '<!doctype html><html><head><script type="module" src="./assets/index-v1.js"></script></head><body></body></html>'
+    )
+    let link = ''
+    const result = await runWorkbench(
+      { harborHome: home, flags: {}, json: false, positionals: [] },
+      async (url) => {
+        link = url
+      },
+      pathToFileURL(home + '/')
+    )
+    expect(result.exitCode).toBe(0)
+    const origin = new URL(link).origin
+    const htmlV1 = await (await fetch(link)).text()
+    expect(htmlV1).toContain('<meta name="harbor-build-id" content="index-v1">')
+    const grant = /name="harbor-local" content="([^"]+)"/.exec(htmlV1)?.[1]
+    expect(grant).toBeTruthy()
+
+    // Simulate in-place frontend rebuild on disk (index-v1 -> index-v2)
+    await writeFile(
+      join(home, 'index.html'),
+      '<!doctype html><html><head><script type="module" src="./assets/index-v2.js"></script></head><body></body></html>'
+    )
+    const htmlV2 = await (await fetch(origin + '/')).text()
+    expect(htmlV2).toContain('<meta name="harbor-build-id" content="index-v2">')
+
+    const sendHello = async (clientBuildId: string) => {
+      const wsUrl = new URL('/ws', origin)
+      wsUrl.protocol = 'ws:'
+      const ws = new WebSocket(wsUrl, { headers: { Origin: origin } })
+      await once(ws, 'open')
+      const dec = new FrameDecoder()
+      const resPromise = new Promise<RpcResponse>((resolve) => {
+        ws.on('message', (chunk: Buffer) => {
+          const frames = dec.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+          if (!frames.ok) return
+          for (const f of frames.value) {
+            if (f.kind === FRAME_KIND.CTRL_RPC_RES) {
+              const parsed = decodeJsonPayload<RpcResponse>(f.payload)
+              if (parsed.ok) resolve(parsed.value)
+            }
+          }
+        })
+      })
+      const req = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
+        id: 'hello-check',
+        method: RPC_METHOD.HELLO,
+        params: {
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: COMPAT_PROTOCOL_VERSION,
+          token: grant,
+          clientKind: 'frontend',
+          capabilities: ['binary-frames'],
+          buildId: clientBuildId
+        }
+      })
+      if (req.ok) ws.send(req.value)
+      const res = await resPromise
+      ws.close()
+      return res
+    }
+
+    // Stale browser tab (index-v1) gets buildIdMismatch: true against rebuilt index-v2
+    const staleRes = await sendHello('index-v1')
+    expect(staleRes.result).toMatchObject({
+      authenticated: true,
+      buildId: 'index-v2',
+      buildIdMismatch: true
+    })
+
+    // Refreshed browser tab (index-v2) matches cleanly without restarting daemon
+    const freshRes = await sendHello('index-v2')
+    expect(freshRes.result).toMatchObject({
+      authenticated: true,
+      buildId: 'index-v2'
+    })
+    expect((freshRes.result as { buildIdMismatch?: boolean }).buildIdMismatch).toBeUndefined()
+
+    // HubWebHost without explicit buildId option also derives buildId dynamically from index.html
+    const hubWeb = createHubWebHost(home)
+    const hubSrv = createServer((req, res) => hubWeb.handleRequest(req, res))
+    await new Promise<void>((r) => hubSrv.listen(0, '127.0.0.1', r))
+    try {
+      const addr = hubSrv.address()
+      const hubPort = typeof addr === 'object' && addr ? addr.port : 0
+      const hubHtml = await (await fetch(`http://127.0.0.1:${hubPort}/`)).text()
+      expect(hubHtml).toContain('<meta name="harbor-build-id" content="index-v2">')
+      const hubHealth = (await (await fetch(`http://127.0.0.1:${hubPort}/healthz`)).json()) as {
+        buildId?: string
+      }
+      expect(hubHealth.buildId).toBe('index-v2')
+    } finally {
+      hubSrv.close()
+    }
   } finally {
     await daemon.shutdown()
     await rm(home, { recursive: true, force: true })

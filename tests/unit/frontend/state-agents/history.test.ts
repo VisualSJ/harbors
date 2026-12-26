@@ -62,6 +62,46 @@ afterEach(() => {
 })
 
 describe('history ownership', () => {
+  it('invalidates stale mode across A → B → A and ignores a delayed prior subscription', async () => {
+    const snapshot = (mode: string) => page([], { configOptions: [
+      { id: 'mode', name: 'Mode', currentValue: mode, type: 'select', options: [] }
+    ] })
+    const old = deferred()
+    const fresh = deferred()
+    const call = rpc().mockResolvedValueOnce(ok(snapshot('bypass')))
+    const release = state().retainHistory(id, 'live')
+    await flush()
+    expect(view().configReady).toBe(true)
+    release()
+    expect(view().configReady).toBe(false)
+    expect(model().configOptions).toEqual([])
+    call.mockReturnValueOnce(old.result)
+    const releaseAgain = state().retainHistory(id, 'live')
+    await flush()
+    releaseAgain()
+    const other = 'two'
+    state().seedFromSession({ ...SESSION, sessionId: other })
+    call.mockResolvedValueOnce(ok({ ...snapshot('default'), sessionId: other }))
+    const leaveOther = state().retainHistory(other, 'live')
+    await flush()
+    expect(state().bySession[other]?.configOptions[0]?.currentValue).toBe('default')
+    leaveOther()
+    call.mockReturnValueOnce(fresh.result)
+    state().retainHistory(id, 'live')
+    await flush()
+    old.send(snapshot('bypass'))
+    await flush()
+    expect(view()).toMatchObject({ configReady: false, loading: false })
+    expect(model().configOptions).toEqual([])
+    fresh.send(snapshot('plan'))
+    await flush()
+    expect(model().configOptions[0]?.currentValue).toBe('plan')
+    expect(view().configReady).toBe(true)
+    state().setHistoryConnected(false)
+    expect(view().configReady).toBe(false)
+    expect(model().configOptions).toEqual([])
+  })
+
   it('shares the initial page, unsubscribes once and does not kill the session on release', async () => {
     const call = rpc().mockResolvedValueOnce(ok(page([start])))
     const releaseA = state().retainHistory(id, 'live')

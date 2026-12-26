@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom'
+import { NavigationMemory } from '../../design-system/index.js'
 import { useExplorerState, useShellLayout } from './use-shell-layout.js'
 import { SessionBrowser, ResourceExplorer, ResourceRow, explorerSummaries, resourceSummary } from './ResourceExplorer.js'
 import { ProjectExplorerAdapter, workbenchPlugin } from './workbench-plugin.js'
@@ -5,7 +7,6 @@ import { useSessionCommands } from './use-session-commands.js'
 import { rememberProjectLaunch } from './project-launch.js'
 import { usePageHistory } from './page-history.js'
 import { useSessionNavigation } from './session-navigation.js'
-import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { botHomeLink, readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
 import {
@@ -21,13 +22,15 @@ import {
   resolveDefaults
 } from '@harbor/contracts'
 import type { BotRecord, PluginStatus, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
-import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
+import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react'
 import {
   BotExplorerAdapter,
   type SessionExplorerContext,
   type ResourceBranch,
   type SessionFeature,
   PageShellSlotsContext,
+  SubpageLeaveContext,
+  type SubpageLeave,
   SessionHostStatusContext,
   SessionPresentation,
   WorkbenchPluginActionsContext,
@@ -40,7 +43,8 @@ import {
   type ShellHostOption
 } from '../../plugin-api/index.js'
 import {
-  Banner, Field, SidebarIcon, MaximizeIcon, MinimizeIcon, MenuIcon,
+  useUnloadProtection,
+  Banner, Field, installVitePreloadErrorRecovery, SidebarIcon, MenuIcon,
   PluginBoundary,
   allocateHostTones,
   claimOverlayFrameForNavigation,
@@ -108,7 +112,7 @@ import { WorkspaceSidebar } from './WorkspaceSidebar.js'
 import { SessionBranch } from './SessionBranch.js'
 import type { PickerState } from './SessionPicker.js'
 import { ScopeRail, type RailEntry } from './ScopeRail.js'
-import { SessionDetails, SwitchAgentModal, canChangeAgent, hasAgentSwitch } from './SessionDetails.js'
+import { SessionDetails } from './SessionDetails.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import {
   ShellBanners,
@@ -119,7 +123,6 @@ import {
   agentStatusIndicator,
   agentStatusLabel,
   sessionAttentionCount,
-  sessionPurpose
 } from '../../agent-ui/index.js'
 import './app-shell.css'
 
@@ -259,60 +262,52 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     (matchSessionId?: string, notifyReason?: OpenSessionUnavailableReason) => void
   >(() => {})
   const { focusMode, toggleFocus, sessionsOpen, overlaySessions, setSessionsOpen, showSessions, toggleSessions } = useShellLayout()
-  const [searching, setSearching] = useState(false)
-  const drawerOpener = useRef<HTMLElementTagNameMap['v-button'] | null>(null)
-  const searchOpener = useRef<HTMLElement | null>(null)
-  const openSearch = useCallback((trigger?: HTMLElementTagNameMap['v-button']) => {
-    const origin = overlaySessions && sessionsOpen ? drawerOpener.current : trigger ?? document.activeElement
-    searchOpener.current = origin instanceof HTMLElement ? origin : null
-    if (overlaySessions) setSessionsOpen(false)
-    setSearching(true)
-  }, [overlaySessions, sessionsOpen, setSessionsOpen])
-  useEffect(() => {
-    if (searching) return
-    const origin = searchOpener.current
-    searchOpener.current = null
-    if (origin?.isConnected && document.activeElement === document.body) {
-      origin.focus({ preventScroll: true })
-    }
-  }, [searching])
-  useEffect(() => {
-    function shortcut(e: KeyboardEvent) {
-      if (!connectionKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k' ||
-        document.querySelector('[role="dialog"]') || e.defaultPrevented ||
-        (e.target instanceof Element && e.target.closest('.xterm'))) return
-      e.preventDefault()
-      openSearch()
-    }
-    window.addEventListener('keydown', shortcut)
-    return () => window.removeEventListener('keydown', shortcut)
-  }, [connectionKey, openSearch])
+  const [settings, openSettings] = useState<SettingsLocation | null>(null)
+  const botLink = botHomeLink(settings)
+  const settingsOpen = !!settings && !botLink
+  const settingsLeave = useRef<((resume?: () => void) => boolean) | null>(null)
+  const subpageLeave = useRef<SubpageLeave | null>(null)
   const [pageSidebarHeader, setPageSidebarHeader] = useState<HTMLDivElement | null>(null)
   const [pageSidebarBody, setPageSidebarBody] = useState<HTMLDivElement | null>(null)
+  const [creationPane, setCreationPane] = useState<HTMLDivElement | null>(null)
   const [pageTopbarTitle, setPageTopbarTitle] = useState<HTMLDivElement | null>(null)
   const [pageTopbarActions, setPageTopbarActions] = useState<HTMLDivElement | null>(null)
   const pickerMemory = useMemo(() => new Map<string, PickerState>(), [connectionKey])
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   // Modal & ActionSurface UI state
-  const [settings, openSettings] = useState<SettingsLocation | null>(null)
   const [settingsDirty, setSettingsDirty] = useState(false)
   const navModeRef = useRef<'replace' | 'push' | 'pop'>('replace')
   const lastSyncedHashRef = useRef<string>('')
   const markPushNavigation = useCallback(() => {
     navModeRef.current = 'push'
   }, [])
-  // Search replaces the mobile drawer. Keep one Back entry across the handoff.
-  useOverlayHistory(searching || (overlaySessions && sessionsOpen), () => {
-    if (searching) setSearching(false)
-    else setSessionsOpen(false)
+  // A drawer can hand off its history entry to settings. A drawer
+  // opened inside settings gets its own entry above the unsaved-change guard.
+  const drawerOpen = overlaySessions && sessionsOpen
+  useOverlayHistory(settingsOpen || drawerOpen, () => {
+    if (settingsOpen) return settingsLeave.current?.() ?? false
+    setSessionsOpen(false)
     return true
   })
+  useOverlayHistory(settingsOpen && drawerOpen, () => {
+    setSessionsOpen(false)
+    return true
+  })
+  useEffect(() => {
+    if (!settingsOpen || drawerOpen) return
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat ||
+          document.querySelector('[role="dialog"], [role="alertdialog"], v-popup[open]')) return
+      settingsLeave.current?.()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [settingsOpen, drawerOpen])
   const defaults = useDefaults(daemonIdentity, '', reconnectEpoch)
   const rows = defaults.data?.rows ?? []
   const [showWsModal, setShowWsModal] = useState(false)
   const [workspaceToRemove, setWorkspaceToRemove] = useState<WorkspaceInfo | null>(null)
-  const [pagePending, switchPage] = useTransition()
   const [pageAttention, setPageAttention] = useState<number>()
   const [activePage, setActivePage] = useState<PagePlugin | null>(null)
   useLayoutEffect(() => setPageAttention(undefined), [activePage, connectionKey])
@@ -320,7 +315,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const pageSession = pageHistory.frame?.selection.sessionId
   const [sessionLeading, setSessionLeading] = useState<HTMLDivElement | null>(null)
   const [pageRequest, requestPage] = useState<{ id: string; host?: string }>()
-  const [switchId, setSwitchId] = useState<string | null>(null)
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [batchBusy, setBatchBusy] = useState(false)
@@ -359,7 +353,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const manageSession = useTerminalsStore((s) => s.manageSession)
 
   const catalog = useAgentsStore((s) => s.catalog)
-  const pluginsByHost = useAgentsStore((s) => s.pluginsByHost)
 
   const localBots = useBotsStore((s) => s.bots)
   const bots = useMemo(()=>[...localBots,...network.bots],[localBots,network.bots])
@@ -368,7 +361,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const clearBotError = useBotsStore((s) => s.clearError)
 
   const sessionsById = useMemo(() => new Map(sessions.map((s) => [s.sessionId, s])), [sessions])
-  const switchingSession = switchId ? sessionsById.get(switchId) : undefined
   const inspected = detailsId ? sessionsById.get(detailsId) : undefined
 
   // Keep relative timestamps fresh
@@ -388,12 +380,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const clearTransientShellUi = () => {
       setSyncFailed(false)
       cancelPendingSessionRef.current(undefined, 'host_not_ready')
-      searchOpener.current = null
-      setSearching(false)
       requestPage(undefined)
       setActivePage(null)
       setDetailsId(null)
-      setSwitchId(null)
       setBulkFailure(0)
     }
     const unsubConn = sharedProtocolClient.onConnectionState((snapshot) => {
@@ -737,8 +726,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     !nodes.error && saved && [...saved.hosts].some(host => !nodes.status ||
       (network.hosts.some(h => h.id === host) && (!network.items[host] ||
         network.items[host]?.catalog?.sessions.some(s => !sessionsById.has(s.sessionId)))))
-  const activeScopeLabel = activePage
-    ? t(activePage.label)
+  const pageExplorer = activePage?.feature?.kind === 'sessions' ? activePage.feature : undefined
+  const activeScopeLabel = settingsOpen ? t('settings.title') : activePage
+    ? t(pageExplorer?.label ?? activePage.label)
     : activeBotId
       ? botsById.get(activeBotId)?.name
       : activeWorkspace?.name
@@ -749,39 +739,24 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       aria-controls="hb-workspace-sidebar"
       aria-label={activeScopeLabel ? `${t('tools.name')} · ${activeScopeLabel}` : t('tools.name')}
       title={activeScopeLabel ?? t('tools.name')}
-      onClick={event => {
-        drawerOpener.current = event.currentTarget as HTMLElementTagNameMap['v-button']
-        setSessionsOpen(!sessionsOpen)
-      }}
+      onClick={() => setSessionsOpen(!sessionsOpen)}
     >
       <MenuIcon size={16} aria-hidden />
       <span>{activeScopeLabel ?? t('nav.allScopes')}</span>
     </v-button>
   )
-  const desktopNavLabel = t(!sessionsOpen ? 'tools.expand' : 'tools.collapse')
   const focusLabel = t(focusMode ? 'tools.restore' : 'tools.focus')
   const desktopNavTrigger = (
-    <>
-    {!focusMode && <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-      size="sm"
-      aria-expanded={String(sessionsOpen)}
-      aria-label={desktopNavLabel}
-      title={desktopNavLabel}
-      onClick={toggleSessions}
-    >
-      <SidebarIcon size={16} aria-hidden />
-    </v-button>}
     <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={focusLabel} title={focusLabel}
       aria-pressed={String(focusMode)} onClick={toggleFocus}>
-      {focusMode ? <MinimizeIcon size={16} aria-hidden /> : <MaximizeIcon size={16} aria-hidden />}
+      <SidebarIcon size={16} aria-hidden />
     </v-button>
-    </>
   )
   const pageTarget = pageSession ? sessionsById.get(pageSession) : undefined
   const presenting = !!pageTarget && pageTarget.management !== 'archived' &&
     pageTarget.dispatchStatus !== 'uncertain' && resources.some(r => r.sessionId === pageSession)
   const tools = useWorkbench(configuredPlugins, {
-    hidden: !!activePage && !presenting,
+    hidden: settingsOpen || (!!activePage && !presenting),
     onOpenView: () => setActivePage(null),
     diagnostics: clientDiagnostics,
     resources,
@@ -847,18 +822,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               onSelect: () => parent.management === 'archived' ? setDetailsId(parent.sessionId) : handleNavigateRelatedSession(parent.sessionId)
             }]
           : []),
-        ...(worker && hasAgentSwitch(worker) ? [
-          {
-            id: 'rename', label: t('session.rename'),
-            disabled: !canMutateHost(worker.sessionId),
-            onSelect: () => setDetailsId(worker.sessionId)
-          },
-          {
-            id: 'switchAgent', label: t('session.switchAgent'),
-            disabled: !canChangeAgent(worker, canMutateHost(worker.sessionId)),
-            onSelect: () => setSwitchId(worker.sessionId)
-          }
-        ] : []),
         {
           id: 'details',
           label: t('session.details'),
@@ -894,9 +857,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const taskAssignees = useMemo(
     () =>
       botEnabled
-        ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; const adapter = adapters.find(a => a.kind === b.agentKind); return { id: b.botId, name: b.name, host, icon: b.icon, agentKind: b.agentKind, supportedSafetyModes: adapter?.supportedSafetyModes, nativeLaunchModes: adapter?.nativeLaunchModes } })
+        ? bots.map((b) => ({ id: b.botId, name: b.name, host: resourceHost(b.botId), icon: b.icon, agentKind: b.agentKind }))
         : [],
-    [bots, botEnabled, catalog, pluginsByHost]
+    [bots, botEnabled]
   )
   const taskWorkspaces = useMemo(
     () =>
@@ -964,7 +927,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [sessionsById, agentBySession]
   )
 
-  const taskSessions = useMemo(() => {
+  const pageSessions = useMemo(() => {
     return sessions
       .filter((s) => !s.sideOfSessionId)
       .flatMap((s) => {
@@ -1213,20 +1176,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
   const shouldWarnBeforeUnload = settingsDirty || hasUploadingAttachments
   useEffect(() => {
-    if (typeof window === 'undefined' || !shouldWarnBeforeUnload) return
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [shouldWarnBeforeUnload])
+    if (typeof window === 'undefined') return
+    return installVitePreloadErrorRecovery(window)
+  }, [])
+  useUnloadProtection(shouldWarnBeforeUnload)
 
   const pendingApprovalTotal = pendingTotal
   const activeFocusedSession = tools.focusedResource?.sessionId
     ? sessionsById.get(tools.focusedResource.sessionId)
     : undefined
-  const activeTitleLabel = activePage
+  const activeTitleLabel = settingsOpen ? t('settings.title') : activePage
     ? t(activePage.label)
     : activeFocusedSession?.title?.trim() ||
       (activeBotId ? botsById.get(activeBotId)?.name : undefined) ||
@@ -1249,8 +1208,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const activeResource = (feature: SessionFeature) =>
     activePage ? undefined : feature.activeResource(scope, activeFocusedSession)
   const browsing = features.find(feature => feature.root === explorer.browse)
-    ?? (activePage ? undefined : features.find(feature => activeResource(feature) !== undefined)
+    ?? (activePage ? pageExplorer
+      : features.find(feature => activeResource(feature) !== undefined)
       ?? features.find(feature => feature.fallback) ?? features[0])
+
+  // Reveal a newly opened session without coupling home-page selection to disclosure.
+  const focusedFeature = !activePage && activeFocusedSession
+    ? features.find(feature => activeResource(feature) !== undefined) : undefined
+  const focusedBranch = focusedFeature && focusedFeature.root + ':' + activeResource(focusedFeature)
+  useLayoutEffect(() => {
+    if (focusedBranch) explorer.expand(focusedBranch, true)
+  }, [focusedBranch, activeFocusedSession?.sessionId, connectionKey, explorer.reveal])
 
   // Load each visible peer's adapters once. The store scopes requests by host,
   // connection and generation, so a late response cannot replace another host.
@@ -1294,6 +1262,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setShowWsModal(true)
   }
 
+  const creatingBotPage = useBotsStore(s => s.createModalOpen) && botEnabled
+  useEffect(() => {
+    if (creatingBotPage && overlaySessions) setSessionsOpen(false)
+  }, [creatingBotPage, overlaySessions, setSessionsOpen])
+
   const handleOpenCreateBotModal = () => {
     useBotsStore.getState().openCreateModal()
   }
@@ -1301,12 +1274,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const showPage = (plugin: PagePlugin, id?: string, host?: string, keepDrawer = false) => {
     cancelPendingSession()
     markPushNavigation()
+    // Clear the previous explorer and select the page in the same render as closing settings.
     explorer.setBrowse(undefined)
-    switchPage(() => {
-      if (plugin !== activePage) pageHistory.reset()
-      setActivePage(plugin)
-      requestPage(id === undefined ? undefined : { id, host })
-    })
+    if (plugin !== activePage) pageHistory.reset()
+    setActivePage(plugin)
+    requestPage(id === undefined ? undefined : { id, host })
     if (window.innerWidth <= 960 && !keepDrawer) {
       setSessionsOpen(false)
     } else if (!sessionsOpen) {
@@ -1335,7 +1307,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     if (overlaySessions) setSessionsOpen(false)
   }
 
-  const botLink = botHomeLink(settings)
   const linkTarget = botLink?.target ?? activeBotId
   useLayoutEffect(() => {
     if (!botLink || !connectionKey || restored !== connectionKey) return
@@ -1372,7 +1343,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const activeBot = activeBotId ? botsById.get(activeBotId) : undefined
   const sessionOrder = useSidebarOrder('session')
-  const showingSession = presenting && tools.focusedResource?.sessionId === pageSession
+  const showingSession = !settingsOpen && presenting && tools.focusedResource?.sessionId === pageSession
   const embeddedPageContextRef = useRef<{
     readonly active: boolean
     readonly selection: PageSelection | undefined
@@ -1396,7 +1367,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [openPageNavigation, handleSelectSession]
   )
   const pageShellSlots: PageShellSlots = {
-    active: Boolean(activePage),
+    active: settingsOpen || Boolean(activePage),
     overlay: overlaySessions,
     sidebarHeader: pageSidebarHeader,
     sidebarBody: pageSidebarBody,
@@ -1453,11 +1424,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       <Entry
         key={connectionKey + plugin.id}
         compact
+        activeHost={activeQuotaHost}
         attentionCount={activePage === plugin ? pageAttention : undefined}
         hosts={network.peerHosts}
-        active={!browsing && activePage === plugin}
+        active={!settingsOpen && !browsing && activePage === plugin}
         onSelect={() => {
-          if (!browsing && overlaySessions && activePage === plugin) {
+          if (!settingsOpen && !browsing && overlaySessions && activePage === plugin) {
             setSessionsOpen(false)
             return
           }
@@ -1487,7 +1459,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const scopeRail = (
     <ScopeRail
-      onSearch={openSearch}
       entries={activeShellPlugins.flatMap<RailEntry>(plugin => {
         const feature = plugin.feature
         if (feature?.kind === 'sessions') return [{
@@ -1496,38 +1467,40 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           order: feature.order,
           label: t(feature.label),
           icon: feature.icon,
-          active: browsing === feature,
+          active: !settingsOpen && browsing === feature,
           select: () => {
             explorer.setBrowse(feature.root)
             showSessions()
           }
         }]
-        if (!plugin.page || !connectionKey) return []
+        if (!plugin.page || plugin.page.placement === 'footer' || !connectionKey) return []
         return [{
           id: plugin.id,
           order: feature?.order ?? plugin.page.order,
           content: renderPageEntry(plugin as PagePlugin)
         }]
       })}
-      extraFooterActions={pluginFooterWidgets.length > 0 ? pluginFooterWidgets.map(widget => (
-        <PluginBoundary key={widget.id} fallback={null}>
-          {widget.render({
-            compact: true,
-            connected: conn.state === 'connected',
-            connectionKey,
-            remote,
-            localName,
-            activeHost: activeQuotaHost,
-            hosts: quotaHosts,
-            openSettings: location => {
-              if (overlaySessions) {
-                setSessionsOpen(false)
+      extraFooterActions={<>
+        {connectionKey && pages.filter(page => page.page.placement === 'footer').map(renderPageEntry)}
+        {pluginFooterWidgets.map(widget => (
+          <PluginBoundary key={widget.id} fallback={null}>
+            {widget.render({
+              compact: true,
+              connected: conn.state === 'connected',
+              connectionKey,
+              remote,
+              localName,
+              activeHost: activeQuotaHost,
+              hosts: quotaHosts,
+              settingsActive: settingsOpen,
+              openSettings: location => {
+                if (overlaySessions) setSessionsOpen(!!location.browse && !settingsOpen)
+                if (!settingsOpen) openSettings(location)
               }
-              openSettings(location)
-            }
-          })}
-        </PluginBoundary>
-      )) : undefined}
+            })}
+          </PluginBoundary>
+        ))}
+      </>}
     />
   )
 
@@ -2089,11 +2062,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       status: id => summaries.get(feature.root + ':' + id) ?? resourceSummary(sessions.filter(row => feature.resourceId(row) === id), localNodeId),
       wrap(id, name, row) {
         const key = feature.root + ':' + id
-        const expanded = explorer.isExpanded(key, activeId === id)
+        const expanded = explorer.isExpanded(key)
         if (expanded && !pickerMemory.has(key)) pickerMemory.set(key, {})
         return <ResourceRow key={id} name={name} expanded={expanded}
           readOnly={localConnected && !isHostOffline(id) && !canMutateHost(id)}
-          toggle={() => explorer.expand(key, !expanded, activeId === id)} row={row}>
+          toggle={() => explorer.expand(key, !expanded)} row={row}>
           {expanded && <SessionBranch feature={feature} id={id} name={name}
             sessions={sessions} sessionsById={sessionsById} workspacesById={workspacesById} botsById={botsById}
             workers={workersByParentSessionId} orphanParents={orphanParentByWorkerId}
@@ -2116,43 +2089,39 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       }
     }
   }
-  const sidebar = (actions?: import('react').ReactNode, content?: import('react').ReactNode) => (
+  const directoryPage = browsing && pages.find(plugin => plugin.feature === browsing)
+  const [resourceHeader, setResourceHeader] = useState<HTMLDivElement | null>(null)
+  const navigationMemory = useMemo(() => new Map<string, number>(), [connectionKey])
+  const resourceTree = !settingsOpen && browsing
+  const sidebar = (
     <WorkspaceSidebar open={sessionsOpen && !focusMode} toggle={toggleSessions} overlay={overlaySessions}
       rail={overlaySessions ? scopeRail : undefined}
-      name={browsing ? t(browsing.label) : activePage ? t(activePage.label) : ''}
-      headerSlotRef={browsing ? undefined : setPageSidebarHeader} actions={actions}>
-      {browsing ? <ResourceExplorer key={connectionKey + browsing.root} memory={explorer.scroll} id={browsing.root}>
-        {content}
-      </ResourceExplorer> : <div className="hb-workspace-sidebar__page-body" ref={setPageSidebarBody} />}
+      name={settingsOpen ? t('settings.title') : browsing ? t(browsing.label) : activePage ? t(activePage.label) : ''}
+      headerSlotRef={resourceTree ? setResourceHeader : setPageSidebarHeader}>
+      {browsing && !settingsOpen ? <>
+        <ProjectExplorerAdapter.Provider value={{
+          workspaces, projectSessions, onAddProject: handleOpenProjectModal,
+          onSelectProject: handleSelectWorkspace, onRemoveProject: handleRequestRemoveWorkspace,
+          onNewTerminal: handleNewTerminal, onNewProjectChat: handleNewProjectChat,
+          onImportExternal: handleOpenImportExternal,
+        }}>
+          <BotExplorerAdapter.Provider value={{ bots, conversations, onSelectBot: handleSelectBot,
+            onNewBotChat: id => { void handleNewBotChat(id) } }}>
+            <PluginBoundary key={browsing.root} fallback={null}>
+              <SessionBrowser feature={browsing} ctx={explorerContext(browsing)} render={(actions, content) => <>
+                {resourceHeader && createPortal(actions, resourceHeader)}
+                <ResourceExplorer memory={explorer.scroll} id={browsing.root}>{content}</ResourceExplorer>
+              </>} />
+            </PluginBoundary>
+          </BotExplorerAdapter.Provider>
+        </ProjectExplorerAdapter.Provider>
+        {directoryPage && <directoryPage.page.Entry active={activePage === directoryPage} onSelect={() => showPage(directoryPage)} />}
+      </> : <div className="hb-workspace-sidebar__page-body" ref={setPageSidebarBody} />}
     </WorkspaceSidebar>
   )
-  function revealSearchTarget() {
-    if (overlaySessions) setSessionsOpen(false)
-    else if (!focusMode && !sessionsOpen) showSessions()
-  }
-  const searchHostStatuses = useMemo(() => {
-    if (!nodes.status?.enabled) return []
-    const statuses: { id: string; name: string; state: 'loading' | 'offline' }[] = []
-    for (const peer of nodes.status.peers) {
-      if (peer.paused) continue
-      const entry = network.items[peer.nodeId]
-      const name = peer.name || peer.alias || peer.nodeId
-      if (peer.online && peer.workbench === true && !entry?.catalog && !entry?.error) {
-        statuses.push({ id: peer.nodeId, name, state: 'loading' })
-      } else if (!peer.online && !entry?.catalog) {
-        statuses.push({ id: peer.nodeId, name, state: 'offline' })
-      }
-    }
-    return statuses
-  }, [nodes.status, network.items])
-  const searchOfflineSuffix = (id: string) => {
-    const h = resourceHost(id)
-    if (!h) return undefined
-    return isHostOffline(id) ? t('search.offlineReadonly') : undefined
-  }
-
   return (
     <>
+      <SubpageLeaveContext.Provider value={subpageLeave}>
       <div className="hb-shell">
         <header className="hb-topbar" inert={inlineNavigation} aria-hidden={inlineNavigation} data-folded={inlineNavigation}>
           {brand}{renderTopbarActions()}
@@ -2174,28 +2143,29 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         {commands.failure && <Banner variant="danger" layout="strip" action={
           <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={commands.dismiss}>{t('common.dismiss')}</v-button>
         }>{commands.failure}</Banner>}
-        <div className="hb-workspace-body" data-focus={focusMode}>
+        <div className="hb-workspace-body" data-focus={focusMode} onClickCapture={event => {
+          const guard = settingsLeave.current ?? subpageLeave.current
+          if (!guard || !(event.target instanceof Element)) return
+          const action = event.target.closest<HTMLElement>('button, v-button, a, [role="button"], [role="treeitem"]')
+          if (!action?.closest('.hb-workspace-sidebar, .hb-scope-rail')) return
+          if (settingsOpen && (!action.closest('.hb-scope-rail') || action.hasAttribute('data-settings-entry'))) return
+          // Expanding groups, dismissing the drawer and opening menus keep the active page.
+          if (action.matches('[aria-expanded], [aria-haspopup="menu"], .hb-sidebar__icon-trigger, [data-drawer-close]')) return
+          if (guard(() => { if (action.isConnected) action.click() })) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (overlaySessions) setSessionsOpen(false)
+        }}>
           {connectionKey && !overlaySessions && <aside className="hb-sidebar" data-compact="true" inert={focusMode} aria-hidden={focusMode}>{scopeRail}</aside>}
-          <main className="hb-main" inert={!connectionKey || !!waiting} aria-busy={pagePending || !!waiting}>
+          <main className="hb-main" inert={!settingsOpen && (!connectionKey || !!waiting)} aria-busy={!!waiting}>
+            <NavigationMemory.Provider value={navigationMemory}>
             <PageShellSlotsContext.Provider value={pageShellSlots}>
               <SessionHostStatusContext.Provider value={resolveSessionHostStatus}>
               <SessionPresentation.Provider value={presentation}>
                 <div className="hb-session-area">
-                  {connectionKey && (browsing ?
-                    <ProjectExplorerAdapter.Provider value={{
-                      workspaces, projectSessions, onAddProject: handleOpenProjectModal,
-                      onSelectProject: handleSelectWorkspace, onRemoveProject: handleRequestRemoveWorkspace,
-                      onNewTerminal: handleNewTerminal, onNewProjectChat: handleNewProjectChat,
-                      onImportExternal: handleOpenImportExternal,
-                    }}>
-                      <BotExplorerAdapter.Provider value={{ bots, conversations, onSelectBot: handleSelectBot,
-                        onNewBotChat: id => { void handleNewBotChat(id) } }}>
-                        <PluginBoundary key={browsing.root} fallback={sidebar()}>
-                          <SessionBrowser feature={browsing} ctx={explorerContext(browsing)} render={sidebar} />
-                        </PluginBoundary>
-                      </BotExplorerAdapter.Provider>
-                    </ProjectExplorerAdapter.Provider> : sidebar())}
-                  <div className="hb-page-frame" hidden={!activePage || showingSession}>
+                  {(settingsOpen || connectionKey) && sidebar}
+                  {creatingBotPage && <div className="hb-session-canvas" ref={setCreationPane} />}
+                  <div className="hb-page-frame" hidden={!settingsOpen && (creatingBotPage || !activePage || showingSession)}>
                     <div className="hb-dock-bar hb-page-topbar" data-focused="true">
                       <div className="hb-dock-bar__leading">
                         {overlaySessions ? mobileNavTrigger : desktopNavTrigger}
@@ -2205,22 +2175,43 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                       <div className="hb-dock-bar__right" ref={setPageTopbarActions} />
                     </div>
                     <div className="hb-page-frame__body">
+                      {settingsOpen && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, openSession: (sessionId) => {
+                        const outcome = handleSelectSession(sessionId)
+                        if (outcome.status === 'unavailable') return outcome
+                        clearBotError()
+                        setSettingsDirty(false)
+                        openSettings(null)
+                        return outcome
+                      }}}><DefaultsContext.Provider value={defaults}><WorkbenchPluginActionsContext.Provider value={{ actions: tools.pluginActions, disabled: settingsDirty }}>
+                        <settingsPlugin.Center leaveRef={settingsLeave} initial={settings} onLocation={openSettings} onDirtyChange={setSettingsDirty} sections={sections}
+                          workbenchActions={tools.workbenchActions}
+                          conn={effectiveConn}
+                          sources={{
+                            host: {
+                              placeholder: 'prefs.targetHost',
+                              current: '',
+                              hideWhenSingle: !remote,
+                              options: [{ value: '', label: localName }, ...writableHosts.map(h => ({ value: h.id, label: h.name }))]
+                            }
+                          }}
+                          onClose={() => { clearBotError(); setSettingsDirty(false); openSettings(null) }} />
+                      </WorkbenchPluginActionsContext.Provider></DefaultsContext.Provider></SettingsResources.Provider></NodesContext.Provider>}
                       {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
                         views={tools.objectViews}
                         onAttentionChange={setPageAttention}
-                        plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} localNodeId={localHostId} hosts={network.peerHosts} defaultHost={nodes.preferred} active={activePage === plugin}
+                        plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} localNodeId={localHostId} hosts={network.peerHosts} defaultHost={nodes.preferred} activeHost={activeQuotaHost} active={!settingsOpen && activePage === plugin}
                         assignees={taskAssignees}
                         workspaces={taskWorkspaces}
-                        sessions={taskSessions}
+                        sessions={pageSessions}
                         onOpenSession={handleSelectSession}
                         onCreateSession={handleCreateTaskSession}
                         onSessionPrefill={handleSessionTaskPrefill}
-                        onOpenSettings={(section) => openSettings({ section })}
+                        onOpenSettings={(section, target) => openSettings({ section, target })}
                         resolveSessionMirror={resolveTaskSessionMirror}
                         request={activePage === plugin ? pageRequest : undefined} />)}
                     </div>
                   </div>
-                  <div className="hb-session-canvas" hidden={!!activePage && !showingSession}>
+                  <div className="hb-session-canvas" hidden={settingsOpen || creatingBotPage || (!!activePage && !showingSession)}>
                     {tools.panel}
                     {!activePage && !tools.hasSelection && <>
                 <div className="hb-session-area__empty">
@@ -2268,65 +2259,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               </SessionPresentation.Provider>
               </SessionHostStatusContext.Provider>
             </PageShellSlotsContext.Provider>
+            </NavigationMemory.Provider>
           </main>
         </div>
-
-        {connectionKey && searching && <WorkspaceSearch pages={pages} hosts={network.peerHosts}
-          hostStatuses={searchHostStatuses}
-          prioritizePages={Boolean(activePage)}
-          close={reason => {
-            if (reason === 'select') searchOpener.current = null
-            setSearching(false)
-          }} show={showPage} items={[
-            ...pages.map(page => ({
-              label: t(page.label),
-              context: 'Harbors',
-              priority: activePage === page,
-              open: () => showPage(page)
-            })),
-            ...bots.filter(() => botEnabled).map(bot => ({
-              label: bot.name,
-              context: ['Bot', !hasConfiguredPeers ? hostLabel(bot.botId) : undefined, searchOfflineSuffix(bot.botId)].filter(Boolean).join(' · '),
-              hostBadge: resourceHostBadge?.(bot.botId),
-              priority: !activePage && activeBotId === bot.botId,
-              open: () => { handleSelectBot(bot.botId); revealSearchTarget() }
-            })),
-            ...workspaces.filter(ws => ws.workspaceId !== BOT_INTERNAL_WORKSPACE_ID).map(ws => ({
-              label: ws.name,
-              context: [t('sidebar.projects'), !hasConfiguredPeers ? hostLabel(ws.workspaceId) : undefined, searchOfflineSuffix(ws.workspaceId)].filter(Boolean).join(' · '),
-              hostBadge: resourceHostBadge?.(ws.workspaceId),
-              priority: !activePage && !activeBotId && activeWorkspaceId === ws.workspaceId,
-              open: () => { handleSelectWorkspace(ws.workspaceId); revealSearchTarget() }
-            })),
-            ...sessions.filter(session => !session.sideOfSessionId).map(session => {
-              const ownerBot = botsBySession.get(session.sessionId)
-              const orig = delegationOrigin(session, localNodeId)
-              const inCurrentScope = !activePage && (
-                activeBotId
-                  ? ownerBot?.botId === activeBotId || orig?.parentBotId === activeBotId
-                  : activeWorkspaceId
-                    ? !ownerBot && session.workspaceId === activeWorkspaceId
-                    : false
-              )
-              return {
-                label: session.title || session.sessionId,
-                context: [session.createdByBotId || session.delegatedFrom ? 'Worker' : sessionPurpose(session) === 'terminal' ? t('nav.terminal') : t('tools.sessions'),
-                  ownerBot?.name ?? workspacesById.get(session.workspaceId)?.name,
-                  !hasConfiguredPeers ? hostLabel(session.sessionId) : undefined, searchOfflineSuffix(session.sessionId)].filter(Boolean).join(' · '),
-                hostBadge: resourceHostBadge?.(session.sessionId),
-                priority: inCurrentScope,
-                open: () => {
-                  if (handleSelectSession(session.sessionId).status === 'opened') revealSearchTarget()
-                }
-              }
-            })
-          ]} />}
-
-        {connectionKey && switchingSession && (
-          <SwitchAgentModal key={switchingSession.sessionId} session={switchingSession}
-            canMutate={canMutateHost(switchingSession.sessionId)}
-            onClose={() => setSwitchId(null)} />
-        )}
 
         {connectionKey && inspected && (() => {
           const orig = delegationOrigin(inspected, localNodeId)
@@ -2373,28 +2308,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           )
         })()}
 
-        {settings && !botLink && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, openSession: (sessionId) => {
-          const outcome = handleSelectSession(sessionId)
-          if (outcome.status === 'unavailable') return outcome
-          clearBotError()
-          setSettingsDirty(false)
-          openSettings(null)
-          return outcome
-        }}}><DefaultsContext.Provider value={defaults}><WorkbenchPluginActionsContext.Provider value={{ actions: tools.pluginActions, disabled: settingsDirty }}>
-          <settingsPlugin.Center initial={settings} onLocation={openSettings} onDirtyChange={setSettingsDirty} sections={sections}
-            workbenchActions={tools.workbenchActions}
-            conn={effectiveConn}
-            sources={{
-              host: {
-                placeholder: 'prefs.targetHost',
-                current: '',
-                hideWhenSingle: !remote,
-                options: [{ value: '', label: localName }, ...writableHosts.map(h => ({ value: h.id, label: h.name }))]
-              }
-            }}
-            onClose={() => { clearBotError(); setSettingsDirty(false); openSettings(null) }} />
-        </WorkbenchPluginActionsContext.Provider></DefaultsContext.Provider></SettingsResources.Provider></NodesContext.Provider>}
-
         <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
           open={showWsModal}
           canBrowse={conn.state === 'connected'}
@@ -2420,6 +2333,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           {pluginOverlays.map(overlay => (
             <PluginBoundary key={overlay.id} fallback={null}>
               {overlay.render({
+                creationPane,
                 connectionKey,
                 connected: localConnected,
                 remote,
@@ -2443,6 +2357,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           ))}
         </DefaultsContext.Provider>
       </div>
+      </SubpageLeaveContext.Provider>
     </>
   )
 }

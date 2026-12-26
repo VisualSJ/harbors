@@ -1,4 +1,5 @@
-import type { AgentConfigOption } from '@harbor/contracts'
+import { sessionPermissions } from '../../../../frontend/feature-agent-chat/internal/session-permissions.js'
+import type { AgentConfigOption, SessionRecord } from '@harbor/contracts'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -65,6 +66,47 @@ function makeProps(overrides: Partial<ComposerDockProps> = {}): ComposerDockProp
     ...overrides
   }
 }
+
+describe('session permission sources', () => {
+  const mode: AgentConfigOption = {
+    id: 'mode', type: 'select', name: 'Mode', currentValue: 'plan',
+    options: [{ value: 'plan', name: 'Plan' }, { value: 'default', name: 'Request Review' }]
+  }
+  const record: SessionRecord = {
+    sessionId: 'a', workspaceId: 'w', cwd: '/', title: 'a', agentMode: 'structured', agentKind: 'codex',
+    status: 'dormant', resumable: true, externalSessionId: 'thread', cols: 80, rows: 24,
+    createdAtMs: 1, updatedAtMs: 1, launch: { safetyMode: 'plan', switchedAtSeq: 40, lastActiveSeq: 12 }
+  }
+  const input: Parameters<typeof sessionPermissions>[0] = {
+    record, kind: 'codex', offline: false, unavailable: false, running: false, configurable: true,
+    firstTurn: false, syncing: false, failed: false, launchMode: mode, runtime: [],
+    t: (key, params) => params?.name ? key + ' ' + params.name : key
+  }
+  const turbo = { ...mode, currentValue: 'bypass', options: [{ value: 'bypass', name: 'Turbo' }] }
+  it('hides stale permissions until confirmed and exposes a saved handoff selection without old choices', () => {
+    const pending = sessionPermissions({ ...input, syncing: true, runtime: [turbo] })
+    expect(pending.mode.options).toEqual([])
+    expect(pending.mode.currentValue).toBe('chat.modeSync')
+    expect(sessionPermissions({ ...input, syncing: true, failed: true }).reason).toBe('chat.modeSyncFailed')
+    expect(sessionPermissions(input)).toMatchObject({ mode: { currentValue: 'plan', options: mode.options } })
+    expect(sessionPermissions(input).reason).toBeUndefined()
+    expect(sessionPermissions({ ...input, offline: true, runtime: [turbo] }).mode.currentValue).toBe('chat.modeSaved Plan')
+    expect(sessionPermissions({ ...input, runtime: [turbo] }).mode.currentValue).toBe('chat.modeSaved Plan')
+  })
+  it('distinguishes a fixed runtime mode from temporary restrictions and a side chat', () => {
+    const live = { ...input, kind: 'antigravity', runtime: [turbo], record: { ...record, status: 'idle' as const } }
+    expect(sessionPermissions(live).reason).toBe('chat.modeTurboLaunch')
+    expect(sessionPermissions({ ...live, running: true }).reason).toBe('chat.modeRunning')
+    expect(sessionPermissions({ ...live, unavailable: true }).reason).toBe('chat.modeUnavailable')
+    expect(sessionPermissions({ ...live, record: { ...record, sideOfSessionId: 'parent' } }).mode.currentValue).toBe('plan')
+    const html = renderToStaticMarkup(<ComposerDock {...makeProps({
+      draft: 'hello', inlineConfig: true, configOptions: [turbo], permissionReason: 'Launch only'
+    })} />)
+    expect(html).toContain('hb-chat__permission-info')
+    expect(html).toContain('Launch only')
+    expect(html).not.toContain('role="combobox"')
+  })
+})
 
 describe('ComposerDock unified pill layout & keyboard handling', () => {
   it('renders unified pill composer with config popover trigger, single-row textarea, primary button, and no inline composer-meta', () => {

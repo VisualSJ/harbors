@@ -11,8 +11,8 @@ import { isIPv4 } from 'node:net'
 import { promisify } from 'node:util'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
-  workbenchAssetType, workbenchBuilds, createHarborError, decodeJsonPayload, encodeFrame, encodeJsonFrame, FRAME_KIND, FrameDecoder,
-  HelloParamsSchema, MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema, WorkbenchReleaseRequest
+  extractWorkbenchHtmlBuildId, normalizeBuildId, workbenchAssetType, workbenchBuilds, createHarborError, decodeJsonPayload, encodeFrame, encodeJsonFrame, FRAME_KIND, FrameDecoder,
+  HelloParamsSchema, MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema, WorkbenchReleaseRequest, type RpcResponse
 } from '@harbor/contracts'
 import { connectRpcClient, probeDaemonSocket, readDaemonToken, resolveDaemonPaths, type HarborRpcClient } from '../../rpc-client/index.js'
 import type { DaemonCommandInput, DaemonCommandResult } from './daemon-cmd.js'
@@ -48,6 +48,17 @@ async function reopen(origin: string, token: string, open: (link: string) => Pro
   return true
 }
 
+function resolveWorkbenchBuildId(dist: URL, rawHtml?: string): string | undefined {
+  const fromEnv = normalizeBuildId(process.env.HARBOR_BUILD_ID)
+  if (fromEnv) return fromEnv
+  try {
+    const html = rawHtml ?? readFileSync(new URL('index.html', dist), 'utf8')
+    return normalizeBuildId(extractWorkbenchHtmlBuildId(html))
+  } catch {
+    return undefined
+  }
+}
+
 // Only the first, authenticated frontend HELLO is rewritten, and local host module toggles
 // (`daemon.plugins` status / setEnabled) are routed over the confirmed Unix control channel.
 function bridge(
@@ -55,7 +66,8 @@ function bridge(
   target: URL,
   session: string,
   token: string,
-  getControl: () => HarborRpcClient
+  getControl: () => HarborRpcClient,
+  getBuildId: () => string | undefined
 ) {
   const timer = setTimeout(() => browser.terminate(), 10000)
   browser.once('close', () => clearTimeout(timer))
@@ -124,9 +136,55 @@ function bridge(
           }
         }
       })
+      const helloReqId = request.data.id
+      const clientBuildId = normalizeBuildId(hello.data.buildId)
+      const outboundDecoder = new FrameDecoder()
+      let helloSettled = false
       daemon.on('message', bytes => {
         if (browser.bufferedAmount > limit) return browser.terminate()
-        browser.send(bytes)
+        if (helloSettled) {
+          browser.send(bytes)
+          return
+        }
+        const decoded = outboundDecoder.push(bytes as Buffer)
+        if (!decoded.ok) {
+          helloSettled = true
+          browser.send(bytes)
+          return
+        }
+        for (const df of decoded.value) {
+          if (!helloSettled && df.kind === FRAME_KIND.CTRL_RPC_RES) {
+            const parsedRes = decodeJsonPayload<RpcResponse>(df.payload)
+            if (
+              parsedRes.ok &&
+              parsedRes.value &&
+              parsedRes.value.id === helloReqId &&
+              parsedRes.value.result &&
+              typeof parsedRes.value.result === 'object'
+            ) {
+              helloSettled = true
+              const resultObj = parsedRes.value.result as Record<string, unknown>
+              const effectiveBuildId = normalizeBuildId(resultObj.buildId) ?? getBuildId()
+              const buildIdMismatch =
+                Boolean(resultObj.buildIdMismatch) ||
+                Boolean(effectiveBuildId && clientBuildId && effectiveBuildId !== clientBuildId)
+              const patched = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, {
+                ...parsedRes.value,
+                result: {
+                  ...resultObj,
+                  ...(effectiveBuildId ? { buildId: effectiveBuildId } : {}),
+                  ...(buildIdMismatch ? { buildIdMismatch: true } : {})
+                }
+              })
+              if (patched.ok) {
+                browser.send(patched.value)
+                continue
+              }
+            }
+          }
+          const rawOut = encodeFrame(df.kind, df.payload)
+          if (rawOut.ok) browser.send(rawOut.value)
+        }
       })
     })
   })
@@ -299,7 +357,7 @@ export async function runWorkbench(
         return socket.destroy()
       }
       sockets.handleUpgrade(req, socket, head, ws =>
-        bridge(ws, backend.target, session, backend.token, () => control)
+        bridge(ws, backend.target, session, backend.token, () => control, () => resolveWorkbenchBuildId(dist))
       )
     })
     server.on('request', (req, res) => {
@@ -355,6 +413,11 @@ export async function runWorkbench(
         const grant = path === '/' ? '' : session
         if (grant) tickets.delete(path)
         const browser = grant ? browsers.issue() : ''
+        const buildId = resolveWorkbenchBuildId(dist, html)
+        const buildMeta =
+          buildId && !html.includes('name="harbor-build-id"')
+            ? '<meta name="harbor-build-id" content="' + buildId + '">'
+            : ''
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
         res.setHeader('Content-Security-Policy', [
           "default-src 'self'",
@@ -371,7 +434,7 @@ export async function runWorkbench(
           "script-src 'self'"
         ].join('; '))
         return void res.end(html
-          .replace('<head>', '<head><meta name="harbor-local" content="' + grant + '" data-scope="' + scope + '" data-browser="' + browser + '">')
+          .replace('<head>', '<head><meta name="harbor-local" content="' + grant + '" data-scope="' + scope + '" data-browser="' + browser + '">' + buildMeta)
           .replaceAll('src="./assets/', 'src="/assets/')
           .replaceAll('href="./assets/', 'href="/assets/')
           .replaceAll('src="./theme-init.js"', 'src="/theme-init.js"')

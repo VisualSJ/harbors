@@ -399,7 +399,9 @@ function seedModel(session: SessionRecord, existing?: AgentSessionModel): AgentS
       existing.agentKind === agentKind && existing.externalSessionId === externalSessionId &&
       existing.resumable === resumable && existing.status === status) return existing
   const fields = { attachmentCapabilities, mode, agentKind, externalSessionId, resumable, status }
-  return existing ? { ...existing, workspaceId, ...fields } : createEmptyAgentSession(sessionId, workspaceId, fields)
+  return existing ? { ...existing, workspaceId, ...fields,
+    ...(existing.agentKind !== agentKind ? { configOptions: [], availableCommands: [] } : {})
+  } : createEmptyAgentSession(sessionId, workspaceId, fields)
 }
 
 function operationStatus(state: AgentsState, id: SessionId, error?: HarborError) {
@@ -1060,6 +1062,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
   setConfigOption: async (sessionId, configId, value) => {
     if (removed.has(sessionId)) return false
     const current = generation
+    if (get().updatingConfigBySession[sessionId]) return false
     const previousOptions = get().bySession[sessionId]?.configOptions
     set((state) => ({
       updatingConfigBySession: { ...state.updatingConfigBySession, [sessionId]: true },

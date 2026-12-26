@@ -198,6 +198,10 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
               </Field>
             </form>
           )}
+          {!archived && can('rename') && hasAgentSwitch(session) && (
+            <SessionAgentField key={sessionId} session={session} canMutate={canMutate}
+              busy={busy} setBusy={setBusy} onClose={onClose} />
+          )}
           <Banner>{t(hint)}</Banner>
           {archived && <SessionHistory key={sessionId} session={session} />}
         </>
@@ -217,10 +221,10 @@ export function canChangeAgent(session: SessionRecord, canMutate: boolean) {
     !session.execution?.pendingWork && !session.execution?.pendingApprovalCount
 }
 
-export function SwitchAgentModal({ session, canMutate = false, onClose }: Pick<Props, 'session' | 'canMutate' | 'onClose'>) {
+function SessionAgentField({ session, canMutate = false, onClose, busy, setBusy }:
+  Pick<Props, 'session' | 'canMutate' | 'onClose'> & { busy: boolean; setBusy: (busy: boolean) => void }) {
   const { t } = useI18n()
   const { sessionId } = session
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const mounted = useRef(false)
   useLayoutEffect(() => {
@@ -260,19 +264,17 @@ export function SwitchAgentModal({ session, canMutate = false, onClose }: Pick<P
 
   if (!current || !hasAgentSwitch(session)) return null
   return (
-    <Modal open title={t('session.switchAgent')} subtitle={session.title} onClose={onClose}
-      footer={<>
-        <v-button className="hb-btn hb-btn--secondary hb-btn--md" disabled={busy} onClick={onClose}>{t('common.cancel')}</v-button>
-        <v-button className="hb-btn hb-btn--primary hb-btn--md" disabled={busy || !canSwitch || !valid}
-          onClick={() => void switchAgent()}>{t('session.switchAgent')}</v-button>
-      </>}>
+    <>
       {error && <Banner variant="danger">{error}</Banner>}
       {!canSwitch && <Banner>{t('session.switchUnavailable')}</Banner>}
-      <p>{t('session.currentAgent', { name: choices.find(choice => choice.value === current)?.label ?? current })}</p>
       <Field htmlFor="hb-switch-agent" label={t('chat.configCategoryAgent')}>
-        <v-select className="hb-select hb-select--default" id="hb-switch-agent" options={choices} value={selected || current}
-          disabled={busy || !canSwitch} onchange={event => setSelected(event.detail.value)} />
+        <div className="hb-session-details__rename">
+          <v-select className="hb-select hb-select--default" id="hb-switch-agent" options={choices} value={selected || current}
+            disabled={busy || !canSwitch} onchange={event => setSelected(event.detail.value)} />
+          <v-button className="hb-btn hb-btn--secondary hb-btn--md" disabled={busy || !canSwitch || !valid}
+            onClick={() => void switchAgent()}>{t('session.switchAgent')}</v-button>
+        </div>
       </Field>
-    </Modal>
+    </>
   )
 }

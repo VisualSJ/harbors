@@ -1,10 +1,8 @@
 import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
-  enginePermissionChoices,
   isRecurringSchedule,
   parseTaskSessionAuthor,
   resourceHost,
-  type PermissionTier,
   type TaskRecurrence,
   type TaskRecord,
   type TaskRunRecord,
@@ -12,21 +10,6 @@ import {
   type TaskSessionMirror,
   type TaskStatus
 } from '@harbor/contracts'
-
-export const TASK_LAUNCH_SAFETY_OPTIONS: readonly {
-  readonly value: PermissionTier | 'inherit'
-  readonly zh: string
-  readonly en: string
-  readonly shortZh: string
-  readonly shortEn: string
-}[] = [
-  { value: 'inherit', zh: '默认（继承 Bot）', en: 'Inherit Bot default', shortZh: '继承权限', shortEn: 'Inherit' },
-  { value: 'plan', zh: 'Plan（只读）', en: 'Plan (read-only)', shortZh: 'Plan', shortEn: 'Plan' },
-  { value: 'default', zh: 'Default（需审批）', en: 'Default (ask before edits)', shortZh: 'Default', shortEn: 'Default' },
-  { value: 'accept-edits', zh: 'Accept Edits', en: 'Accept Edits', shortZh: 'Accept Edits', shortEn: 'Accept Edits' },
-  { value: 'auto', zh: 'Auto', en: 'Auto', shortZh: 'Auto', shortEn: 'Auto' },
-  { value: 'bypass', zh: 'Turbo / Bypass', en: 'Turbo / Bypass', shortZh: 'Bypass', shortEn: 'Bypass' }
-]
 
 export function duplicateTaskFields(task: TaskRecord) {
   const {
@@ -37,8 +20,6 @@ export function duplicateTaskFields(task: TaskRecord) {
     due,
     tags,
     assigneeBotId,
-    launchSafetyMode,
-    nativeLaunchMode,
     priority
   } = task
   return {
@@ -49,8 +30,6 @@ export function duplicateTaskFields(task: TaskRecord) {
     due,
     tags: [...tags],
     assigneeBotId,
-    launchSafetyMode,
-    nativeLaunchMode,
     priority
   }
 }
@@ -113,24 +92,6 @@ export function runStatusTone(
     case 'skipped':
       return 'muted'
   }
-}
-
-export function taskLaunchSafetyOptions(assignee?: { readonly agentKind?: string | null; readonly supportedSafetyModes?: readonly PermissionTier[]; readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[] }) {
-  const inherit = TASK_LAUNCH_SAFETY_OPTIONS[0]!
-  if (!assignee?.agentKind) return [inherit]
-  const supported = assignee.supportedSafetyModes
-  const known = ['codex', 'claude'].includes(assignee.agentKind)
-  const standard = supported || known ? enginePermissionChoices(assignee.agentKind)
-    .filter(choice => !supported || supported.includes(choice.value as PermissionTier))
-    .map(choice => ({ value: choice.value, zh: choice.name, en: choice.name, shortZh: choice.name, shortEn: choice.name })) : []
-  return [inherit, ...standard, ...(assignee.nativeLaunchModes ?? []).filter(choice => !choice.disabled)
-    .map(choice => ({ value: `@native:${choice.value}`, zh: choice.name, en: choice.name, shortZh: choice.name, shortEn: choice.name }))]
-}
-
-export function safetyModeShortLabel(mode?: PermissionTier | null, locale: 'zh' | 'en' = 'zh'): string {
-  const found = TASK_LAUNCH_SAFETY_OPTIONS.find((opt) => opt.value === (mode ?? 'inherit'))
-  if (!found) return mode ?? (locale === 'zh' ? '继承权限' : 'Inherit')
-  return locale === 'zh' ? found.shortZh : found.shortEn
 }
 
 export const lanes = {
@@ -226,21 +187,7 @@ export function statusLabel(t: Pick<TaskRecord, 'status'>, locale: 'zh' | 'en') 
   }
 }
 
-export interface TaskLinkedSessionOption {
-  readonly archived?: boolean
-  readonly project?: { id: string; name: string }
-  readonly bot?: { id: string; name: string }
-  readonly agentKind?: string
-  readonly id: string
-  readonly host: string
-  readonly title: string
-  readonly scopeName: string
-  readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
-  readonly updatedAtMs: number
-  readonly mirror: TaskSessionMirror
-  readonly dormant?: boolean
-  readonly parentSessionId?: string
-}
+export type TaskLinkedSessionOption = import('../../plugin-api/index.js').PageSessionOption
 
 export type SessionPillHeat = 'danger' | 'warning' | 'warm' | 'running' | 'cool'
 
@@ -736,23 +683,21 @@ export function defaultRecurrenceForPreset(
   const dateObj = y && m && d ? new Date(y, m - 1, d) : new Date()
   const isoWd = dateObj.getDay() === 0 ? 7 : dateObj.getDay()
   const baseMissed = previous?.missedPolicy ?? (hasBot ? 'remind_only' : 'catch_up_once')
-  const launch = hasBot && previous?.nativeLaunchMode ? { nativeLaunchMode: previous.nativeLaunchMode }
-    : hasBot && previous?.launchSafetyMode ? { launchSafetyMode: previous.launchSafetyMode } : {}
   const timeZone = previous?.timeZone || browserTimeZone()
   if (preset === 'daily') {
-    return { mode: 'calendar', frequency: 'daily', interval: 1, timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
+    return { mode: 'calendar', frequency: 'daily', interval: 1, timeOfDay, timeZone, missedPolicy: baseMissed }
   }
   if (preset === 'weekdays') {
-    return { mode: 'calendar', frequency: 'weekdays', timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
+    return { mode: 'calendar', frequency: 'weekdays', timeOfDay, timeZone, missedPolicy: baseMissed }
   }
   if (preset === 'weekly') {
-    return { mode: 'calendar', frequency: 'weekly', daysOfWeek: [isoWd], timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
+    return { mode: 'calendar', frequency: 'weekly', daysOfWeek: [isoWd], timeOfDay, timeZone, missedPolicy: baseMissed }
   }
   if (preset === 'monthly') {
-    return { mode: 'calendar', frequency: 'monthly', dayOfMonth: dateObj.getDate(), timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
+    return { mode: 'calendar', frequency: 'monthly', dayOfMonth: dateObj.getDate(), timeOfDay, timeZone, missedPolicy: baseMissed }
   }
   if (preset === 'after_7d') {
-    return { mode: 'after_completion', afterDays: 7, timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
+    return { mode: 'after_completion', afterDays: 7, timeOfDay, timeZone, missedPolicy: baseMissed }
   }
   return undefined
 }

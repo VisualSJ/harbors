@@ -226,11 +226,12 @@ describe('Task rows, inline cards and linked sessions', () => {
     expect(expandedHtml.match(/class="task-session-item__unlink"/g)).toHaveLength(3)
   })
 
-  it('renders explicit Launch Bot button, launchSafetyMode selector on plain Bot tasks, and send-to-session button only for non-terminal online sessions', () => {
+  it('renders explicit Launch Bot button, legacy permission notice on plain Bot tasks, and send-to-session button only for non-terminal online sessions', () => {
     const botDraft = makeTask(30, {
       status: 'todo',
       assigneeBotId: 'bot-steward',
-      launchSafetyMode: 'plan'
+      launchSafetyMode: 'plan',
+      pendingLaunchOverride: { safetyMode: 'accept-edits' }
     })
     const boardHtml = renderToStaticMarkup(
       <>
@@ -268,8 +269,9 @@ describe('Task rows, inline cards and linked sessions', () => {
       </>
     )
     expect(expandedHtml).toContain('task-inline-card__start')
-    expect(expandedHtml).toMatch(/启动权限档位|Launch permission/)
-    expect(expandedHtml).toContain('Plan')
+    expect(expandedHtml).not.toMatch(/启动权限档位|Launch permission/)
+    expect(expandedHtml).toMatch(/改用 Bot 默认权限|Use Bot defaults/)
+    expect(expandedHtml).toContain('accept-edits')
 
     // Linked sessions: only non-terminal online sessions get the explicit send-to-session button
     const sessions: TaskLinkedSessionOption[] = [
@@ -480,7 +482,6 @@ describe('TaskTree linked session compact display & detail state color alignment
           upcomingRoots={[]}
           todoRoots={[]}
           today="2026-12-24"
-          searching={false}
           relations={relations}
           progress={new Map()}
           attention={attention}
@@ -495,7 +496,8 @@ describe('TaskTree linked session compact display & detail state color alignment
     )
 
     expect(treeHtml).not.toContain('task-tree__session-state')
-    expect(treeHtml.match(/class="task-tree__session"/g)).toHaveLength(3)
+    const sessionButtons = treeHtml.split(/class="task-tree__session(?: [^"]*)?"/).slice(1)
+    expect(sessionButtons).toHaveLength(3)
     // StatusIcon dot and full hover title remain intact on TaskTree session buttons
     expect(treeHtml).toContain('hb-status-dot--running hb-status-dot--pulse')
     expect(treeHtml).toContain('hb-status-dot--warning hb-status-dot--pulse')
@@ -504,7 +506,6 @@ describe('TaskTree linked session compact display & detail state color alignment
     expect(treeHtml).toMatch(/title="harbors-api · Clarify schema · (待回复|Waiting input)"/)
     expect(treeHtml).toMatch(/title="Steward · Broken runner · (对话异常|Chat error)"/)
     // Session button titles only render session names, not inline status words
-    const sessionButtons = treeHtml.split('class="task-tree__session"').slice(1)
     for (const chunk of sessionButtons) {
       expect(chunk).toContain('</v-button>')
       const inner = '<v-button' + chunk.slice(0, chunk.indexOf('</v-button>'))

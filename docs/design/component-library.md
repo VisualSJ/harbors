@@ -41,6 +41,11 @@
 | **`DropdownMenu`** | `internal/Overlays.tsx` | `side`: `top \| bottom` | `trigger`, `items` (`{ id, label, description?, icon?, danger?, onSelect }[]`), `align?`, `side?` | 更多操作菜单、右键上下文菜单 | 需要回显选中值的表单/配置选择器（请用 `v-select`） |
 | **`ActionSurface`** | `internal/Overlays.tsx` | `side`: `top \| right \| bottom \| left` | `trigger`, `open?`, `onOpenChange?`, `align?`, `side?`, `children` | 轻量自定义浮层面板（设置浮窗、Slash 命令面板等） | 阻塞式确认流程（请用 `Modal`） |
 | **`Icons` & 范围图标集** | `internal/Icons.tsx` (`lucide-react`) | 统一 `strokeWidth` 线宽 | `CpuIcon`, `ZapIcon`, `ShieldIcon` 及精选 Bot / 项目专属线框图标注册表（`SCOPE_ICONS` / `ScopeIconPicker`） | 全站统一线框图标，以及 Bot 与项目自选专属图标（自动跟随 Dark/Warm 双主题前景色） | 业务模块内手写内联 `<svg>` 或引入违和的彩色图片图标 |
+| **`ListItem`** | `internal/ListItem.tsx` | 可选主操作 | `icon`、`title`、`status`、`summary`、`actions`、`onOpen` | 关联会话与前置依赖等信息行，标题和摘要单行省略，尾部操作独立聚焦 | 树形导航使用 `SessionTreeRow` |
+| **`SidebarFooterItem`** | `internal/NavigationTree.tsx` | 左栏底部目录入口 | `label`、`icon`、`active`、`onSelect` | 全部任务和全部会话共用，作为滚动列表的同级元素 | 普通树行用 `NavigationItem` |
+| **`NavigationTree` / `NavigationGroup` / `NavigationItem`** | `internal/NavigationTree.tsx` | 左栏分组导航 | `label`、`open`、`onOpenChange`、`active`、`onSelect` | Agents 和设置共用 `TreeDisclosure` 展开分组，`v-button` 行标记当前页 | 表单选项用 `v-select` |
+| **`TreeDisclosure`** | `internal/Disclosure.tsx` | 受控展开 | `open`、`onOpenChange`、`summary`、`header` | 资源树和任务分组共用箭头、动画和无障碍关联，资源标题保留独立导航 | 表单单选用 `v-select` |
+| **`SessionTreeRow`** | `internal/SessionTreeRow.tsx` | 会话入口 | `kind`、`tone`、`pulse`、`statusTitle` | 任务、Bot 和项目树共享会话类型和实时状态，操作菜单与入口并列 | 任务完成操作用任务模块的 `TaskCompletionButton` |
 | **`Disclosure`** | `internal/Disclosure.tsx` | `variant`: `quiet \| card` | `open?`, `defaultOpen?`, `onOpenChange?`, `summary`, `trailing?`, `variant`, `disabled?`, `children` | 弹窗内高级选项折叠（如 `高级选项`）、轻量可展开详情行 | 需要模态阻断的确认流程（请用 `Modal`） |
 
 > **主题控制 API（同从 `design-system/index.ts` 导出）**：`initTheme`、`getTheme`、`setTheme`、`toggleTheme`、`subscribeTheme`、`useHarborTheme`、`getTerminalTheme` 与类型 `HarborTheme`。
@@ -70,6 +75,7 @@
    - **安全表面（Security Surface）**：涉及高风险权限或安全边界确认的弹窗启用 `surface="security"`，复用 Orca 风格安全表面与琥珀边框。
 2. **表单语义与错误反馈（`Field` / `v-input` / `textarea` / `v-select`）**
    - 同组控件采用匹配的尺寸与圆角，键盘焦点使用可辨认的 `:focus-visible` 样式。
+   - `v-input` 和 `v-number` 只在字段或外层容器显示一层焦点提示。无边框的行内编辑使用光标与占位文字变化提示焦点，强制颜色模式保留系统轮廓。
    - 使用 `Field` 绑定标签、说明与 `role="alert"` 错误，校验失败显式设置 `invalid` 和 `aria-invalid`。表单用 `connectForm`，只从 `onSubmit` 执行保存，消费回车的编辑器必须阻止默认提交。
    - 技术文本使用 `hb-input--mono` 或 `hb-textarea--mono`。自定义事件只绑定一套小写监听，实时草稿读 `oninput`，确认动作读 `onchange` 的 `detail`。焦点内程序回填、重挂和目标切换不得产生写入。
 3. **零抖动状态切换（Pre-Reserved Width）**
@@ -84,7 +90,6 @@
 ## 4. 工作台组合与验收
 
 - 选择框的可见边界、点击区域与列表锚点对齐。把内边距放在公开的 `trigger` 部件，保持外框四边可触。按钮的图标和文字统一由宿主接收点击，避免触屏点到插槽文字时漏掉命令。
-- 搜索由 `bindSearch` 管理组字、活动项和滚动。页面行声明唯一 `data-value`、`data-page`、`data-id` 及可选的 `data-host`。搜索框统一调度导航，取消时回到原入口，选择时由目标接管焦点。
 - `ActionSurface` 负责锚点、菜单或自定义内容、受控开合和测量。弹层使用 `v-popup` 和 `bindPopup`。菜单命令只绑定一次 React 点击，使用 `deferDismiss` 让委托先执行。逻辑关闭立即停用，保留内容到 `onAfterClose`。对话框通过 `bindDialog` 控制原生 `dialog`，先询问业务是否允许关闭。最内层先消费 Esc。窄屏历史、未保存确认、权限和目标一致性仍由页面决定。
 - 资源与任务行保留插件插槽、滚动位置、跨主机标识和独立命令。展开、进入会话、任务完成和行内菜单各自只触发一次。当前没有单一选择模型的纯树或节点图工作面。
 - 关闭许可由持有对象的页面决定。拒关时维持交互、焦点与草稿。接受后立即结束命令、焦点及历史栈处理，退场完成只负责清理显示层，重开时取消旧退场。常驻抽屉通过状态切换并立即 inert。条件卸载、跨目标切换或权限变化时，业务内容与表单立即释放，原生对话框只保留不可聚焦、不可点击、无内容的表面和遮罩完成退场。禁止复制输入、授权内容或业务回调。减少动态效果时立即移除。

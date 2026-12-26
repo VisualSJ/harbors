@@ -284,21 +284,13 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
     await act(async () => detailToggle.click())
     expect(el.querySelector('.task-editor [data-task-target="child:c-done"]')).not.toBeNull()
 
-    // Searching for "Secret Done" in left sidebar auto-expands `p1`'s closed subtasks in left tree;
-    // even when expanded, closed task `c-done` renders ZERO linked session rows in left tree!
-    await act(async () => {
-      el.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label*="搜索"], :is(button, v-button)[aria-label*="Search"]')!.click()
-    })
-    const searchInput = el.querySelector<HTMLInputElement>('.task-sidebar .task-search v-input')!
-    await act(async () => {
-      searchInput.shadowRoot!.querySelector('input')!.value = 'Secret Done'
-      searchInput.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    // Expanding the closed branch must not show its completed session.
+    await act(async () => treeToggle.click())
     expect(el.querySelector('.task-tree [data-task-id=":c-done"]')).not.toBeNull()
     expect(el.querySelector('.task-tree')?.textContent).not.toContain('Completed Subtask Session')
   })
 
-  it('supports TaskArchiveView updatedAt sorting, search carry-over, deduplicated batch cascade actions, and detail return pill', async () => {
+  it('supports TaskArchiveView updatedAt sorting, directory search, deduplicated batch cascade actions, and detail return pill', async () => {
     const el = document.body.appendChild(document.createElement('div'))
     const root = createRoot(el)
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -400,23 +392,19 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
 
     await act(async () => root.render(<TaskCenter active />))
 
-    // Bottom entry shows 4 roots total (1 open + 2 unarchived closed roots + 1 archived root)
+    // The directory entry never shows a total or search badge.
     const entryBtn = el.querySelector<HTMLButtonElement>('[data-archive-entry="true"]')!
-    expect(entryBtn.querySelector('.task-tree__archive-count')?.textContent).toBe('4')
+    expect(entryBtn.textContent).toMatch(/^(全部任务|All tasks)$/)
 
-    // Sidebar search displays "(匹配 N 项)" on bottom entry and carries search term into TaskArchiveView
-    await act(async () => {
-      el.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label*="搜索"], :is(button, v-button)[aria-label*="Search"]')!.click()
-    })
-    const sidebarSearch = el.querySelector<HTMLInputElement>('.task-sidebar .task-search v-input')!
-    await act(async () => {
-      sidebarSearch.shadowRoot!.querySelector('input')!.value = 'Legacy migration'
-      sidebarSearch.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(entryBtn.querySelector('.task-tree__archive-match')?.textContent).toMatch(/1/)
-
+    expect(el.querySelector('.task-sidebar .task-search')).toBeNull()
+    expect(el.querySelector('.task-sidebar [aria-label="搜索任务"], .task-sidebar [aria-label="Search tasks"]')).toBeNull()
     await act(async () => entryBtn.click())
     const archiveSearch = el.querySelector<HTMLInputElement>('.task-archive__search v-input')!
+    expect(archiveSearch.value).toBe('')
+    await act(async () => {
+      archiveSearch.shadowRoot!.querySelector('input')!.value = 'Legacy migration'
+      archiveSearch.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
     expect(archiveSearch.value).toBe('Legacy migration')
     expect(el.querySelectorAll('.task-archive__row')).toHaveLength(1)
 

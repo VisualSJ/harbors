@@ -1,18 +1,16 @@
+import { SidebarFooterItem, useNavigationGroup, useNavigationScroll } from '../../design-system/index.js'
+import { TaskCompletionButton } from './TaskCompletionButton.js'
 import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { isRecurringSchedule, resourceHost, type TaskSessionMirror } from '@harbor/contracts'
 import {
   BoardIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
+  TreeDisclosure,
   ClockIcon,
   FlagIcon,
   PauseIcon,
   RepeatIcon,
-  SessionKindIcon,
+  SessionTreeRow,
   StatusDot,
-  StatusIcon,
-  Tooltip,
   useI18n
 } from '../../design-system/index.js'
 import type { PageSelection } from '../../plugin-api/index.js'
@@ -171,10 +169,7 @@ export interface TaskTreeProps {
   readonly upcomingRoots: readonly HostedTask[]
   readonly todoRoots: readonly HostedTask[]
   readonly today: string
-  readonly searching: boolean
-  readonly matchedKeys?: ReadonlySet<string>
   readonly archiveActive?: boolean
-  readonly matchedArchiveCount?: number
   readonly creatingDraftTitle?: string
   readonly busy?: boolean
   readonly relations: ReturnType<typeof taskRelations>
@@ -192,7 +187,6 @@ export interface TaskTreeProps {
   readonly onOpen: (task: HostedTask, sessionId?: string) => void
   readonly onComplete: (task: HostedTask) => void
   readonly onReopen: (task: HostedTask) => void
-  readonly sessionsEntry?: ReactNode
   readonly onOpenArchiveView?: () => void
 }
 
@@ -202,10 +196,7 @@ export function TaskTree({
   upcomingRoots,
   todoRoots,
   today,
-  searching,
-  matchedKeys,
   archiveActive = false,
-  matchedArchiveCount,
   creatingDraftTitle,
   busy,
   relations,
@@ -223,15 +214,14 @@ export function TaskTree({
   onOpen,
   onComplete,
   onReopen,
-  sessionsEntry,
   onOpenArchiveView
 }: TaskTreeProps) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
-  const [inProgressOpen, setInProgressOpen] = useState(true)
-  const [upcomingOpen, setUpcomingOpen] = useState(true)
-  const [todoOpen, setTodoOpen] = useState(true)
+  const [inProgressOpen, setInProgressOpen] = useNavigationGroup('task.InProgress')
+  const [upcomingOpen, setUpcomingOpen] = useNavigationGroup('task.Upcoming')
+  const [todoOpen, setTodoOpen] = useNavigationGroup('task.Todo')
   const [closedSubtaskOverrides, setClosedSubtaskOverrides] = useState<ReadonlyMap<string, boolean>>(
     () => new Map()
   )
@@ -253,7 +243,7 @@ export function TaskTree({
       }
       return next.size === prev.size ? prev : next
     })
-  }, [selectedTaskKey, searching])
+  }, [selectedTaskKey])
 
   // Auto-open any collapsed open section when selection navigates to a task inside it
   useLayoutEffect(() => {
@@ -363,10 +353,10 @@ export function TaskTree({
       const isExited = (item.isClosed || item.mirror.state === 'exited') && !item.isLaunchFailed
 
       return (
-        <v-button
-          type="button"
+        <SessionTreeRow
           key={item.id}
-          className="task-tree__session"
+          kind={item.kind} tone={item.tone} pulse={item.pulse} statusTitle={item.stateText}
+          className="task-tree__session hb-tree-row"
           data-heat={item.heat}
           data-exited={isExited ? 'true' : undefined}
           data-closed={item.isClosed ? 'true' : undefined}
@@ -377,11 +367,8 @@ export function TaskTree({
             if (!item.isClosed) onOpen(owner, item.id)
           }}
         >
-          <StatusIcon tone={item.tone} pulse={item.pulse} title={item.stateText}>
-            <SessionKindIcon kind={item.kind} size={16} />
-          </StatusIcon>
           <span className="task-tree__session-title">{displayLabel}</span>
-        </v-button>
+        </SessionTreeRow>
       )
     })
     return { nodes, hasActiveSessionRow }
@@ -411,8 +398,7 @@ export function TaskTree({
 
     const autoExpandClosed =
       closedNested.length > 0 &&
-      ((searching && Boolean(matchedKeys && closedNested.some((c) => subtreeIntersects(c, matchedKeys)))) ||
-        Boolean(selectedTaskKey && closedNested.some((c) => subtreeIntersects(c, new Set([selectedTaskKey])))))
+      Boolean(selectedTaskKey && closedNested.some((c) => subtreeIntersects(c, new Set([selectedTaskKey]))))
     const isClosedSubtasksOpen = closedSubtaskOverrides.get(key) ?? autoExpandClosed
 
     const summary = summarizeTaskSessions(
@@ -428,7 +414,6 @@ export function TaskTree({
     const isActivePersonalCycle = isActivePersonalRecurringCycle(row)
     const isPaused = Boolean(row.schedule?.paused && !isClosed)
     const writable = canChange(row) && canEditTask(row)
-    const canToggleCheck = row.status === 'done' || row.status === 'cancelled' ? writable : writable && !isBlocked
     const isSelected =
       !archiveActive &&
       creatingDraftTitle === undefined &&
@@ -446,39 +431,16 @@ export function TaskTree({
     const scheduleBadge =
       !isClosed && row.schedule ? formatScheduleCompactBadge(row.schedule, today, locale) : undefined
 
-    const checkTooltip = !isChecked && isBlocked
-      ? l('等待前置任务完成', 'Waiting on prerequisites')
-      : isChecked
-        ? l('重新打开', 'Reopen')
-        : isRecurring
-          ? l('完成本期', 'Complete this cycle')
-          : l('标记完成', 'Mark done')
-
     return (
       <div key={key} className="task-tree__node" data-status={row.status}>
         <div
-          className="task-tree__item"
+          className="task-tree__item hb-tree-row"
           data-active={isSelected || undefined}
           data-status={row.status}
           data-paused={isPaused || undefined}
         >
-          <Tooltip content={checkTooltip}>
-            <v-button
-              type="button"
-              className="task-checkbox"
-              data-checked={isChecked ? 'true' : undefined}
-              data-blocked={(!isChecked && isBlocked) ? 'true' : undefined}
-              disabled={Boolean(busy) || !canToggleCheck}
-              aria-label={checkTooltip + ' ' + row.title}
-              onClick={(e) => {
-                e.stopPropagation()
-                if (isChecked) onReopen(row)
-                else onComplete(row)
-              }}
-            >
-              {isChecked && <CheckIcon size={11} strokeWidth={3} />}
-            </v-button>
-          </Tooltip>
+          <TaskCompletionButton task={row} blocked={isBlocked} disabled={Boolean(busy) || !writable}
+            onToggle={() => isChecked ? onReopen(row) : onComplete(row)} />
 
           <v-button
             type="button"
@@ -557,34 +519,19 @@ export function TaskTree({
             {openNested.map((child) => renderTaskNode(child, nextAncestors, options))}
             {closedNested.length > 0 && (
               <div className="task-tree__closed-subtasks" data-parent-id={key}>
-                <v-button
-                  type="button"
-                  className="task-tree__closed-subtasks-toggle"
-                  aria-expanded={String(isClosedSubtasksOpen)}
-                  onClick={() => {
-                    setClosedSubtaskOverrides((prev) => {
-                      const next = new Map(prev)
-                      next.set(key, !isClosedSubtasksOpen)
-                      return next
-                    })
-                  }}
-                >
-                  {isClosedSubtasksOpen ? (
-                    <ChevronDownIcon size={11} aria-hidden />
-                  ) : (
-                    <ChevronRightIcon size={11} aria-hidden />
-                  )}
-                  <span>
+                <TreeDisclosure
+                  open={isClosedSubtasksOpen}
+                  triggerClassName="task-tree__closed-subtasks-toggle hb-tree-row"
+                  bodyClassName="task-tree__closed-subtasks-list"
+                  onOpenChange={open => setClosedSubtaskOverrides(prev => new Map(prev).set(key, open))}
+                  summary={<span>
                     {closedNested.every((c) => c.status === 'done')
                       ? l(`已完成 ${closedNested.length} 项`, `${closedNested.length} completed`)
                       : l(`已结束 ${closedNested.length} 项`, `${closedNested.length} closed`)}
-                  </span>
-                </v-button>
-                {isClosedSubtasksOpen && (
-                  <div className="task-tree__closed-subtasks-list">
-                    {closedNested.map((child) => renderTaskNode(child, nextAncestors, options))}
-                  </div>
-                )}
+                  </span>}
+                >
+                  {() => closedNested.map((child) => renderTaskNode(child, nextAncestors, options))}
+                </TreeDisclosure>
               </div>
             )}
           </div>
@@ -594,104 +541,51 @@ export function TaskTree({
   }
 
   const hasOpenTasks = inProgressRoots.length > 0 || upcomingRoots.length > 0 || todoRoots.length > 0
-  const totalCount = allRows.filter(row => !row.parent || !relations.byKey.has(taskKey(row, row.parent))).length
-
-  const isInProgressExpanded = searching || inProgressOpen
-  const isUpcomingExpanded = searching || upcomingOpen
-  const isTodoExpanded = searching || todoOpen
 
   return (
-    <nav className="task-tree" aria-label={l('任务与会话清单', 'Tasks and sessions')}>
-      {error && <p role="alert">{error}</p>}
+    <>
+      <nav ref={useNavigationScroll('tasks')} className="task-tree hb-tree" aria-label={l('任务与会话清单', 'Tasks and sessions')}>
+        {error && <p role="alert">{error}</p>}
 
-      {creatingDraftTitle !== undefined && (
-        <v-button type="button" className="task-tree__draft" aria-current="true" onClick={onFocusDraft}>
-          <span className="task-checkbox task-checkbox--draft" aria-hidden />
-          <span className="task-tree__draft-title">
-            {creatingDraftTitle?.trim() || l('新建待办…', 'New To-Do…')}
-          </span>
-          <small className="task-tree__draft-badge">{l('编辑中', 'Draft')}</small>
-        </v-button>
-      )}
-
-      {!hasOpenTasks && creatingDraftTitle === undefined ? (
-        <p className="task-tree__empty">{emptyText}</p>
-      ) : (
-        <>
-          {inProgressRoots.length > 0 && (
-            <div className="task-tree__group" data-group="in_progress">
-              <v-button
-                type="button"
-                className="task-tree__group-title task-tree__group-toggle"
-                aria-expanded={String(isInProgressExpanded)}
-                onClick={() => setInProgressOpen((v) => !v)}
-              >
-                {isInProgressExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
-                <span>{l('进行中', 'In progress')}</span>
-                <small>{inProgressRoots.length}</small>
-              </v-button>
-              {isInProgressExpanded && inProgressRoots.map((row) => renderTaskNode(row, new Set()))}
-            </div>
-          )}
-
-          {upcomingRoots.length > 0 && (
-            <div className="task-tree__group" data-group="upcoming">
-              <v-button
-                type="button"
-                className="task-tree__group-title task-tree__group-toggle"
-                aria-expanded={String(isUpcomingExpanded)}
-                onClick={() => setUpcomingOpen((v) => !v)}
-              >
-                {isUpcomingExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
-                <span>{l('即将执行', 'Scheduled')}</span>
-                <small>{upcomingRoots.length}</small>
-              </v-button>
-              {isUpcomingExpanded &&
-                upcomingRoots.map((row) => renderTaskNode(row, new Set(), { inUpcoming: true }))}
-            </div>
-          )}
-
-          {todoRoots.length > 0 && (
-            <div className="task-tree__group" data-group="todo">
-              <v-button
-                type="button"
-                className="task-tree__group-title task-tree__group-toggle"
-                aria-expanded={String(isTodoExpanded)}
-                onClick={() => setTodoOpen((v) => !v)}
-              >
-                {isTodoExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
-                <span>{l('待办', 'To do')}</span>
-                <small>{todoRoots.length}</small>
-              </v-button>
-              {isTodoExpanded && todoRoots.map((row) => renderTaskNode(row, new Set()))}
-            </div>
-          )}
-        </>
-      )}
-
-      {onOpenArchiveView && (
-        <div className="task-tree__archive-bar">
-          {sessionsEntry}
-          <v-button
-            type="button"
-            className="task-tree__archive-btn"
-            data-archive-entry="true"
-            data-active={archiveActive ? 'true' : undefined}
-            aria-current={archiveActive ? 'page' : undefined}
-            onClick={onOpenArchiveView}
-          >
-            <BoardIcon size={13} aria-hidden />
-            <span className="task-tree__archive-label">{l('全部任务', 'All tasks')}</span>
-            {searching && (matchedArchiveCount ?? 0) > 0 ? (
-              <small className="task-tree__archive-match">
-                {l(`(匹配 ${matchedArchiveCount} 项)`, `(${matchedArchiveCount} matches)`)}
-              </small>
-            ) : (
-              <small className="task-tree__archive-count">{totalCount}</small>
-            )}
+        {creatingDraftTitle !== undefined && (
+          <v-button type="button" className="task-tree__draft hb-tree-row" aria-current="true" onClick={onFocusDraft}>
+            <span className="task-checkbox task-checkbox--draft" aria-hidden />
+            <span className="task-tree__draft-title">
+              {creatingDraftTitle?.trim() || l('新建待办…', 'New To-Do…')}
+            </span>
+            <small className="task-tree__draft-badge">{l('编辑中', 'Draft')}</small>
           </v-button>
-        </div>
-      )}
-    </nav>
+        )}
+
+        {!hasOpenTasks && creatingDraftTitle === undefined ? (
+          emptyText && <p className="task-tree__empty">{emptyText}</p>
+        ) : (
+          <>
+            {[
+              { id: 'in_progress', title: l('进行中', 'In progress'), roots: inProgressRoots,
+                open: inProgressOpen, change: setInProgressOpen },
+              { id: 'upcoming', title: l('即将执行', 'Scheduled'), roots: upcomingRoots,
+                open: upcomingOpen, change: setUpcomingOpen },
+              { id: 'todo', title: l('待办', 'To do'), roots: todoRoots,
+                open: todoOpen, change: setTodoOpen }
+            ].map(({ id, title, roots, open, change }) => roots.length > 0 && (
+              <div key={id} className="task-tree__group" data-group={id}>
+                <TreeDisclosure open={open} onOpenChange={change}
+                  triggerClassName="task-tree__group-title task-tree__group-toggle hb-tree-row"
+                  bodyClassName="task-tree__roots"
+                  summary={<><span>{title}</span><small>{roots.length}</small></>}
+                >
+                  {() => roots.map(row => renderTaskNode(row, new Set(), { inUpcoming: id === 'upcoming' }))}
+                </TreeDisclosure>
+              </div>
+            ))}
+          </>
+        )}
+      </nav>
+      {onOpenArchiveView && <SidebarFooterItem
+        label={l('全部任务', 'All tasks')} icon={<BoardIcon size={16} aria-hidden />}
+        buttonData={{ 'data-archive-entry': 'true' }}
+        active={archiveActive} onSelect={onOpenArchiveView} />}
+    </>
   )
 }

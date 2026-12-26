@@ -92,7 +92,9 @@ export function enginePermissionChoices(agentKind?: string | null): readonly Age
   ]
 }
 
+export type CodexNetwork = 'restricted' | 'localhost' | 'enabled'
 export interface RunDefaults {
+  codexNetwork?: CodexNetwork
   agent?: string
   model?: string
   effort?: string
@@ -300,7 +302,10 @@ export function resolveDefaults(
     }
   }
 
+  const codexNetwork = agent === 'codex'
+    ? botRow?.values.codexNetwork ?? agentRow?.values.codexNetwork : undefined
   return {
+    ...(codexNetwork ? { codexNetwork } : {}),
     agent,
     agentSource,
     model,

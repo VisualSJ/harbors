@@ -1,7 +1,12 @@
-import { settingsRoute, type ObjectView, type OpenSessionOutcome, type SettingSection } from '../../plugin-api/index.js'
+import { settingsRoute, type WorkbenchInspection, type ObjectView, type OpenSessionOutcome, type SettingSection } from '../../plugin-api/index.js'
 import { randomUuid, type DiagnosticBuffer, type DiagnosticInput, type TraceContext } from '@harbor/contracts'
 import type { ComponentType, ReactNode } from 'react'
-import type { I18nKey, StatusDotTone } from '../../design-system/index.js'
+import {
+  isDynamicChunkLoadError,
+  tryAutoReloadForStaleChunk,
+  type I18nKey,
+  type StatusDotTone
+} from '../../design-system/index.js'
 import { activate, emptyLayout, panelIds, place, remove, singlePane, visibleIds, type Layout } from './layout.js'
 import { loadHiddenSessions, saveHiddenSessions, loadLayout, saveLayout, type PanelRef } from './persistence.js'
 import { checkDeclarations, follow, MessageRouter, span, WorkbenchRequestError,
@@ -27,12 +32,7 @@ export interface Resource {
 // A global view never borrows the project currently selected in the sidebar.
 export const workbenchResource: Resource = Object.freeze({ kind: 'workbench', workspaceId: '@workbench', title: '' })
 
-export interface WorkbenchInspection {
-  readonly plugins: readonly { readonly id: string; readonly subscriptions: number }[]
-  readonly panels: readonly {
-    readonly id: string; readonly pluginId: string; readonly visible: boolean; readonly subscriptions: number
-  }[]
-}
+export type { WorkbenchInspection } from '../../plugin-api/index.js'
 
 export interface PanelContext {
   readonly instanceId: string
@@ -134,6 +134,7 @@ interface Instance extends PanelRef {
   readonly trace?: TraceContext
   readonly revision: number
   readonly phase: 'loading' | 'failed' | 'ready'
+  readonly failureKind?: 'stale_chunk' | 'error'
   readonly Panel?: ComponentType<PanelContext>
 }
 
@@ -423,11 +424,27 @@ export class WorkbenchHost {
     this.publish({ ...this.snapshot, layout })
   }
 
+  settingsFor(owner: Owner): readonly SettingSection[] {
+    return (owner.plugin.settings ?? []).map(section => ({
+      ...section,
+      inspect: owner.plugin.inspect ? () => {
+        if (!this.online || owner.binding.signal.aborted || !this.snapshot.owners.includes(owner)) {
+          throw new WorkbenchRequestError('FORBIDDEN')
+        }
+        return this.inspectionSnapshot()
+      } : undefined
+    }))
+  }
+
   private inspect(binding: Binding): WorkbenchInspection {
     if (binding.signal.aborted || !this.online ||
         !this.snapshot.instances.some(item => item.binding === binding && item.owner.plugin.inspect)) {
       throw new WorkbenchRequestError('FORBIDDEN')
     }
+    return this.inspectionSnapshot()
+  }
+
+  private inspectionSnapshot(): WorkbenchInspection {
     const { owners, instances, layout } = this.snapshot
     const visible = new Set(visibleIds(layout))
     return {
@@ -460,16 +477,32 @@ export class WorkbenchHost {
     const current = () => !item.binding.signal.aborted && this.snapshot.instances.some(i => i.binding === item.binding)
     if (!current()) return
     let Panel: ComponentType<PanelContext> | undefined
+    let staleChunk = false
     try {
       Panel = await item.definition.load({ onDispose: item.lifetime.onDispose, messages: item.messages })
     } catch (error) {
       if (!current()) return
+      staleChunk = isDynamicChunkLoadError(error)
       this.report({ pluginId: item.owner.plugin.id, phase: 'load', error })
+      if (staleChunk) {
+        tryAutoReloadForStaleChunk()
+      }
     }
     if (!current()) return
     this.lifecycle('panel.load', Panel ? 'completed' : 'failed', item.binding.caller, span(item.trace))
-    this.publish({ ...this.snapshot, instances: this.snapshot.instances.map(i => i.binding === item.binding ?
-      { ...i, phase: Panel ? 'ready' : 'failed', Panel } : i) })
+    this.publish({
+      ...this.snapshot,
+      instances: this.snapshot.instances.map(i =>
+        i.binding === item.binding
+          ? {
+              ...i,
+              phase: Panel ? 'ready' : 'failed',
+              failureKind: Panel ? undefined : staleChunk ? 'stale_chunk' : 'error',
+              Panel
+            }
+          : i
+      )
+    })
     if (!Panel) item.lifetime.dispose()
   }
 

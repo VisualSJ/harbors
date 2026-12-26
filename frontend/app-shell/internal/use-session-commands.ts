@@ -70,16 +70,7 @@ export function useSessionCommands(context: Context) {
           return fail('UNAVAILABLE', t('pageSession.chatUnavailable'))
         }
         useBotsStore.getState().clearError()
-        const sessionOptions =
-          req.safetyMode || req.nativeLaunchMode
-            ? {
-                ...(req.safetyMode ? { safetyMode: req.safetyMode } : {}),
-                ...(req.nativeLaunchMode ? { nativeLaunchMode: req.nativeLaunchMode } : {})
-              }
-            : undefined
-        const created = await (sessionOptions
-          ? useBotsStore.getState().createConversation(req.targetId, cleanTitle, sessionOptions)
-          : useBotsStore.getState().createConversation(req.targetId, cleanTitle))
+        const created = await useBotsStore.getState().createConversation(req.targetId, cleanTitle)
         if (!created) {
           return fail(
             'INTERNAL',

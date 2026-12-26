@@ -1,7 +1,8 @@
 import { type ComponentType, type ReactNode, Suspense, useEffect, useState } from 'react'
 import type { Result, SessionRecord, TaskSessionMirror } from '@harbor/contracts'
-import { EmptyState, PluginBoundary, useT } from '../../design-system/index.js'
+import { EmptyState, PluginBoundary, reloadCurrentPage, useT } from '../../design-system/index.js'
 import type {
+  PageSessionOption,
   OpenSessionOutcome,
   PeerHost,
   ShellBotEmptyStateContext,
@@ -54,23 +55,6 @@ export interface PageCreateSessionRequest {
   readonly targetId: string
   readonly title: string
   readonly prefillPrompt?: string
-  readonly safetyMode?: import('@harbor/contracts').PermissionTier
-  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
-}
-
-export interface PageSessionOption {
-  readonly archived?: boolean
-  readonly project?: { id: string; name: string }
-  readonly bot?: { id: string; name: string }
-  readonly agentKind?: string
-  readonly id: string
-  readonly host: string
-  readonly title: string
-  readonly scopeName: string
-  readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
-  readonly updatedAtMs: number
-  readonly mirror: TaskSessionMirror
-  readonly parentSessionId?: string
 }
 
 interface PageProps {
@@ -82,6 +66,7 @@ interface PageProps {
   hosts?: readonly PeerHost[]
   localName?: string
   localNodeId?: string
+  activeHost?: string
   defaultHost?: string
   assignees?: readonly PageAssigneeOption[]
   workspaces?: readonly PageWorkspaceOption[]
@@ -89,13 +74,15 @@ interface PageProps {
   onOpenSession?: (sessionId: string) => OpenSessionOutcome | void
   onCreateSession?: (request: PageCreateSessionRequest) => Promise<Result<SessionRecord>>
   onSessionPrefill?: (sessionId: string, prompt: string | null, options?: { readonly consume?: boolean }) => void
-  onOpenSettings?: (section: string) => void
+  onOpenSettings?: (section: string, target?: string) => void
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }
 
 export interface Page {
+  readonly placement?: 'footer'
   readonly order?: number
   Entry: ComponentType<{
+    activeHost?: string
     attentionCount?: number
     compact?: boolean
     active: boolean
@@ -103,12 +90,6 @@ export interface Page {
     hosts?: PageProps['hosts']
   }>
   View: ComponentType<PageProps>
-  search?: ComponentType<{
-    hosts: PageProps['hosts']
-    query: string
-    /** Results expose data-page, data-id, optional data-host and unique data-value. */
-    page: string
-  }>
 }
 
 export interface ShellPlugin extends WorkbenchPlugin {
@@ -139,8 +120,19 @@ export function PluginPage({ plugin, ...props }: { plugin: PagePlugin } & PagePr
   const failure = props.active && (
     <EmptyState title={t('workbench.failed', { label: t(plugin.label) })} />
   )
+  const staleFailure = props.active && (
+    <EmptyState
+      title={t('workbench.staleChunkTitle', { label: t(plugin.label) })}
+      description={t('workbench.staleChunkDesc')}
+      actions={
+        <v-button className="hb-btn hb-btn--primary hb-btn--md" onClick={() => reloadCurrentPage()}>
+          {t('conn.refresh')}
+        </v-button>
+      }
+    />
+  )
   return (
-    <PluginBoundary fallback={failure}>
+    <PluginBoundary fallback={failure} staleChunkFallback={staleFailure}>
       <Suspense
         fallback={
           props.active && (
@@ -182,14 +174,6 @@ function adaptFeature(plugin: ShellPlugin): ShellPlugin {
       },
       View({ active, request, views = [] }) {
         return <FeatureView feature={feature} views={views} active={active} request={request} />
-      },
-      search({ query, page }) {
-        const { items } = feature.useCollection()
-        return <>{items.filter(row => row.title.toLowerCase().includes(query)).map(row =>
-          <div key={JSON.stringify([row.host, row.id])} data-page={page} data-id={row.id}
-            data-host={row.host} data-value={JSON.stringify([page, row.host, row.id])}>
-            {row.title}
-          </div>)}</>
       }
     }
   }

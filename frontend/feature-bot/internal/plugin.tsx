@@ -1,3 +1,5 @@
+import { AllSessionsEntry, AllSessionsPage } from './AllSessions.js'
+import { createPortal } from 'react-dom'
 import { resolveDefaults } from '@harbor/contracts'
 import { useContext, useEffect, useState } from 'react'
 import {
@@ -125,7 +127,8 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
 
   return (
     <>
-      <CreateBotModal
+      {createModalOpen && ctx.creationPane && createPortal(<CreateBotModal
+        unavailable={!ctx.connected || Boolean(creationHost && !ctx.writableHosts.some(h => h.id === creationHost))}
         models={launchModels}
         defaultsRows={launchRows}
         host={creationHost}
@@ -139,7 +142,7 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
           ctx.onSelectBot(created.botId)
           closeCreateModal()
         }}
-      />
+      />, ctx.creationPane)}
 
       <RemoveBotModal
         bot={
@@ -182,7 +185,8 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
 
 export const botPlugin = {
   id: 'harbor.bot',
-  label: 'sidebar.bots' as const,
+  label: 'bot.allSessions' as const,
+  page: { Entry: AllSessionsEntry, View: AllSessionsPage },
   panels: [],
   settings: [],
   feature: {

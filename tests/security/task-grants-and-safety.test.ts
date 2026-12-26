@@ -106,6 +106,8 @@ describe('ADR-0021 personal workbench task persistence & legacy compatibility', 
       JSON.stringify({
         title: 'Legacy item',
         description: 'Legacy desc',
+        assigneeBotId: 'bot-1',
+        launchSafetyMode: 'plan',
         acceptance: '',
         priority: 2,
         tags: [],
@@ -134,11 +136,7 @@ describe('ADR-0021 personal workbench task persistence & legacy compatibility', 
     expect(all1[0]?.title).toBe('Legacy item')
     expect(all1[0]?.history).toHaveLength(1)
     expect(all1[0]?.executionGrant).toBeUndefined()
-
-    const created = svc1.command({
-      action: 'create',
-      fields: { title: 'Personal task', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' }
-    })
+    const created = all1[0]!
     const started = svc1.command({ action: 'start', id: created.id, version: created.version })
     expect(started.activeLaunchId).toBeDefined()
     svc1.close()
@@ -149,15 +147,68 @@ describe('ADR-0021 personal workbench task persistence & legacy compatibility', 
     expect(reloaded?.activeLaunchId).toBe(started.activeLaunchId)
     expect(reloaded?.launchSafetyMode).toBe('plan')
     expect(svc2.readyForBot().some((t) => t.id === started.id)).toBe(true)
+    expect(() => svc2.command({ action: 'edit', id: started.id, fields: { launchSafetyMode: null } })).toThrow(/正在派发/)
+    expect(svc2.readyForBot()[0]?.launchSafetyMode).toBe('plan')
+    svc2.command({ action: 'backlog', id: started.id })
+    const cleared = svc2.command({ action: 'edit', id: started.id, fields: { launchSafetyMode: null, nativeLaunchMode: null } })
+    expect(cleared.launchSafetyMode).toBeUndefined()
   })
 })
 
-it('persists native recurring modes and honors per-run launch overrides cleanly', () => {
+it('keeps a legacy recurring override across edits and drops it when switching Bots', () => {
+  const db = join(makeTempDir('hb-task-reassign-'), 'tasks.db')
+  const raw = new DatabaseSync(db)
+  raw.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)')
+  const nativeLaunchMode = { agent: 'custom', value: 'review' }
+  const recurrence = { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: 'UTC' }
+  raw.prepare('INSERT INTO tasks(data) VALUES(?)').run(JSON.stringify({
+    title: 'Legacy recurring', status: 'todo', assigneeBotId: 'bot-1',
+    schedule: { at: Date.now() + 60000, recurrence: { ...recurrence, nativeLaunchMode } }
+  }))
+  raw.prepare('INSERT INTO tasks(data) VALUES(?)').run(JSON.stringify({
+    title: 'Direct unschedule', status: 'todo', assigneeBotId: 'bot-1',
+    schedule: { at: Date.now() + 60000, recurrence: { ...recurrence, nativeLaunchMode } }
+  }))
+  raw.close()
+  const tasks = createTaskService(db, { nodeId: HOST_A })
+  onTestFinished(() => tasks.close())
+  const id = tasks.list().find(t => t.title === 'Legacy recurring')!.id
+  const direct = tasks.list().find(t => t.title === 'Direct unschedule')!
+  const unscheduled = tasks.command({ action: 'unschedule', id: direct.id })
+  expect(unscheduled.nativeLaunchMode).toEqual(nativeLaunchMode)
+  expect(unscheduled.schedule).toBeUndefined()
+  const updated = tasks.command({ action: 'edit', id, fields: { title: 'Updated' } })
+  expect(updated.schedule?.recurrence?.nativeLaunchMode).toEqual(nativeLaunchMode)
+  const reassigned = tasks.command({ action: 'edit', id, fields: { assigneeBotId: 'bot-2' } })
+  expect(reassigned.nativeLaunchMode).toBeUndefined()
+  expect(reassigned.schedule?.recurrence?.nativeLaunchMode).toBeUndefined()
+})
+
+it('keeps a pending legacy one-shot visible after rejection until explicitly cleared', () => {
+  const db = join(makeTempDir('hb-task-pending-'), 'tasks.db')
+  const raw = new DatabaseSync(db)
+  raw.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)')
+  raw.prepare('INSERT INTO tasks(data) VALUES(?)').run(JSON.stringify({
+    title: 'Pending', status: 'in_progress', assigneeBotId: 'bot-1',
+    activeLaunchId: 'old-launch', pendingLaunchOverride: { safetyMode: 'plan' }
+  }))
+  raw.close()
+  const tasks = createTaskService(db, { nodeId: HOST_A })
+  onTestFinished(() => tasks.close())
+  const id = tasks.readyForBot()[0]!.id
+  tasks.launchFailed(id, 'sess_mock', 'Rejected', 'old-launch')
+  expect(tasks.list()[0]?.pendingLaunchOverride).toEqual({ safetyMode: 'plan' })
+  const cleared = tasks.command({ action: 'edit', id, fields: { launchSafetyMode: null, nativeLaunchMode: null } })
+  expect(cleared.pendingLaunchOverride).toBeUndefined()
+})
+
+it('rejects new native overrides on recurring tasks', () => {
   const dir = makeTempDir('hb-native-task-')
   const db = join(dir, 'tasks.db')
   const native = { agent: 'custom', value: 'native-special' }
   const first = createTaskService(db, { nodeId: HOST_A })
-  const task = first.command({
+  onTestFinished(() => first.close())
+  expect(() => first.command({
     action: 'create',
     fields: { title: 'Native schedule', assigneeBotId: 'bot-1' },
     recurrence: {
@@ -167,20 +218,7 @@ it('persists native recurring modes and honors per-run launch overrides cleanly'
       timeZone: 'UTC',
       nativeLaunchMode: native
     }
-  })
-  expect(task.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
-  expect(task.nativeLaunchMode).toEqual(native)
-  expect(task.schedule?.recurrence?.launchSafetyMode).toBeUndefined()
-  first.close()
-
-  const reopened = createTaskService(db, { nodeId: HOST_A })
-  onTestFinished(() => reopened.close())
-  const stored = reopened.list().find((t) => t.id === task.id)!
-  expect(stored.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
-  const run = reopened.command({ action: 'runNow', id: stored.id, version: stored.version })
-  expect(run.id).toBe(stored.id)
-  expect(run.nativeLaunchMode).toEqual(native)
-  expect(reopened.readyForBot().some((t) => t.id === run.id)).toBe(true)
+  })).toThrow(/Bot 权限/)
 })
 
 describe('Device revocation lifecycle hooks in createNodes', () => {
@@ -373,7 +411,7 @@ describe('Personal task access, syncTasks isolation & cross-host prompt redactio
       method: RPC_METHOD.TASK_CHANGE,
       params: {
         action: 'create',
-        fields: { title: 'Personal automation', assigneeBotId: 'bot-1', launchSafetyMode: 'bypass' },
+        fields: { title: 'Personal automation', assigneeBotId: 'bot-1' },
         at: Date.now() + 3_600_000,
         minutes: 60
       }
@@ -381,7 +419,7 @@ describe('Personal task access, syncTasks isolation & cross-host prompt redactio
     expect(created.error).toBeUndefined()
     const personal = tasks.list().find((t) => t.title === 'Personal automation')!
     expect(personal.executionGrant).toBeUndefined()
-    expect(personal.launchSafetyMode).toBe('bypass')
+    expect(personal.launchSafetyMode).toBeUndefined()
 
     // syncTasks=false independently blocks op: 'taskSync'
     await expect(nodes.callPeer(HOST_B, { op: 'taskSync', versionVector: {} })).rejects.toThrow()
@@ -572,7 +610,7 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     }
   })
 
-  it('honors task launch modes across start/take/reopen/runNow/confirmMissedRun/recurring/catch_up_once/delegate.start while blocking non-task nativeLaunchMode injection', async () => {
+  it('inherits Bot defaults across task launches and rejects remote native overrides', async () => {
     // Cross-host delegate.start in nodeResources
     const createStructuredAgent = vi.fn().mockResolvedValue(
       ok({
@@ -597,11 +635,11 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
         botId: 'B',
         title: 'Audit',
         prompt: 'Inspect',
-        safetyMode: 'plan'
+        automated: true
       },
       { nodeId: HOST_A, trusted: true }
     )
-    expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'plan' }))
+    expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ automated: true }))
     const nativeRequest = {
       op: 'delegate' as const,
       action: 'start' as const,
@@ -615,19 +653,22 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     // Non-task Bot delegation cannot inject nativeLaunchMode
     await expect(
       run({ ...nativeRequest, origin: { sessionId: 'parent', botId: 'A' } }, { nodeId: HOST_A, trusted: true })
-    ).rejects.toThrow(/仅任务委派/)
-    await run(nativeRequest, { nodeId: HOST_A, trusted: true })
-    expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ nativeLaunchMode: nativeRequest.nativeLaunchMode }))
+    ).rejects.toThrow(/继承目标 Bot/)
+    await expect(run(nativeRequest, { nodeId: HOST_A, trusted: true })).rejects.toThrow(/继承目标 Bot/)
+    expect(createStructuredAgent).toHaveBeenCalledTimes(1)
 
-    // Full task lifecycle dispatch + runNow launch overrides + catch_up_once + business-plugins
+    // Full task lifecycle dispatch + runNow override rejection + catch_up_once + business-plugins
     let clock = Date.UTC(2026, 11, 20, 9, 0, 0)
     const tasks = createTaskService(':memory:', { nodeId: HOST_A, now: () => clock })
     onTestFinished(() => tasks.close())
 
     // 1. start & take
+    expect(() => tasks.command({
+      action: 'create', fields: { title: 'Override', assigneeBotId: 'bot-1', launchSafetyMode: 'bypass' }
+    })).toThrow(/Bot 权限/)
     const tTake = tasks.command({
       action: 'create',
-      fields: { title: 'Take task', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' }
+      fields: { title: 'Take task', assigneeBotId: 'bot-1' }
     })
     const taken = tasks.command({ action: 'take', id: tTake.id, version: tTake.version })
     expect(taken.activeLaunchId).toBeDefined()
@@ -640,10 +681,10 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     expect(reopened.activeLaunchId).toBeDefined()
     expect(reopened.dispatchRequestedAtMs).toBeDefined()
 
-    // 3. runNow (in-place pendingLaunchOverride) + recurring auto-tick + catch_up_once + confirmMissedRun
+    // 3. runNow + recurring auto-tick + catch_up_once + confirmMissedRun
     const recTask = tasks.command({
       action: 'create',
-      fields: { title: 'Auto audit', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' },
+      fields: { title: 'Auto audit', assigneeBotId: 'bot-1' },
       recurrence: {
         mode: 'calendar',
         frequency: 'daily',
@@ -651,25 +692,13 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
         timeOfDay: '09:00',
         timeZone: 'UTC',
         missedPolicy: 'catch_up_once',
-        launchSafetyMode: 'plan'
       }
     })
-    const manualRun = tasks.command({ action: 'runNow', id: recTask.id, version: recTask.version, runNowSafetyMode: 'bypass' })
-    expect(manualRun.id).toBe(recTask.id)
-    expect(manualRun.pendingLaunchOverride).toEqual({ safetyMode: 'bypass' })
-    expect(manualRun.schedule?.recurrence?.launchSafetyMode).toBe('plan')
-    const firstDone = tasks.command({ action: 'complete', id: manualRun.id, version: manualRun.version })
-    const inheritedRun = tasks.command({ action: 'runNow', id: manualRun.id, version: firstDone.version, runNowSafetyMode: null })
-    expect(inheritedRun.pendingLaunchOverride).toEqual({ mode: 'inherit' })
-    const secondDone = tasks.command({ action: 'complete', id: inheritedRun.id, version: inheritedRun.version })
-    const nativeRun = tasks.command({
-      action: 'runNow',
-      id: inheritedRun.id,
-      version: secondDone.version,
-      runNowNativeLaunchMode: { agent: 'custom', value: 'native-special' }
-    })
-    expect(nativeRun.pendingLaunchOverride).toEqual({ nativeLaunchMode: { agent: 'custom', value: 'native-special' } })
-    tasks.command({ action: 'complete', id: nativeRun.id, version: nativeRun.version })
+    expect(() => tasks.command({ action: 'runNow', id: recTask.id, runNowSafetyMode: 'bypass' })).toThrow(/Bot 权限/)
+    expect(() => tasks.command({ action: 'runNow', id: recTask.id, runNowNativeLaunchMode: { agent: 'custom', value: 'native-special' } })).toThrow(/Bot 权限/)
+    const manualRun = tasks.command({ action: 'runNow', id: recTask.id, version: recTask.version })
+    expect(manualRun.pendingLaunchOverride).toBeUndefined()
+    tasks.command({ action: 'complete', id: manualRun.id, version: manualRun.version })
 
     // Advance 3 hours past next 09:00 -> BOT_CATCH_UP_MAX_LAG_MS (2h) turns into remind_only
     clock = Date.UTC(2026, 11, 21, 12, 0, 0)
@@ -681,10 +710,10 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     expect(confirmed.missedScheduleAtMs).toBeUndefined()
     expect(confirmed.status).toBe('in_progress')
 
-    // 4. A personal task uses its explicitly selected mode for this launch.
+    // 4. Launch without overriding the target Bot.
     const tLoose = tasks.command({
       action: 'create',
-      fields: { title: 'Too loose task', assigneeBotId: 'bot-strict', launchSafetyMode: 'auto' }
+      fields: { title: 'Too loose task', assigneeBotId: 'bot-strict' }
     })
     tasks.command({ action: 'start', id: tLoose.id, version: tLoose.version })
     const startConversation = vi.fn().mockResolvedValue(null)
@@ -708,7 +737,7 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     })
     onTestFinished(() => business.close())
     business.tick()
-    expect(startConversation).toHaveBeenCalledWith('bot-strict', 'Too loose task', expect.any(String), { safetyMode: 'auto' })
+    expect(startConversation).toHaveBeenCalledWith('bot-strict', 'Too loose task', expect.any(String), undefined)
     expect(tasks.list().find((t) => t.id === tLoose.id)?.launchError).toBeUndefined()
   })
 

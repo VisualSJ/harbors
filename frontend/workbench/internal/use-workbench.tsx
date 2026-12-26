@@ -1,7 +1,7 @@
 import type { DiagnosticBuffer } from '@harbor/contracts'
-import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Component, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  EmptyState, useT, type DropdownMenuItemSpec
+  EmptyState, reloadCurrentPage, useT, type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
 import { LayoutSurface } from './LayoutSurface.js'
@@ -79,6 +79,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       label: t(disabled.includes(plugin) ? 'layout.enable' : 'layout.disable', { label: t(plugin.label) }),
       onSelect: () => setDisabled(list => list.includes(plugin) ? list.filter(p => p !== plugin) : [...list, plugin])
     }))
+  const settings = useMemo(() => owners.flatMap(owner => host.settingsFor(owner)), [host, owners])
   const workbenchActions = owners.flatMap(owner => owner.plugin.panels
     .filter(def => def.kind === 'workbench')
     .map(def => ({
@@ -141,7 +142,22 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           <EmptyState title={t('workbench.failed', { label: t(item.definition.menu.label) })}
             actions={<v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => host.retry(item)}>{t('workbench.retry')}</v-button>} />
         )
-        if (!item.Panel || item.phase === 'failed') return retry
+        if (!item.Panel || item.phase === 'failed') {
+          if (item.failureKind === 'stale_chunk') {
+            return (
+              <EmptyState
+                title={t('workbench.staleChunkTitle', { label: t(item.definition.menu.label) })}
+                description={t('workbench.staleChunkDesc')}
+                actions={
+                  <v-button className="hb-btn hb-btn--primary hb-btn--md" onClick={() => reloadCurrentPage()}>
+                    {t('conn.refresh')}
+                  </v-button>
+                }
+              />
+            )
+          }
+          return retry
+        }
         return (
           <PanelBoundary key={item.revision} fallback={retry}
             onError={error => host.report({ pluginId: item.owner.plugin.id, phase: 'render', error })}>
@@ -162,7 +178,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     requestSettings: host.requestSettings,
     activePlugins: owners.map(owner => owner.plugin),
     objectViews: owners.flatMap(owner => owner.plugin.objectViews ?? []),
-    settings: owners.flatMap(owner => owner.plugin.settings ?? []),
+    settings,
     focusedSessionId: context.hidden ? undefined : focusedView?.resource?.sessionId,
     openSession: host.openSession,
     openSessionOutcome: host.openSessionOutcome,

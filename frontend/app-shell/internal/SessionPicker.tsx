@@ -334,7 +334,7 @@ export function SessionPicker<T extends PickerRow>({
           }
           return (
             <section key={key}>
-              <div className="hb-session-picker__group">
+              <div className="hb-session-picker__group hb-tree-row">
                 {t(key)}
                 <span>{rows.length}</span>
               </div>

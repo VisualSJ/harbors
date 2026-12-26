@@ -1,14 +1,15 @@
 import { resolveDefaults, resourceHost, type BotRecord } from '@harbor/contracts'
-import { useCallback, useContext, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import {
-  Banner, BookOpenIcon, ChevronRightIcon, Modal,
-  ScopeIcon, SettingsIcon, useOverlayHistory, useT
+  Banner, BookOpenIcon, ChevronRightIcon,
+  ScopeIcon, SettingsIcon, useT
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
 import type { ShellBotEmptyStateContext } from '../../plugin-api/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { soulSections } from './soulSections.js'
+import { BotSubpage } from './BotSubpage.js'
 import { BotRunPage } from './BotRunPage.js'
 import { BotSettings } from './BotSettings.js'
 import { MemoryPage } from './MemoryPage.js'
@@ -18,7 +19,8 @@ const headings = {
   profile: 'bot.profile', soul: 'bot.fullSoul', role: 'bot.role', style: 'bot.wayOfWorking', memory: 'bot.memoryButton', run: 'bot.newDefaults'
 } as const
 
-function BotEditor({ bot, editor, close, hostLabel, offline }: {
+function BotEditor({ bot, editor, close, hostLabel, offline, leading }: {
+  leading?: ReactNode
   offline: boolean
   bot: BotRecord
   editor: Editor
@@ -28,40 +30,14 @@ function BotEditor({ bot, editor, close, hostLabel, offline }: {
   const t = useT()
   const [dirty, setDirty] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [confirm, setConfirm] = useState(false)
   const status = useCallback((changed: boolean, pending: boolean) => {
     setDirty(changed)
     setBusy(pending)
-    if (!changed) setConfirm(false)
   }, [])
-  function requestClose() {
-    if (busy) return false
-    if (dirty) {
-      setConfirm(true)
-      return false
-    }
-    close()
-    return true
-  }
-  useOverlayHistory(true, requestClose)
-  useEffect(() => {
-    if (!dirty && !busy) return
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = true
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty, busy])
-  const props = { target: bot.botId, status, close: requestClose }
+  const props = { target: bot.botId, status, close }
   return (
-    <Modal open title={t(headings[editor])} subtitle={[bot.name, hostLabel].filter(Boolean).join(' · ')}
-      size={editor === 'profile' ? 'md' : 'lg'} onClose={requestClose} closeOnBackdrop={!dirty}
-      footer={confirm ? <>
-        <span>{t('prefs.confirmDiscard')}</span>
-        <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</v-button>
-        <v-button className="hb-btn hb-btn--danger hb-btn--md" disabled={busy} onClick={close}>{t('prefs.discard')}</v-button>
-      </> : undefined}>
+    <BotSubpage title={[bot.name, hostLabel, t(headings[editor])].filter(Boolean).join(' / ')}
+      leading={leading} back={t('bot.home')} dirty={dirty} busy={busy} close={close}>
       {offline && <Banner variant="info" layout="strip">{t('nodes.hostOfflineReadonly')}</Banner>}
       <fieldset disabled={offline} className="hb-bot-home__editor">
         {editor === 'run' ? <BotRunPage {...props} />
@@ -69,13 +45,13 @@ function BotEditor({ bot, editor, close, hostLabel, offline }: {
           : <BotSettings bot={bot} initialTab={editor === 'profile' ? 'profile' : 'soul'}
               section={editor === 'role' || editor === 'style' ? editor : undefined} status={status} />}
       </fieldset>
-    </Modal>
+    </BotSubpage>
   )
 }
 
 export function BotHome({
-  bot, hostLabel, hostOffline, canEdit, initialEditor, onEditorOpened
-}: ShellBotEmptyStateContext & { bot: BotRecord }) {
+  bot, heading, leading, hostLabel, hostOffline, canEdit, initialEditor, onEditorOpened
+}: ShellBotEmptyStateContext & { bot: BotRecord; heading: ReactNode }) {
   const t = useT()
   const [editor, setEditor] = useState<Editor>()
   const { botId } = bot
@@ -110,7 +86,10 @@ export function BotHome({
   }, [botId, editable, load])
 
   return (
-    <div className="hb-bot-home">
+    <>
+      <div className="hb-bot-home-parent" hidden={Boolean(editor)}>
+      {heading}
+      <div className="hb-bot-home">
       <article>
         <header>
           <span className="hb-bot-home__icon">
@@ -162,7 +141,9 @@ export function BotHome({
           <ChevronRightIcon size={16} aria-hidden />
         </v-button>
       </article>
-      {editor && <BotEditor offline={!editable} bot={bot} editor={editor} hostLabel={hostLabel} close={() => setEditor(undefined)} />}
+      </div>
     </div>
+      {editor && <BotEditor key={editor} leading={leading} offline={!editable} bot={bot} editor={editor} hostLabel={hostLabel} close={() => setEditor(undefined)} />}
+    </>
   )
 }

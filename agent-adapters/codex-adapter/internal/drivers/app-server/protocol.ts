@@ -17,7 +17,7 @@ export type CodexThreadSandboxMode = 'read-only' | 'workspace-write' | 'danger-f
 export type CodexApprovalPolicy = 'untrusted' | 'on-request' | 'never'
 export type CodexTurnSandboxPolicy =
   | { readonly type: 'readOnly' }
-  | { readonly type: 'workspaceWrite' }
+  | { readonly type: 'workspaceWrite'; readonly networkAccess?: boolean }
   | { readonly type: 'dangerFullAccess' }
 
 export function encodeAppServerRequest(
@@ -71,7 +71,7 @@ export function mapCodexThreadSafetyPolicy(
 
 export function mapCodexTurnSafetyPolicy(
   mode: PermissionTier | undefined,
-  options?: { readonly readOnly?: boolean; readonly replyOnly?: boolean }
+  options?: { readonly readOnly?: boolean; readonly replyOnly?: boolean; readonly networkAccess?: boolean }
 ): {
   readonly sandboxPolicy?: CodexTurnSandboxPolicy
   readonly approvalPolicy?: CodexApprovalPolicy
@@ -94,12 +94,12 @@ export function mapCodexTurnSafetyPolicy(
       }
     case 'accept-edits':
       return {
-        sandboxPolicy: { type: 'workspaceWrite' },
+        sandboxPolicy: { type: 'workspaceWrite', ...(options?.networkAccess !== undefined ? { networkAccess: options.networkAccess } : {}) },
         approvalPolicy: 'on-request'
       }
     case 'auto':
       return {
-        sandboxPolicy: { type: 'workspaceWrite' },
+        sandboxPolicy: { type: 'workspaceWrite', ...(options?.networkAccess !== undefined ? { networkAccess: options.networkAccess } : {}) },
         approvalPolicy: 'never'
       }
     case 'bypass':

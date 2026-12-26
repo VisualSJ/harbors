@@ -310,14 +310,13 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
           timeOfDay: '09:00',
           timeZone: TZ,
           missedPolicy: 'catch_up_once',
-          launchSafetyMode: 'auto'
         }
       })
       nowMs = baseAt + BOT_CATCH_UP_MAX_LAG_MS + 60_000
       svc.tick(nowMs)
       const downgraded = svc.list().find((t) => t.id === catchUpTask.id)!
       expect(downgraded.missedScheduleAtMs).toBe(baseAt)
-      expect(downgraded.launchSafetyMode).toBe('auto')
+      expect(downgraded.launchSafetyMode).toBeUndefined()
       expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(catchUpTask.id)
 
       // 3. Skip policy > 15m records skipped run and does not launch
@@ -411,7 +410,6 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
           timeOfDay: '09:00',
           timeZone: TZ,
           missedPolicy: 'remind_only',
-          launchSafetyMode: 'plan'
         }
       })
 
@@ -420,7 +418,7 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
       const running = a.list().find((t) => t.id === task.id)!
       expect(running.status).toBe('in_progress')
       expect(running.activeCycleRunId).toBe(`after-${nowMs}`)
-      expect(running.launchSafetyMode).toBe('plan')
+      expect(running.launchSafetyMode).toBeUndefined()
 
       // Link manual reference session + Bot run session: manual bookmark stays, Bot run session rotates cleanly next cycle
       a.linkSession(task.id, running.version, 'bot-run-1', undefined, 'bot-1', running.activeLaunchId)
@@ -462,7 +460,7 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
       const bTask = b.list().find((t) => t.id === task.id)!
       expect(bTask.runs).toHaveLength(1)
       expect(bTask.runs?.[0]?.status).toBe('done')
-      expect(bTask.launchSafetyMode).toBe('plan')
+      expect(bTask.launchSafetyMode).toBeUndefined()
 
       // Advance to Aug 31 09:00 -> triggers 2nd cycle; manual bookmark does NOT block Bot dispatch, and bot-run-1 rotates out of sessionIds!
       nowMs = zonedLocalToUtcMs(2026, 8, 31, 9, 0, TZ)

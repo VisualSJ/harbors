@@ -67,7 +67,8 @@ it('keeps background instances mounted while rendering only the focused single-s
   )
   expect(html).toContain('Open sessions')
   expect(html).toContain('Focus mode')
-  expect(html).toContain('aria-haspopup="menu"')
+  expect(html).toContain('>Details</v-button>')
+  expect(html).not.toContain('aria-haspopup="menu"')
   expect(html).not.toContain('role="tab"')
   expect(html).not.toContain('data-split')
   expect(html).toContain('title="active"')
@@ -100,4 +101,16 @@ it('renders explicit headerLeading return-to-parent pill inside .hb-dock-header 
   expect(headerIdx).toBeGreaterThan(-1)
   expect(pillIdx).toBeGreaterThan(headerIdx)
   expect(titleIdx).toBeGreaterThan(pillIdx)
+})
+
+it('keeps a menu for sessions with additional actions', () => {
+  const html = renderToStaticMarkup(
+    <LayoutSurface layout={place(emptyLayout(), 'term')} onChange={() => {}}
+      title={() => 'Shell'} renderPanel={() => null}
+      menuItems={() => [
+        { id: 'details', label: 'Details', onSelect: () => {} },
+        { id: 'preferences', label: 'Preferences', onSelect: () => {} }
+      ]} />
+  )
+  expect(html).toContain('aria-haspopup="menu"')
 })

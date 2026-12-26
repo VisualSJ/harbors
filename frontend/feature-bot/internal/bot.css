@@ -14,6 +14,9 @@
   margin-top: 2px;
 }
 
+.hb-resource__head .hb-bot-row__meta { margin: 0; }
+.hb-resource__head .hb-bot-row__chip { padding-block: 0; }
+
 .hb-bot-row__chip {
   display: inline-flex;
   align-items: center;
@@ -1043,6 +1046,12 @@
   }
 }
 
+.hb-bot-home-parent:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .hb-bot-home {
   flex: 1;
   min-height: 0;
@@ -1147,3 +1156,61 @@
 .hb-agent-install details { width: 100%; }
 .hb-agent-install summary { cursor: pointer; }
 .hb-agent-install code { display: block; margin-block: 8px; }
+
+.hb-bot-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+}
+.hb-bot-page__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+}
+.hb-bot-page__content {
+  max-width: 880px;
+  margin-inline: auto;
+  padding: clamp(16px, 4cqi, 36px);
+  overflow-wrap: anywhere;
+}
+.hb-bot-page__guard {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-default);
+}
+.hb-bot-page__guard span { margin-right: auto; }
+.hb-bot-page textarea { max-width: 100%; }
+
+.hb-memory-select-all { display: inline-flex; align-items: center; gap: 8px; }
+.hb-memory-select-all label, .hb-memory-candidate label { cursor: pointer; }
+.hb-memory-candidate small { color: var(--text-muted); }
+@container (max-width: 600px) {
+  .hb-memory-candidate { flex-direction: column; align-items: stretch; }
+  .hb-memory-candidate .hb-memory-row__actions { justify-content: flex-end; flex-wrap: wrap; }
+  .hb-bot-page__content .hb-memory-toolbar__meta { flex-wrap: wrap; }
+}
+
+.hb-all-sessions {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: clamp(12px, 3vw, 32px);
+}
+.hb-all-sessions__filters {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hb-all-sessions__filters v-input { flex: 1 1 240px; min-width: 0; }
+.hb-all-sessions__row:hover { background: var(--bg-hover); }
+.hb-all-sessions ul { margin: 16px 0; padding: 0; }

@@ -243,17 +243,14 @@ export function add(
     due: null,
     source: '',
     assigneeBotId: null,
-    launchSafetyMode: null,
     ...fields
   })
   const { launchSafetyMode, nativeLaunchMode, ...restData } = data
-  if (launchSafetyMode && nativeLaunchMode) throw Error('请选择一种启动模式')
+  if (launchSafetyMode || nativeLaunchMode) throw Error('任务已统一继承 Bot 权限，请在 Bot 默认设置中调整')
   const linked = normalizeSessionIds(data.sessionIds)
   const nowMs = options?.nowMs ?? Date.now()
   const task: TaskRecord = {
     ...restData,
-    ...(launchSafetyMode ? { launchSafetyMode } : {}),
-    ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
     sessionIds: linked,
     ...(linked[0] ? { sessionId: linked[0] } : {}),
     ...(data.sessionRefs && Object.keys(data.sessionRefs).length ? { sessionRefs: data.sessionRefs } : {}),

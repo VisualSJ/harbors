@@ -28,7 +28,7 @@ export function hasActiveOverlays(): boolean {
 
 /**
  * Called by route navigation when jumping directly to a new route while an overlay
- * (e.g. Cmd+K search or Settings link) is open. Claims the top overlay history frame
+ * (e.g. Settings link) is open. Claims the top overlay history frame
  * so the route can replaceState onto it atomically without leaving a ghost frame or
  * racing with history.back().
  */
@@ -79,7 +79,7 @@ export function resetOverlayHistoryForTest(): void {
 
 /**
  * Registers a dismissible UI overlay (Settings Center, narrow subpage, Lightbox,
- * Cmd+K palette, mobile drawer) on the browser history stack so Back / swipe-back
+ * mobile drawer) on the browser history stack so Back / swipe-back
  * closes the top overlay first, and programmatic closes (`×` / `Esc`) unwind the
  * temporary history entry cleanly without leaving empty back frames.
  */
