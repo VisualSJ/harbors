@@ -4,7 +4,6 @@ import {
   Badge,
   Banner,
   BotIcon,
-  Button,
   CopyButton,
   EmptyState,
   FolderIcon,
@@ -35,11 +34,9 @@ export function LeftSidebarToggle({
 }: LeftSidebarToggleProps) {
   const { t } = useI18n()
   return (
-    <Button
+    <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-topbar__sidebar-btn"
       size="sm"
-      variant="ghost"
-      className="hb-topbar__sidebar-btn"
-      aria-expanded={!collapsed}
+      aria-expanded={String(!collapsed)}
       aria-controls="hb-sidebar"
       aria-label={t(collapsed ? 'layout.expand' : 'layout.collapse')}
       title={t(collapsed ? 'layout.expand' : 'layout.collapse')}
@@ -51,7 +48,7 @@ export function LeftSidebarToggle({
           <Badge variant="warning">{pendingTotal}</Badge>
         </span>
       )}
-    </Button>
+    </v-button>
   )
 }
 
@@ -151,9 +148,9 @@ export function ShellBanners({
           layout="strip"
           variant="warning"
           action={
-            <Button size="sm" variant="primary" onClick={() => window.location.reload()}>
+            <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={() => window.location.reload()}>
               {t('conn.refresh')}
-            </Button>
+            </v-button>
           }
         >
           {t('conn.buildMismatch')}
@@ -164,9 +161,9 @@ export function ShellBanners({
           layout="strip"
           variant="danger"
           action={
-            <Button size="sm" variant="secondary" onClick={onOpenConnection}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onOpenConnection}>
               {t('conn.settings')}
-            </Button>
+            </v-button>
           }
         >
           {`${t('conn.compatError')} (${conn.compatError.code}/${conn.compatError.layer}/${conn.compatError.upgradeTarget}): ${conn.compatError.message}`}
@@ -181,17 +178,16 @@ export function ShellBanners({
           variant={connBannerVariant}
           action={
             <>
-              <Button size="sm" variant="secondary" onClick={onOpenConnection}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onOpenConnection}>
                 {t('conn.settings')}
-              </Button>
+              </v-button>
               {!conn.revoked && conn.state !== 'revoked' && (
-                <Button
+                <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                   size="sm"
-                  variant="primary"
                   onClick={triggerReconnect}
                 >
                   {t('conn.reconnect')}
-                </Button>
+                </v-button>
               )}
             </>
           }
@@ -208,13 +204,12 @@ export function ShellBanners({
           <StatusDot tone={connDotTone} pulse={connPulse} />
           <span>{connMessage}</span>
           {!remote && !conn.revoked && conn.state !== 'revoked' && (
-            <Button
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
               size="sm"
-              variant="ghost"
               onClick={triggerReconnect}
             >
               {t('conn.reconnect')}
-            </Button>
+            </v-button>
           )}
         </div>
       ) : null}
@@ -224,7 +219,7 @@ export function ShellBanners({
           variant="danger"
           layout="strip"
           action={
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"
               onClick={() => {
                 if (remote) sharedProtocolClient.disconnect()
@@ -232,7 +227,7 @@ export function ShellBanners({
               }}
             >
               {t('conn.reconnect')}
-            </Button>
+            </v-button>
           }
         >
           {t('layout.syncFailed')}
@@ -243,9 +238,9 @@ export function ShellBanners({
           variant="danger"
           layout="strip"
           action={
-            <Button size="sm" onClick={onClearTerminalError}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onClearTerminalError}>
               {t('common.dismiss')}
-            </Button>
+            </v-button>
           }
         >
           {terminalError}
@@ -256,9 +251,9 @@ export function ShellBanners({
           variant="danger"
           layout="strip"
           action={
-            <Button size="sm" onClick={onClearBulkFailure}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onClearBulkFailure}>
               {t('common.dismiss')}
-            </Button>
+            </v-button>
           }
         >
           {t('session.actionFailed', { count: bulkFailure })}
@@ -319,18 +314,17 @@ export function WorkspaceEmptyState({
           description={t('welcome.desc')}
           actions={
             <div className="hb-welcome__actions">
-              <Button size="md" variant="primary" disabled={!connected} onClick={onOpenProject}>
+              <v-button className="hb-btn hb-btn--primary hb-btn--md" size="md" disabled={!connected} onClick={onOpenProject}>
                 <FolderIcon size={18} aria-hidden /> {t('welcome.openProject')}
-              </Button>
+              </v-button>
               {onCreateBot ? (
-                <Button
+                <v-button className="hb-btn hb-btn--secondary hb-btn--md"
                   size="md"
-                  variant="secondary"
                   disabled={!hasConnectionKey || !connected}
                   onClick={onCreateBot}
                 >
                   <BotIcon size={18} aria-hidden /> {t('welcome.createBot')}
-                </Button>
+                </v-button>
               ) : null}
             </div>
           }
@@ -374,7 +368,7 @@ export function WorkspaceEmptyState({
               <h2>{title}</h2>
               {onChangeIcon && <ScopeIconPicker key={activeWorkspace.workspaceId} kind="project"
                 value={activeWorkspace.icon} seed={title} onSelect={onChangeIcon} disabled={hostOffline}
-                trigger={<Button size="sm" variant="ghost" disabled={hostOffline}>{t('project.icon')}</Button>} />}
+                trigger={<v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={hostOffline}>{t('project.icon')}</v-button>} />}
             </header>
             <dl>
               {hostLabel && <><dt>{t('botModal.hostLabel')}</dt><dd>{hostLabel}</dd></>}

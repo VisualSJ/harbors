@@ -4,7 +4,6 @@ import { activityTimeline } from './activity-timeline.js'
 import {
   Badge,
   BotIcon,
-  Button,
   CopyButton,
   QuoteIcon,
   SideChatIcon,
@@ -232,12 +231,12 @@ function ActivityWorkBlock({
         isWorkBlockFailed ? ' hb-chat-workblock--failed' : ''
       }`}
     >
-      <button
+      <v-button
         type="button"
         className={`hb-chat-workblock__head hb-chat-workblock__trigger${
           expanded ? ' hb-chat-row--open' : ''
         }`}
-        aria-expanded={expanded}
+        aria-expanded={String(expanded)}
         onClick={() => setExpanded((prev) => !prev)}
       >
         {isBlockRunning ? (
@@ -257,7 +256,7 @@ function ActivityWorkBlock({
           <span>{expanded ? t('chat.workblockCollapse') : t('chat.workblockExpandAll')}</span>
           <WorkChevron open={expanded} />
         </span>
-      </button>
+      </v-button>
 
       <div
         className={`hb-chat-workblock__viewport${
@@ -727,44 +726,38 @@ function ReplyMetaBar({
         ) : null}
 
         {excerpt && onQuote ? (
-          <Button
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-chat__meta-action"
             size="sm"
-            variant="ghost"
-            className="hb-chat__meta-action"
             aria-label={t('chat.quote')}
             title={t('chat.quote')}
             onClick={() => onQuote({ ...excerpt, source: onQuoteToMain ? 'side' : 'assistant' })}
           >
             <QuoteIcon size={13} aria-hidden />
             <span>{t('chat.quote')}</span>
-          </Button>
+          </v-button>
         ) : null}
 
         {excerpt && onQuoteToMain ? (
-          <Button
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-chat__meta-action"
             size="sm"
-            variant="ghost"
-            className="hb-chat__meta-action"
             aria-label={t('chat.quoteToMain')}
             title={t('chat.quoteToMain')}
             onClick={() => onQuoteToMain({ ...excerpt, source: 'side' })}
           >
             <QuoteIcon size={13} aria-hidden />
             <span>{t('chat.quoteToMain')}</span>
-          </Button>
+          </v-button>
         ) : null}
 
         {excerpt && !onQuoteToMain && onAskInSide ? (
-          <Button
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-chat__meta-action"
             size="sm"
-            variant="ghost"
-            className="hb-chat__meta-action"
             aria-label={t('chat.askInSide')}
             title={t('chat.askInSide')}
             onClick={() => onAskInSide({ ...excerpt, source: 'assistant' })}
           >
             <span>{t('chat.askInSide')}</span>
-          </Button>
+          </v-button>
         ) : null}
 
         {turn.status === 'interrupted' ? (
@@ -773,9 +766,9 @@ function ReplyMetaBar({
               {turn.interruptedByRestart ? t('chat.interruptedByRestart') : t('chat.interrupted')}
             </Badge>
             {onContinue ? (
-              <Button size="sm" variant="secondary" onClick={onContinue}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onContinue}>
                 {t('chat.continue')}
-              </Button>
+              </v-button>
             ) : null}
           </>
         ) : null}
@@ -783,9 +776,9 @@ function ReplyMetaBar({
           <>
             <Badge variant="danger">{t('chat.failed')}</Badge>
             {onRetryFailed ? (
-              <Button size="sm" variant="secondary" onClick={onRetryFailed}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onRetryFailed}>
                 {t(hasTurnSubstantiveProgress(turn) ? 'chat.continue' : 'chat.retry')}
-              </Button>
+              </v-button>
             ) : null}
           </>
          ) : null}
@@ -998,7 +991,7 @@ export function TurnView({
           ? turn.workerNotice.batch.map((entry) => {
               const openEntry = resolveWorkerAction?.(entry.worker)
               return openEntry ? (
-                <button
+                <v-button
                   key={`${entry.dispatchId ?? entry.worker}:${entry.seq}`}
                   type="button"
                   className="hb-chat__system hb-chat__worker-notice"
@@ -1006,7 +999,7 @@ export function TurnView({
                 >
                   <span>{t(`chat.worker.${entry.outcome}`, { title: entry.title })}</span>
                   <span className="hb-chat__worker-notice-cta">{t('chat.openWorker')}</span>
-                </button>
+                </v-button>
               ) : (
                 <div
                   key={`${entry.dispatchId ?? entry.worker}:${entry.seq}`}
@@ -1017,7 +1010,7 @@ export function TurnView({
               )
             })
           : onOpenWorker ? (
-              <button
+              <v-button
                 type="button"
                 className="hb-chat__system hb-chat__worker-notice"
                 onClick={onOpenWorker}
@@ -1028,7 +1021,7 @@ export function TurnView({
                   })}
                 </span>
                 <span className="hb-chat__worker-notice-cta">{t('chat.openWorker')}</span>
-              </button>
+              </v-button>
             ) : (
               <div className="hb-chat__system">
                 {t(`chat.worker.${turn.workerNotice.outcome}`, {
@@ -1086,7 +1079,7 @@ export function TurnView({
           {userExcerpt && (onQuote || onAskInSide) ? (
             <div className="hb-chat__user-actions">
               {onQuote ? (
-                <button
+                <v-button
                   type="button"
                   className="hb-chat__user-action-btn"
                   aria-label={t('chat.quote')}
@@ -1094,10 +1087,10 @@ export function TurnView({
                   onClick={() => onQuote({ ...userExcerpt, source: onQuoteToMain ? 'side' : 'user' })}
                 >
                   <QuoteIcon size={12} aria-hidden />
-                </button>
+                </v-button>
               ) : null}
               {!onQuoteToMain && onAskInSide ? (
-                <button
+                <v-button
                   type="button"
                   className="hb-chat__user-action-btn"
                   aria-label={t('chat.askInSide')}
@@ -1105,7 +1098,7 @@ export function TurnView({
                   onClick={() => onAskInSide({ ...userExcerpt, source: 'user' })}
                 >
                   <SideChatIcon size={12} aria-hidden />
-                </button>
+                </v-button>
               ) : null}
             </div>
           ) : null}
@@ -1254,20 +1247,18 @@ export function OptimisticTurnView({
             {item.errorMessage || t('chat.optimisticFailed')}
           </div>
           <div className="hb-chat__optimistic-actions">
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"
-              variant="secondary"
               onClick={() => onRetry(item.clientMessageId)}
             >
               {t('chat.retry')}
-            </Button>
-            <Button
+            </v-button>
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
               size="sm"
-              variant="ghost"
               onClick={() => onWithdraw(item.clientMessageId)}
             >
               {t('chat.returnToInput')}
-            </Button>
+            </v-button>
           </div>
         </div>
       ) : (

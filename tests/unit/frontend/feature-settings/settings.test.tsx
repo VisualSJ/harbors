@@ -139,7 +139,7 @@ it('opens a contributed tab, drops disabled pages and restores a single entry on
     render([review, base, legacy])
     expect(document.querySelector('output')?.textContent).toBe('b')
     expect(document.querySelectorAll('[data-review]')).toHaveLength(2)
-    act(() => document.querySelector<HTMLButtonElement>('nav button')!.click())
+    act(() => document.querySelector<HTMLButtonElement>('nav :is(button, v-button)')!.click())
     expect(document.querySelector('[aria-current="page"]')?.textContent).toBe(t('prefs.project'))
     render([legacy])
     expect(document.querySelector('nav')?.textContent).not.toContain(t('nav.tasks'))
@@ -280,7 +280,7 @@ it('shows dirty dot only on the modified tab(s) rather than every tab in a multi
         />
       )
     )
-    const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('nav button')]
+    const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('nav :is(button, v-button)')]
     act(() => setStatus(true, false))
     expect(buttons()[0]?.textContent).toContain('•')
     expect(buttons()[1]?.textContent).not.toContain('•')
@@ -348,14 +348,14 @@ it('renders unified host target selector (auto-hidden for single local host, pre
     )
   try {
     render([{ value: '', label: 'This Mac' }])
-    expect(document.querySelector('.hb-pref-main > header .hb-radix-select__trigger')).toBeNull()
+    expect(document.querySelector('.hb-pref-main > header .hb-select')).toBeNull()
     expect(
       document.querySelector('.hb-pref-page:not([hidden]) [data-testid="host-a"]')?.textContent
     ).toBe('LOCAL')
 
     render([{ value: '', label: 'Mac Studio' }], { section: 'host-a' }, true)
     expect(
-      document.querySelector('.hb-pref-main > header .hb-radix-select__trigger')
+      document.querySelector('.hb-pref-main > header .hb-select')
     ).not.toBeNull()
 
     render(
@@ -366,13 +366,13 @@ it('renders unified host target selector (auto-hidden for single local host, pre
       { section: 'host-a', target: 'peer-1' }
     )
     expect(
-      document.querySelector('.hb-pref-main > header .hb-radix-select__trigger')
+      document.querySelector('.hb-pref-main > header .hb-select')
     ).not.toBeNull()
     expect(
       document.querySelector('.hb-pref-page:not([hidden]) [data-testid="host-a"]')?.textContent
     ).toBe('peer-1')
 
-    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('nav button')]
+    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('nav :is(button, v-button)')]
     act(() => navButtons[1]!.click())
     expect(
       document.querySelector('.hb-pref-page:not([hidden]) [data-testid="host-b"]')?.textContent
@@ -404,7 +404,7 @@ it('opens narrow settings to category directory list when browse=true and switch
     const layout = () => document.querySelector('.hb-pref-layout')
     expect(layout()?.getAttribute('data-list')).toBe('true')
 
-    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('nav button')]
+    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('nav :is(button, v-button)')]
     act(() => navButtons[1]!.click())
     expect(layout()?.getAttribute('data-list')).toBe('false')
     expect(document.querySelector('.hb-pref-page:not([hidden]) output')?.textContent).toBe('legacy')

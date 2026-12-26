@@ -132,10 +132,10 @@ export function ProjectSessionRow({
         isExited ? ' hb-sidebar__row--exited' : ''
       }`}
     >
-      <button
+      <v-button
         type="button"
         className="hb-sidebar__item"
-        aria-current={active || undefined}
+        aria-current={active ? 'true' : undefined}
         title={[sessionTitle, activeWorkerSummary?.text ?? context ?? subtitle, source]
           .filter(Boolean)
           .join(' · ')}
@@ -168,24 +168,24 @@ export function ProjectSessionRow({
             {source && <span className="hb-sidebar__item-sub">{source}</span>}
           </div>
         </div>
-      </button>
+      </v-button>
       {menuItems.length > 1 ? (
         <DropdownMenu
           align="end"
           items={menuItems}
           trigger={
-            <button
+            <v-button
               type="button"
               className="hb-sidebar__remove-btn hb-sidebar__details"
               aria-label={moreLabel}
               title={moreLabel}
             >
               <MoreIcon size={14} aria-hidden />
-            </button>
+            </v-button>
           }
         />
       ) : (
-        <button
+        <v-button
           type="button"
           className="hb-sidebar__remove-btn hb-sidebar__details"
           aria-label={t('session.details') + ' · ' + sessionTitle}
@@ -193,7 +193,7 @@ export function ProjectSessionRow({
           onClick={() => onInspect(session.sessionId)}
         >
           <FileTextIcon size={14} aria-hidden />
-        </button>
+        </v-button>
       )}
     </div>
   )

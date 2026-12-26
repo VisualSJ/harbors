@@ -137,7 +137,7 @@ describe('stale dynamic chunk recovery & refresh fallback', () => {
         expect(reloads).toHaveBeenCalledTimes(1)
 
         // Manual click on [刷新页面] triggers reload explicitly
-        const refreshBtn = container2.querySelector('button')
+        const refreshBtn = container2.querySelector('v-button')
         expect(refreshBtn?.textContent).toBe('刷新页面')
         await act(async () => {
           refreshBtn?.click()
@@ -226,7 +226,7 @@ describe('stale dynamic chunk recovery & refresh fallback', () => {
       await vi.waitFor(() => expect(container.textContent).toContain('无法打开Agent 对话'))
       expect(reloads).not.toHaveBeenCalled()
 
-      const retryBtn = Array.from(container.querySelectorAll('button')).find(
+      const retryBtn = Array.from(container.querySelectorAll('v-button')).find(
         (b) => b.textContent === '重试'
       )
       expect(retryBtn).toBeDefined()

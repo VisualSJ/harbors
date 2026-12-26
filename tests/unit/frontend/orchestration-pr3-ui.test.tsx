@@ -4,7 +4,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ok, RPC_METHOD, type SessionRecord } from '@harbor/contracts'
 import { pickerGroups } from '../../../frontend/app-shell/internal/SessionPicker.js'
-import { TooltipProvider } from '../../../frontend/design-system/index.js'
 import { WorkerMascotPerch } from '../../../frontend/feature-bot/index.js'
 import { AgentChatPane } from '../../../frontend/feature-agent-chat/index.js'
 import { sharedProtocolClient } from '../../../frontend/protocol-client/index.js'
@@ -141,7 +140,7 @@ describe('PR 3 Frontend UX: SessionPicker dormant Worker noise reduction & idle 
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane
             sessionId="sess_parent_idle"
             record={idleParentWithActiveChildren}
@@ -149,13 +148,13 @@ describe('PR 3 Frontend UX: SessionPicker dormant Worker noise reduction & idle 
             visible
             focused
           />
-        </TooltipProvider>
+        </>
       )
     })
 
     const bar = document.querySelector('.hb-chat__subtask-bar')
     expect(bar).not.toBeNull()
-    const stopBtn = bar?.querySelector('button')
+    const stopBtn = bar?.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')
     expect(stopBtn).not.toBeNull()
     expect(stopBtn?.textContent).toMatch(/Stop all subtasks \(2\)|停止全部子任务 \(2\)/)
 
@@ -163,6 +162,7 @@ describe('PR 3 Frontend UX: SessionPicker dormant Worker noise reduction & idle 
       stopBtn?.click()
     })
 
+    expect(callSpy.mock.calls.filter(([method]) => method === RPC_METHOD.WORKER_STOP)).toHaveLength(1)
     expect(callSpy).toHaveBeenCalledWith(RPC_METHOD.WORKER_STOP, {
       parentSessionId: 'sess_parent_idle',
       all: true
@@ -170,24 +170,23 @@ describe('PR 3 Frontend UX: SessionPicker dormant Worker noise reduction & idle 
     callSpy.mockClear()
     await act(async () => {
       root.render(
-        <TooltipProvider>
-          <AgentChatPane sessionId="sess_parent_idle" record={idleParentWithActiveChildren}
-            sessionTitle="Steward" visible focused composerPerch={
-              <WorkerMascotPerch currentSessionId="sess_parent_idle" onOpenSession={() => {}}
-                workers={['a', 'b'].map(sessionId => ({
-                  sessionId, title: sessionId, status: 'running', dispatchStatus: 'running',
-                  pendingApprovalCount: 0, updatedAtMs: 1, scopeKind: 'project',
-                  scopeLabel: 'Demo', agentKind: 'codex', relativeTime: '1m'
-                }))} />
-            } />
-        </TooltipProvider>
+        <AgentChatPane sessionId="sess_parent_idle" record={idleParentWithActiveChildren}
+          sessionTitle="Steward" visible focused composerPerch={
+            <WorkerMascotPerch currentSessionId="sess_parent_idle" onOpenSession={() => {}}
+              workers={['a', 'b'].map(sessionId => ({
+                sessionId, title: sessionId, status: 'running', dispatchStatus: 'running',
+                pendingApprovalCount: 0, updatedAtMs: 1, scopeKind: 'project',
+                scopeLabel: 'Demo', agentKind: 'codex', relativeTime: '1m'
+              }))} />
+          } />
       )
     })
     expect(document.querySelector('.hb-chat__subtask-bar')).toBeNull()
     await act(async () => document.querySelector<HTMLButtonElement>('.hb-worker-perch')!.click())
-    const action = document.querySelector<HTMLButtonElement>('.hb-worker-popover__footer button')!
+    const action = document.querySelector<HTMLElementTagNameMap['v-button']>('.hb-worker-popover__footer v-button')!
     expect(action.textContent).toBe(stopBtn?.textContent)
     await act(async () => action.click())
+    expect(callSpy.mock.calls.filter(([method]) => method === RPC_METHOD.WORKER_STOP)).toHaveLength(1)
     expect(callSpy).toHaveBeenCalledWith(RPC_METHOD.WORKER_STOP, {
       parentSessionId: 'sess_parent_idle',
       all: true

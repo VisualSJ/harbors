@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   countPendingMemoryEntries,
   hostKey,
@@ -13,12 +13,8 @@ import {
 import {
   Badge,
   Banner,
-  Button,
   Field,
-  Input,
   SegmentedControl,
-  Select,
-  Textarea,
   useT
 } from '../../design-system/index.js'
 import type { SettingsPageProps } from '../../plugin-api/index.js'
@@ -35,6 +31,7 @@ export function MemoryPage({
   hidden = false
 }: SettingsPageProps & { bot?: boolean; hidden?: boolean }) {
   const t = useT()
+  const checkId = useId()
   const resources = useContext(SettingsResources)
   const [note, setNote] = useState<RequestResults['memory.manage']>()
   const [evoStatus, setEvoStatus] = useState<RequestResults['evolution.status']>()
@@ -267,14 +264,14 @@ export function MemoryPage({
         <Banner variant="warning">
           <div className="hb-memory-banner-row">
             <span>{t('memory.evolutionPaused', { reason: evoStatus.pausedReason ?? '' })}</span>
-            <Button size="sm" disabled={busy || scanning} onClick={() => void handleScanNow(true)}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy || scanning} onClick={() => void handleScanNow(true)}>
               {t('memory.evolutionResume')}
-            </Button>
+            </v-button>
           </div>
         </Banner>
       )}
       {!note && !busy && (
-        <Button onClick={() => void request({ action: 'read' })}>{t('prefs.retry')}</Button>
+        <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => void request({ action: 'read' })}>{t('prefs.retry')}</v-button>
       )}
       {note && (
         <>
@@ -295,82 +292,92 @@ export function MemoryPage({
                   {t('memory.pendingSummary', { count: totalPendingCount })}
                 </Badge>
               )}
-              <Button
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                 size="sm"
-                variant="ghost"
                 disabled={busy || scanning || dirty}
                 onClick={() => void handleScanNow(false)}
               >
                 {scanning ? t('memory.evolutionScanning') : t('memory.evolutionScan')}
-              </Button>
-              <Button size="sm" disabled={locked} onClick={() => void request({
+              </v-button>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={locked} onClick={() => void request({
                 action: 'review', name: note.name, version: note.version
-              })}>{t('memory.review')}</Button>
+              })}>{t('memory.review')}</v-button>
             </div>
           </div>
 
           {note.canRestore && <div className="hb-pref-actions">
-            <Button size="sm" disabled={locked} onClick={() => restore
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={locked} onClick={() => restore
               ? void request({ action: 'restore', name: note.name, version: note.version })
-              : setRestore(true)}>{t(restore ? 'memory.confirmRestore' : 'memory.restore')}</Button>
-            {restore && <Button size="sm" variant="ghost" onClick={() => setRestore(false)}>{t('common.cancel')}</Button>}
+              : setRestore(true)}>{t(restore ? 'memory.confirmRestore' : 'memory.restore')}</v-button>
+            {restore && <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => setRestore(false)}>{t('common.cancel')}</v-button>}
           </div>}
           {note.suggestions && <section className="hb-memory-review">
             <strong>{note.name}</strong>
             <p>{t(note.suggestions.length ? 'memory.reviewHelp' : 'memory.emptyReview')}</p>
-            {note.suggestions.map(fix => (
-              <label key={fix.id}>
-                <strong>
-                  {fix.after !== undefined && <input type="checkbox" checked={selected.includes(fix.id)}
-                    disabled={locked} onChange={() => setSelected(ids => ids.includes(fix.id)
-                      ? ids.filter(id => id !== fix.id) : [...ids, fix.id])} />}
-                  {t(reasons[fix.kind])} · L{fix.line}
-                </strong>
-                <span>{fix.before}</span>
-                <span>{fix.after === undefined ? t('memory.advice') : '→ ' + (fix.after || t('memory.removeDuplicate'))}</span>
-                {fix.evidence && <small>{fix.evidence}</small>}
-              </label>
-            ))}
+            {note.suggestions.map(fix => {
+              const id = fix.after !== undefined ? `${checkId}-fix-${fix.id}` : undefined
+              const Text = id ? 'label' : 'div'
+              return (
+                <div className="hb-memory-review__item" key={fix.id}>
+                  {id && <v-checkbox id={id} checked={selected.includes(fix.id)}
+                    aria-label={t(reasons[fix.kind]) + ' · L' + fix.line}
+                    disabled={locked}
+                    onchange={({ detail: { checked } }) => setSelected(ids => {
+                      if (ids.includes(fix.id) === checked) return ids
+                      return checked ? [...ids, fix.id] : ids.filter(item => item !== fix.id)
+                    })} />}
+                  <Text htmlFor={id} className="hb-memory-review__text">
+                    <strong>{t(reasons[fix.kind])} · L{fix.line}</strong>
+                    <span>{fix.before}</span>
+                    <span>{fix.after === undefined ? t('memory.advice') : '→ ' + (fix.after || t('memory.removeDuplicate'))}</span>
+                    {fix.evidence && <small>{fix.evidence}</small>}
+                  </Text>
+                </div>
+              )
+            })}
             <div className="hb-pref-actions">
-              <Button disabled={busy} onClick={() => {
+              <v-button className="hb-btn hb-btn--secondary hb-btn--md" disabled={busy} onClick={() => {
                 setNote({ ...note, suggestions: undefined })
                 setSelected([])
-              }}>{t('common.close')}</Button>
-              <Button variant="primary" disabled={locked || !selected.length}
+              }}>{t('common.close')}</v-button>
+              <v-button className="hb-btn hb-btn--primary hb-btn--md" disabled={locked || !selected.length}
                 onClick={() => void request({ action: 'repair', name: note.name, version: note.version, fixes: selected })}>
                 {t('memory.apply', { count: selected.length })}
-              </Button>
+              </v-button>
             </div>
           </section>}
           <Field label={t('memory.file')} hint={note.path}>
-            <Select
+            <v-select className="hb-select hb-select--default"
               value={note.name}
               disabled={locked}
               options={[...new Set([...note.files, note.name])].map((value) => ({
                 label: value,
                 value
               }))}
-              onValueChange={(name) => {
+              onchange={event => {
+                const name = event.detail.value
+                const field = event.currentTarget as HTMLElementTagNameMap['v-select']
+                field.value = note.name
                 setNotice('')
                 void request({ action: 'read', name })
               }}
             />
           </Field>
           <div className="hb-memory-search-row">
-            <Input
+            <v-input className="hb-input"
               value={topic}
               placeholder={t('memory.search')}
               disabled={locked}
-              maxLength={80}
-              onChange={(e) => setTopic(e.target.value)}
+              maxlength={80}
+              oninput={(e) => setTopic(e.detail.value)}
             />
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--md"
               disabled={locked || !topic.trim()}
               onClick={() => void request({ action: 'search', text: topic.trim() })}
             >
               {t('memory.search')}
-            </Button>
-            <Button
+            </v-button>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--md"
               disabled={locked || !topic.trim()}
               onClick={() =>
                 void request({
@@ -380,20 +387,20 @@ export function MemoryPage({
               }
             >
               {t('memory.add')}
-            </Button>
+            </v-button>
           </div>
           {note.results && (
             <div className="hb-memory-search-results">
               {!note.results.length && <span>{t('prefs.none')}</span>}
               {note.results.map((hit) => (
-                <Button
+                <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                   key={hit.name}
                   size="sm"
                   disabled={locked}
                   onClick={() => void request({ action: 'read', name: hit.name })}
                 >
                   {hit.name}
-                </Button>
+                </v-button>
               ))}
             </div>
           )}
@@ -436,15 +443,15 @@ export function MemoryPage({
                     role="listitem"
                     className={`hb-memory-row ${entry.pending ? 'hb-memory-row--pending' : 'hb-memory-row--checked'}`}
                   >
-                    <label className="hb-memory-row__label">
-                      <input
-                        type="checkbox"
+                    <div className="hb-memory-row__label">
+                      <v-checkbox
+                        id={`${checkId}-line-${entry.lineIndex}`}
                         className="hb-memory-row__checkbox"
                         checked={entry.checked}
                         disabled={busy || scanning}
-                        onChange={() => void handleToggleEntry(entry)}
+                        onchange={() => void handleToggleEntry(entry)}
                       />
-                      <span className="hb-memory-row__body">
+                      <label htmlFor={`${checkId}-line-${entry.lineIndex}`} className="hb-memory-row__body">
                         <span className="hb-memory-row__text">{entry.text}</span>
                         <span className="hb-memory-row__badges">
                           {entry.pending && (
@@ -454,30 +461,28 @@ export function MemoryPage({
                             <Badge variant="info">{t('memory.replacesBadge')}</Badge>
                           )}
                         </span>
-                      </span>
-                    </label>
+                      </label>
+                    </div>
                     <div className="hb-memory-row__actions">
                       {entry.evidenceSessionId && resources?.openSession && (
-                        <Button
+                        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                           size="sm"
-                          variant="ghost"
                           disabled={dirty || busy || scanning}
                           onClick={() => handleOpenEvidence(entry.evidenceSessionId!)}
                         >
                           {t('memory.openSourceSession')}
-                        </Button>
+                        </v-button>
                       )}
                       {entry.pending && (
-                        <Button
+                        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                           size="sm"
-                          variant="ghost"
                           aria-label={t('memory.dismiss')}
                           title={t('memory.dismiss')}
                           disabled={busy || scanning}
                           onClick={() => void handleDismissEntry(entry)}
                         >
                           ✕
-                        </Button>
+                        </v-button>
                       )}
                     </div>
                   </div>
@@ -486,8 +491,7 @@ export function MemoryPage({
             </div>
           ) : (
             <Field label={t('memory.manual')} hint={t('memory.hint')}>
-              <Textarea
-                monospace
+              <textarea className="hb-textarea hb-textarea--mono"
                 rows={12}
                 value={draft}
                 disabled={busy || scanning}
@@ -501,7 +505,7 @@ export function MemoryPage({
           )}
 
           <div className="hb-pref-actions">
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--md"
               disabled={busy || scanning}
               onClick={() => {
                 setNotice('')
@@ -510,10 +514,9 @@ export function MemoryPage({
               }}
             >
               {t('prefs.retry')}
-            </Button>
+            </v-button>
             {note.name !== 'MEMORY.md' && note.files.includes(note.name) && (
-              <Button
-                variant="danger"
+              <v-button className="hb-btn hb-btn--danger hb-btn--md"
                 disabled={locked}
                 onClick={() =>
                   confirm
@@ -522,11 +525,10 @@ export function MemoryPage({
                 }
               >
                 {t(confirm ? 'memory.confirm' : 'memory.remove')}
-              </Button>
+              </v-button>
             )}
             {view === 'source' && (
-              <Button
-                variant="primary"
+              <v-button className="hb-btn hb-btn--primary hb-btn--md"
                 disabled={busy || scanning || !dirty}
                 onClick={() =>
                   void request({
@@ -540,7 +542,7 @@ export function MemoryPage({
                 }
               >
                 {t(saved ? 'memory.saved' : 'common.save')}
-              </Button>
+              </v-button>
             )}
           </div>
         </>

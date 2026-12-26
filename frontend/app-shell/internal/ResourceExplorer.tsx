@@ -1,6 +1,6 @@
 import { CommandBar, type SessionExplorerContext, type SessionFeature } from '../../plugin-api/index.js'
 import type { SessionRecord } from '@harbor/contracts'
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon, useT } from '../../design-system/index.js'
 import { computeTotalAttentionCount, deriveBotRailStatus, delegationOrigin } from './app-shell-helpers.js'
 
@@ -47,15 +47,16 @@ export function ResourceRow({ name, expanded, toggle, row, children, readOnly }:
   row: ReactNode; children: ReactNode
 }) {
   const t = useT()
+  const branchId = useId()
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon
   return <section className="hb-resource">
     <div className="hb-resource__head">
-      <button type="button" aria-label={t(expanded ? 'tools.collapse' : 'tools.expand') + ' · ' + name}
-        aria-expanded={expanded} onClick={toggle}><Chevron size={14} /></button>
+      <v-button type="button" aria-label={t(expanded ? 'tools.collapse' : 'tools.expand') + ' · ' + name}
+        aria-expanded={String(expanded)} aria-controls={expanded ? branchId : undefined} onClick={toggle}><Chevron size={14} /></v-button>
       {row}
     </div>
     {readOnly && <small className="hb-sidebar__item-sub" title={t('nodes.readonlyHint')}>{t('nodes.readonlyBadge')}</small>}
-    {expanded && <div className="hb-explorer-children">{children}</div>}
+    {expanded && <div id={branchId} role="group" aria-label={name} className="hb-explorer-children">{children}</div>}
   </section>
 }
 

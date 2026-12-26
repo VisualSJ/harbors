@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Badge, Banner, Button, CopyButton, useT } from '../../design-system/index.js'
+import { Badge, Banner, CopyButton, useT } from '../../design-system/index.js'
 import { formatInviteCountdown, useInviteCountdown, useRefreshAndCopy } from './invite-countdown.js'
 
 export function PairQrCard({
@@ -58,22 +58,20 @@ export function PairQrCard({
           <code>{url}</code>
           {expired ? (
             onRefresh ? (
-              <Button
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                 size="sm"
-                variant="primary"
                 disabled={busy || refreshCopyState === 'working'}
                 data-testid="invite-regenerate-btn"
                 onClick={() => void onRefresh()}
               >
                 {t('hub.inviteRegenerate')}
-              </Button>
+              </v-button>
             ) : (
               <CopyButton text={url} disabled={true} />
             )
           ) : expiringSoon && onRefresh ? (
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"
-              variant="secondary"
               disabled={busy || refreshCopyState === 'working'}
               data-testid="invite-refresh-copy-btn"
               onClick={() => void refreshAndCopy()}
@@ -83,7 +81,7 @@ export function PairQrCard({
                 : refreshCopyState === 'failed'
                   ? t('common.copyFailed')
                   : t('hub.inviteRefreshAndCopy')}
-            </Button>
+            </v-button>
           ) : (
             <CopyButton text={url} />
           )}

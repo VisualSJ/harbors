@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowUpRightIcon,
+  connectForm, ArrowUpRightIcon,
   Banner,
-  Button,
   Field,
-  Input,
   LocaleToggle,
   ServerIcon,
   ShieldIcon,
@@ -82,15 +80,14 @@ function StandaloneRelayManager() {
 
   return (
     <div className="hb-relay-section" data-testid="standalone-relay-section">
-      <Button
+      <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
         size="sm"
-        variant="ghost"
         type="button"
         data-testid="standalone-relay-toggle"
         onClick={() => setOpen((v) => !v)}
       >
         {t('hub.relayManageToggle', { count: relays.length })}
-      </Button>
+      </v-button>
       {open && (
         <section className="hb-relay-panel" data-testid="standalone-relay-manager">
           <h2>{t('hub.relayManageTitle')}</h2>
@@ -100,9 +97,9 @@ function StandaloneRelayManager() {
               variant="info"
               data-testid="relay-csp-reload-hint"
               action={
-                <Button size="sm" variant="secondary" type="button" onClick={() => window.location.reload()}>
+                <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" type="button" onClick={() => window.location.reload()}>
                   {t('hub.relayReloadNow')}
-                </Button>
+                </v-button>
               }
             >
               {t('hub.relayCspReloadHint')}
@@ -115,28 +112,27 @@ function StandaloneRelayManager() {
               relays.map((entry) => (
                 <div key={entry.origin} className="hb-relay-item" role="listitem">
                   <code>{entry.origin}</code>
-                  <Button
+                  <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                     size="sm"
-                    variant="ghost"
                     type="button"
                     data-testid={`relay-remove-${entry.origin}`}
                     onClick={() => onRemove(entry.origin)}
                   >
                     {t('hub.relayRemove')}
-                  </Button>
+                  </v-button>
                 </div>
               ))
             )}
           </div>
-          <form className="hb-relay-form" onSubmit={onReview}>
+          <form ref={connectForm} className="hb-relay-form" onSubmit={onReview}>
             <Field label={t('hub.relayUrlLabel')} htmlFor="hb-relay-url-input">
-              <Input
+              <v-input className="hb-input"
                 id="hb-relay-url-input"
                 value={urlInput}
                 placeholder={t('hub.relayUrlPlaceholder')}
-                autoComplete="off"
-                onChange={(event) => {
-                  setUrlInput(event.target.value)
+                autocomplete="off"
+                oninput={(event) => {
+                  setUrlInput(event.detail.value)
                   setPendingOrigin(null)
                   setErrorMsg(null)
                 }}
@@ -152,24 +148,23 @@ function StandaloneRelayManager() {
                 <strong>{t('hub.relayConfirmTitle')}</strong>
                 <p className="hb-pair__desc">{t('hub.relayConfirmDesc', { origin: pendingOrigin })}</p>
                 <div className="hb-pair__host-actions">
-                  <Button size="sm" variant="ghost" type="button" onClick={() => setPendingOrigin(null)}>
+                  <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" type="button" onClick={() => setPendingOrigin(null)}>
                     {t('hub.backToStart')}
-                  </Button>
-                  <Button
+                  </v-button>
+                  <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                     size="sm"
-                    variant="primary"
                     type="button"
                     data-testid="relay-add-confirm"
                     onClick={onConfirmAdd}
                   >
                     {t('hub.relayConfirmAction')}
-                  </Button>
+                  </v-button>
                 </div>
               </div>
             ) : (
-              <Button size="sm" variant="secondary" type="submit" disabled={!urlInput.trim()}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" type="submit" disabled={!urlInput.trim()}>
                 {t('hub.relayPreviewConfirm')}
-              </Button>
+              </v-button>
             )}
           </form>
         </section>
@@ -315,8 +310,7 @@ function DevicePairing({
                   : relayCheck.reason}
             </Banner>
             <div className="hb-pair__host-actions">
-              <Button
-                variant="secondary"
+              <v-button className="hb-btn hb-btn--secondary hb-btn--md"
                 type="button"
                 onClick={() => {
                   if (savedTargets.length > 0) requestHubHostPicker()
@@ -324,10 +318,9 @@ function DevicePairing({
                 }}
               >
                 {t('hub.backToStart')}
-              </Button>
+              </v-button>
               {canAuthorize && (
-                <Button
-                  variant="primary"
+                <v-button className="hb-btn hb-btn--primary hb-btn--md"
                   type="button"
                   data-testid="relay-authorize-confirm"
                   onClick={() => {
@@ -336,7 +329,7 @@ function DevicePairing({
                   }}
                 >
                   {t('hub.relayConfirmAction')}
-                </Button>
+                </v-button>
               )}
             </div>
             <StandaloneRelayManager />
@@ -423,20 +416,18 @@ function DevicePairing({
                       <small>{t('hub.lastConnected', { time: timeText })}</small>
                     </div>
                     <div className="hb-pair__host-actions">
-                      <Button
+                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                         size="sm"
-                        variant="ghost"
                         onClick={() => removeStoredHubTarget(target.nodeId)}
                       >
                         {t('hub.forgetHost')}
-                      </Button>
-                      <Button
+                      </v-button>
+                      <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                         size="sm"
-                        variant="primary"
                         onClick={() => selectHubTarget(target.nodeId)}
                       >
                         {t('hub.connectHost')}
-                      </Button>
+                      </v-button>
                     </div>
                   </article>
                 )
@@ -487,9 +478,9 @@ function DevicePairing({
             <ServerIcon size={14} aria-hidden />
             <span>{t('hub.targetHostLabel', { host: targetDisplay })}</span>
             {canPickSavedHosts && (
-              <Button size="sm" variant="ghost" onClick={() => requestHubHostPicker()}>
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => requestHubHostPicker()}>
                 {t('hub.switchHost')}
-              </Button>
+              </v-button>
             )}
           </div>
         )}
@@ -503,9 +494,9 @@ function DevicePairing({
             variant="info"
             data-testid="relay-csp-reload-hint"
             action={
-              <Button size="sm" variant="secondary" type="button" onClick={() => window.location.reload()}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" type="button" onClick={() => window.location.reload()}>
                 {t('hub.relayReloadNow')}
-              </Button>
+              </v-button>
             }
           >
             {t('hub.relayCspReloadHint')}
@@ -524,21 +515,20 @@ function DevicePairing({
                 action={
                   <div className="hb-pair__host-actions">
                     {canPickSavedHosts ? (
-                      <Button size="sm" variant="ghost" onClick={() => requestHubHostPicker()}>
+                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => requestHubHostPicker()}>
                         {t('hub.switchHost')}
-                      </Button>
+                      </v-button>
                     ) : hubMode && hubEndpoint?.targetNodeId && savedTargets.length === 1 ? (
-                      <Button
+                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                         size="sm"
-                        variant="ghost"
                         onClick={() => removeStoredHubTarget(hubEndpoint.targetNodeId!)}
                       >
                         {t('hub.forgetHost')}
-                      </Button>
+                      </v-button>
                     ) : null}
-                    <Button size="sm" onClick={() => connection.current?.resume()}>
+                    <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => connection.current?.resume()}>
                       {t('workbench.retry')}
-                    </Button>
+                    </v-button>
                   </div>
                 }
               >
@@ -572,17 +562,16 @@ function DevicePairing({
                 <Banner variant="warning">{t('lan.ended')}</Banner>
                 <div className="hb-pair__host-actions">
                   {canPickSavedHosts && (
-                    <Button variant="secondary" onClick={() => requestHubHostPicker()}>
+                    <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => requestHubHostPicker()}>
                       {t('hub.switchHost')}
-                    </Button>
+                    </v-button>
                   )}
                   {hubEndpoint.targetNodeId && (
-                    <Button
-                      variant="primary"
+                    <v-button className="hb-btn hb-btn--primary hb-btn--md"
                       onClick={() => removeStoredHubTarget(hubEndpoint.targetNodeId!)}
                     >
                       {t('hub.forgetHost')}
-                    </Button>
+                    </v-button>
                   )}
                 </div>
               </div>
@@ -599,19 +588,19 @@ function DevicePairing({
                 </p>
                 <div className="hb-pair__host-actions">
                   {canPickSavedHosts && (
-                    <Button variant="secondary" onClick={() => requestHubHostPicker()}>
+                    <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => requestHubHostPicker()}>
                       {t('hub.switchHost')}
-                    </Button>
+                    </v-button>
                   )}
-                  <Button variant="primary" onClick={() => cancelActiveHubPairing()}>
+                  <v-button className="hb-btn hb-btn--primary hb-btn--md" onClick={() => cancelActiveHubPairing()}>
                     {t('hub.backToStart')}
-                  </Button>
+                  </v-button>
                 </div>
               </div>
             ) : (
               access &&
               !pending && (
-                <form
+                <form ref={connectForm}
                   className="hb-pair__form"
                   onSubmit={(event) => {
                     event.preventDefault()
@@ -623,19 +612,19 @@ function DevicePairing({
                   {access.state === 'expired' && <Banner variant="warning">{t('lan.expired')}</Banner>}
                   <p>{t('lan.instructions')}</p>
                   <Field label={t('lan.name')} htmlFor="hb-lan-name">
-                    <Input
+                    <v-input className="hb-input"
                       id="hb-lan-name"
                       value={name}
-                      maxLength={60}
+                      maxlength={60}
                       required
-                      autoComplete="off"
-                      enterKeyHint="send"
-                      onChange={(event) => setName(event.target.value)}
+                      autocomplete="off"
+                      enterkeyhint="send"
+                      oninput={(event) => setName(event.detail.value)}
                     />
                   </Field>
-                  <Button disabled={requesting || !name.trim() || failed} type="submit" variant="primary">
+                  <v-button className="hb-btn hb-btn--primary hb-btn--md" disabled={requesting || !name.trim() || failed} type="submit">
                     {t(requesting ? 'lan.sending' : 'lan.request')}
-                  </Button>
+                  </v-button>
                 </form>
               )
             )}

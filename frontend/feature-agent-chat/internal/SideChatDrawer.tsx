@@ -8,7 +8,6 @@ import { useEffect, useRef } from 'react'
 import {
   ArrowUpRightIcon,
   Banner,
-  Button,
   CloseIcon,
   EmptyState,
   HistoryPager,
@@ -16,6 +15,7 @@ import {
   StatusDot,
   Tooltip,
   TrashIcon,
+  useDrawerMotion,
   useT
 } from '../../design-system/index.js'
 import {
@@ -109,7 +109,8 @@ export function SideChatDrawer({
   const approve = useAgentsStore((s) => s.approve)
   const clearSessionError = useAgentsStore((s) => s.clearSessionError)
 
-  const drawerRef = useRef<HTMLDivElement | null>(null)
+  const drawerRef = useRef<HTMLElement | null>(null)
+  useDrawerMotion(drawerRef, open, 'sheet')
   const { feedRef, handleFeedScroll, pinToBottom, unpin } = useChatScroll(
     open,
     agentSession?.lastSeq,
@@ -192,6 +193,7 @@ export function SideChatDrawer({
       />
       <aside
         ref={drawerRef}
+        tabIndex={-1}
         className="hb-side-drawer"
         data-state={drawerState}
         aria-label={t('chat.sideChatTitle')}
@@ -210,38 +212,35 @@ export function SideChatDrawer({
           <div className="hb-side-drawer__actions">
             {activeSideId && onClear && !isRunning ? (
               <Tooltip content={t('chat.sideChatArchive')}>
-                <Button
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                   size="sm"
-                  variant="ghost"
                   aria-label={t('chat.sideChatClear')}
                   disabled={creating || hostOffline}
                   onClick={() => void onClear(activeSideId)}
                 >
                   <TrashIcon size={14} aria-hidden />
-                </Button>
+                </v-button>
               </Tooltip>
             ) : null}
             {activeSideId ? (
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
-                variant="secondary"
                 title={t('chat.sideChatPromote')}
                 disabled={creating || hostOffline}
                 onClick={() => void onPromote(activeSideId)}
               >
                 <ArrowUpRightIcon size={13} aria-hidden />
                 <span>{t('chat.sideChatPromote')}</span>
-              </Button>
+              </v-button>
             ) : null}
-            <Button
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
               size="sm"
-              variant="ghost"
               title={t('common.close')}
               aria-label={t('common.close')}
               onClick={onClose}
             >
               <CloseIcon size={15} aria-hidden />
-            </Button>
+            </v-button>
           </div>
         </header>
 

@@ -9,7 +9,6 @@ import {
   ChatIcon,
   Badge,
   Tooltip,
-  Button,
   MoreIcon,
   ScopeIcon,
   ScopeIconPicker,
@@ -150,20 +149,20 @@ export function ProjectTree(props: ProjectTreeProps) {
   return (
     <section className="hb-sidebar__section hb-projects" data-collapsed={collapsed}>
       {!props.branch && <div className="hb-sidebar__header">
-        <button
+        <v-button
           type="button"
           className="hb-sidebar__heading"
-          aria-expanded={!collapsed}
+          aria-expanded={String(!collapsed)}
           onClick={() => setCollapsed(value => !value)}
         >
           <DisclosureIcon aria-hidden size={12} strokeWidth={1.9} />
           <span>{t('sidebar.projects')}</span>
           <span className="hb-sidebar__count hb-tabular">{props.workspaces.length}</span>
-        </button>
+        </v-button>
         <Tooltip content={t('sidebar.addProject')}>
-          <Button aria-label={t('sidebar.addProject')} size="sm" variant="ghost" onClick={props.onAdd}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm" aria-label={t('sidebar.addProject')} size="sm" onClick={props.onAdd}>
             <PlusIcon size={16} aria-hidden />
-          </Button>
+          </v-button>
         </Tooltip>
       </div>}
       <div className="hb-sidebar__list" hidden={collapsed}>
@@ -315,14 +314,14 @@ export function ProjectRow({
           side="right"
           align="start"
           trigger={
-            <button
+            <v-button
               type="button"
               className="hb-project-avatar hb-sidebar__icon-trigger"
               aria-label={changeIconLabel}
               onClick={(e) => e.stopPropagation()}
             >
               {glyph}
-            </button>
+            </v-button>
           }
         />
       ) : (
@@ -336,10 +335,10 @@ export function ProjectRow({
     <div className="hb-project" role="group" aria-label={name}>
       <div className={'hb-sidebar__row' + (active ? ' hb-sidebar__row--active' : '')}>
         <div className="hb-sidebar__avatar-slot">{iconNode}</div>
-        <button
+        <v-button
           type="button"
           className="hb-sidebar__item hb-sidebar__item--with-avatar"
-          aria-current={active || undefined}
+          aria-current={active ? 'true' : undefined}
           title={rowTooltip || undefined}
           disabled={isDisabled}
           onClick={onSelect}
@@ -369,20 +368,20 @@ export function ProjectRow({
               ) : null}
             </div>
           </div>
-        </button>
+        </v-button>
         {items.length > 0 && (
           <DropdownMenu
             align="end"
             items={items}
             trigger={
-              <button
+              <v-button
                 type="button"
                 className="hb-sidebar__remove-btn hb-sidebar__details"
                 aria-label={more}
                 title={more}
               >
                 <MoreIcon size={15} aria-hidden />
-              </button>
+              </v-button>
             }
           />
         )}

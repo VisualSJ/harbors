@@ -141,14 +141,14 @@ it('offers local file actions without a transfer, retries preview and hides nati
     <MarkdownContent content="[model](./demo.glb)" resources={{forward, localAction, load}} />
   )
   const click = async (label: RegExp) => {
-    const button = Array.from(document.querySelectorAll('button')).find(b => label.test(b.textContent ?? ''))
+    const button = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find(b => label.test(b.textContent ?? ''))
     expect(button).toBeTruthy()
     await act(async () => { button!.click() })
   }
   try {
     await act(async () => render(false))
     await act(async () => {
-      container.querySelector('button')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+      container.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
     })
     await click(/Finder|访达/)
     expect(localAction).toHaveBeenCalledWith('./demo.glb', 'reveal', undefined)

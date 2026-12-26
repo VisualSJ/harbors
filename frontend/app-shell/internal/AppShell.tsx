@@ -41,9 +41,8 @@ import {
 } from '../../plugin-api/index.js'
 import {
   acquireUnloadProtection,
-  Banner, Button, Field, installVitePreloadErrorRecovery, Select, SidebarIcon, MaximizeIcon, MinimizeIcon, MenuIcon,
+  Banner, Field, installVitePreloadErrorRecovery, SidebarIcon, MaximizeIcon, MinimizeIcon, MenuIcon,
   PluginBoundary,
-  TooltipProvider,
   allocateHostTones,
   claimOverlayFrameForNavigation,
   consumeOverlayPopstate,
@@ -262,9 +261,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   >(() => {})
   const { focusMode, toggleFocus, sessionsOpen, overlaySessions, setSessionsOpen, showSessions, toggleSessions } = useShellLayout()
   const [searching, setSearching] = useState(false)
-  const drawerOpener = useRef<HTMLButtonElement | null>(null)
+  const drawerOpener = useRef<HTMLElementTagNameMap['v-button'] | null>(null)
   const searchOpener = useRef<HTMLElement | null>(null)
-  const openSearch = useCallback((trigger?: HTMLButtonElement) => {
+  const openSearch = useCallback((trigger?: HTMLElementTagNameMap['v-button']) => {
     const origin = overlaySessions && sessionsOpen ? drawerOpener.current : trigger ?? document.activeElement
     searchOpener.current = origin instanceof HTMLElement ? origin : null
     if (overlaySessions) setSessionsOpen(false)
@@ -296,7 +295,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const pickerMemory = useMemo(() => new Map<string, PickerState>(), [connectionKey])
   const [nowMs, setNowMs] = useState(() => Date.now())
 
-  // Modal & Popover UI state
+  // Modal & ActionSurface UI state
   const [settings, openSettings] = useState<SettingsLocation | null>(null)
   const [settingsDirty, setSettingsDirty] = useState(false)
   const navModeRef = useRef<'replace' | 'push' | 'pop'>('replace')
@@ -567,10 +566,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }), [network.hosts, nodes.status])
   const hostField = (
     <Field label={t('botModal.hostLabel')}>
-      <Select
-        ariaLabel={t('botModal.hostLabel')}
+      <v-select className="hb-select hb-select--default"
+        aria-label={t('botModal.hostLabel')}
         value={creationHost || 'local'}
-        onValueChange={v => setCreationHost(v === 'local' ? '' : v)}
+        onchange={({ detail: { value: v } }) => setCreationHost(v === 'local' ? '' : v)}
         options={[
           { value: 'local', label: localName },
           ...writableHosts.map(h => ({ value: h.id, label: h.name })),
@@ -745,41 +744,38 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       ? botsById.get(activeBotId)?.name
       : activeWorkspace?.name
   const mobileNavTrigger = (
-    <Button
+    <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-mobile-nav-trigger"
       size="sm"
-      variant="ghost"
-      className="hb-mobile-nav-trigger"
-      aria-expanded={sessionsOpen}
+      aria-expanded={String(sessionsOpen)}
       aria-controls="hb-workspace-sidebar"
       aria-label={activeScopeLabel ? `${t('tools.name')} · ${activeScopeLabel}` : t('tools.name')}
       title={activeScopeLabel ?? t('tools.name')}
       onClick={event => {
-        drawerOpener.current = event.currentTarget
+        drawerOpener.current = event.currentTarget as HTMLElementTagNameMap['v-button']
         setSessionsOpen(!sessionsOpen)
       }}
     >
       <MenuIcon size={16} aria-hidden />
       <span>{activeScopeLabel ?? t('nav.allScopes')}</span>
-    </Button>
+    </v-button>
   )
   const desktopNavLabel = t(!sessionsOpen ? 'tools.expand' : 'tools.collapse')
   const focusLabel = t(focusMode ? 'tools.restore' : 'tools.focus')
   const desktopNavTrigger = (
     <>
-    {!focusMode && <Button
+    {!focusMode && <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
       size="sm"
-      variant="ghost"
-      aria-expanded={sessionsOpen}
+      aria-expanded={String(sessionsOpen)}
       aria-label={desktopNavLabel}
       title={desktopNavLabel}
       onClick={toggleSessions}
     >
       <SidebarIcon size={16} aria-hidden />
-    </Button>}
-    <Button size="sm" variant="ghost" aria-label={focusLabel} title={focusLabel}
-      aria-pressed={focusMode} onClick={toggleFocus}>
+    </v-button>}
+    <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={focusLabel} title={focusLabel}
+      aria-pressed={String(focusMode)} onClick={toggleFocus}>
       {focusMode ? <MinimizeIcon size={16} aria-hidden /> : <MaximizeIcon size={16} aria-hidden />}
-    </Button>
+    </v-button>
     </>
   )
   const pageTarget = pageSession ? sessionsById.get(pageSession) : undefined
@@ -809,7 +805,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         parent.title?.trim() || botsBySession.get(parent.sessionId)?.name || parent.sessionId
       const pillTitle = t('worker.backToMainPillTitle', { title: parentTitle })
       return (
-        <button
+        <v-button
           type="button"
           className="hb-back-parent-pill"
           title={pillTitle}
@@ -821,7 +817,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           }
         >
           {t('worker.backToMainPill')}
-        </button>
+        </v-button>
       )
     },
     tabSubtitle: resource => {
@@ -2165,7 +2161,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }
 
   return (
-    <TooltipProvider>
+    <>
       <div className="hb-shell">
         <header className="hb-topbar" inert={inlineNavigation} aria-hidden={inlineNavigation} data-folded={inlineNavigation}>
           {brand}{renderTopbarActions()}
@@ -2185,7 +2181,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         />
 
         {commands.failure && <Banner variant="danger" layout="strip" action={
-          <Button size="sm" onClick={commands.dismiss}>{t('common.dismiss')}</Button>
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={commands.dismiss}>{t('common.dismiss')}</v-button>
         }>{commands.failure}</Banner>}
         <div className="hb-workspace-body" data-focus={focusMode}>
           {connectionKey && !overlaySessions && <aside className="hb-sidebar" data-compact="true" inert={focusMode} aria-hidden={focusMode}>{scopeRail}</aside>}
@@ -2456,6 +2452,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           ))}
         </DefaultsContext.Provider>
       </div>
-    </TooltipProvider>
+    </>
   )
 }

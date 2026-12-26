@@ -5,7 +5,7 @@
   padding: 0;
   width: min(336px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
-  max-height: min(var(--radix-popover-content-available-height, 72dvh), 460px);
+  max-height: min(72dvh, 460px);
   min-height: 0;
 }
 
@@ -15,7 +15,7 @@
   flex: 1 1 auto;
   gap: 7px;
   padding: 10px 12px 11px;
-  max-height: min(var(--radix-popover-content-available-height, 72dvh), 460px);
+  max-height: min(72dvh, 460px);
   min-height: 0;
   color: var(--text-primary);
 }

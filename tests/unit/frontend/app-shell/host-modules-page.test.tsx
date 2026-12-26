@@ -79,7 +79,7 @@ describe('HostModulesPage & task/bot disable synchronization', () => {
       expect(updates.at(-1)).toEqual({ task: true, bot: true })
 
       const taskRow = document.querySelector('[data-testid="host-module-row-task"]')!
-      const disableBtn = [...taskRow.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const disableBtn = [...taskRow.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('plugins.disable'))
       )!
       await act(async () => disableBtn.click())

@@ -384,9 +384,9 @@ module.exports = {
       name: 'frontend-only-design-system-imports-ui-framework',
       severity: 'error',
       comment:
-        'Only frontend/design-system/ may import radix-ui or lucide-react; feature modules must compose primitives from frontend/design-system/.',
+        'Only frontend/design-system/ may import @itharbors UI, radix-ui or lucide-react; feature modules must compose primitives from frontend/design-system/.',
       from: { path: '^frontend/', pathNot: '^frontend/design-system/' },
-      to: { path: '(^|/)(radix-ui|lucide-react)(/|$)' }
+      to: { path: '(^|/)(@itharbors/ui-[^/]+|radix-ui|lucide-react)(/|$)' }
     }
   ],
   options: {

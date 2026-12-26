@@ -6,7 +6,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ScopeRail } from '../../../../frontend/app-shell/internal/ScopeRail.js'
-import { TooltipProvider, setLocale } from '../../../../frontend/design-system/index.js'
+import { setLocale } from '../../../../frontend/design-system/index.js'
 import {
   QUOTA_RING_CIRCUMFERENCE,
   QuotaMenu,
@@ -139,9 +139,9 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
 
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <QuotaMenu hosts={[{ id: '', name: '本机' }]} />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -208,11 +208,11 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
 
     expect(computeQuotaAlertTone(useAgentsStore.getState().quotasByHost, '')).toBe('warning')
 
-    expect(document.querySelector('button[aria-label="刷新 Acme Agent"]')).not.toBeNull()
-    expect(document.querySelector('button[aria-label="刷新 Passive CLI"]')).toBeNull()
+    expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="刷新 Acme Agent"]')).not.toBeNull()
+    expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="刷新 Passive CLI"]')).toBeNull()
 
     await act(async () => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="刷新 Acme Agent"]')!.click()
+      document.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="刷新 Acme Agent"]')!.click()
       await Promise.resolve()
     })
     expect(callSpy).toHaveBeenCalledWith(RPC_METHOD.AGENT_QUOTA, {
@@ -278,7 +278,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
 
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <ScopeRail
             entries={[]}
             extraFooterActions={footerWidget.render({
@@ -292,7 +292,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
               openSettings: () => {}
             })}
           />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -300,20 +300,20 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
     expect(footer.querySelector('.hb-quota-trigger')).not.toBeNull()
   })
 
-  it('uses Radix Popover available-height flex scrolling (preventing bottom clipping) and zero hardcoded color literals', () => {
+  it('uses viewport-bounded popover flex scrolling (preventing bottom clipping) and zero hardcoded color literals', () => {
     const primitivesCss = readFileSync(
       resolve(process.cwd(), 'frontend/design-system/internal/primitives.css'),
       'utf8'
     )
     const popoverBlock =
       primitivesCss.match(/\.hb-popover__content\s*\{\s*padding:\s*10px;[^}]*\}/)?.[0] ?? ''
-    expect(popoverBlock).toContain('--radix-popover-content-available-height')
+    expect(popoverBlock).toContain('min(75dvh, 480px)')
 
     const quotaCss = readFileSync(
       resolve(process.cwd(), 'frontend/feature-agent/internal/quota-menu.css'),
       'utf8'
     )
-    expect(quotaCss).toContain('--radix-popover-content-available-height')
+    expect(quotaCss).toContain('72dvh')
     expect(quotaCss).toContain('overscroll-behavior-y: contain;')
     expect(quotaCss).toContain('flex: 1 1 auto;')
 

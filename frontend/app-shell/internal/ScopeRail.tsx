@@ -39,7 +39,7 @@ interface StandardEntry extends ScopeRailItemStatus {
 
 export interface ScopeRailProps {
   readonly entries: readonly RailEntry[]
-  readonly onSearch?: (trigger: HTMLButtonElement) => void
+  readonly onSearch?: (trigger: HTMLElementTagNameMap['v-button']) => void
   readonly extraFooterActions?: ReactNode
 }
 
@@ -56,11 +56,11 @@ export function ScopeRail({
           <HarborMark size={20} />
         </span>
         {onSearch && <Tooltip content={t('tools.search')} side="right">
-          <button type="button" className="hb-rail-btn hb-rail-search"
+          <v-button type="button" className="hb-rail-btn hb-rail-search"
             aria-label={t('tools.search')} aria-haspopup="dialog"
-            aria-keyshortcuts="Control+k Meta+k" onClick={event => onSearch(event.currentTarget)}>
+            aria-keyshortcuts="Control+k Meta+k" onClick={event => onSearch(event.currentTarget as HTMLElementTagNameMap['v-button'])}>
             <SearchIcon size={17} aria-hidden />
-          </button>
+          </v-button>
         </Tooltip>}
       </div>
       <div className="hb-rail-scroll">
@@ -68,11 +68,11 @@ export function ScopeRail({
           if ('content' in entry) return <Fragment key={entry.id}>{entry.content}</Fragment>
           const hint = entry.count ? entry.label + ' · ' + t('sidebar.attention', { count: entry.count }) : entry.label
           return <Tooltip key={entry.id} content={hint} side="right">
-            <button type="button" className="hb-rail-btn" aria-current={entry.active || undefined}
+            <v-button type="button" className="hb-rail-btn" aria-current={entry.active ? 'true' : undefined}
               aria-label={entry.label} title={hint} onClick={entry.select}>
               <StatusIcon {...resolveRailStatusDot(entry)}>{entry.icon}</StatusIcon>
               {!!entry.count && <Badge variant="warning">{entry.count}</Badge>}
-            </button>
+            </v-button>
           </Tooltip>
         })}
       </div>

@@ -56,7 +56,7 @@ describe('MarkdownContent resource preview, video playback, error reporting, and
       expect(document.querySelector('a[download="A.mp4"]')).toBeTruthy()
 
       // Closing modal revokes blob URL
-      const closeBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      const closeBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
         /关闭|Close/.test(b.textContent ?? '')
       )
       expect(closeBtn).toBeTruthy()
@@ -131,7 +131,7 @@ describe('MarkdownContent resource preview, video playback, error reporting, and
       expect(host.querySelector('img')).toBeNull()
 
       // Click "Open with default app" -> displays specific error from localAction
-      const openBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      const openBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
         /用默认应用打开|Open with default app/.test(b.textContent ?? '')
       )
       expect(openBtn).toBeTruthy()
@@ -142,7 +142,7 @@ describe('MarkdownContent resource preview, video playback, error reporting, and
       expect(document.body.textContent).toContain('不允许直接用默认应用打开可执行文件、脚本或安装包')
 
       // Explicit user click on "Click to preview" opens PreviewLightbox directly (no autoInline, no folder auth config)
-      const previewBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      const previewBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
         /点击预览图片|Click to preview/.test(b.textContent ?? '')
       )
       expect(previewBtn).toBeTruthy()
@@ -156,7 +156,7 @@ describe('MarkdownContent resource preview, video playback, error reporting, and
       expect(document.querySelector('img.hb-md__lightbox-img')?.getAttribute('src')).toBe(blobUrl)
 
       // 2. Remote session (forward: true): hides local Finder/Open actions
-      const closeBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      const closeBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
         /关闭|Close/.test(b.textContent ?? '')
       )
       await act(async () => {
@@ -175,7 +175,7 @@ describe('MarkdownContent resource preview, video playback, error reporting, and
         await Promise.resolve()
         await Promise.resolve()
       })
-      const allButtons = Array.from(document.querySelectorAll('button')).map((b) => b.textContent ?? '')
+      const allButtons = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).map((b) => b.textContent ?? '')
       expect(allButtons.some((t) => /在访达中显示|Show in Finder/.test(t))).toBe(false)
       expect(document.querySelector('img.hb-md__lightbox-img')?.getAttribute('src')).toBe(blobUrl)
     } finally {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Banner, Button, LocaleToggle, ShieldIcon, ThemeToggle, useT } from '../../design-system/index.js'
+import { Banner, LocaleToggle, ShieldIcon, ThemeToggle, useT } from '../../design-system/index.js'
 import { authorizeLocalBrowser, connectionService } from '../../state-connection/index.js'
 
 type Access = Awaited<ReturnType<typeof authorizeLocalBrowser>> | 'checking' | 'waiting'
@@ -50,7 +50,7 @@ export function LocalBrowser() {
               {access === 'denied' && <Banner variant="warning">{t('conn.localDenied')}</Banner>}
               {access === 'busy' && <Banner variant="warning">{t('conn.localBusy')}</Banner>}
               {access === 'unavailable' && <Banner variant="warning">{t('conn.launch')}</Banner>}
-              <Button variant="primary" onClick={() => void request(true)}>{t('conn.localApprove')}</Button>
+              <v-button className="hb-btn hb-btn--primary hb-btn--md" onClick={() => void request(true)}>{t('conn.localApprove')}</v-button>
             </div>
           )}
         <footer className="hb-pair__footer"><LocaleToggle /><ThemeToggle /></footer>

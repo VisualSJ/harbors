@@ -6,14 +6,12 @@ import {
   type TaskSchedule
 } from '@harbor/contracts'
 import {
-  Button,
   ClockIcon,
   PauseIcon,
   PlayIcon,
-  Popover,
+  ActionSurface,
   RepeatIcon,
   SegmentedControl,
-  Select,
   Tooltip,
   useI18n
 } from '../../design-system/index.js'
@@ -251,7 +249,7 @@ export function TaskSchedulePopover({
     (tier !== 'none' || Boolean(schedule && !schedule.paused))
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       tooltip={tooltip}
       onOpenChange={(next) => {
@@ -317,8 +315,8 @@ export function TaskSchedulePopover({
             <div className="task-schedule-popover__grid">
               <div className="recurring-control">
                 <span className="recurring-control__label">{l('循环频率', 'Repeat')}</span>
-                <Select
-                  ariaLabel={l('循环频率', 'Repeat frequency')}
+                <v-select className="hb-select hb-select--default"
+                  aria-label={l('循环频率', 'Repeat frequency')}
                   value={pattern}
                   options={[
                     { value: 'daily', label: l('按天（每天 / 每 N 天）', 'Daily / Every N days') },
@@ -327,7 +325,7 @@ export function TaskSchedulePopover({
                     { value: 'monthly', label: l('每月指定日期 / 月末', 'Monthly') },
                     { value: 'after_completion', label: l('完成后隔 N 天', 'After completion') }
                   ]}
-                  onValueChange={(v) => setPattern(v as RecPattern)}
+                  onchange={({ detail: { value: v } }) => setPattern(v as RecPattern)}
                 />
               </div>
 
@@ -346,14 +344,13 @@ export function TaskSchedulePopover({
             {pattern === 'daily' && (
               <label className="recurring-control">
                 <span className="recurring-control__label">{l('间隔天数', 'Every N days')}</span>
-                <input
-                  type="number"
+                <v-number
                   min={1}
                   max={365}
                   className="recurring-input"
                   aria-label={l('间隔天数', 'Interval days')}
                   value={interval}
-                  onChange={(e) => setInterval(Math.max(1, Number(e.target.value) || 1))}
+                  oninput={(e) => setInterval(Math.max(1, Number(e.detail.value) || 1))}
                 />
               </label>
             )}
@@ -361,14 +358,13 @@ export function TaskSchedulePopover({
             {pattern === 'after_completion' && (
               <label className="recurring-control">
                 <span className="recurring-control__label">{l('完成后间隔天数', 'Days after completion')}</span>
-                <input
-                  type="number"
+                <v-number
                   min={1}
                   max={365}
                   className="recurring-input"
                   aria-label={l('完成后间隔天数', 'Days after completion')}
                   value={afterDays}
-                  onChange={(e) => setAfterDays(Math.max(1, Number(e.target.value) || 1))}
+                  oninput={(e) => setAfterDays(Math.max(1, Number(e.detail.value) || 1))}
                 />
               </label>
             )}
@@ -380,12 +376,12 @@ export function TaskSchedulePopover({
                   {weekdayChoices.map((wd) => {
                     const active = daysOfWeek.includes(wd.iso)
                     return (
-                      <button
+                      <v-button
                         type="button"
                         key={wd.iso}
                         className="recurring-weekday-pill"
-                        data-active={active || undefined}
-                        aria-pressed={active}
+                        data-active={active ? 'true' : undefined}
+                        aria-pressed={String(active)}
                         onClick={() => {
                           setDaysOfWeek((prev) => {
                             if (prev.includes(wd.iso)) {
@@ -397,7 +393,7 @@ export function TaskSchedulePopover({
                         }}
                       >
                         {l(wd.zh, wd.en)}
-                      </button>
+                      </v-button>
                     )
                   })}
                 </div>
@@ -408,30 +404,28 @@ export function TaskSchedulePopover({
               <div className="task-schedule-popover__grid">
                 <div className="recurring-control">
                   <span className="recurring-control__label">{l('每月日期', 'Day of month')}</span>
-                  <Select
-                    ariaLabel={l('每月日期模式', 'Monthly day mode')}
+                  <v-select className="hb-select hb-select--default"
+                    aria-label={l('每月日期模式', 'Monthly day mode')}
                     value={dayOfMonth === 'last' ? 'last' : 'specific'}
                     options={[
                       { value: 'specific', label: l('指定几号（短月自动对齐月末）', 'Specific day') },
                       { value: 'last', label: l('每月最后一天（月末）', 'Last day of month') }
                     ]}
-                    onValueChange={(v) =>
-                      setDayOfMonth(v === 'last' ? 'last' : new Date().getDate())
-                    }
+                    onchange={({ detail: { value: v } }) =>
+                      setDayOfMonth(v === 'last' ? 'last' : new Date().getDate())}
                   />
                 </div>
                 {dayOfMonth !== 'last' && (
                   <label className="recurring-control">
                     <span className="recurring-control__label">{l('号数 (1–31)', 'Day (1–31)')}</span>
-                    <input
-                      type="number"
+                    <v-number
                       min={1}
                       max={31}
                       className="recurring-input"
                       aria-label={l('每月号数', 'Day number')}
                       value={dayOfMonth}
-                      onChange={(e) =>
-                        setDayOfMonth(Math.max(1, Math.min(31, Number(e.target.value) || 1)))
+                      oninput={(e) =>
+                        setDayOfMonth(Math.max(1, Math.min(31, Number(e.detail.value) || 1)))
                       }
                     />
                   </label>
@@ -442,17 +436,16 @@ export function TaskSchedulePopover({
             {hasBot && (
               <div className="recurring-control">
                 <span className="recurring-control__label">{l('错过触发时', 'When missed')}</span>
-                <Select
-                  ariaLabel={l('错过策略', 'Missed run policy')}
+                <v-select className="hb-select hb-select--default"
+                  aria-label={l('错过策略', 'Missed run policy')}
                   value={missedPolicy}
                   options={[
                     { value: 'remind_only', label: l('仅提醒，待确认补跑（默认）', 'Remind only (default)') },
                     { value: 'catch_up_once', label: l('2 小时内自动补跑 1 次', 'Auto catch-up within 2h') },
                     { value: 'skip', label: l('直接跳过，等下一周期', 'Skip until next cycle') }
                   ]}
-                  onValueChange={(v) =>
-                    setMissedPolicy(v as NonNullable<TaskRecurrence['missedPolicy']>)
-                  }
+                  onchange={({ detail: { value: v } }) =>
+                    setMissedPolicy(v as NonNullable<TaskRecurrence['missedPolicy']>)}
                 />
               </div>
             )}
@@ -465,13 +458,13 @@ export function TaskSchedulePopover({
                     `Rule timezone: ${timeZone} (local: ${localTz})`
                   )}
                 </span>
-                <button
+                <v-button
                   type="button"
                   className="task-schedule-popover__link"
                   onClick={() => setTimeZone(localTz)}
                 >
                   {l('改为本机时区', 'Use local')}
-                </button>
+                </v-button>
               </div>
             )}
 
@@ -506,7 +499,7 @@ export function TaskSchedulePopover({
                 : l('未开启开机自启，后台停止期间的定时将在下次启动时按错过策略处理。', 'Login autostart is off; due runs follow missed policy on next launch.')}
             </span>
             {onOpenSettings && autostartState?.supported && (
-              <button
+              <v-button
                 type="button"
                 className="task-schedule-popover__link"
                 onClick={() => {
@@ -515,7 +508,7 @@ export function TaskSchedulePopover({
                 }}
               >
                 {l('去设置', 'Settings')}
-              </button>
+              </v-button>
             )}
           </div>
         )}
@@ -525,9 +518,8 @@ export function TaskSchedulePopover({
         <div className="task-schedule-popover__footer">
           <div className="task-schedule-popover__quick">
             {schedule && onRunNow && (
-              <Button
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                 size="sm"
-                variant="ghost"
                 disabled={busy || blocked}
                 onClick={() => {
                   onRunNow()
@@ -536,12 +528,11 @@ export function TaskSchedulePopover({
               >
                 <PlayIcon size={11} aria-hidden />
                 {l('立即运行一次', 'Run now')}
-              </Button>
+              </v-button>
             )}
             {schedule && onTogglePause && (
-              <Button
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                 size="sm"
-                variant="ghost"
                 disabled={busy}
                 onClick={() => {
                   onTogglePause(!schedule.paused)
@@ -550,14 +541,14 @@ export function TaskSchedulePopover({
               >
                 {schedule.paused ? <PlayIcon size={11} aria-hidden /> : <PauseIcon size={11} aria-hidden />}
                 {schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
-              </Button>
+              </v-button>
             )}
           </div>
-          <Button size="sm" variant="primary" disabled={busy} onClick={applySchedule}>
+          <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={busy} onClick={applySchedule}>
             {tier === 'none' ? l('取消定时', 'Clear') : l('确定', 'Apply')}
-          </Button>
+          </v-button>
         </div>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }

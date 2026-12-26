@@ -117,10 +117,10 @@ it('shows the explicit host selector when multiple paired hosts exist and lets t
     expect(picker?.textContent).toContain('Dev Server')
 
     const cardA = container.querySelector(`[data-testid="hub-host-option-${nodeA.slice(0, 12)}"]`)
-    const forgetBtnA = cardA?.querySelectorAll('button')[0]
+    const forgetBtnA = cardA?.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')[0]
     act(() => forgetBtnA?.click())
     const cardB = container.querySelector(`[data-testid="hub-host-option-${nodeB.slice(0, 12)}"]`)
-    const forgetBtnB = cardB?.querySelectorAll('button')[0]
+    const forgetBtnB = cardB?.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')[0]
     act(() => forgetBtnB?.click())
 
     expect(container.querySelector('[data-testid="hub-welcome-gate"]')).not.toBeNull()
@@ -169,7 +169,7 @@ it('selects the chosen host when clicking Connect in the host picker and enters 
     })
 
     const cardA = container.querySelector(`[data-testid="hub-host-option-${nodeA.slice(0, 12)}"]`)
-    const connectBtnA = cardA?.querySelectorAll('button')[1]
+    const connectBtnA = cardA?.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')[1]
     act(() => connectBtnA?.click())
 
     expect(resolveHubEndpointConfig()).toMatchObject({
@@ -328,7 +328,7 @@ it('renders a stable expired-link screen (without unpaired form, unavailable ret
     expect(openedSockets).toHaveLength(1)
     expect(container.querySelector('[data-testid="hub-pair-expired"]')).not.toBeNull()
 
-    const backBtn = container.querySelector<HTMLButtonElement>('[data-testid="hub-pair-expired"] button')
+    const backBtn = container.querySelector<HTMLButtonElement>('[data-testid="hub-pair-expired"] :is(button, v-button)')
     expect(backBtn).not.toBeNull()
     act(() => backBtn?.click())
     expect(container.querySelector('[data-testid="hub-welcome-gate"]')).not.toBeNull()

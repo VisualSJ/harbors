@@ -4,11 +4,10 @@ import type { AgentStatus, BotRecord, SessionRecord, WorkspaceInfo } from '@harb
 import {
   Badge,
   BotIcon,
-  Button,
   ChevronDownIcon,
   FolderIcon,
   LayersIcon,
-  Popover,
+  ActionSurface,
   ScopeIcon,
   SessionKindIcon,
   StatusIcon,
@@ -46,23 +45,21 @@ export function BotHeaderActions({
   if (managedSessions.length === 0) return null
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       onOpenChange={onOpenChange}
       align="end"
       side="bottom"
       className="hb-bot-managed-popover"
       trigger={
-        <Button
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-worker-trigger"
           size="sm"
-          variant="ghost"
-          className="hb-worker-trigger"
           title={t('bot.managedButton', { count: managedSessions.length })}
           aria-label={t('bot.managedButton', { count: managedSessions.length })}
         >
           <LayersIcon size={16} strokeWidth={1.8} aria-hidden />
           <span aria-hidden>{managedSessions.length}</span>
-        </Button>
+        </v-button>
       }
     >
       <div className="hb-bot-managed">
@@ -96,27 +93,25 @@ export function BotHeaderActions({
                   </div>
                   <div className="hb-bot-managed__actions">
                     {onInspect && (
-                      <Button
+                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                         size="sm"
-                        variant="ghost"
                         onClick={() => {
                           onOpenChange(false)
                           onInspect(ms.sessionId)
                         }}
                       >
                         {t('session.details')}
-                      </Button>
+                      </v-button>
                     )}
-                    <Button
+                    <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                       size="sm"
-                      variant="secondary"
                       onClick={() => {
                         onOpenChange(false)
                         onOpenSession(ms.sessionId)
                       }}
                     >
                       {t('common.open')}
-                    </Button>
+                    </v-button>
                   </div>
                 </div>
               )
@@ -124,7 +119,7 @@ export function BotHeaderActions({
           />
         </div>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }
 
@@ -641,7 +636,7 @@ export function WorkerMascotPerch({
     .join(' ')
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       onOpenChange={setOpen}
       side="top"
@@ -649,7 +644,7 @@ export function WorkerMascotPerch({
       sideOffset={8}
       className="hb-worker-popover"
       trigger={
-        <button
+        <v-button
           type="button"
           className={perchClassName}
           data-mascot-state={presentation.visualState}
@@ -666,12 +661,12 @@ export function WorkerMascotPerch({
             ) : null}
             <span>{presentation.bubbleText}</span>
           </span>
-        </button>
+        </v-button>
       }
     >
       <div className="hb-worker-popover__panel">
         {parentSession ? (
-          <button
+          <v-button
             type="button"
             className="hb-worker-popover__parent-bar"
             onClick={() => {
@@ -683,7 +678,7 @@ export function WorkerMascotPerch({
               {t('worker.backToMainBar', { title: parentSession.title })}
             </span>
             <span className="hb-worker-popover__parent-tag">{t('worker.mainChatTag')}</span>
-          </button>
+          </v-button>
         ) : null}
 
         <div className="hb-worker-popover__header">
@@ -755,7 +750,7 @@ export function WorkerMascotPerch({
                     : ''
 
             return (
-              <button
+              <v-button
                 key={item.sessionId}
                 type="button"
                 role="listitem"
@@ -820,16 +815,16 @@ export function WorkerMascotPerch({
                     <span className="hb-tabular">{item.relativeTime}</span>
                   ) : null}
                 </span>
-              </button>
+              </v-button>
             )
           })}
         </div>
 
         {canFoldCompleted ? (
-          <button
+          <v-button
             type="button"
             className="hb-worker-popover__more"
-            aria-expanded={showAllCompleted}
+            aria-expanded={String(showAllCompleted)}
             onClick={() => setShowAllCompleted((prev) => !prev)}
           >
             <span>
@@ -846,10 +841,10 @@ export function WorkerMascotPerch({
                   : 'hb-worker-popover__more-chevron'
               }
             />
-          </button>
+          </v-button>
         ) : null}
         {action && <div className="hb-worker-popover__footer">{action}</div>}
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }

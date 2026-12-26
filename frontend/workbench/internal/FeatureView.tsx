@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from 'react'
-import { EmptyState, Panel, useT } from '../../design-system/index.js'
+import { EmptyState, useT } from '../../design-system/index.js'
 import {
   CommandBar, FeatureContent, StandardExplorer, usePageShellSlots,
   type CollectionFeature, type ExplorerObject, type ObjectView, type OpenSessionOutcome
@@ -42,6 +42,9 @@ export function FeatureView({ feature, views, active, request }: {
       explorer={<StandardExplorer feature={feature} {...props} />} />}
     {failure && <div role="alert">{t('pageSession.chatUnavailable')}</div>}
     {item && View ? <View key={JSON.stringify([item.host, item.id])} item={item} /> :
-      <Panel><EmptyState title={item?.title ?? collection.empty} description={item?.detail} /></Panel>}
+      <v-panel padding="none" className="hb-panel">
+
+        <div className="hb-panel__body"><EmptyState title={item?.title ?? collection.empty} description={item?.detail} /></div>
+      </v-panel>}
   </div>
 }

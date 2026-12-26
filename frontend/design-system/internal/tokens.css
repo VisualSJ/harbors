@@ -817,109 +817,6 @@ body,
   overscroll-behavior-y: contain;
 }
 
-.hb-panel__body--padded {
-  padding: 14px;
-}
-
-/* SplitPane */
-.hb-split {
-  display: flex;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.hb-split--horizontal {
-  flex-direction: row;
-}
-
-.hb-split--vertical {
-  flex-direction: column;
-}
-
-.hb-split__pane {
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.hb-split__divider {
-  touch-action: none;
-  flex-shrink: 0;
-  background: var(--border-subtle);
-  transition: background var(--motion-normal) var(--ease-ui);
-  position: relative;
-}
-
-.hb-split__divider::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-}
-
-.hb-split__divider:hover,
-.hb-split__divider--dragging {
-  background: var(--accent);
-}
-
-.hb-split--horizontal > .hb-split__divider {
-  width: 3px;
-  cursor: col-resize;
-}
-
-.hb-split--horizontal > .hb-split__divider::after {
-  left: -3px;
-  right: -3px;
-}
-
-.hb-split--vertical > .hb-split__divider {
-  height: 3px;
-  cursor: row-resize;
-}
-
-.hb-split--vertical > .hb-split__divider::after {
-  top: -3px;
-  bottom: -3px;
-}
-
-@media (pointer: coarse), (max-width: 760px) {
-  .hb-theme-toggle__btn { min-height: 30px; }
-  .hb-panel__header { min-height: 35px; padding: 3px 8px; gap: 6px; }
-  .hb-panel__title { font-size: 12.5px; }
-  .hb-panel__actions { max-width: 72%; overflow-x: auto; }
-  .hb-panel__actions > * { flex-shrink: 0; }
-  .hb-panel__actions .hb-btn { min-height: 29px; height: 29px; padding: 0 7px; }
-  .hb-split--vertical > .hb-split__divider { height: 8px; }
-  .hb-split--horizontal > .hb-split__divider { width: 8px; }
-}
-
-@media (max-width: 600px) {
-  :root,
-  [data-theme='dark'],
-  [data-theme='warm'] {
-    --chat-text-xs: 11.5px;
-    --chat-text-code: 11.5px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .hb-status-dot--pulse,
-  .hb-status-dot--pulse::after {
-    animation: none;
-  }
-  .hb-status-dot--pulse::after {
-    display: none;
-  }
-  .hb-btn,
-  .hb-theme-toggle__btn,
-  .hb-split__divider {
-    transition: none;
-  }
-}
 
 /* Shared graphite and pearl material palette. The stored warm theme key stays compatible. */
 :root, [data-theme='dark'] {
@@ -935,9 +832,28 @@ body,
   --material-red: #be2c29;
 }
 
-.hb-panel__footer {
-  flex: none;
-  padding: 8px 14px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
+
+:root[data-theme] {
+  --ui-color-bg: var(--bg-input);
+  --ui-color-surface: var(--bg-elevated);
+  --ui-color-surface-hover: var(--bg-hover);
+  --ui-color-surface-selected: var(--accent-soft);
+  --ui-color-border: var(--border-default);
+  --ui-color-text: var(--text-primary);
+  --ui-color-text-secondary: var(--text-secondary);
+  --ui-color-default: var(--text-primary);
+  --ui-color-primary: var(--accent-fg);
+  --ui-color-primary-contrast: var(--text-on-accent);
+  --ui-color-success: var(--success-fg);
+  --ui-color-danger: var(--danger-fg);
+  --ui-color-warn: var(--warning-fg);
+  --ui-radius: var(--radius-sm);
+  --ui-font-size: 13px;
 }
+
+/* Keep slotted icons and labels in the host's flex/grid layout. */
+:where(v-button) { cursor: pointer; align-items: center; justify-content: center; }
+v-button::part(base), v-button::part(label) { display: contents; color: inherit; font: inherit; }
+v-button::part(prefix), v-button::part(suffix) { display: none; }
+v-button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+v-button[aria-disabled] { cursor: not-allowed; }

@@ -2,11 +2,9 @@ import type { AgentQuotaSnapshot, AgentQuotaStatus, AgentQuotaWindow } from '@ha
 import { useEffect, useMemo, useState } from 'react'
 import {
   Badge,
-  Button,
   GaugeIcon,
-  Popover,
+  ActionSurface,
   RefreshIcon,
-  Select,
   StatusIcon,
   t as translate,
   useI18n,
@@ -305,10 +303,8 @@ function QuotaCard({
       : []
 
   const refreshBtn = snapshot.supportsActiveRefresh ? (
-    <Button
+    <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-quota__icon-btn hb-quota__icon-btn--inline"
       size="sm"
-      variant="ghost"
-      className="hb-quota__icon-btn hb-quota__icon-btn--inline"
       disabled={disabled || refreshing}
       aria-label={`${t('quota.refresh')} ${displayName}`}
       title={t('quota.refresh')}
@@ -319,7 +315,7 @@ function QuotaCard({
         className={refreshing ? 'hb-quota__spin' : undefined}
         aria-hidden
       />
-    </Button>
+    </v-button>
   ) : null
 
   const titleBadges = (
@@ -515,7 +511,7 @@ export function QuotaMenu({ hosts, defaultHost = '', compact = false }: QuotaMen
   )
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       onOpenChange={handleOpenChange}
       side={compact ? 'right' : 'top'}
@@ -523,53 +519,49 @@ export function QuotaMenu({ hosts, defaultHost = '', compact = false }: QuotaMen
       className="hb-quota-popover"
       trigger={
         compact ? (
-          <button
+          <v-button
             type="button"
             className="hb-rail-btn hb-quota-trigger"
             aria-label={t('quota.buttonAria')}
             title={t('quota.buttonAria')}
           >
             {icon}
-          </button>
+          </v-button>
         ) : (
-          <Button
-            variant="ghost"
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-quota-trigger"
             size="sm"
-            className="hb-quota-trigger"
             aria-label={t('quota.buttonAria')}
             title={t('quota.buttonAria')}
           >
             {icon}
-          </Button>
+          </v-button>
         )
       }
     >
       <div className="hb-quota">
         <header className="hb-quota__header">
           <strong className="hb-quota__title">{t('quota.title')}</strong>
-          <Button
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-quota__icon-btn"
             size="sm"
-            variant="ghost"
-            className="hb-quota__icon-btn"
             disabled={isOffline || loading || (items.length > 0 && !hasAnyActiveRefresh)}
             aria-label={t('quota.refreshAll')}
             title={t('quota.refreshAll')}
             onClick={() => void loadQuotas(activeHost, { refresh: true })}
           >
             <RefreshIcon size={14} className={loading ? 'hb-quota__spin' : undefined} aria-hidden />
-          </Button>
+          </v-button>
         </header>
 
         {hosts.length > 1 ? (
           <div className="hb-quota__host-row">
-            <Select
+            <v-select className="hb-select hb-select--default"
               aria-label={t('quota.hostLabel')}
               value={activeHost || '__local__'}
               options={hosts.map((h) => ({
                 value: h.id || '__local__',
                 label: h.offline ? `${h.name} (${t('nodes.offline')})` : h.name
               }))}
-              onValueChange={handleHostChange}
+              onchange={event => handleHostChange(event.detail.value)}
             />
           </div>
         ) : null}
@@ -605,6 +597,6 @@ export function QuotaMenu({ hosts, defaultHost = '', compact = false }: QuotaMen
           )}
         </div>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }

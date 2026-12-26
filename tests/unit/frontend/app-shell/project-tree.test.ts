@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -5,7 +6,7 @@ import { agentStatusIndicator, agentStatusLabel, groupWorkers } from '../../../.
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { t, TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { t } from '../../../../frontend/design-system/index.js'
 import { pickerGroups, sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { formatParentActiveWorkerSummary } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 import { ProjectSessionRow } from '../../../../frontend/app-shell/internal/ProjectSessionRow.js'
@@ -154,7 +155,7 @@ describe('project session tree', () => {
   })
 
   it('keeps empty projects on one line with metadata and creation still accessible', () => {
-    const html = renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ProjectTree, {
+    const html = renderToStaticMarkup(createElement(Fragment, { children: createElement(ProjectTree, {
       workspaces: [alpha], sessions: [], selectedId: 'a', sortRows: rows => rows, pinItem: () => ({ id: 'pin', label: 'Pin', onSelect: vi.fn() }),
       canCreateAgent: true, canCreateTerminal: true,
       onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn()
@@ -167,7 +168,7 @@ describe('project session tree', () => {
   })
 
   it('leaves one menu per project without expanding sessions under the active row', () => {
-    const html = renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ProjectTree, {
+    const html = renderToStaticMarkup(createElement(Fragment, { children: createElement(ProjectTree, {
       workspaces: [alpha, beta], sessions: [shell, { ...shell, sessionId: 'shell-b', workspaceId: 'b' }],
       selectedId: 'a', sortRows: rows => rows, pinItem: () => ({ id: 'pin', label: 'Pin', onSelect: vi.fn() }), canCreateAgent: true, canCreateTerminal: true,
       onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn()
@@ -229,7 +230,7 @@ describe('project session tree', () => {
 
     const renderProjectDot = (props: { attention?: boolean; running?: boolean; error?: boolean }) =>
       renderToStaticMarkup(
-        createElement(TooltipProvider, {
+        createElement(Fragment, {
           children: createElement(ProjectRow, {
             name: 'Demo',
             items: [],
@@ -249,7 +250,7 @@ describe('project session tree', () => {
       agentMode: 'pty',
       agentKind: 'claude'
     }
-    const html = renderToStaticMarkup(createElement(TooltipProvider, {
+    const html = renderToStaticMarkup(createElement(Fragment, {
       children: createElement(ProjectSessionRow, {
         session: detectedTerminal,
         active: false,
@@ -268,7 +269,7 @@ describe('project session tree', () => {
   it('aligns ProjectRow with BotRow two-line left-aligned host badge layout and unifies New Chat & SessionKindIcon mappings', () => {
     // 1. Single-host ProjectRow (empty/whitespace host): omits .hb-project__meta and empty dropdown menu
     const singleHostHtml = renderToStaticMarkup(
-      createElement(TooltipProvider, {
+      createElement(Fragment, {
         children: createElement(ProjectRow, {
           name: 'Harbors',
           host: '   ',
@@ -289,7 +290,7 @@ describe('project session tree', () => {
 
     // Disabled row (!onSelect) disables avatar picker trigger button
     const disabledRowHtml = renderToStaticMarkup(
-      createElement(TooltipProvider, {
+      createElement(Fragment, {
         children: createElement(ProjectRow, {
           name: 'ReadonlyRepo',
           items: [],
@@ -301,7 +302,7 @@ describe('project session tree', () => {
 
     // 2. Multi-host ProjectRow: renders left-aligned HostLabel inside second-line .hb-project__meta and complements hover title
     const multiHostHtml = renderToStaticMarkup(
-      createElement(TooltipProvider, {
+      createElement(Fragment, {
         children: createElement(ProjectRow, {
           name: 'Harbors',
           host: 'Mac-mini',
@@ -314,7 +315,7 @@ describe('project session tree', () => {
     )
     expect(multiHostHtml).toContain('title="Harbors · main · /srv/harbors · Mac-mini"')
     const metaMatch = multiHostHtml.match(
-      /<span class="hb-project__meta">([\s\S]*?)<\/span><\/div><\/div><\/button>/
+      /<span class="hb-project__meta">([\s\S]*?)<\/span><\/div><\/div><\/v-button>/
     )
     expect(metaMatch).not.toBeNull()
     expect(metaMatch![1]).toContain('hb-node-label')
@@ -379,7 +380,7 @@ describe('project session tree', () => {
     }
     const renderRow = (s: SessionRecord) =>
       renderToStaticMarkup(
-        createElement(TooltipProvider, {
+        createElement(Fragment, {
           children: createElement(ProjectSessionRow, {
             session: s,
             active: false,
@@ -421,6 +422,6 @@ it('keeps navigation and creation accessible before the first project exists', (
     onCreateBot: vi.fn()
   }))
   expect(html).toContain('Browse resources')
-  expect(html.match(/<button/g)).toHaveLength(3)
+  expect(html.match(/<(?:v-)?button/g)).toHaveLength(3)
   expect(html).not.toContain('disabled')
 })

@@ -2,13 +2,13 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { WorkspaceSidebar } from '../../../../frontend/app-shell/internal/WorkspaceSidebar.js'
 import { ProjectTree } from '../../../../frontend/app-shell/internal/ProjectTree.js'
 import { SessionPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { useSidebarOrder } from '../../../../frontend/app-shell/internal/sidebar-order.js'
 import { resolveInstantProjectLaunch } from '../../../../frontend/agent-ui/index.js'
 import { AgentLauncher } from '../../../../frontend/feature-agent/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { readNavigation, saveNavigation } from '../../../../frontend/app-shell/internal/navigation.js'
 
 const mount = () => createRoot(document.body.appendChild(document.createElement('div')))
@@ -42,14 +42,14 @@ it('keeps selections in place and remembers only explicit pins across renders an
   const select = (selected: string) => act(() => root.render(<Rows selected={selected} />))
   select('peer')
   expect(document.body.textContent).toBe('localpeerthird')
-  act(() => document.querySelectorAll('button')[1]!.click())
+  act(() => document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')[1]!.click())
   select('third')
   expect(document.body.textContent).toBe('peerlocalthird')
   act(() => root.unmount())
   root = mount()
   select('local')
   expect(document.body.textContent).toBe('peerlocalthird')
-  act(() => document.querySelector('button')!.click())
+  act(() => document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')!.click())
   expect(document.body.textContent).toBe('localpeerthird')
 })
 
@@ -66,7 +66,7 @@ it('keeps collapsed finished and archived rows hidden without a local SessionPic
       />
     )
   )
-  expect(document.querySelector('input')).toBeNull()
+  expect(document.querySelector('v-input')).toBeNull()
   expect(document.body.textContent).not.toContain('Match')
 })
 
@@ -99,7 +99,7 @@ it('omits child workers and segmented host filters from Bot SessionPicker while 
   expect(document.body.textContent).toContain('Inbound 1-hop Chat')
   expect(document.body.textContent).not.toContain('Build')
   expect(document.body.textContent).not.toContain('Approve')
-  expect(document.querySelector('input[type="search"]')).toBeNull()
+  expect(document.querySelector('v-input[type="search"]')).toBeNull()
   expect(document.querySelector('.hb-segmented')).toBeNull()
 })
 
@@ -113,7 +113,7 @@ it('prioritizes active-scope items and active page matches in global WorkspaceSe
     id: 'task-page',
     page: {
       search: ({ query }: { query: string }) => (
-        <button type="button" data-page-hit="true">{`Task hit: ${query}`}</button>
+        <button type="button" data-value="task" data-page-hit="true">{`Task hit: ${query}`}</button>
       )
     }
   } as any
@@ -130,12 +130,12 @@ it('prioritizes active-scope items and active page matches in global WorkspaceSe
       />
     )
   )
-  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!
+  const input = document.querySelector<HTMLInputElement>('v-input[type="search"]')!
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'alpha')
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.shadowRoot!.querySelector('input')!.value = 'alpha'
+    input.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  const buttons = [...document.querySelectorAll('.hb-search-results button')].map((b) => b.textContent)
+  const buttons = [...document.querySelectorAll('.hb-search-results [data-value]')].map((b) => b.textContent)
   expect(buttons[0]).toContain('Task hit: alpha')
   expect(buttons[1]).toContain('Alpha current scope')
   expect(buttons[2]).toContain('Alpha other scope')
@@ -254,7 +254,7 @@ it('scans external CLI sessions only on explicit modal open and hides technical 
   try {
     act(() =>
       root.render(
-        <TooltipProvider>
+        <>
           <AgentLauncher
             remoteCatalog={catalog}
             workspace={ws}
@@ -265,14 +265,14 @@ it('scans external CLI sessions only on explicit modal open and hides technical 
             onClose={() => {}}
             onCreated={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     )
     expect(loadSpy).not.toHaveBeenCalled()
 
     act(() =>
       root.render(
-        <TooltipProvider>
+        <>
           <AgentLauncher
             remoteCatalog={catalog}
             workspace={ws}
@@ -283,7 +283,7 @@ it('scans external CLI sessions only on explicit modal open and hides technical 
             onClose={() => {}}
             onCreated={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     )
     expect(loadSpy).toHaveBeenCalledTimes(1)
@@ -298,15 +298,15 @@ it('scans external CLI sessions only on explicit modal open and hides technical 
 it('toggles the project list independently of the add action', () => {
   const onAdd = vi.fn()
   act(() => root.render(
-    <TooltipProvider>
+    <>
       <ProjectTree
         workspaces={[]} sessions={[]} selectedId={null} sortRows={rows => rows}
         pinItem={vi.fn()} canCreateAgent={false} canCreateTerminal={false}
         onTerminal={vi.fn()} onAgent={vi.fn()} onAdd={onAdd} onSelect={vi.fn()} onRemove={vi.fn()}
       />
-    </TooltipProvider>
+    </>
   ))
-  const toggle = document.querySelector<HTMLButtonElement>('.hb-projects button[aria-expanded]')!
+  const toggle = document.querySelector<HTMLButtonElement>('.hb-projects :is(button, v-button)[aria-expanded]')!
   const list = document.querySelector<HTMLElement>('.hb-projects .hb-sidebar__list')!
   expect(list.hidden).toBe(false)
   act(() => toggle.click())
@@ -350,13 +350,13 @@ it('renders group actions on Older and Archived in Bot scope (with zero complete
     />
   ))
   expect(document.querySelector('.hb-worker-completed-header')).toBeNull()
-  const botGroups = document.querySelectorAll<HTMLButtonElement>('button[data-group]')
+  const botGroups = document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)[data-group]')
   expect(botGroups.length).toBe(2)
   act(() => botGroups.forEach(button => button.click()))
   expect(run).toHaveBeenCalledTimes(2)
   expect(run).toHaveBeenCalledWith('archive', ['older'])
   expect(run).toHaveBeenCalledWith('delete', ['archived'])
-  expect(document.querySelector('button[aria-expanded="true"]')).toBeNull()
+  expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-expanded="true"]')).toBeNull()
 
   // Project scope still renders standalone Completed Delegations group action
   run.mockClear()
@@ -373,7 +373,7 @@ it('renders group actions on Older and Archived in Bot scope (with zero complete
       )}
     />
   ))
-  const projGroups = document.querySelectorAll<HTMLButtonElement>('button[data-group]')
+  const projGroups = document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)[data-group]')
   expect(projGroups.length).toBe(1)
   act(() => projGroups[0]!.click())
   expect(run).toHaveBeenCalledWith('archive', ['orphan-done'])
@@ -389,7 +389,7 @@ it('archives eligible standalone completed delegations immediately in project vi
     { sessionId: 'done-blocked', title: 'Blocked', status: 'exited', createdByBotId: 'bot-1', management: 'active' as const, capabilities: [] }
   ]
   act(() => root.render(
-    <TooltipProvider>
+    <>
       <SessionPicker
         chats={[]}
         workers={workers}
@@ -405,7 +405,7 @@ it('archives eligible standalone completed delegations immediately in project vi
           />
         )}
       />
-    </TooltipProvider>
+    </>
   ))
   const actionBtn = document.querySelector<HTMLButtonElement>('.hb-session-group-action')!
   expect(actionBtn).not.toBeNull()
@@ -414,7 +414,7 @@ it('archives eligible standalone completed delegations immediately in project vi
   act(() => actionBtn.click())
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   expect(run).toHaveBeenCalledExactlyOnceWith(['done-1', 'done-2'], 'archive')
-  expect(document.querySelector('button[aria-expanded="true"]')).toBeNull()
+  expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-expanded="true"]')).toBeNull()
 })
 
 it('renders icon-only bulk action button, requires confirmation on delete, and never expands a pending deletion to newly archived sessions', async () => {
@@ -427,7 +427,7 @@ it('renders icon-only bulk action button, requires confirmation on delete, and n
     />
   ))
   render(['first', 'offline', 'locked'])
-  const triggerBtn = document.querySelector('button')!
+  const triggerBtn = document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')!
   expect(triggerBtn.textContent).toBe('')
   expect(triggerBtn.getAttribute('aria-label')).toMatch(/Delete all \(1\)|一键删除（1）/)
   expect(triggerBtn.querySelector('svg')).not.toBeNull()
@@ -449,7 +449,7 @@ it('omits duplicate list-collapse toggle from desktop WorkspaceSidebar header wh
       </WorkspaceSidebar>
     )
   )
-  expect(document.querySelector('.hb-workspace-sidebar__header button')).toBeNull()
+  expect(document.querySelector('.hb-workspace-sidebar__header :is(button, v-button)')).toBeNull()
 
   act(() =>
     root.render(
@@ -458,8 +458,37 @@ it('omits duplicate list-collapse toggle from desktop WorkspaceSidebar header wh
       </WorkspaceSidebar>
     )
   )
-  const closeBtn = document.querySelector<HTMLButtonElement>('.hb-workspace-sidebar__header button')!
+  const closeBtn = document.querySelector<HTMLButtonElement>('.hb-workspace-sidebar__header :is(button, v-button)')!
   expect(closeBtn).not.toBeNull()
   act(() => closeBtn.click())
   expect(toggle).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the closed scrim out of tab order and restores only its own opener', () => {
+  const toggle = vi.fn()
+  const show = (open: boolean) => act(() => root.render(
+    <>
+      <v-button id="opener">Browse</v-button>
+      <WorkspaceSidebar open={open} overlay name="Projects" toggle={toggle}>List</WorkspaceSidebar>
+      <v-button id="target">Destination</v-button>
+    </>
+  ))
+  show(false)
+  const opener = document.getElementById('opener')!
+  const target = document.getElementById('target')!
+  const scrim = document.querySelector<HTMLElement>('v-button.hb-session-scrim')!
+  expect(scrim.tabIndex).toBe(-1)
+  opener.focus()
+  show(true)
+  expect(scrim.tabIndex).toBe(0)
+  scrim.focus()
+  act(() => scrim.click())
+  expect(toggle).toHaveBeenCalledOnce()
+  show(false)
+  expect(scrim.tabIndex).toBe(-1)
+  expect(document.activeElement).toBe(opener)
+  show(true)
+  target.focus()
+  show(false)
+  expect(document.activeElement).toBe(target)
 })

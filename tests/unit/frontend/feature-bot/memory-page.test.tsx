@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computeMemoryLineAnchor, ok, type RequestResults } from '@harbor/contracts'
+import { t } from '../../../../frontend/design-system/index.js'
 import { MemoryPage } from '../../../../frontend/feature-bot/index.js'
 import { botService } from '../../../../frontend/state-bots/index.js'
 import { SettingsResources } from '../../../../frontend/state-settings/index.js'
@@ -18,6 +19,62 @@ describe('MemoryPage checklist & evolution interactions', () => {
     vi.restoreAllMocks()
     document.body.replaceChildren()
     vi.unstubAllGlobals()
+  })
+
+  it('previews without saving, submits only selected fixes and restores only after confirmation', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    const file = { path: '/fixture/MEMORY.md', name: 'MEMORY.md', files: ['MEMORY.md'], text: 'Old', status: 'manual' }
+    const version = 'a'.repeat(64)
+    const repairedVersion = 'b'.repeat(64)
+    const memory = vi.spyOn(botService, 'memory').mockImplementation(async ({ action }) => {
+      const review: RequestResults['memory.manage']['suggestions'] = [
+        { id: 'advice', line: 1, kind: 'policy', before: 'Old' },
+        { id: 'format', line: 2, kind: 'format', before: 'A', after: 'B' },
+        { id: 'duplicate', line: 3, kind: 'duplicate', before: 'A', after: '' }
+      ]
+      return ok({ ...file, version: action === 'repair' ? repairedVersion : version,
+        canRestore: action === 'repair', suggestions: action === 'review' ? review : undefined })
+    })
+    vi.spyOn(botService, 'evolutionStatus').mockResolvedValue(ok({
+      botId: 'bot_1', enabled: false, running: false, queued: false, pendingCount: 0,
+      paused: false, consecutiveFailures: 0, lastScannedAtMs: 0, dismissedCount: 0
+    }))
+    const click = (text: string) => act(async () =>
+      [...document.querySelectorAll('v-button')].find(b => b.textContent.trim() === text)!.click())
+    try {
+      await act(async () => root.render(
+        <SettingsResources.Provider value={{ bots: [], projects: [], hostLabel: () => 'local' }}>
+          <MemoryPage target="bot_1" close={() => {}} status={() => {}} bot />
+        </SettingsResources.Provider>
+      ))
+      await click(t('memory.review'))
+      const fixes = document.querySelectorAll<HTMLElementTagNameMap['v-checkbox']>('.hb-memory-review v-checkbox')
+      expect(fixes).toHaveLength(2)
+      expect(fixes[0]!.getAttribute('aria-label')).toContain('L2')
+      expect(fixes[0]!.closest('label')).toBeNull()
+      expect(document.querySelector<HTMLLabelElement>('.hb-memory-review label')?.htmlFor).toBe(fixes[0]!.id)
+      expect(document.querySelector('.hb-memory-review .hb-btn--primary')?.hasAttribute('disabled')).toBe(true)
+      await act(async () => fixes[0]!.click())
+      await act(async () => fixes[1]!.click())
+      await act(async () => fixes[0]!.click())
+      expect(memory.mock.calls.map(([input]) => input.action)).toEqual(['read', 'review'])
+      await click(t('memory.apply', { count: 1 }))
+      expect(memory).toHaveBeenLastCalledWith({
+        bot: 'bot_1', name: file.name, version, action: 'repair', fixes: ['duplicate']
+      })
+      await click(t('memory.restore'))
+      await click(t('common.cancel'))
+      await click(t('memory.restore'))
+      expect(memory).toHaveBeenCalledTimes(3)
+      await click(t('memory.confirmRestore'))
+      expect(memory).toHaveBeenCalledTimes(4)
+      expect(memory).toHaveBeenLastCalledWith({
+        bot: 'bot_1', name: file.name, version: repairedVersion, action: 'restore'
+      })
+    } finally {
+      act(() => root.unmount())
+    }
   })
 
   it('toggles replacement checkbox with CAS save, opens source session, and dismisses candidates', async () => {
@@ -93,12 +150,12 @@ describe('MemoryPage checklist & evolution interactions', () => {
       await flush()
 
       expect(statusSpy).toHaveBeenCalledWith('bot_1')
-      const checkboxes = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+      const checkboxes = container.querySelectorAll<HTMLInputElement>('v-checkbox')
       expect(checkboxes).toHaveLength(3)
       expect(checkboxes[1]!.checked).toBe(false)
 
       const sourceButtons = Array.from(
-        container.querySelectorAll<HTMLButtonElement>('button')
+        container.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')
       ).filter(
         (b) => b.textContent?.includes('来源会话') || b.textContent?.includes('Source session')
       )
@@ -124,7 +181,7 @@ describe('MemoryPage checklist & evolution interactions', () => {
       expect(text).toContain('- [x] Use pnpm check before commit <!-- ev:sess_worker_1#18 -->')
 
       const dismissButtons = Array.from(
-        container.querySelectorAll<HTMLButtonElement>('button')
+        container.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')
       ).filter((b) => b.textContent?.trim() === '✕')
       expect(dismissButtons).toHaveLength(1)
       await act(async () => {
@@ -186,7 +243,7 @@ describe('MemoryPage checklist & evolution interactions', () => {
       await flush()
 
       const sourceBtn = Array.from(
-        container.querySelectorAll<HTMLButtonElement>('button')
+        container.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')
       ).find(
         (b) => b.textContent?.includes('来源会话') || b.textContent?.includes('Source session')
       )!

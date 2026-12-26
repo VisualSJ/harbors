@@ -225,7 +225,7 @@
   color: var(--text-muted);
 }
 
-.task-search input[type='search'] {
+.task-search :is(input, v-input, v-number)[type='search'] {
   flex: 1;
   min-width: 0;
   border: none;
@@ -413,7 +413,7 @@
   border: 1px solid var(--border-subtle);
 }
 
-.task-tag-pill button {
+.task-tag-pill :is(button, v-button) {
   display: inline-grid;
   place-items: center;
   border: none;
@@ -513,24 +513,24 @@
   border-color: var(--danger-border);
 }
 
-button.task-bot-pill {
+:is(button, v-button).task-bot-pill {
   cursor: pointer;
   transition: border-color var(--motion-fast) var(--ease-ui), background var(--motion-fast) var(--ease-ui), color var(--motion-fast) var(--ease-ui);
 }
 
-button.task-bot-pill:hover {
+:is(button, v-button).task-bot-pill:hover {
   border-color: var(--border-default);
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-button.task-bot-pill[data-heat='warning']:hover {
+:is(button, v-button).task-bot-pill[data-heat='warning']:hover {
   background: var(--warning-bg-hover);
   border-color: var(--warning-border);
   color: var(--warning-fg);
 }
 
-button.task-bot-pill[data-heat='danger']:hover {
+:is(button, v-button).task-bot-pill[data-heat='danger']:hover {
   background: var(--danger-bg-hover);
   border-color: var(--danger-border);
   color: var(--danger-fg);
@@ -1135,7 +1135,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   color: var(--text-muted);
 }
 
-.task-session-picker__search input {
+.task-session-picker__search :is(input, v-input, v-number) {
   flex: 1;
   min-width: 0;
   border: none;
@@ -1354,7 +1354,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   font-size: var(--font-size-control);
 }
 
-.task-mini-cal__head button {
+.task-mini-cal__head :is(button, v-button) {
   display: grid;
   place-items: center;
   width: 24px;
@@ -1366,7 +1366,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   cursor: pointer;
 }
 
-.task-mini-cal__head button:hover {
+.task-mini-cal__head :is(button, v-button):hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -1385,7 +1385,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   padding-block: 2px;
 }
 
-.task-mini-cal__grid button {
+.task-mini-cal__grid :is(button, v-button) {
   height: 26px;
   border: none;
   border-radius: var(--radius-xs);
@@ -1397,21 +1397,21 @@ button.task-bot-pill[data-heat='danger']:hover {
   cursor: pointer;
 }
 
-.task-mini-cal__grid button:hover {
+.task-mini-cal__grid :is(button, v-button):hover {
   background: var(--bg-hover);
 }
 
-.task-mini-cal__grid button[data-outside='true'] {
+.task-mini-cal__grid :is(button, v-button)[data-outside='true'] {
   color: var(--text-muted);
   opacity: 0.48;
 }
 
-.task-mini-cal__grid button[data-today='true'] {
+.task-mini-cal__grid :is(button, v-button)[data-today='true'] {
   color: var(--accent-fg);
   font-weight: 700;
 }
 
-.task-mini-cal__grid button[data-selected='true'] {
+.task-mini-cal__grid :is(button, v-button)[data-selected='true'] {
   background: var(--accent);
   color: var(--text-on-accent);
   font-weight: 600;
@@ -1425,7 +1425,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   border-top: 1px solid var(--border-subtle);
 }
 
-.task-popover-hours button {
+.task-popover-hours :is(button, v-button) {
   padding: 4px 0;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-xs);
@@ -1436,7 +1436,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   cursor: pointer;
 }
 
-.task-popover-hours button[data-active='true'] {
+.task-popover-hours :is(button, v-button)[data-active='true'] {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent-fg);
@@ -1545,7 +1545,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   white-space: nowrap;
 }
 
-.task-undo-toast button {
+.task-undo-toast :is(button, v-button) {
   flex: none;
   border: none;
   background: transparent;
@@ -1557,7 +1557,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   border-radius: var(--radius-xs);
 }
 
-.task-undo-toast button:hover {
+.task-undo-toast :is(button, v-button):hover {
   background: var(--accent-soft);
 }
 
@@ -2120,12 +2120,26 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-sync-log__check {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: flex-start;
   gap: 8px;
   font-size: var(--font-size-body);
   color: var(--text-primary);
   cursor: pointer;
+}
+
+/* Extend the sibling label over the row while keeping the checkbox a direct hit target. */
+.task-sync-log__check > label::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+.task-sync-log__check:has(> v-checkbox[disabled]) {
+  cursor: not-allowed;
 }
 
 /* ---------- Explicit Task Launch & Send Controls ---------- */
@@ -2747,7 +2761,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   font-size: var(--font-size-control);
 }
 
-.task-path button,
+.task-path :is(button, v-button),
 .task-path__back {
   display: inline-flex;
   align-items: center;
@@ -2770,14 +2784,14 @@ button.task-bot-pill[data-heat='danger']:hover {
   color: var(--text-primary);
 }
 
-.task-path button:hover,
+.task-path :is(button, v-button):hover,
 .task-path__back:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
 .task-path__back span,
-.task-path__crumb button,
+.task-path__crumb :is(button, v-button),
 .task-path__current {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3133,6 +3147,10 @@ button.task-bot-pill[data-heat='danger']:hover {
   transition: background var(--motion-fast) var(--ease-ui);
 }
 
+.task-archive__row[data-archive-row] {
+  flex-wrap: wrap;
+}
+
 .task-archive__row:last-child {
   border-bottom: 0;
 }
@@ -3169,7 +3187,8 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-archive__title-btn {
-  flex: 1;
+  flex: 1 1 10rem;
+  justify-content: flex-start;
   min-width: 0;
   display: inline-flex;
   align-items: center;
@@ -3225,7 +3244,9 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-archive__meta {
-  flex: none;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3251,7 +3272,8 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-archive__actions {
-  flex: none;
+  margin-inline-start: auto;
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3368,7 +3390,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   background: var(--bg-subtle);
 }
 
-.task-subtask-add input {
+.task-subtask-add :is(input, v-input, v-number) {
   flex: 1;
   min-width: 0;
   border: 0;
@@ -3517,7 +3539,7 @@ button.task-bot-pill[data-heat='danger']:hover {
 @media (pointer: coarse) {
   .task-tree__item,
   .task-tree__session,
-  .task-path button,
+  .task-path :is(button, v-button),
   .task-row .task-attr-chip {
     min-height: 36px;
   }

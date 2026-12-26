@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Banner,
-  Button,
   CpuIcon,
   Field,
-  Input,
   Modal,
   PluginBoundary,
   reloadCurrentPage,
-  Select,
   SettingsIcon,
   Tooltip,
   useOverlayHistory,
@@ -24,9 +21,9 @@ const EMPTY_TARGET_OPTION = '__hb_empty_target__'
 function SettingsButton({ open }: { open: () => void }) {
   const t = useT()
   return <Tooltip content={t('settings.title')} side="right">
-    <button type="button" className="hb-rail-btn" aria-label={t('settings.title')} onClick={open}>
+    <v-button type="button" className="hb-rail-btn" aria-label={t('settings.title')} onClick={open}>
       <SettingsIcon size={17} strokeWidth={1.75} aria-hidden />
-    </button>
+    </v-button>
   </Tooltip>
 }
 
@@ -80,27 +77,33 @@ function Fields({ useFields }: { useFields: NonNullable<SettingSection['useField
       {fields.map((field) => (
         <Field key={field.key} label={t(field.label)} htmlFor={'pref-' + field.key}>
           {field.type === 'select' ? (
-            <Select
+            <v-select className="hb-select hb-select--default"
               id={'pref-' + field.key}
               value={String(field.value)}
-              options={field.choices ?? []}
-              onValueChange={field.change}
+              options={[...(field.choices ?? [])]}
+              onchange={event => field.change(event.detail.value)}
             />
           ) : field.type === 'boolean' ? (
-            <input
+            <v-switch
               id={'pref-' + field.key}
-              type="checkbox"
               checked={!!field.value}
-              onChange={(e) => field.change(String(e.target.checked))}
+              onchange={(e) => field.change(String(e.detail.checked))}
             />
-          ) : (
-            <Input
+          ) : field.type === 'number' ? (
+            <v-number
               id={'pref-' + field.key}
-              type={field.type}
+              className="hb-input"
               min={field.min}
               max={field.max}
               value={String(field.value)}
-              onChange={(e) => field.change(e.target.value)}
+              onchange={({ detail }) => field.change(String(detail.value ?? ''))}
+            />
+          ) : (
+            <v-input className="hb-input"
+              id={'pref-' + field.key}
+              type={field.type}
+              value={String(field.value)}
+              oninput={(e) => field.change(e.detail.value)}
             />
           )}
         </Field>
@@ -159,9 +162,9 @@ function Section({
           <Banner
             variant="warning"
             action={
-              <Button size="sm" variant="primary" onClick={() => reloadCurrentPage()}>
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={() => reloadCurrentPage()}>
                 {t('conn.refresh')}
-              </Button>
+              </v-button>
             }
           >
             {t('workbench.staleChunkTitle', { label: t(definition.label) })}
@@ -385,22 +388,22 @@ function SettingsCenter({
         confirm ? (
           <>
             <span>{t('prefs.confirmDiscard')}</span>
-            <Button onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</Button>
-            <Button variant="danger" disabled={busy} onClick={onClose}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</v-button>
+            <v-button className="hb-btn hb-btn--danger hb-btn--md" disabled={busy} onClick={onClose}>
               {t('prefs.discard')}
-            </Button>
+            </v-button>
           </>
         ) : undefined
       }
     >
       <div className="hb-pref-layout" data-list={list} data-confirm={confirm ? 'true' : undefined}>
         <nav aria-label={t('settings.title')}>
-          <Input
+          <v-input className="hb-input"
             type="search"
             value={query}
             aria-label={t('prefs.search')}
             placeholder={t('prefs.search')}
-            onChange={(e) => search(e.target.value)}
+            oninput={(e) => search(e.detail.value)}
           />
           {!groups.length && <p>{t('prefs.none')}</p>}
           {groups.map((group) => (
@@ -416,7 +419,7 @@ function SettingsCenter({
                   return flag.tabs !== undefined ? flag.tabs.includes(pageTab) : v.tab === pageTab
                 })
                 return (
-                  <button
+                  <v-button
                     key={JSON.stringify([section.id, pageTab])}
                     type="button"
                     aria-current={
@@ -430,11 +433,11 @@ function SettingsCenter({
                     <Icon size={16} aria-hidden />
                     {t(label)}
                     {entryDirty && ' •'}
-                  </button>
+                  </v-button>
                 )
               })}
               {group.actions.map((action) => (
-                <button
+                <v-button
                   key={action.id}
                   type="button"
                   disabled={dirty || busy || conn.state !== 'connected'}
@@ -444,27 +447,27 @@ function SettingsCenter({
                 >
                   <CpuIcon size={16} aria-hidden />
                   {t(action.label)}
-                </button>
+                </v-button>
               ))}
             </div>
           ))}
         </nav>
         <section className="hb-pref-main">
           <header>
-            <button className="hb-pref-back" type="button" onClick={() => showList(true)}>
+            <v-button className="hb-pref-back" type="button" onClick={() => showList(true)}>
               ‹ {t('prefs.back')}
-            </button>
+            </v-button>
             <h2>{title}</h2>
             {showTargetSelect && kind && source && (
-              <Select
-                ariaLabel={t(source.placeholder)}
+              <v-select className="hb-select hb-select--default"
+                aria-label={t(source.placeholder)}
                 placeholder={t(source.placeholder)}
                 options={targets.map((option) => ({
                   value: option.value === '' ? EMPTY_TARGET_OPTION : option.value,
                   label: option.label
                 }))}
                 value={target === undefined ? '' : target === '' ? EMPTY_TARGET_OPTION : target}
-                onValueChange={(value) => {
+                onchange={({ detail: { value } }) => {
                   const decoded = value === EMPTY_TARGET_OPTION ? '' : value
                   choose((old) => ({ ...old, [kind]: decoded }))
                   navigate({ section: definition.id, tab, target: decoded })

@@ -93,7 +93,7 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.hb-adapters-mount-box__row > input {
+.hb-adapters-mount-box__row > :is(input, v-input, v-number) {
   flex: 1 1 220px;
   min-width: 0;
 }

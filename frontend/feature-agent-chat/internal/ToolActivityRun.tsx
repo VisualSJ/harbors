@@ -449,12 +449,12 @@ export function ToolStepRow({
 
   return (
     <div className={`hb-chat-tool${inWorkBlock ? ' hb-chat-tool--in-workblock' : ''}`}>
-      <button
+      <v-button
         type="button"
         className={`hb-chat-row hb-chat-tool__trigger${open ? ' hb-chat-row--open' : ''}${
           tool.status === 'failed' ? ' hb-chat-tool__trigger--failed' : ''
         }`}
-        aria-expanded={open}
+        aria-expanded={String(open)}
         onClick={handleToggle}
       >
         <ChevronIcon open={open} />
@@ -493,7 +493,7 @@ export function ToolStepRow({
           ) : null}
           <StatusGlyph status={tool.status} />
         </span>
-      </button>
+      </v-button>
 
       {open ? (
         <div className="hb-chat-tool__details">
@@ -543,10 +543,10 @@ export function ToolActivityRun({ tools, autoExpandFailed = true }: ToolActivity
 
   return (
     <div className="hb-chat-activity hb-chat-activity--group">
-      <button
+      <v-button
         type="button"
         className={`hb-chat-row hb-chat-activity__summary${expanded ? ' hb-chat-row--open' : ''}`}
-        aria-expanded={expanded}
+        aria-expanded={String(expanded)}
         onClick={() => setManualOpen(!expanded)}
       >
         <ChevronIcon open={expanded} />
@@ -566,7 +566,7 @@ export function ToolActivityRun({ tools, autoExpandFailed = true }: ToolActivity
             <StatusGlyph status="completed" />
           )}
         </span>
-      </button>
+      </v-button>
 
       {expanded ? (
         <div className="hb-chat-activity__list">

@@ -175,7 +175,7 @@ cli/
 ### 4.7 `frontend/`（L4-B 前端界面层）
 ```text
 frontend/
-├── design-system/       # [Level 0] 无业务基础 UI 组件与样式 Token（唯一允许引用 radix-ui / lucide-react）
+├── design-system/       # [Level 0] 无业务基础 UI 组件与样式 Token（唯一允许引用 @itharbors/ui-* 和 lucide-react）
 ├── protocol-client/     # [Level 0] 回环 WS 与统一 Hub E2EE 通道（#pair + 6 位 SAS 握手、AEAD 帧编解码、构建哈希清单校验）-> contracts
 ├── plugin-api/          # [Level 1] 本地消息契约、校验器与设置贡献类型 -> design-system
 ├── state-connection/    # [Level 1] 连接状态、自启、Hub 网关、配对门禁与多机节点目录 -> protocol-client

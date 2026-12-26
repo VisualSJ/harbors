@@ -1,5 +1,4 @@
 import {
-  Button,
   TerminalIcon,
   getTerminalTheme,
   useHarborTheme,
@@ -88,9 +87,9 @@ export function TerminalPreview() {
       </div>
       <p>{t('settings.fontHint')}</p>
       <div className="hb-pref-actions">
-        <Button variant="ghost" onClick={() => setTerminalPreferences(DEFAULT_TERMINAL_PREFERENCES)}>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--md" onClick={() => setTerminalPreferences(DEFAULT_TERMINAL_PREFERENCES)}>
           {t('settings.resetTerminal')}
-        </Button>
+        </v-button>
       </div>
     </section>
   )

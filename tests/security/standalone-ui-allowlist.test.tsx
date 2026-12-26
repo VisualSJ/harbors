@@ -65,11 +65,11 @@ it('shows cross-origin re-pairing guidance and supports adding/removing custom w
     expect(container.querySelector('[data-testid="standalone-relay-manager"]')).not.toBeNull()
 
     // Public plaintext ws:// is rejected with inline error
-    const input = container.querySelector<HTMLInputElement>('#hb-relay-url-input')!
+    const host = container.querySelector<HTMLElementTagNameMap['v-input']>('#hb-relay-url-input')!
+    const input = host.shadowRoot!.querySelector('input')!
     const form = container.querySelector<HTMLFormElement>('.hb-relay-form')!
     const setReactInput = (el: HTMLInputElement, val: string) => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(el, val)
+      el.value = val
       el.dispatchEvent(new Event('input', { bubbles: true }))
     }
 
@@ -79,6 +79,7 @@ it('shows cross-origin re-pairing guidance and supports adding/removing custom w
     act(() => {
       form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     })
+    expect(host.value).toBe('ws://insecure.relay.example/ws')
     expect(container.querySelector('[data-testid="relay-input-error"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="relay-confirm-box"]')).toBeNull()
 

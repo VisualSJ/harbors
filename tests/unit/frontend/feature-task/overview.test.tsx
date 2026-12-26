@@ -4,7 +4,48 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
+import { AllSessions } from '../../../../frontend/feature-task/internal/AllSessions.js'
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
+
+it('resets dependent session filters on host change and only opens an offline archived row', async () => {
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    el.remove()
+    vi.unstubAllGlobals()
+  })
+  const open = vi.fn()
+  const sessions = ['home', 'away', 'history'].map((id, index) => ({
+    id, host: index ? 'peer' : '', title: id, scopeName: 'Scope', kind: 'project' as const,
+    project: { id: 'p-' + id, name: id }, bot: { id: 'b-' + id, name: id },
+    mirror: { state: 'idle' as const }, updatedAtMs: 1, archived: id === 'history'
+  }))
+  await act(async () => root.render(
+    <AllSessions sessions={sessions} open={open} hostName={host => host || 'Home'} offline={host => host === 'peer'} />
+  ))
+  const filters = el.querySelectorAll('v-select')
+  expect(filters).toHaveLength(5)
+  const select = (index: number, value: string) => act(async () => {
+    filters[index]!.dispatchEvent(new CustomEvent('change', { detail: { value } }))
+  })
+  await select(1, 'b-home')
+  await select(2, 'p-home')
+  expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(1)
+  await select(0, 'peer')
+  expect([...filters].map(field => field.value)).toEqual(['peer', '*', '*', '*', '*'])
+  const [active, archived] = el.querySelectorAll<HTMLElementTagNameMap['v-button']>('.task-session-list__row')
+  expect(active!.disabled).toBe(true)
+  expect(archived!.disabled).toBe(false)
+  await act(async () => active!.click())
+  expect(open).not.toHaveBeenCalled()
+  await select(3, 'idle')
+  await select(4, 'archived')
+  expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(1)
+  await act(async () => archived!.click())
+  expect(open).toHaveBeenCalledExactlyOnceWith('history')
+})
 
 it('groups open tasks into In Progress, Scheduled, and To Do with collapsible headers and bottom Completed fold with pagination', async () => {
   const now = Date.now()
@@ -93,14 +134,20 @@ it('groups open tasks into In Progress, Scheduled, and To Do with collapsible he
   expect(el.querySelector('[data-segment="unarchived"] small')?.textContent).toBe('24')
   expect(el.querySelectorAll('.task-archive__row')).toHaveLength(28)
 
-  expect(el.querySelector('[data-archive-row=":2"] input')?.hasAttribute('disabled')).toBe(true)
+  expect(el.querySelector('[data-archive-row=":2"] v-checkbox')?.hasAttribute('disabled')).toBe(true)
   expect(el.querySelector('[data-archive-row=":2"] .task-archive__action-btn')).toBeNull()
   await click('[data-segment="in_progress"]')
+  expect(el.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('data-segment')).toBe('in_progress')
+  const statusFilter = () => el.querySelector(
+    '.task-archive__filter-pills v-select:is([aria-label="状态筛选"], [aria-label="Filter by status"])'
+  )
+  expect(statusFilter()).toBeNull()
   expect(el.querySelectorAll('.task-archive__row')).toHaveLength(2)
   expect(el.querySelector('.task-archive__batch-bar')).toBeNull()
   await click('[data-segment="todo"]')
   expect(el.querySelectorAll('.task-archive__row')).toHaveLength(2)
   await click('[data-segment="all"]')
+  expect(statusFilter()).not.toBeNull()
 
   // Clicking a completed item in the archive view opens it in the editor with history & notes intact and a one-click return pill
   await click('[data-archive-task-id=":5"]')
@@ -210,15 +257,15 @@ it('operates on the single local roaming ledger without polling remote compute n
 
   // Test right-pane create canvas + left-tree live draft preview
   await act(async () => {
-    el.querySelector<HTMLButtonElement>('.task-sidebar__header-actions button[aria-label*="新建"], .task-sidebar__header-actions button[aria-label*="New"]')!.click()
+    el.querySelector<HTMLButtonElement>('.task-sidebar__header-actions :is(button, v-button)[aria-label*="新建"], .task-sidebar__header-actions :is(button, v-button)[aria-label*="New"]')!.click()
   })
   expect(el.querySelector('.task-inline-host')).toBeNull()
   expect(el.querySelector('.task-tree__draft')).not.toBeNull()
 
   const createInput = el.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(createInput, '  New idea  ')
-    createInput.dispatchEvent(new Event('input', { bubbles: true }))
+    createInput.shadowRoot!.querySelector('input')!.value = '  New idea  '
+    createInput.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
   })
   expect(el.querySelector('.task-tree__draft-title')?.textContent).toBe('New idea')
 
@@ -314,15 +361,18 @@ it('shows tasks and multi-host sessions directly in the left tree, isolates chec
   expect(el.querySelector('.task-editor .task-inline-card__title')).toBeTruthy()
 
   await click('[data-sessions-entry]')
+  expect(el.querySelector('[data-sessions-entry]')?.getAttribute('data-active')).toBe('true')
+  expect(el.querySelector('[data-sessions-entry]')?.getAttribute('aria-current')).toBe('page')
   expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(3)
-  const search = el.querySelector<HTMLInputElement>('.task-session-list input')!
+  const search = el.querySelector<HTMLElementTagNameMap['v-input']>('.task-session-list v-input')!
+    .shadowRoot!.querySelector('input')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Archived chat')
     search.dispatchEvent(new Event('input', { bubbles: true }))
   })
   expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(1)
   await click('.task-session-list__row')
-  expect(open).toHaveBeenCalledWith('archive')
+  expect(open).toHaveBeenCalledExactlyOnceWith('archive')
   await click('[data-archive-entry]')
   expect(el.querySelector('.task-session-list')).toBeNull()
 
@@ -336,7 +386,7 @@ it('shows tasks and multi-host sessions directly in the left tree, isolates chec
   expect(el.querySelectorAll('.task-tree__session')).toHaveLength(2)
 
   // Toggle 3-lane Kanban Board overview on the right
-  await click('button[aria-label="看板视图"], button[aria-label="Board view"]')
+  await click(':is(button, v-button)[aria-label="看板视图"], :is(button, v-button)[aria-label="Board view"]')
   expect(el.querySelector('.task-board')?.getAttribute('data-list')).toBe('false')
   await click('.task-row .task-attr-chip')
   expect(document.querySelector('.task-date-popover')).toBeTruthy()
@@ -427,8 +477,9 @@ it('retains failed edits across task switches and supports Logbook completed/arc
   async function type(selector: string, value: string) {
     const field = el.querySelector<HTMLElement>(selector)!
     await act(async () => {
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value)
-      field.dispatchEvent(new Event('input', { bubbles: true }))
+      const control = field.shadowRoot?.querySelector('input') ?? field
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value')!.set!.call(control, value)
+      control.dispatchEvent(new Event('input', { bubbles: true }))
     })
   }
 
@@ -455,7 +506,7 @@ it('retains failed edits across task switches and supports Logbook completed/arc
   expect(el.querySelector<HTMLTextAreaElement>('.task-editor .task-inline-card__title')?.value).toBe('Finished item')
 
   // Topbar `··· -> Archived tasks…` opens the full-width archive view directly on the Archived segment
-  const menuTrigger = el.querySelector<HTMLButtonElement>('button[aria-label="视图与搜索"], button[aria-label="View & search"]')!
+  const menuTrigger = el.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="视图与搜索"], :is(button, v-button)[aria-label="View & search"]')!
   await act(async () => {
     menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
     menuTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -538,7 +589,7 @@ it('shows descendant pending sessions in parent detail and left tree without add
 
   // Parent is auto-selected on the right, showing deduplicated descendant sessions needing attention
   const detail = el.querySelector('.task-editor')!
-  const attentionItems = [...detail.querySelectorAll<HTMLButtonElement>('.task-attention button')]
+  const attentionItems = [...detail.querySelectorAll<HTMLButtonElement>('.task-attention :is(button, v-button)')]
   expect(attentionItems).toHaveLength(2)
   expect(attentionItems.map((b) => b.textContent)).toEqual([
     expect.stringMatching(/Child 0.*API.*Home.*Review/),
@@ -633,8 +684,8 @@ it('supports buttonless inline subtask Enter chaining, non-empty blur auto-inser
   await act(async () => root.render(<TaskCenter active />))
 
   const setInputValue = (input: HTMLInputElement, val: string) => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, val)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.shadowRoot!.querySelector('input')!.value = val
+    input.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
   // 1. Open inline subtask input from progressive bar
@@ -643,13 +694,13 @@ it('supports buttonless inline subtask Enter chaining, non-empty blur auto-inser
   )!
   await act(async () => openSubBtn.click())
 
-  let subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  let subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active v-input')!
   expect(subInput).not.toBeNull()
   expect(document.activeElement).toBe(subInput)
 
   // Typing characters never renders a trailing "添加 / Add" button inside .task-subtask-add
   await act(async () => setInputValue(subInput, '  First subtask  '))
-  expect(el.querySelector('.task-subtask-add button')).toBeNull()
+  expect(el.querySelector('.task-subtask-add :is(button, v-button)')).toBeNull()
 
   // IME composition Enter must NOT submit
   await act(async () => {
@@ -667,7 +718,7 @@ it('supports buttonless inline subtask Enter chaining, non-empty blur auto-inser
     action: 'create',
     fields: { title: 'First subtask', parent: 'root-1' }
   })
-  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active v-input')!
   expect(subInput).not.toBeNull()
   expect(subInput.value).toBe('')
   expect(document.activeElement).toBe(subInput)
@@ -714,7 +765,7 @@ it('supports buttonless inline subtask Enter chaining, non-empty blur auto-inser
     '.task-subtasks-section .task-session-list__add'
   )!
   await act(async () => sectionAddBtn.click())
-  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active v-input')!
   expect(subInput).not.toBeNull()
   await act(async () => {
     subInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -724,7 +775,7 @@ it('supports buttonless inline subtask Enter chaining, non-empty blur auto-inser
 
   // 4. Re-open, type non-empty text, and blur -> auto-creates subtask and collapses row
   await act(async () => sectionAddBtn.click())
-  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active v-input')!
   await act(async () => {
     setInputValue(subInput, 'Blur-created subtask')
   })
@@ -741,7 +792,7 @@ it('supports buttonless inline subtask Enter chaining, non-empty blur auto-inser
 
   // 5. Re-open, type non-empty draft, press Escape -> clears draft and collapses WITHOUT triggering blur creation
   await act(async () => sectionAddBtn.click())
-  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active input')!
+  subInput = el.querySelector<HTMLInputElement>('.task-subtask-add--active v-input')!
   await act(async () => {
     setInputValue(subInput, 'Discarded via Escape')
   })

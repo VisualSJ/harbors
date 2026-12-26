@@ -20,10 +20,9 @@ import type {
 import {
   Badge,
   Banner,
-  Button,
   EmptyState,
   HistoryPager,
-  Panel,
+  PanelHeader,
   PastApprovals,
   StatusDot,
   useOverlayHistory,
@@ -208,22 +207,25 @@ function SessionChat({
 
   if (!sessionId) {
     return (
-      <Panel title={t('chat.title')}>
-        <div className="hb-chat">
-          <EmptyState
-            icon={<SparkIcon />}
-            title={t('chat.noSessionTitle')}
-            description={t('chat.noSessionDesc')}
-            actions={
-              onLaunchAgent ? (
-                <Button size="sm" variant="primary" onClick={onLaunchAgent}>
-                  {t('chat.startAgent')}
-                </Button>
-              ) : undefined
-            }
-          />
+      <v-panel padding="none" className="hb-panel">
+        <PanelHeader title={t('chat.title')} />
+        <div className="hb-panel__body">
+          <div className="hb-chat">
+            <EmptyState
+              icon={<SparkIcon />}
+              title={t('chat.noSessionTitle')}
+              description={t('chat.noSessionDesc')}
+              actions={
+                onLaunchAgent ? (
+                  <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={onLaunchAgent}>
+                    {t('chat.startAgent')}
+                  </v-button>
+                ) : undefined
+              }
+            />
+          </div>
         </div>
-      </Panel>
+      </v-panel>
     )
   }
 
@@ -292,8 +294,8 @@ function SessionChat({
 
   if (isPlainTerminal) {
     return (
-      <Panel
-        title={
+      <v-panel padding="none" className="hb-panel">
+        <PanelHeader title={
           <span className="hb-chat__title-row">
             {statusMeta.tone !== 'idle' && statusMeta.tone !== 'muted' ? (
               <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
@@ -301,29 +303,30 @@ function SessionChat({
             <span>{sessionTitle || sessionId}</span>
           </span>
         }
-        actions={statusMeta.tone === 'muted' ? <Badge variant={statusMeta.badge}>{statusMeta.label}</Badge> : undefined}
-      >
-        <div className="hb-chat">
-          {sessionError ? (
-            <Banner layout="strip" variant="danger">
-              {sessionError}
-            </Banner>
-          ) : null}
+          actions={statusMeta.tone === 'muted' ? <Badge variant={statusMeta.badge}>{statusMeta.label}</Badge> : undefined} />
+        <div className="hb-panel__body">
+          <div className="hb-chat">
+            {sessionError ? (
+              <Banner layout="strip" variant="danger">
+                {sessionError}
+              </Banner>
+            ) : null}
 
-          <EmptyState
-            icon=">_"
-            title={t('chat.terminalSessionTitle')}
-            description={t('chat.terminalSessionDesc')}
-            actions={
-              onLaunchAgent ? (
-                <Button size="sm" variant="secondary" onClick={onLaunchAgent}>
-                  {t('chat.startAgent')}
-                </Button>
-              ) : undefined
-            }
-          />
+            <EmptyState
+              icon=">_"
+              title={t('chat.terminalSessionTitle')}
+              description={t('chat.terminalSessionDesc')}
+              actions={
+                onLaunchAgent ? (
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onLaunchAgent}>
+                    {t('chat.startAgent')}
+                  </v-button>
+                ) : undefined
+              }
+            />
+          </div>
         </div>
-      </Panel>
+      </v-panel>
     )
   }
 
@@ -675,9 +678,8 @@ function SessionChat({
 
   return (
     <UnifiedPreviewProvider active={visible}>
-    <Panel
-      className="hb-chat-panel"
-      title={
+    <v-panel padding="none" className="hb-panel hb-chat-panel">
+      <PanelHeader title={
         <span className="hb-chat__title-row">
           {statusMeta.tone !== 'idle' && statusMeta.tone !== 'muted' ? (
             <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
@@ -685,8 +687,8 @@ function SessionChat({
           <span>{sessionTitle || agentSession?.agentKind || sessionId}</span>
         </span>
       }
-      subtitle={sessionSubtitle ?? (agentSession?.agentKind ? agentModeLabel : undefined)}
-      actions={
+        subtitle={sessionSubtitle ?? (agentSession?.agentKind ? agentModeLabel : undefined)}
+        actions={
         <>
           {pendingApprovals.length > 0 ? (
             <Badge variant="warning">
@@ -694,11 +696,9 @@ function SessionChat({
             </Badge>
           ) : null}
           {sideChatSupported && activeSideRecord ? (
-            <Button
+            <v-button className={`hb-btn hb-btn--${sideOpen ? 'secondary' : 'ghost'} hb-btn--sm hb-chat__side-toggle`}
               size="sm"
-              variant={sideOpen ? 'secondary' : 'ghost'}
-              className="hb-chat__side-toggle"
-              aria-pressed={sideOpen}
+              aria-pressed={String(sideOpen)}
               aria-label={t('chat.sideChatButton')}
               title={t('chat.sideChatButton')}
               onClick={handleToggleSideDrawer}
@@ -709,363 +709,364 @@ function SessionChat({
                 <StatusDot tone="running" pulse />
               ) : null}
               <span>{t('chat.sideChatButton')}</span>
-            </Button>
+            </v-button>
           ) : null}
           {extraHeaderActions}
         </>
-      }
-    >
-      <div
-        className={`hb-chat-layout${sideOpen ? ' hb-chat-layout--side-open' : ''}`}
-        onKeyDown={(event) => {
-          if (!visible || !focused || event.defaultPrevented || isImeComposing(event)) return
-          if (event.key === 'Escape') {
-            if (sideOpen) {
-              event.preventDefault()
-              setSideOpen(false)
-              return
+      } />
+      <div className="hb-panel__body">
+        <div
+          className={`hb-chat-layout${sideOpen ? ' hb-chat-layout--side-open' : ''}`}
+          onKeyDown={(event) => {
+            if (!visible || !focused || event.defaultPrevented || isImeComposing(event)) return
+            if (event.key === 'Escape') {
+              if (event.repeat) return
+              if (sideOpen) {
+                event.preventDefault()
+                setSideOpen(false)
+                return
+              }
+              if (isRunning && canInterrupt && !busy) {
+                event.preventDefault()
+                void handleStop()
+              }
             }
-            if (isRunning && canInterrupt && !busy) {
-              event.preventDefault()
-              void handleStop()
-            }
-          }
-        }}
-      >
-      <div className="hb-chat">
-        {hostOffline ? (
-          <Banner layout="strip" variant="info">
-            {t('nodes.hostOfflineReadonly')}
-          </Banner>
-        ) : null}
+          }}
+        >
+        <div className="hb-chat">
+          {hostOffline ? (
+            <Banner layout="strip" variant="info">
+              {t('nodes.hostOfflineReadonly')}
+            </Banner>
+          ) : null}
 
-        {!isStructured && turns.length > 0 ? (
-          <Banner layout="strip" variant="info">
-            {t('chat.classicTerminalBanner')}
-          </Banner>
-        ) : null}
+          {!isStructured && turns.length > 0 ? (
+            <Banner layout="strip" variant="info">
+              {t('chat.classicTerminalBanner')}
+            </Banner>
+          ) : null}
 
-        {agentSession?.statusReason === 'Daemon restarted; output buffer overflow' && (
-          <Banner layout="strip" variant="warning">{t('history.replayGap')}</Banner>
-        )}
-        {topBannerError ? (
-          <Banner layout="strip" variant="danger">
-            {topBannerError}
-          </Banner>
-        ) : null}
+          {agentSession?.statusReason === 'Daemon restarted; output buffer overflow' && (
+            <Banner layout="strip" variant="warning">{t('history.replayGap')}</Banner>
+          )}
+          {topBannerError ? (
+            <Banner layout="strip" variant="danger">
+              {topBannerError}
+            </Banner>
+          ) : null}
 
-        {unavailable ? (
-          <Banner
-            layout="strip"
-            action={
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => void useAgentsStore.getState().loadCatalog()}
-              >
-                {t('workbench.retry')}
-              </Button>
-            }
-          >
-            {t('history.cliMissing')}
-          </Banner>
-        ) : (
-          !canSend &&
-          (isDormant || record?.management === 'archived') && (
-            <Banner layout="strip">{t('history.readonly')}</Banner>
-          )
-        )}
+          {unavailable ? (
+            <Banner
+              layout="strip"
+              action={
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
+                  size="sm"
+                  onClick={() => void useAgentsStore.getState().loadCatalog()}
+                >
+                  {t('workbench.retry')}
+                </v-button>
+              }
+            >
+              {t('history.cliMissing')}
+            </Banner>
+          ) : (
+            !canSend &&
+            (isDormant || record?.management === 'archived') && (
+              <Banner layout="strip">{t('history.readonly')}</Banner>
+            )
+          )}
 
-        <div className="hb-chat__viewport">
-          <div ref={feedRef} className="hb-chat__feed" onScroll={handleFeedScroll}>
-            <div className="hb-chat__feed-inner">
-              <HistoryPager
-                page={history}
-                viewport={feedRef}
-                visible={visible}
-                hideLiveError={isStructured}
-                onEarlier={() => useAgentsStore.getState().loadOlder(sessionId)}
-                onRetry={() => void useAgentsStore.getState().retryHistory(sessionId)}
-                unpin={unpin}
-              />
-              {history && <PastApprovals entries={history.approvals} />}
-              {turns.length === 0 && optimisticTurns.length === 0 ? (
-                !history || history.loading || history.error ? null : !canSend ||
-                  history.incomplete ||
-                  history.hasOlder ? (
-                  <p>{t('history.empty')}</p>
-                ) : (
-                  <EmptyState
-                    icon={<SparkIcon />}
-                    title={
-                      isStructured
-                        ? workspaceName
-                          ? t('chat.readyInWorkspace', { workspace: workspaceName })
-                          : t('chat.readyForPrompt')
-                        : t('chat.runningInClassicTerminal')
-                    }
-                    description={
-                      emptyDescription ??
-                      (isStructured
-                        ? t('chat.structuredEmptyDesc')
-                        : t('chat.classicTerminalEmptyDesc'))
-                    }
-                    actions={
-                      isStructured ? (
-                        <div
-                          className="hb-chat__starters"
-                          role="group"
-                          aria-label={t('chat.startersAria')}
-                        >
-                          {starterPromptKeys.map((promptKey) => {
-                            const prompt = t(promptKey)
-                            return (
-                              <button
-                                key={promptKey}
-                                type="button"
-                                className="hb-chat__starter-pill"
-                                disabled={busy || !canSend}
-                                onClick={() => void submitPrompt(prompt)}
-                              >
-                                {prompt}
-                              </button>
-                            )
-                          })}
-                          {onImportExternal ? (
-                            <Button size="sm" variant="ghost" onClick={onImportExternal}>
-                              {t('sidebar.importExternal')}
-                            </Button>
-                          ) : null}
-                        </div>
-                      ) : undefined
-                    }
-                  />
-                )
-              ) : (
-                turns.map((turn, index) => turn.agentSwitch ? (
-                  <div key={turn.turnId} data-history-row className="hb-chat__agent-switch">
-                    {t('session.switchAgent')} · {turn.agentSwitch.from} → {turn.agentSwitch.to}
-                  </div>
-                ) : (
-                  <TurnView
-                    onOpenWorker={turn.workerNotice && workerAction?.(turn.workerNotice.worker)}
-                    resolveWorkerAction={workerAction}
-                    sessionId={sessionId}
-                    key={turn.turnId}
-                    active={isRunning && index === turns.length - 1}
-                    turn={turn}
-                    onContinue={
-                      index === turns.length - 1 &&
-                      turn.status === 'interrupted' &&
-                      canSend &&
-                      !busy
-                        ? () => {
-                            const resume = () => void submitPrompt(t('chat.continuePrompt'))
-                            if (onContinueInterrupted) onContinueInterrupted(resume)
-                            else resume()
-                          }
-                        : undefined
-                    }
-                    onRetryFailed={
-                      index === turns.length - 1 &&
-                      turn.status === 'failed' &&
-                      canSend &&
-                      !busy
-                        ? () => {
-                            const targetId = sessionId
-                            const hasProgress = hasTurnSubstantiveProgress(turn)
-                            const attachmentRefs = !hasProgress && turn.attachments?.length
-                              ? turn.attachments.map((a) => ({ id: a.id }))
-                              : undefined
-                              const retryText = hasProgress
-                              ? t('chat.continuePrompt')
-                              : (turn.userPrompt?.trim() || (attachmentRefs?.length ? '' : t('chat.retryPrompt')))
-                            pinToBottom()
-                            void useAgentsStore.getState().submitOptimisticMessage({
-                              sessionId: targetId,
-                              rawText: retryText,
-                              content: retryText,
-                              attachments: !hasProgress && turn.attachments ? turn.attachments : [],
-                              placement: 'turn',
-                              skipDraftClear: true
-                            })
-                          }
-                        : undefined
-                    }
-                    resolveLocalImageUrl={resolveLocalImageUrl}
-                    loadLocalImageUrl={loadLocalImageUrl}
-                    onQuote={isStructured && !hostOffline && !isExited ? addMainQuote : undefined}
-                    onAskInSide={sideChatSupported && !hostOffline ? openSideWithQuote : undefined}
-                  />
-                ))
-              )}
-              {optimisticTurns.map((opt) => (
-                <OptimisticTurnView
-                  key={opt.clientMessageId}
-                  item={opt}
-                  waking={isDormant}
-                  onRetry={(cid) => void useAgentsStore.getState().retryOptimisticMessage(sessionId, cid)}
-                  onWithdraw={(cid) => {
-                    useAgentsStore.getState().withdrawOptimisticMessage(sessionId, cid)
-                    setFocusSignal((n) => n + 1)
-                  }}
+          <div className="hb-chat__viewport">
+            <div ref={feedRef} className="hb-chat__feed" onScroll={handleFeedScroll}>
+              <div className="hb-chat__feed-inner">
+                <HistoryPager
+                  page={history}
+                  viewport={feedRef}
+                  visible={visible}
+                  hideLiveError={isStructured}
+                  onEarlier={() => useAgentsStore.getState().loadOlder(sessionId)}
+                  onRetry={() => void useAgentsStore.getState().retryHistory(sessionId)}
+                  unpin={unpin}
                 />
-              ))}
+                {history && <PastApprovals entries={history.approvals} />}
+                {turns.length === 0 && optimisticTurns.length === 0 ? (
+                  !history || history.loading || history.error ? null : !canSend ||
+                    history.incomplete ||
+                    history.hasOlder ? (
+                    <p>{t('history.empty')}</p>
+                  ) : (
+                    <EmptyState
+                      icon={<SparkIcon />}
+                      title={
+                        isStructured
+                          ? workspaceName
+                            ? t('chat.readyInWorkspace', { workspace: workspaceName })
+                            : t('chat.readyForPrompt')
+                          : t('chat.runningInClassicTerminal')
+                      }
+                      description={
+                        emptyDescription ??
+                        (isStructured
+                          ? t('chat.structuredEmptyDesc')
+                          : t('chat.classicTerminalEmptyDesc'))
+                      }
+                      actions={
+                        isStructured ? (
+                          <div
+                            className="hb-chat__starters"
+                            role="group"
+                            aria-label={t('chat.startersAria')}
+                          >
+                            {starterPromptKeys.map((promptKey) => {
+                              const prompt = t(promptKey)
+                              return (
+                                <v-button
+                                  key={promptKey}
+                                  type="button"
+                                  className="hb-chat__starter-pill"
+                                  disabled={busy || !canSend}
+                                  onClick={() => void submitPrompt(prompt)}
+                                >
+                                  {prompt}
+                                </v-button>
+                              )
+                            })}
+                            {onImportExternal ? (
+                              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={onImportExternal}>
+                                {t('sidebar.importExternal')}
+                              </v-button>
+                            ) : null}
+                          </div>
+                        ) : undefined
+                      }
+                    />
+                  )
+                ) : (
+                  turns.map((turn, index) => turn.agentSwitch ? (
+                    <div key={turn.turnId} data-history-row className="hb-chat__agent-switch">
+                      {t('session.switchAgent')} · {turn.agentSwitch.from} → {turn.agentSwitch.to}
+                    </div>
+                  ) : (
+                    <TurnView
+                      onOpenWorker={turn.workerNotice && workerAction?.(turn.workerNotice.worker)}
+                      resolveWorkerAction={workerAction}
+                      sessionId={sessionId}
+                      key={turn.turnId}
+                      active={isRunning && index === turns.length - 1}
+                      turn={turn}
+                      onContinue={
+                        index === turns.length - 1 &&
+                        turn.status === 'interrupted' &&
+                        canSend &&
+                        !busy
+                          ? () => {
+                              const resume = () => void submitPrompt(t('chat.continuePrompt'))
+                              if (onContinueInterrupted) onContinueInterrupted(resume)
+                              else resume()
+                            }
+                          : undefined
+                      }
+                      onRetryFailed={
+                        index === turns.length - 1 &&
+                        turn.status === 'failed' &&
+                        canSend &&
+                        !busy
+                          ? () => {
+                              const targetId = sessionId
+                              const hasProgress = hasTurnSubstantiveProgress(turn)
+                              const attachmentRefs = !hasProgress && turn.attachments?.length
+                                ? turn.attachments.map((a) => ({ id: a.id }))
+                                : undefined
+                                const retryText = hasProgress
+                                ? t('chat.continuePrompt')
+                                : (turn.userPrompt?.trim() || (attachmentRefs?.length ? '' : t('chat.retryPrompt')))
+                              pinToBottom()
+                              void useAgentsStore.getState().submitOptimisticMessage({
+                                sessionId: targetId,
+                                rawText: retryText,
+                                content: retryText,
+                                attachments: !hasProgress && turn.attachments ? turn.attachments : [],
+                                placement: 'turn',
+                                skipDraftClear: true
+                              })
+                            }
+                          : undefined
+                      }
+                      resolveLocalImageUrl={resolveLocalImageUrl}
+                      loadLocalImageUrl={loadLocalImageUrl}
+                      onQuote={isStructured && !hostOffline && !isExited ? addMainQuote : undefined}
+                      onAskInSide={sideChatSupported && !hostOffline ? openSideWithQuote : undefined}
+                    />
+                  ))
+                )}
+                {optimisticTurns.map((opt) => (
+                  <OptimisticTurnView
+                    key={opt.clientMessageId}
+                    item={opt}
+                    waking={isDormant}
+                    onRetry={(cid) => void useAgentsStore.getState().retryOptimisticMessage(sessionId, cid)}
+                    onWithdraw={(cid) => {
+                      useAgentsStore.getState().withdrawOptimisticMessage(sessionId, cid)
+                      setFocusSignal((n) => n + 1)
+                    }}
+                  />
+                ))}
+              </div>
             </div>
+
+            <SelectionQuoteToolbar
+              containerRef={feedRef}
+              enabled={Boolean(visible && isStructured && !hostOffline && !isExited)}
+              onQuote={addMainQuote}
+              onAskInSide={sideChatSupported && !hostOffline ? openSideWithQuote : undefined}
+            />
+
+            <v-button
+              type="button"
+              className={`hb-chat__jump-btn${showJumpButton ? ' hb-chat__jump-btn--visible' : ''}`}
+              aria-label={t('chat.jumpToLatestAria')}
+              aria-hidden={!showJumpButton ? 'true' : undefined}
+              title={t('chat.jumpToLatestTitle')}
+              tabIndex={showJumpButton ? 0 : -1}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={handleJumpToLatest}
+            >
+              <ArrowDownIcon />
+            </v-button>
           </div>
 
-          <SelectionQuoteToolbar
-            containerRef={feedRef}
-            enabled={Boolean(visible && isStructured && !hostOffline && !isExited)}
-            onQuote={addMainQuote}
-            onAskInSide={sideChatSupported && !hostOffline ? openSideWithQuote : undefined}
-          />
-
-          <button
-            type="button"
-            className={`hb-chat__jump-btn${showJumpButton ? ' hb-chat__jump-btn--visible' : ''}`}
-            aria-label={t('chat.jumpToLatestAria')}
-            aria-hidden={!showJumpButton || undefined}
-            title={t('chat.jumpToLatestTitle')}
-            tabIndex={showJumpButton ? 0 : -1}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleJumpToLatest}
-          >
-            <ArrowDownIcon />
-          </button>
+          {isStructured ? (
+            <ComposerDock
+              queue={queue}
+              hiddenQueueClientIds={hiddenQueueClientIds}
+              optimisticQueueItems={optimisticQueued}
+              onWithdrawQueuedText={(restored) => {
+                appendSessionDraftText(sessionId, restored)
+                setFocusSignal((n) => n + 1)
+              }}
+              onRetryOptimistic={(cid) =>
+                void useAgentsStore.getState().retryOptimisticMessage(sessionId, cid)
+              }
+              onWithdrawOptimistic={(cid) => {
+                useAgentsStore.getState().withdrawOptimisticMessage(sessionId, cid)
+                setFocusSignal((n) => n + 1)
+              }}
+              onDismissOptimistic={(cid) =>
+                useAgentsStore.getState().dismissOptimisticMessage(sessionId, cid)
+              }
+              enqueue={enqueue}
+              running={isRunning || isWaitingApproval}
+              sessionId={sessionId}
+              workspaceId={record?.workspaceId ?? agentSession?.workspaceId}
+              agentKind={activeKind}
+              isPureBotChat={Boolean(record?.botId && record.workspaceId === '__harbor_bots__')}
+              hostOffline={hostOffline}
+              sessionStatus={status}
+              turns={turns}
+              availableCommands={agentSession?.availableCommands}
+              botMentionTargets={botMentionTargets}
+              nativeSuggestedPrompt={agentSession?.suggestedPrompt}
+              attachmentCapabilities={record?.attachmentCapabilities ?? agentSession?.attachmentCapabilities}
+              visible={visible}
+              focused={focused}
+              draft={draft}
+              modeKey={agentSession?.mode}
+              placeholder={isExited || isRunning ? composerPlaceholder : t('chat.prompt')}
+              hint={composerPlaceholder}
+              busy={busy}
+              canSend={canSend}
+              canInterrupt={canInterrupt}
+              canConfigure={canConfigure}
+              canApprove={canApprove}
+              isExited={isExited}
+              updatingConfig={updatingConfig}
+              configOptions={effectiveConfigOptions}
+              loadingModels={Boolean(firstTurn && launchCatalog.loading)}
+              modelsFailed={Boolean(firstTurn && launchCatalog.failed)}
+              onReloadModels={launchCatalog.reload}
+              agentModeLabel={agentModeLabel}
+              workspaceName={workspaceName}
+              pendingApprovals={pendingApprovals}
+              historySyncError={
+                history?.error && !history.olderFailed
+                  ? {
+                      message: history.error,
+                      retrying: history.loading || history.loadingOlder,
+                      onRetry: () => void useAgentsStore.getState().retryHistory(sessionId)
+                    }
+                  : null
+              }
+              sessionError={sessionError}
+              outcomeUnknown={unknown}
+              statusErrorReason={statusErrorReason}
+              onDraftChange={setDraft}
+              onSubmit={submitPrompt}
+              onStop={() => void handleStop()}
+              onApprove={(requestId, decision) => {
+                if (visible && canApprove) void approve(sessionId, requestId, decision)
+              }}
+              onResetConfig={runDefaults && liveConfigOptions.some(o => o.id === 'model' &&
+                o.options.some(c => c.value === (runDefaults.model ?? 'cli-default'))) ? async () => {
+                  if (!visible || !canConfigure || updatingConfig) return
+                  if (!await setConfigOption(sessionId, 'model', runDefaults.model ?? 'cli-default')) return
+                  const level = useAgentsStore.getState().bySession[sessionId]?.configOptions.find(o => o.id === 'thought_level')
+                  const value = runDefaults.effort ?? 'cli-default'
+                  if (level?.options.some(c => c.value === value)) await setConfigOption(sessionId, level.id, value)
+                } : undefined}
+              onConfigChange={(configId, value) => {
+                if (!visible || !canConfigure) return
+                void setConfigOption(sessionId, configId, value)
+              }}
+              onDismissError={() => clearSessionError(sessionId)}
+              newBotChat={!!record?.botId}
+              autoFocus={firstTurn && turns.length === 0}
+              inlineConfig={isStructured}
+              onLaunchAgent={onLaunchAgent}
+              quotes={quotes}
+              onRemoveQuote={removeMainQuote}
+              focusSignal={focusSignal}
+              sideChatEnabled={sideChatSupported}
+              onSideChatCommand={handleSideChatCommand}
+              composerPerch={composerPerch}
+              activeChildTaskCount={activeChildTaskCount}
+              onStopChildTasks={
+                activeChildTaskCount > 0
+                  ? () => {
+                      void useAgentsStore.getState().stopChildWorkers(sessionId)
+                    }
+                  : undefined
+              }
+            />
+          ) : null}
         </div>
-
-        {isStructured ? (
-          <ComposerDock
-            queue={queue}
-            hiddenQueueClientIds={hiddenQueueClientIds}
-            optimisticQueueItems={optimisticQueued}
-            onWithdrawQueuedText={(restored) => {
-              appendSessionDraftText(sessionId, restored)
-              setFocusSignal((n) => n + 1)
-            }}
-            onRetryOptimistic={(cid) =>
-              void useAgentsStore.getState().retryOptimisticMessage(sessionId, cid)
-            }
-            onWithdrawOptimistic={(cid) => {
-              useAgentsStore.getState().withdrawOptimisticMessage(sessionId, cid)
-              setFocusSignal((n) => n + 1)
-            }}
-            onDismissOptimistic={(cid) =>
-              useAgentsStore.getState().dismissOptimisticMessage(sessionId, cid)
-            }
-            enqueue={enqueue}
-            running={isRunning || isWaitingApproval}
-            sessionId={sessionId}
-            workspaceId={record?.workspaceId ?? agentSession?.workspaceId}
-            agentKind={activeKind}
-            isPureBotChat={Boolean(record?.botId && record.workspaceId === '__harbor_bots__')}
+        {sideChatSupported ? (
+          <SideChatDrawer
+            open={sideOpen}
             hostOffline={hostOffline}
-            sessionStatus={status}
-            turns={turns}
-            availableCommands={agentSession?.availableCommands}
-            botMentionTargets={botMentionTargets}
-            nativeSuggestedPrompt={agentSession?.suggestedPrompt}
-            attachmentCapabilities={record?.attachmentCapabilities ?? agentSession?.attachmentCapabilities}
-            visible={visible}
-            focused={focused}
-            draft={draft}
-            modeKey={agentSession?.mode}
-            placeholder={isExited || isRunning ? composerPlaceholder : t('chat.prompt')}
-            hint={composerPlaceholder}
-            busy={busy}
-            canSend={canSend}
-            canInterrupt={canInterrupt}
-            canConfigure={canConfigure}
-            canApprove={canApprove}
-            isExited={isExited}
-            updatingConfig={updatingConfig}
-            configOptions={effectiveConfigOptions}
-            loadingModels={Boolean(firstTurn && launchCatalog.loading)}
-            modelsFailed={Boolean(firstTurn && launchCatalog.failed)}
-            onReloadModels={launchCatalog.reload}
-            agentModeLabel={agentModeLabel}
-            workspaceName={workspaceName}
-            pendingApprovals={pendingApprovals}
-            historySyncError={
-              history?.error && !history.olderFailed
-                ? {
-                    message: history.error,
-                    retrying: history.loading || history.loadingOlder,
-                    onRetry: () => void useAgentsStore.getState().retryHistory(sessionId)
-                  }
-                : null
+            parentRecord={record}
+            sideSession={activeSideRecord}
+            draft={sideDraft}
+            quotes={sideQuotes}
+            focusSignal={sideFocusSignal}
+            creating={creatingSide}
+            modelOptions={modelOptions}
+            resolveLocalImageUrl={resolveLocalImageUrl}
+            loadLocalImageUrl={loadLocalImageUrl}
+            onClose={() => setSideOpen(false)}
+            onDraftChange={setSideDraft}
+            onAddQuote={addSideQuote}
+            onRemoveQuote={removeSideQuote}
+            onQuoteToMain={handleQuoteFromSideToMain}
+            onSubmit={(text, attachments) =>
+              createAndSendSideChat(text, sideQuotes, attachments)
             }
-            sessionError={sessionError}
-            outcomeUnknown={unknown}
-            statusErrorReason={statusErrorReason}
-            onDraftChange={setDraft}
-            onSubmit={submitPrompt}
-            onStop={() => void handleStop()}
-            onApprove={(requestId, decision) => {
-              if (visible && canApprove) void approve(sessionId, requestId, decision)
-            }}
-            onResetConfig={runDefaults && liveConfigOptions.some(o => o.id === 'model' &&
-              o.options.some(c => c.value === (runDefaults.model ?? 'cli-default'))) ? async () => {
-                if (!visible || !canConfigure || updatingConfig) return
-                if (!await setConfigOption(sessionId, 'model', runDefaults.model ?? 'cli-default')) return
-                const level = useAgentsStore.getState().bySession[sessionId]?.configOptions.find(o => o.id === 'thought_level')
-                const value = runDefaults.effort ?? 'cli-default'
-                if (level?.options.some(c => c.value === value)) await setConfigOption(sessionId, level.id, value)
-              } : undefined}
-            onConfigChange={(configId, value) => {
-              if (!visible || !canConfigure) return
-              void setConfigOption(sessionId, configId, value)
-            }}
-            onDismissError={() => clearSessionError(sessionId)}
-            newBotChat={!!record?.botId}
-            autoFocus={firstTurn && turns.length === 0}
-            inlineConfig={isStructured}
-            onLaunchAgent={onLaunchAgent}
-            quotes={quotes}
-            onRemoveQuote={removeMainQuote}
-            focusSignal={focusSignal}
-            sideChatEnabled={sideChatSupported}
-            onSideChatCommand={handleSideChatCommand}
-            composerPerch={composerPerch}
-            activeChildTaskCount={activeChildTaskCount}
-            onStopChildTasks={
-              activeChildTaskCount > 0
-                ? () => {
-                    void useAgentsStore.getState().stopChildWorkers(sessionId)
-                  }
-                : undefined
-            }
+            onPromote={handlePromoteActiveSide}
+            onClear={onDeleteSideChat || onArchiveSideChat ? handleClearActiveSide : undefined}
           />
         ) : null}
+        </div>
       </div>
-      {sideChatSupported ? (
-        <SideChatDrawer
-          open={sideOpen}
-          hostOffline={hostOffline}
-          parentRecord={record}
-          sideSession={activeSideRecord}
-          draft={sideDraft}
-          quotes={sideQuotes}
-          focusSignal={sideFocusSignal}
-          creating={creatingSide}
-          modelOptions={modelOptions}
-          resolveLocalImageUrl={resolveLocalImageUrl}
-          loadLocalImageUrl={loadLocalImageUrl}
-          onClose={() => setSideOpen(false)}
-          onDraftChange={setSideDraft}
-          onAddQuote={addSideQuote}
-          onRemoveQuote={removeSideQuote}
-          onQuoteToMain={handleQuoteFromSideToMain}
-          onSubmit={(text, attachments) =>
-            createAndSendSideChat(text, sideQuotes, attachments)
-          }
-          onPromote={handlePromoteActiveSide}
-          onClear={onDeleteSideChat || onArchiveSideChat ? handleClearActiveSide : undefined}
-        />
-      ) : null}
-      </div>
-    </Panel>
+    </v-panel>
     </UnifiedPreviewProvider>
   )
 }

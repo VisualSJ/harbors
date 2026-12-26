@@ -16,7 +16,7 @@ import {
   type Result,
   type RunDefaults
 } from '@harbor/contracts'
-import { Banner, Button, Field, Input, Select, useT } from '../../design-system/index.js'
+import { Banner, Field, useT } from '../../design-system/index.js'
 import { formatRejectedAdapterOptions, pickDefaultCatalogEntry } from './selection.js'
 
 const SOURCE_LABELS = {
@@ -202,7 +202,7 @@ export function RunDefaultsForm({
 
   if (!data) {
     return error ? (
-      <Banner variant="danger" action={<Button onClick={reload}>{t('prefs.retry')}</Button>}>
+      <Banner variant="danger" action={<v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={reload}>{t('prefs.retry')}</v-button>}>
         {error}
       </Banner>
     ) : (
@@ -380,14 +380,14 @@ export function RunDefaultsForm({
           label={t('prefs.agent')}
           hint={`${t('prefs.source')} · ${sourceLabel(resolved.agentSource)} · ${agent ?? '—'}`}
         >
-          <Select
+          <v-select className="hb-select hb-select--default"
             value={
               scope === 'bot'
                 ? (values.agent ?? botContext?.botAgent ?? INHERIT_VALUE)
                 : (values.agent ?? INHERIT_VALUE)
             }
             disabled={busy}
-            onValueChange={(v) => {
+            onchange={({ detail: { value: v } }) => {
               if (values.nativeLaunchMode && v !== values.nativeLaunchMode.agent) {
                 setModeChangeNotice(true)
               }
@@ -438,14 +438,14 @@ export function RunDefaultsForm({
               hint={`${t('prefs.source')} · ${sourceLabel(effective.modelSource)} · ${effective.model ?? t('prefs.cliDefault')}${effective.effort ? ` / ${effective.effort}` : ''}`}
             >
               {option.input === 'catalog' ? (
-                <Select
+                <v-select className="hb-select hb-select--default"
                   value={model ?? INHERIT_VALUE}
                   disabled={busy}
                   options={[
                     { label: modelFallbackLabel, value: INHERIT_VALUE },
                     ...option.models.map((m) => ({ label: m.name, value: m.name }))
                   ]}
-                  onValueChange={(v) => {
+                  onchange={({ detail: { value: v } }) => {
                     const nextModel = v === INHERIT_VALUE ? undefined : v
                     const checkModel =
                       scope === 'bot' ? (nextModel ?? pluginDefaults?.model) : nextModel
@@ -470,13 +470,13 @@ export function RunDefaultsForm({
                   }}
                 />
               ) : (
-                <Input
+                <v-input className="hb-input"
                   value={model ?? ''}
                   disabled={busy}
                   placeholder={modelFallbackLabel}
-                  maxLength={128}
-                  onChange={(e) => {
-                    const nextModel = e.target.value || undefined
+                  maxlength={128}
+                  oninput={(e) => {
+                    const nextModel = e.detail.value || undefined
                     update({
                       agent: values.agent,
                       model: nextModel,
@@ -493,7 +493,7 @@ export function RunDefaultsForm({
           {catalogState.failed && (
             <Banner
               variant="danger"
-              action={<Button onClick={catalogState.reload}>{t('prefs.retry')}</Button>}
+              action={<v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={catalogState.reload}>{t('prefs.retry')}</v-button>}
             >
               {t('chat.modelsFailed')}
             </Banner>
@@ -507,16 +507,15 @@ export function RunDefaultsForm({
               label={t('prefs.effort')}
               hint={`${t('prefs.source')} · ${sourceLabel(effective.effortSource)} · ${effective.effort ?? t('prefs.cliDefault')}`}
             >
-              <Select
+              <v-select className="hb-select hb-select--default"
                 value={values.effort ?? INHERIT_VALUE}
                 disabled={busy}
                 options={[
                   { label: effortFallbackLabel, value: INHERIT_VALUE },
                   ...effortChoices.map((value) => ({ value, label: value }))
                 ]}
-                onValueChange={(v) =>
-                  update({ ...values, effort: v === INHERIT_VALUE ? undefined : v })
-                }
+                onchange={({ detail: { value: v } }) =>
+                  update({ ...values, effort: v === INHERIT_VALUE ? undefined : v })}
               />
             </Field>
           )}
@@ -524,7 +523,7 @@ export function RunDefaultsForm({
             label={t('prefs.safety')}
             hint={`${t('prefs.source')} · ${sourceLabel(effective.safetySource)} · ${effectiveSafetyLabel}`}
           >
-            <Select
+            <v-select className="hb-select hb-select--default"
               value={
                 values.nativeLaunchMode
                   ? `@native:${values.nativeLaunchMode.value}`
@@ -542,7 +541,7 @@ export function RunDefaultsForm({
                   label: choice.name
                 }))
               ]}
-              onValueChange={(v) => {
+              onchange={({ detail: { value: v } }) => {
                 const next = isPermissionTier(v) ? v : undefined
                 const native = nativeChoices.find((choice) => `@native:${choice.value}` === v)
                 update({
@@ -568,16 +567,15 @@ export function RunDefaultsForm({
         <Banner variant="warning">{conflict ? t('prefs.conflict') : failure || error}</Banner>
       )}
       <div className="hb-pref-actions">
-        <Button
+        <v-button className="hb-btn hb-btn--ghost hb-btn--md"
           disabled={busy}
-          variant="ghost"
           onClick={() => update(scope === 'bot' && values.agent ? { agent: values.agent } : {})}
         >
           {t(scope === 'bot' ? 'botModal.followPluginDefaults' : 'prefs.restore')}
-        </Button>
+        </v-button>
         {saved && <span role="status">{t('common.saved')}</span>}
         {draft && (
-          <Button
+          <v-button className="hb-btn hb-btn--secondary hb-btn--md"
             disabled={busy}
             onClick={() => {
               cancel()
@@ -585,15 +583,14 @@ export function RunDefaultsForm({
             }}
           >
             {t(conflict ? 'prefs.retry' : 'common.cancel')}
-          </Button>
+          </v-button>
         )}
-        <Button
+        <v-button className="hb-btn hb-btn--primary hb-btn--md"
           disabled={!draft || busy || conflict}
-          variant="primary"
           onClick={() => void save()}
         >
           {t('common.save')}
-        </Button>
+        </v-button>
       </div>
     </div>
   )

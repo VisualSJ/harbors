@@ -4,7 +4,6 @@ import path from 'node:path'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { BotRow } from '../../../../frontend/feature-bot/internal/BotRow.js'
 import { ProjectRow } from '../../../../frontend/app-shell/internal/ProjectTree.js'
 import { settingsPlugin } from '../../../../frontend/feature-settings/index.js'
@@ -33,7 +32,7 @@ describe('ScopeRail and clickable scope row icons', () => {
 
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <ScopeRail
             onSearch={onSearch}
             entries={[
@@ -46,7 +45,7 @@ describe('ScopeRail and clickable scope row icons', () => {
               localName: 'Local', activeHost: '', hosts: [], openSettings: onOpenSettings
             })}
           />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -58,14 +57,14 @@ describe('ScopeRail and clickable scope row icons', () => {
     expect(rail.textContent).not.toContain('Super Long')
 
     expect(rail.querySelector('.hb-badge')?.textContent).toBe('2')
-    expect(rail.querySelectorAll('.hb-rail-scroll button')).toHaveLength(3)
-    expect([...rail.querySelectorAll('.hb-rail-scroll button')].map(button =>
+    expect(rail.querySelectorAll('.hb-rail-scroll :is(button, v-button)')).toHaveLength(3)
+    expect([...rail.querySelectorAll('.hb-rail-scroll :is(button, v-button)')].map(button =>
       button.getAttribute('aria-label') ?? button.textContent)).toEqual(['3', 'Bots', 'Projects'])
     expect(rail.querySelector('[data-tone="warning"]')).not.toBeNull()
     expect(rail.querySelector('[data-tone="running"]')).not.toBeNull()
 
-    const botBtn = rail.querySelector<HTMLButtonElement>('button[aria-label="Bots"]')!
-    const wsBtn = rail.querySelector<HTMLButtonElement>('button[aria-label="Projects"]')!
+    const botBtn = rail.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="Bots"]')!
+    const wsBtn = rail.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="Projects"]')!
     expect(botBtn.getAttribute('aria-current')).toBe('true')
     act(() => botBtn.click())
     expect(onSelectBot).toHaveBeenCalledTimes(1)
@@ -73,11 +72,11 @@ describe('ScopeRail and clickable scope row icons', () => {
     expect(onSelectWorkspace).toHaveBeenCalledTimes(1)
 
     expect(rail.querySelector('.hb-rail-brand[aria-label="Harbors"] svg')).not.toBeNull()
-    const search = rail.querySelector<HTMLButtonElement>('.hb-scope-rail__top button[aria-haspopup="dialog"]')!
+    const search = rail.querySelector<HTMLButtonElement>('.hb-scope-rail__top :is(button, v-button)[aria-haspopup="dialog"]')!
     expect(search.getAttribute('aria-label')).toBeTruthy()
     act(() => search.click())
     expect(onSearch).toHaveBeenCalledTimes(1)
-    const footerBtn = rail.querySelector<HTMLButtonElement>('.hb-rail-footer button')!
+    const footerBtn = rail.querySelector<HTMLButtonElement>('.hb-rail-footer :is(button, v-button)')!
     act(() => footerBtn.click())
     expect(onOpenSettings).toHaveBeenCalledWith({ section: 'appearance', browse: true })
   })
@@ -90,7 +89,7 @@ describe('ScopeRail and clickable scope row icons', () => {
 
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <BotRow
             name="AlphaBot"
             icon="sparkles"
@@ -108,13 +107,13 @@ describe('ScopeRail and clickable scope row icons', () => {
             onSelect={onSelectProject}
             items={[]}
           />
-        </TooltipProvider>
+        </>
       )
     })
 
     // Ensure no nested <button> inside <button>
-    for (const btn of document.querySelectorAll('button')) {
-      expect(btn.querySelector('button')).toBeNull()
+    for (const btn of document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')) {
+      expect(btn.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).toBeNull()
     }
 
     const triggers = document.querySelectorAll<HTMLButtonElement>('.hb-sidebar__icon-trigger')
@@ -139,7 +138,7 @@ describe('ScopeRail and clickable scope row icons', () => {
   it('supports running, warning, and error StatusIcon states on ScopeRail while keeping idle items untinted without dots', () => {
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <ScopeRail
             entries={[
               { id: 'bot', order: 10, label: 'Bots', icon: 'B', error: true, select: vi.fn() },
@@ -147,16 +146,16 @@ describe('ScopeRail and clickable scope row icons', () => {
               { id: 'project', order: 20, label: 'Projects', icon: 'P', running: true, select: vi.fn() }
             ]}
           />
-        </TooltipProvider>
+        </>
       )
     })
 
     const errBotBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Bots"]'
+      ':is(button, v-button)[aria-label="Bots"]'
     )!
-    const idleBotBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Idle"]')!
+    const idleBotBtn = document.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="Idle"]')!
     const runWsBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Projects"]'
+      ':is(button, v-button)[aria-label="Projects"]'
     )!
 
     expect(errBotBtn.querySelector('.hb-status-icon')?.getAttribute('data-tone')).toBe('error')

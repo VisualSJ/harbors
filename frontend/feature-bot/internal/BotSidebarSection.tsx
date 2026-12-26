@@ -6,7 +6,6 @@ import {
   Tooltip,
   PlusIcon,
   ChatIcon,
-  Button,
   EmptyState,
   ScopeIcon,
   TrashIcon,
@@ -69,15 +68,14 @@ export function BotSidebarSection({
           <span className="hb-sidebar__count hb-tabular">{bots.length}</span>
         </span>
         <Tooltip content={t('sidebar.addBot')}>
-          <Button
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
             aria-label={t('sidebar.addBot')}
             size="sm"
-            variant="ghost"
             disabled={!canCreateBot}
             onClick={onAddBot}
           >
             <PlusIcon size={16} aria-hidden />
-          </Button>
+          </v-button>
         </Tooltip>
       </div>}
       <div className="hb-sidebar__list">

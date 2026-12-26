@@ -363,13 +363,13 @@ export function TaskTree({
       const isExited = (item.isClosed || item.mirror.state === 'exited') && !item.isLaunchFailed
 
       return (
-        <button
+        <v-button
           type="button"
           key={item.id}
           className="task-tree__session"
           data-heat={item.heat}
-          data-exited={isExited || undefined}
-          data-closed={item.isClosed || undefined}
+          data-exited={isExited ? 'true' : undefined}
+          data-closed={item.isClosed ? 'true' : undefined}
           disabled={item.isClosed || undefined}
           title={fullTooltip}
           aria-current={isActive ? 'page' : undefined}
@@ -381,7 +381,7 @@ export function TaskTree({
             <SessionKindIcon kind={item.kind} size={16} />
           </StatusIcon>
           <span className="task-tree__session-title">{displayLabel}</span>
-        </button>
+        </v-button>
       )
     })
     return { nodes, hasActiveSessionRow }
@@ -463,11 +463,11 @@ export function TaskTree({
           data-paused={isPaused || undefined}
         >
           <Tooltip content={checkTooltip}>
-            <button
+            <v-button
               type="button"
               className="task-checkbox"
-              data-checked={isChecked || undefined}
-              data-blocked={(!isChecked && isBlocked) || undefined}
+              data-checked={isChecked ? 'true' : undefined}
+              data-blocked={(!isChecked && isBlocked) ? 'true' : undefined}
               disabled={Boolean(busy) || !canToggleCheck}
               aria-label={checkTooltip + ' ' + row.title}
               onClick={(e) => {
@@ -477,10 +477,10 @@ export function TaskTree({
               }}
             >
               {isChecked && <CheckIcon size={11} strokeWidth={3} />}
-            </button>
+            </v-button>
           </Tooltip>
 
-          <button
+          <v-button
             type="button"
             className="task-tree__name"
             data-task-id={key}
@@ -548,7 +548,7 @@ export function TaskTree({
                 <StatusDot tone={summary.tone} pulse={summary.pulse} />
               )}
             </span>
-          </button>
+          </v-button>
         </div>
 
         {hasBranch && (
@@ -557,10 +557,10 @@ export function TaskTree({
             {openNested.map((child) => renderTaskNode(child, nextAncestors, options))}
             {closedNested.length > 0 && (
               <div className="task-tree__closed-subtasks" data-parent-id={key}>
-                <button
+                <v-button
                   type="button"
                   className="task-tree__closed-subtasks-toggle"
-                  aria-expanded={isClosedSubtasksOpen}
+                  aria-expanded={String(isClosedSubtasksOpen)}
                   onClick={() => {
                     setClosedSubtaskOverrides((prev) => {
                       const next = new Map(prev)
@@ -579,7 +579,7 @@ export function TaskTree({
                       ? l(`已完成 ${closedNested.length} 项`, `${closedNested.length} completed`)
                       : l(`已结束 ${closedNested.length} 项`, `${closedNested.length} closed`)}
                   </span>
-                </button>
+                </v-button>
                 {isClosedSubtasksOpen && (
                   <div className="task-tree__closed-subtasks-list">
                     {closedNested.map((child) => renderTaskNode(child, nextAncestors, options))}
@@ -605,13 +605,13 @@ export function TaskTree({
       {error && <p role="alert">{error}</p>}
 
       {creatingDraftTitle !== undefined && (
-        <button type="button" className="task-tree__draft" aria-current="true" onClick={onFocusDraft}>
+        <v-button type="button" className="task-tree__draft" aria-current="true" onClick={onFocusDraft}>
           <span className="task-checkbox task-checkbox--draft" aria-hidden />
           <span className="task-tree__draft-title">
             {creatingDraftTitle?.trim() || l('新建待办…', 'New To-Do…')}
           </span>
           <small className="task-tree__draft-badge">{l('编辑中', 'Draft')}</small>
-        </button>
+        </v-button>
       )}
 
       {!hasOpenTasks && creatingDraftTitle === undefined ? (
@@ -620,32 +620,32 @@ export function TaskTree({
         <>
           {inProgressRoots.length > 0 && (
             <div className="task-tree__group" data-group="in_progress">
-              <button
+              <v-button
                 type="button"
                 className="task-tree__group-title task-tree__group-toggle"
-                aria-expanded={isInProgressExpanded}
+                aria-expanded={String(isInProgressExpanded)}
                 onClick={() => setInProgressOpen((v) => !v)}
               >
                 {isInProgressExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
                 <span>{l('进行中', 'In progress')}</span>
                 <small>{inProgressRoots.length}</small>
-              </button>
+              </v-button>
               {isInProgressExpanded && inProgressRoots.map((row) => renderTaskNode(row, new Set()))}
             </div>
           )}
 
           {upcomingRoots.length > 0 && (
             <div className="task-tree__group" data-group="upcoming">
-              <button
+              <v-button
                 type="button"
                 className="task-tree__group-title task-tree__group-toggle"
-                aria-expanded={isUpcomingExpanded}
+                aria-expanded={String(isUpcomingExpanded)}
                 onClick={() => setUpcomingOpen((v) => !v)}
               >
                 {isUpcomingExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
                 <span>{l('即将执行', 'Scheduled')}</span>
                 <small>{upcomingRoots.length}</small>
-              </button>
+              </v-button>
               {isUpcomingExpanded &&
                 upcomingRoots.map((row) => renderTaskNode(row, new Set(), { inUpcoming: true }))}
             </div>
@@ -653,16 +653,16 @@ export function TaskTree({
 
           {todoRoots.length > 0 && (
             <div className="task-tree__group" data-group="todo">
-              <button
+              <v-button
                 type="button"
                 className="task-tree__group-title task-tree__group-toggle"
-                aria-expanded={isTodoExpanded}
+                aria-expanded={String(isTodoExpanded)}
                 onClick={() => setTodoOpen((v) => !v)}
               >
                 {isTodoExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
                 <span>{l('待办', 'To do')}</span>
                 <small>{todoRoots.length}</small>
-              </button>
+              </v-button>
               {isTodoExpanded && todoRoots.map((row) => renderTaskNode(row, new Set()))}
             </div>
           )}
@@ -672,11 +672,11 @@ export function TaskTree({
       {onOpenArchiveView && (
         <div className="task-tree__archive-bar">
           {sessionsEntry}
-          <button
+          <v-button
             type="button"
             className="task-tree__archive-btn"
             data-archive-entry="true"
-            data-active={archiveActive || undefined}
+            data-active={archiveActive ? 'true' : undefined}
             aria-current={archiveActive ? 'page' : undefined}
             onClick={onOpenArchiveView}
           >
@@ -689,7 +689,7 @@ export function TaskTree({
             ) : (
               <small className="task-tree__archive-count">{totalCount}</small>
             )}
-          </button>
+          </v-button>
         </div>
       )}
     </nav>

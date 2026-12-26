@@ -12,11 +12,11 @@
   gap: 8px;
   margin-block: 8px;
 }
-.hb-nodes-row > input {
+.hb-nodes-row > :is(input, v-input, v-number) {
   flex: 1 1 180px;
   min-width: 0;
 }
-.hb-nodes-row input,
+.hb-nodes-row :is(input, v-input, v-number),
 .hb-nodes pre {
   background: var(--bg-app);
   border: 1px solid var(--border-default);
@@ -43,7 +43,7 @@
   font-weight: 600;
 }
 
-.hb-nodes-row .hb-radix-select__trigger {
+.hb-nodes-row .hb-select {
   width: auto;
   max-width: 100%;
 }
@@ -65,10 +65,10 @@
   border-radius: 6px;
   cursor: pointer;
 }
-button.hb-node-device {
+:is(button, v-button).hb-node-device {
   transition: background var(--motion-fast) var(--ease-ui);
 }
-button.hb-node-device:hover {
+:is(button, v-button).hb-node-device:hover {
   background: var(--bg-hover);
 }
 .hb-node-info {
@@ -89,7 +89,7 @@ div.hb-node-device { cursor: default; }
   border-top: 1px solid var(--border-default);
 }
 .hb-popover__content.hb-node-status {
-  max-height: min(460px, var(--radix-popover-content-available-height, 75vh));
+  max-height: min(460px, 75vh);
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }

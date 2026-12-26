@@ -2,6 +2,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -23,16 +24,14 @@ import {
 } from '@harbor/contracts'
 import { pickDefaultCatalogEntry, RunDefaultsForm } from '../../agent-ui/index.js'
 import {
-  Badge,
+  connectForm, Badge,
   Banner,
-  Button,
   CircleAlertIcon,
   ConfirmDialog,
   CopyButton,
   DownloadIcon,
   FolderIcon,
   GlobeIcon,
-  Input,
   LinkIcon,
   PlusIcon,
   RefreshIcon,
@@ -170,6 +169,7 @@ export function AgentAdaptersPage({
   const [checkedOnlineOnce, setCheckedOnlineOnce] = useState(false)
   const [actionError, setActionError] = useState('')
   const [pendingRemove, setPendingRemove] = useState<PendingRemoveTarget | null>(null)
+  const purgeId = useId()
   const [purgeData, setPurgeData] = useState(false)
 
   const [browsing, setBrowsing] = useState(false)
@@ -521,9 +521,8 @@ export function AgentAdaptersPage({
                 aria-label={t('prefs.adaptersInstallPackage')}
                 onChange={(e) => void handlePackageFileSelected(e)}
               />
-              <Button
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                 size="sm"
-                variant="primary"
                 disabled={actionBusy || checkingUpdates}
                 onClick={() => {
                   setActionError('')
@@ -534,10 +533,9 @@ export function AgentAdaptersPage({
                 {installingPkg
                   ? t('prefs.adaptersInstallingPackage')
                   : t('prefs.adaptersInstallPackage')}
-              </Button>
-              <Button
+              </v-button>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
-                variant="secondary"
                 disabled={actionBusy || checkingUpdates}
                 onClick={() => void handleCheckOnlineUpdates()}
               >
@@ -545,10 +543,9 @@ export function AgentAdaptersPage({
                 {checkingUpdates
                   ? t('prefs.adaptersCheckingUpdates')
                   : t('prefs.adaptersCheckUpdates')}
-              </Button>
-              <Button
+              </v-button>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
-                variant="secondary"
                 disabled={actionBusy || checkingUpdates}
                 onClick={() => {
                   setActionError('')
@@ -558,12 +555,11 @@ export function AgentAdaptersPage({
               >
                 <PlusIcon size={14} aria-hidden />
                 {t('prefs.adaptersAddFolder')}
-              </Button>
+              </v-button>
             </>
           ) : null}
-          <Button
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
             size="sm"
-            variant="secondary"
             disabled={loading || actionBusy || checkingUpdates}
             onClick={() => {
               setActionError('')
@@ -572,7 +568,7 @@ export function AgentAdaptersPage({
           >
             <RefreshIcon size={14} aria-hidden />
             {loading ? t('prefs.adaptersRescanning') : t('prefs.adaptersRescan')}
-          </Button>
+          </v-button>
         </div>
       </div>
 
@@ -591,35 +587,32 @@ export function AgentAdaptersPage({
       ) : null}
 
       {canManageLocal && showAddFolder ? (
-        <form className="hb-adapters-mount-box" onSubmit={(e) => void handleMountFolder(e)}>
+        <form ref={connectForm} className="hb-adapters-mount-box" onSubmit={(e) => void handleMountFolder(e)}>
           <div className="hb-adapters-mount-box__row">
-            <Input
+            <v-input className="hb-input"
               value={folderPath}
               disabled={actionBusy}
               placeholder={t('prefs.adaptersFolderPlaceholder')}
               aria-label={t('prefs.adaptersAddFolder')}
-              onChange={(e) => setFolderPath(e.target.value)}
+              oninput={(e) => setFolderPath(e.detail.value)}
             />
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"
-              variant="secondary"
               disabled={actionBusy || browseLoading}
               onClick={() => void openDirectoryBrowser(browseDir?.path)}
             >
               <FolderIcon size={13} aria-hidden />
               {t('prefs.adaptersBrowse')}
-            </Button>
-            <Button
+            </v-button>
+            <v-button className="hb-btn hb-btn--primary hb-btn--sm"
               size="sm"
-              variant="primary"
               type="submit"
               disabled={actionBusy || !folderPath.trim()}
             >
               {t('prefs.adaptersMount')}
-            </Button>
-            <Button
+            </v-button>
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
               size="sm"
-              variant="ghost"
               disabled={actionBusy}
               onClick={() => {
                 setShowAddFolder(false)
@@ -628,7 +621,7 @@ export function AgentAdaptersPage({
               }}
             >
               {t('common.cancel')}
-            </Button>
+            </v-button>
           </div>
 
           {browsing && browseDir ? (
@@ -637,25 +630,23 @@ export function AgentAdaptersPage({
                 <code>{browseDir.path}</code>
                 <div className="hb-adapters-browser__nav">
                   {browseDir.parent ? (
-                    <Button
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                       size="sm"
-                      variant="ghost"
                       disabled={browseLoading}
                       onClick={() => void openDirectoryBrowser(browseDir.parent!)}
                     >
                       {t('prefs.adaptersParentDir')}
-                    </Button>
+                    </v-button>
                   ) : null}
-                  <Button
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                     size="sm"
-                    variant="secondary"
                     onClick={() => {
                       setFolderPath(browseDir.path)
                       setBrowsing(false)
                     }}
                   >
                     {t('prefs.adaptersUseCurrentDir')}
-                  </Button>
+                  </v-button>
                 </div>
               </div>
               {browseDir.directories.length > 0 ? (
@@ -663,7 +654,7 @@ export function AgentAdaptersPage({
                   {browseDir.directories.map((dirName) => {
                     const childPath = joinBrowseChildPath(browseDir.path, dirName)
                     return (
-                      <button
+                      <v-button
                         key={dirName}
                         type="button"
                         className="hb-adapters-browser__item"
@@ -674,7 +665,7 @@ export function AgentAdaptersPage({
                       >
                         <FolderIcon size={13} aria-hidden />
                         <span>{dirName}</span>
-                      </button>
+                      </v-button>
                     )
                   })}
                 </div>
@@ -727,9 +718,8 @@ export function AgentAdaptersPage({
                       ) : null}
                     </div>
                     {canManageLocal ? (
-                      <Button
+                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                         size="sm"
-                        variant="ghost"
                         disabled={actionBusy}
                         onClick={() => {
                           setPurgeData(false)
@@ -743,7 +733,7 @@ export function AgentAdaptersPage({
                       >
                         <TrashIcon size={13} aria-hidden />
                         {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
-                      </Button>
+                      </v-button>
                     ) : null}
                   </div>
 
@@ -843,22 +833,20 @@ export function AgentAdaptersPage({
                     {entry.supportsStructured &&
                     entry.installed &&
                     entry.kind !== effectiveDefaultAgent ? (
-                      <Button
+                      <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                         size="sm"
-                        variant="secondary"
                         disabled={actionBusy || settingDefaultAgent !== null}
                         onClick={() => void handleSetDefaultAgent(entry.kind)}
                       >
                         {t('prefs.adaptersSetDefault')}
-                      </Button>
+                      </v-button>
                     ) : null}
 
                     {canManageLocal ? (
                       <>
                         {onlineUpdate?.status === 'update_available' ? (
-                          <Button
+                          <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                             size="sm"
-                            variant="primary"
                             disabled={actionBusy}
                             onClick={() => void handleInstallOnline(onlineUpdate)}
                           >
@@ -868,13 +856,12 @@ export function AgentAdaptersPage({
                               : t('prefs.adaptersHotUpdateTo', {
                                   version: onlineUpdate.remoteVersion
                                 })}
-                          </Button>
+                          </v-button>
                         ) : null}
 
                         {hasBuiltinOverride ? (
-                          <Button
+                          <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                             size="sm"
-                            variant="secondary"
                             disabled={actionBusy}
                             onClick={() => {
                               setPurgeData(false)
@@ -890,11 +877,10 @@ export function AgentAdaptersPage({
                           >
                             <RotateCcwIcon size={13} aria-hidden />
                             {t('prefs.adaptersRestoreBuiltin')}
-                          </Button>
+                          </v-button>
                         ) : isPlugin ? (
-                          <Button
+                          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                             size="sm"
-                            variant="ghost"
                             disabled={actionBusy}
                             onClick={() => {
                               setPurgeData(false)
@@ -908,7 +894,7 @@ export function AgentAdaptersPage({
                           >
                             <TrashIcon size={13} aria-hidden />
                             {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
-                          </Button>
+                          </v-button>
                         ) : null}
                       </>
                     ) : null}
@@ -988,14 +974,14 @@ export function AgentAdaptersPage({
                           ) : null}
                           {cliCompat ? (
                             <span className="hb-adapter-card__compat-toggle" title={compatTooltip}>
-                              <Button
+                              <v-button
                                 size="sm"
-                                variant={isCompatExpanded ? 'secondary' : 'ghost'}
-                                aria-expanded={isCompatExpanded}
+                                className={`hb-btn hb-btn--sm hb-btn--${isCompatExpanded ? 'secondary' : 'ghost'}`}
+                                aria-expanded={isCompatExpanded ? 'true' : 'false'}
                                 onClick={() => toggleCompatExpanded(entry.kind)}
                               >
                                 {t('prefs.adaptersCompatTableToggle')}
-                              </Button>
+                              </v-button>
                             </span>
                           ) : null}
                         </div>
@@ -1010,14 +996,14 @@ export function AgentAdaptersPage({
                                 className="hb-adapter-card__compat-toggle"
                                 title={compatTooltip}
                               >
-                                <Button
+                                <v-button
                                   size="sm"
-                                  variant={isCompatExpanded ? 'secondary' : 'ghost'}
-                                  aria-expanded={isCompatExpanded}
+                                  className={`hb-btn hb-btn--sm hb-btn--${isCompatExpanded ? 'secondary' : 'ghost'}`}
+                                  aria-expanded={isCompatExpanded ? 'true' : 'false'}
                                   onClick={() => toggleCompatExpanded(entry.kind)}
                                 >
                                   {t('prefs.adaptersCompatTableToggle')}
-                                </Button>
+                                </v-button>
                               </span>
                             ) : null}
                           </div>
@@ -1159,17 +1145,16 @@ export function AgentAdaptersPage({
                             {modelSummary} · {effortSummary} · {safetySummary}
                           </span>
                         </div>
-                        <Button
+                        <v-button className={`hb-btn hb-btn--${isExpanded ? 'secondary' : 'ghost'} hb-btn--sm`}
                           size="sm"
-                          variant={isExpanded ? 'secondary' : 'ghost'}
-                          aria-expanded={isExpanded}
+                          aria-expanded={String(isExpanded)}
                           onClick={() => toggleExpanded(entry.kind)}
                         >
                           {isExpanded
                             ? t('prefs.adaptersCollapseDefaults')
                             : t('prefs.adaptersConfigureDefaults')}
                           {isPluginDirty ? ' •' : ''}
-                        </Button>
+                        </v-button>
                       </div>
 
                       {isExpanded ? (
@@ -1224,9 +1209,8 @@ export function AgentAdaptersPage({
                       <Badge variant="neutral">API {item.adapterApiVersion}</Badge>
                     </div>
                     {!incompatible ? (
-                      <Button
+                      <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                         size="sm"
-                        variant="primary"
                         disabled={actionBusy}
                         onClick={() => void handleInstallOnline(item)}
                       >
@@ -1234,7 +1218,7 @@ export function AgentAdaptersPage({
                         {updatingPluginId === item.id
                           ? t('prefs.adaptersInstallingPackage')
                           : t('prefs.adaptersInstallOnlineTo', { version: item.remoteVersion })}
-                      </Button>
+                      </v-button>
                     ) : null}
                   </div>
                   <p className="hb-adapter-card__desc">{desc}</p>
@@ -1291,14 +1275,13 @@ export function AgentAdaptersPage({
                   )}
             </p>
             {pendingRemove.id ? (
-              <label className="hb-adapters-purge-toggle">
-                <input
-                  type="checkbox"
+              <div className="hb-adapters-purge-toggle">
+                <v-checkbox id={purgeId}
                   checked={purgeData}
-                  onChange={(e) => setPurgeData(e.target.checked)}
+                  onchange={(e) => setPurgeData(e.detail.checked)}
                 />
-                <span>{t('prefs.adaptersPurgeDataLabel', { id: pendingRemove.id })}</span>
-              </label>
+                <label htmlFor={purgeId}>{t('prefs.adaptersPurgeDataLabel', { id: pendingRemove.id })}</label>
+              </div>
             ) : null}
           </div>
         </ConfirmDialog>

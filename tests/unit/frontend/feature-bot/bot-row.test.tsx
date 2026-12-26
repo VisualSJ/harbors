@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { BotRow } from '../../../../frontend/feature-bot/internal/BotRow.js'
 import { BotSidebarSection } from '../../../../frontend/feature-bot/internal/BotSidebarSection.js'
 import { ProjectTree } from '../../../../frontend/app-shell/internal/ProjectTree.js'
-import { allocateHostTones, resolveHostTone, TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { allocateHostTones, resolveHostTone } from '../../../../frontend/design-system/index.js'
 
 describe('BotRow and BotSidebarSection two-line identity layout', () => {
   it('frees 100% first-line title width and shows [host + engine] in multi-host mode without legacy session/worker counts', () => {
@@ -29,7 +29,7 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
     expect(html).toMatch(/hb-badge hb-badge--warning"[^>]*>2<\/span>/)
 
     // HostLabel is rendered inside the second-line .hb-bot-row__meta, never squeezing the first row
-    const metaMatch = html.match(/<span class="hb-bot-row__meta">([\s\S]*?)<\/span><\/div><\/div><\/button>/)
+    const metaMatch = html.match(/<span class="hb-bot-row__meta">([\s\S]*?)<\/span><\/div><\/div><\/v-button>/)
     expect(metaMatch).not.toBeNull()
     expect(metaMatch![1]).toContain('hb-node-label')
     expect(metaMatch![1]).toContain('>MacBook-Pro</small>')
@@ -73,7 +73,7 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
 
   it('renders BotSidebarSection without {chats} chats · {count} Workers noise', () => {
     const html = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <BotSidebarSection
           bots={[
             {
@@ -97,7 +97,7 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
           onNewChat={() => {}}
           onRemoveBot={() => {}}
         />
-      </TooltipProvider>
+      </>
     )
     expect(html).toContain('QA 自动化测试助理')
     expect(html).toContain('>Codex</span>')
@@ -130,7 +130,7 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
     }
 
     const botsHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <BotSidebarSection
           bots={[
             {
@@ -173,11 +173,11 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
           onNewChat={() => {}}
           onRemoveBot={() => {}}
         />
-      </TooltipProvider>
+      </>
     )
 
     const projectsHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <ProjectTree
           workspaces={[
             {
@@ -212,7 +212,7 @@ describe('BotRow and BotSidebarSection two-line identity layout', () => {
           onSelect={() => {}}
           onRemove={() => {}}
         />
-      </TooltipProvider>
+      </>
     )
 
     expect(botsHtml).toContain(`data-host-tone="${macTone}" title="Mac">Mac</small>`)

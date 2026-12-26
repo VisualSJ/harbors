@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { QueuedMessage } from '@harbor/contracts'
-import { Banner, Button, useI18n } from '../../design-system/index.js'
+import { Banner, useI18n } from '../../design-system/index.js'
 import type { OptimisticSubmission, useSessionQueue } from '../../state-agents/index.js'
 
 export type QueueControl = ReturnType<typeof useSessionQueue>
@@ -84,9 +84,9 @@ export function QueueStrip({
         <Banner
           variant="warning"
           action={
-            <Button size="sm" onClick={dismiss}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={dismiss}>
               {l('关闭', 'Dismiss')}
-            </Button>
+            </v-button>
           }
         >
           {error}
@@ -100,9 +100,8 @@ export function QueueStrip({
             </strong>
             {pauseLabel && <span role="status">{pauseLabel}</span>}
             {items.length > 0 && paused !== 'changed' && (
-              <Button
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                 size="sm"
-                variant="ghost"
                 disabled={locked}
                 onClick={() => {
                   if (
@@ -120,7 +119,7 @@ export function QueueStrip({
                 }}
               >
                 {paused ? l('继续队列', 'Resume') : l('暂停', 'Pause')}
-              </Button>
+              </v-button>
             )}
           </div>
           {items.slice(0, expanded ? items.length : 3).map((item) => {
@@ -157,21 +156,20 @@ export function QueueStrip({
                       value={edit.content}
                       onChange={(e) => setEdit({ ...edit, content: e.target.value })}
                     />
-                    <Button
+                    <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                       size="sm"
                       disabled={busy}
                       onClick={() => void finishEdit(true)}
                     >
                       {l('保存', 'Save')}
-                    </Button>
-                    <Button
+                    </v-button>
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                       size="sm"
-                      variant="ghost"
                       disabled={busy}
                       onClick={() => void finishEdit(false)}
                     >
                       {l('取消', 'Cancel')}
-                    </Button>
+                    </v-button>
                   </>
                 ) : (
                   <>
@@ -184,19 +182,17 @@ export function QueueStrip({
                     ) : (
                       <>
                         {insert && !paused && (
-                          <Button
+                          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                             size="sm"
-                            variant="ghost"
                             disabled={locked}
                             onClick={() => void update('insert', { id: item.id })}
                           >
                             {l('中断并继续', 'Interrupt & send')}
-                          </Button>
+                          </v-button>
                         )}
                         {actualIndex > (queue?.sending ? 1 : 0) && (
-                          <Button
+                          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                             size="sm"
-                            variant="ghost"
                             disabled={busy || !!edit}
                             aria-label={l('上移', 'Move up')}
                             onClick={() =>
@@ -204,12 +200,11 @@ export function QueueStrip({
                             }
                           >
                             ↑
-                          </Button>
+                          </v-button>
                         )}
                         {onWithdrawServerItem && (
-                          <Button
+                          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                             size="sm"
-                            variant="ghost"
                             disabled={busy || !!edit}
                             aria-label={l('撤回至输入框', 'Withdraw to input')}
                             title={l('撤回至输入框', 'Withdraw to input')}
@@ -220,11 +215,10 @@ export function QueueStrip({
                             }}
                           >
                             {l('撤回', 'To input')}
-                          </Button>
+                          </v-button>
                         )}
-                        <Button
+                        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                           size="sm"
-                          variant="ghost"
                           disabled={locked || !!edit}
                           onClick={async () => {
                             const wasPaused = Boolean(paused)
@@ -237,16 +231,15 @@ export function QueueStrip({
                           }}
                         >
                           {l('编辑', 'Edit')}
-                        </Button>
-                        <Button
+                        </v-button>
+                        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                           size="sm"
-                          variant="ghost"
                           disabled={busy || !!edit}
                           aria-label={l('移除消息', 'Remove message')}
                           onClick={() => void update('delete', { id: item.id })}
                         >
                           ×
-                        </Button>
+                        </v-button>
                       </>
                     )}
                   </>
@@ -270,32 +263,29 @@ export function QueueStrip({
                     {opt.errorMessage || l('入队失败', 'Failed')}
                   </span>
                   {onRetryOptimistic && (
-                    <Button
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                       size="sm"
-                      variant="ghost"
                       onClick={() => onRetryOptimistic(opt.clientMessageId)}
                     >
                       {l('重试', 'Retry')}
-                    </Button>
+                    </v-button>
                   )}
                   {onWithdrawOptimistic && (
-                    <Button
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                       size="sm"
-                      variant="ghost"
                       onClick={() => onWithdrawOptimistic(opt.clientMessageId)}
                     >
                       {l('退回输入框', 'Return to input')}
-                    </Button>
+                    </v-button>
                   )}
                   {onDismissOptimistic && (
-                    <Button
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                       size="sm"
-                      variant="ghost"
                       aria-label={l('移除消息', 'Remove message')}
                       onClick={() => onDismissOptimistic(opt.clientMessageId)}
                     >
                       ×
-                    </Button>
+                    </v-button>
                   )}
                 </>
               ) : (
@@ -304,11 +294,11 @@ export function QueueStrip({
             </div>
           ))}
           {items.length > 3 && (
-            <Button size="sm" variant="ghost" onClick={() => expand(!expanded)}>
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => expand(!expanded)}>
               {expanded
                 ? l('收起', 'Collapse')
                 : l('还有 ' + (items.length - 3) + ' 条', items.length - 3 + ' more')}
-            </Button>
+            </v-button>
           )}
         </section>
       )}
