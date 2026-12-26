@@ -3133,6 +3133,10 @@
   transition: background var(--motion-fast) var(--ease-ui);
 }
 
+.task-archive__row[data-archive-row] {
+  flex-wrap: wrap;
+}
+
 .task-archive__row:last-child {
   border-bottom: 0;
 }
@@ -3169,7 +3173,8 @@
 }
 
 .task-archive__title-btn {
-  flex: 1;
+  flex: 1 1 10rem;
+  justify-content: flex-start;
   min-width: 0;
   display: inline-flex;
   align-items: center;
@@ -3225,7 +3230,9 @@
 }
 
 .task-archive__meta {
-  flex: none;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3251,7 +3258,8 @@
 }
 
 .task-archive__actions {
-  flex: none;
+  margin-inline-start: auto;
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: 4px;
