@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { promisify } from 'node:util'
 import {
   createHarborError,
   hostKey,
@@ -8,13 +10,19 @@ import {
   resolveBotDelegation,
   resourceHost,
   RPC_METHOD,
+  sliceUtf16Safe,
   truncateUtf16Safe,
   type SessionRecord,
-  type WorkerDispatch
+  type WorkerDispatch,
+  type WorkerFailureReason
 } from '@harbor/contracts'
+import { DEFAULT_DISPATCH_READ_LIMIT, MAX_DISPATCH_PAGE_LIMIT, workerDirectory } from '@harbor/core'
 import {
   asNonEmptyString,
+  asOptionalBoolean,
+  asOptionalInt,
   asOptionalString,
+  asOptionalStringArray,
   fromResult,
   rpcErr,
   rpcOk,
@@ -22,6 +30,99 @@ import {
   type RpcCallContext,
   type RpcMethodTable
 } from './rpc-helpers.js'
+
+const execFileAsync = promisify(execFile)
+const MAX_CHANGED_FILES = 100
+
+function resolveFailureReason(d: WorkerDispatch): WorkerFailureReason | null {
+  if (d.failureReason) return d.failureReason
+  if (d.status === 'interrupted') return 'interrupted'
+  if (d.status === 'failed') return 'execution_error'
+  return null
+}
+
+async function readGitChangedFiles(cwd: string): Promise<string[] | undefined> {
+  if (!cwd || !cwd.trim()) return undefined
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['-C', cwd, 'status', '--porcelain', '-uall', '--ignore-submodules=none'],
+      { timeout: 1500, maxBuffer: 256 * 1024 }
+    )
+    const seen = new Set<string>()
+    for (const rawLine of stdout.split('\n')) {
+      if (rawLine.length < 4) continue
+      let filePath = rawLine.slice(3).trim()
+      const renameIdx = filePath.indexOf(' -> ')
+      if (renameIdx !== -1 && /^(R|C)/.test(rawLine)) {
+        filePath = filePath.slice(renameIdx + 4).trim()
+      }
+      if (filePath.startsWith('"') && filePath.endsWith('"') && filePath.length >= 2) {
+        filePath = filePath.slice(1, -1)
+      }
+      if (filePath) {
+        seen.add(filePath)
+        if (seen.size >= MAX_CHANGED_FILES) break
+      }
+    }
+    return [...seen]
+  } catch {
+    return undefined
+  }
+}
+
+function formatRemoteSummaryText(
+  reply: string,
+  dispatchId: string,
+  offset?: number,
+  limit?: number
+): {
+  readonly assistantReply: string
+  readonly totalChars: number
+  readonly truncated: boolean
+  readonly offset?: number
+  readonly limit?: number
+  readonly nextOffset?: number | null
+} {
+  const minLimit = offset !== undefined ? 1 : 256
+  const maxChars = Math.min(
+    MAX_DISPATCH_PAGE_LIMIT,
+    Math.max(minLimit, limit ?? DEFAULT_DISPATCH_READ_LIMIT)
+  )
+  const totalChars = reply.length
+  if (offset !== undefined) {
+    const safeStart = Math.max(0, Math.min(offset, totalChars))
+    const sliced = sliceUtf16Safe(reply.slice(safeStart), maxChars)
+    const nextOffset = safeStart + sliced.length < totalChars ? safeStart + sliced.length : null
+    return {
+      assistantReply: sliced,
+      totalChars,
+      truncated: safeStart > 0 || nextOffset !== null,
+      offset: safeStart,
+      limit: maxChars,
+      nextOffset
+    }
+  }
+  if (totalChars <= maxChars) {
+    return { assistantReply: reply, totalChars, truncated: false }
+  }
+  const headBudget = Math.max(64, Math.floor((maxChars * 12) / 32) - 120)
+  const head = sliceUtf16Safe(reply, headBudget)
+  const placeholder = `\n\n...[Truncated ${totalChars} chars total. Read segments with: harbor worker read --dispatch ${dispatchId} --offset ${head.length} --limit ${DEFAULT_DISPATCH_READ_LIMIT} --json]...\n\n`
+  const tailBudget = Math.max(64, maxChars - head.length - placeholder.length - 16)
+  let tailStart = Math.max(head.length, totalChars - tailBudget)
+  const code = reply.charCodeAt(tailStart)
+  if (tailStart > 0 && code >= 0xdc00 && code <= 0xdfff) tailStart += 1
+  const tail = reply.slice(tailStart)
+  const omitted = Math.max(0, totalChars - head.length - tail.length)
+  const banner = `\n\n...[Truncated ${omitted} of ${totalChars} chars. Read middle segments with: harbor worker read --dispatch ${dispatchId} --offset ${head.length} --limit ${DEFAULT_DISPATCH_READ_LIMIT} --json]...\n\n`
+  return {
+    assistantReply: `${head}${banner}${tail}`,
+    totalChars,
+    truncated: true,
+    nextOffset: head.length
+  }
+}
 
 const ONE_HOP_LIMIT_MESSAGE = '受委派的子 Bot 会话不能再次向其他 Bot 转包委派（限 1 跳）'
 
@@ -138,14 +239,22 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
 
     if (method === RPC_METHOD.WORKER_LIST) {
       await ctx.deps.reconcileRemote?.()
+      const scopeParam = asOptionalString(params.scope)?.trim()
+      if (scopeParam !== undefined && scopeParam !== '' && scopeParam !== 'session' && scopeParam !== 'bot') {
+        return invalid('Invalid scope; expected "session" or "bot"')
+      }
+      const botScope = scopeParam === 'bot' || params.all === true
       const requestedWorkspace = asNonEmptyString(params.workspaceId)
-      const requestedBotId = asNonEmptyString(params.botId)
+      const parentBotId = parent ? sessionService.getSession(parent)?.botId ?? undefined : undefined
+      const requestedBotId =
+        asNonEmptyString(params.botId) ?? (botScope ? parentBotId : undefined)
+      const filterParent = botScope ? undefined : parent
       const localItems = sessionService
         .listSessions(requestedWorkspace)
         .filter(
           (s) =>
             s.createdByBotId &&
-            (!parent || s.createdBySessionId === parent) &&
+            (!filterParent || s.createdBySessionId === filterParent) &&
             (!requestedBotId || s.createdByBotId === requestedBotId) &&
             s.management !== 'archived'
         )
@@ -156,7 +265,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       const remoteItems = requestedWorkspace
         ? []
         : await Promise.all(
-            workers.remoteByParent(parent, requestedBotId).map(async (d) => ({
+            workers.remoteByParent(filterParent, requestedBotId).map(async (d) => ({
               session: await projectRemoteDelegatedSession(d),
               latest: d
             }))
@@ -164,63 +273,249 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       return rpcOk(id, [...remoteItems, ...localItems])
     }
 
+    if (method === RPC_METHOD.WORKER_STOP && (params.all === true || (!worker && Boolean(parent)))) {
+      if (!parent) return invalid('parentSessionId is required to stop active subtasks')
+      const parentSession = sessionService.getSession(parent)
+      if (!parentSession) {
+        return rpcErr(id, createHarborError('NOT_FOUND', `Session not found: ${parent}`))
+      }
+      if (source && parent !== source) {
+        return conflict('Only the originating Bot conversation may stop its subtasks')
+      }
+      const stoppedDispatches = workers.interruptByParent(parent)
+      const refreshedParent = sessionService.getSession(parent)
+      if (refreshedParent) {
+        ctx.deps.eventBus.publish({
+          kind: 'session',
+          payload: { type: 'session.updated', session: refreshedParent }
+        })
+      }
+      return rpcOk(id, {
+        parentSessionId: parent,
+        stoppedCount: stoppedDispatches.length,
+        dispatchIds: stoppedDispatches.map((item) => item.dispatchId)
+      })
+    }
+
     if (method === RPC_METHOD.WORKER_READ || method === RPC_METHOD.WORKER_WAIT) {
-      let d = workers.get(asNonEmptyString(params.dispatchId) ?? '')
-      if (!d || (worker && d.workerSessionId !== worker) || (parent && d.parentSessionId !== parent))
-        return invalid('Unknown dispatch')
-      const remoteHost = resourceHost(d.workerSessionId)
       const consume =
         source || (params.acknowledge === true && conn.clientKind === 'frontend' && !call.remote)
+      const rawOffset = params.offset !== undefined ? asOptionalInt(params.offset) : undefined
+      const rawLimit = params.limit !== undefined ? asOptionalInt(params.limit) : undefined
+      if (params.offset !== undefined && (rawOffset === undefined || rawOffset < 0)) {
+        return invalid('offset must be a non-negative integer')
+      }
+      if (params.limit !== undefined && (rawLimit === undefined || rawLimit < 1)) {
+        return invalid('limit must be a positive integer')
+      }
 
-      if (remoteHost) {
+      const readOneDispatch = async (
+        d: WorkerDispatch
+      ): Promise<
+        | { readonly ok: true; readonly value: Record<string, unknown> }
+        | { readonly ok: false; readonly error: import('@harbor/contracts').HarborError }
+      > => {
+        const remoteHost = resourceHost(d.workerSessionId)
+        const failureReason = resolveFailureReason(d)
+        const projectedDispatch: WorkerDispatch =
+          d.failureReason !== undefined ? d : { ...d, failureReason }
+
+        if (remoteHost) {
+          const parsedSummary = d.resultSummary
+            ? (JSON.parse(d.resultSummary) as Record<string, unknown>)
+            : undefined
+          const summary =
+            parsedSummary && typeof parsedSummary.assistantReply === 'string'
+              ? {
+                  ...parsedSummary,
+                  ...formatRemoteSummaryText(
+                    parsedSummary.assistantReply,
+                    d.dispatchId,
+                    rawOffset,
+                    rawLimit
+                  )
+                }
+              : parsedSummary
+          const ackSeq = d.finishedAtMs
+            ? Number.MAX_SAFE_INTEGER
+            : (d.endSeq ??
+              (typeof summary?.lastSeq === 'number' ? summary.lastSeq : undefined) ??
+              (d.status === 'waiting_input' ? d.startSeq : null))
+          if (consume && ackSeq) workers.outbox.consume(d.dispatchId, ackSeq)
+          return {
+            ok: true,
+            value: {
+              dispatch: projectedDispatch,
+              failureReason,
+              ...(summary ? { summary } : {})
+            }
+          }
+        }
+
+        const localSession = sessionService.getSession(d.workerSessionId)
+        const changedFiles =
+          method === RPC_METHOD.WORKER_READ &&
+          localSession?.cwd &&
+          localSession.workspaceId !== '__harbor_bots__'
+            ? await readGitChangedFiles(localSession.cwd)
+            : undefined
+
+        if (!d.startSeq) {
+          if (consume && d.endSeq) workers.outbox.consume(d.dispatchId, d.endSeq)
+          return {
+            ok: true,
+            value: {
+              dispatch: projectedDispatch,
+              failureReason,
+              ...(changedFiles !== undefined ? { changedFiles } : {})
+            }
+          }
+        }
+        const result = agentSupervisor.readDispatchSummary
+          ? agentSupervisor.readDispatchSummary(d.workerSessionId, {
+              fromSeq: d.startSeq,
+              throughSeq: d.endSeq ?? undefined,
+              dispatchId: d.dispatchId,
+              ...(rawOffset !== undefined ? { offset: rawOffset } : {}),
+              ...(rawLimit !== undefined ? { limit: rawLimit } : {})
+            })
+          : agentSupervisor.readLatestSummary(d.workerSessionId, d.endSeq ?? undefined)
+        if (!result.ok) return { ok: false, error: result.error }
+        if (consume) workers.outbox.consume(d.dispatchId, result.value.lastSeq)
+        return {
+          ok: true,
+          value: {
+            dispatch: projectedDispatch,
+            failureReason,
+            summary: result.value,
+            ...(changedFiles !== undefined ? { changedFiles } : {})
+          }
+        }
+      }
+
+      const waitOneDispatch = async (
+        initial: WorkerDispatch,
+        deadline: number
+      ): Promise<
+        | { readonly ok: true; readonly value: Record<string, unknown> }
+        | { readonly ok: false; readonly error: import('@harbor/contracts').HarborError }
+      > => {
+        let d: WorkerDispatch | undefined = initial
+        const remoteHost = resourceHost(d.workerSessionId)
+        if (remoteHost) {
+          await ctx.deps.reconcileRemote?.(d.dispatchId)
+          d = workers.get(d.dispatchId)
+          if (!d) return { ok: false, error: createHarborError('INVALID_ARGUMENT', 'Worker removed') }
+          while (!d.finishedAtMs && d.status !== 'uncertain' && d.status !== 'waiting_input' && d.status !== 'waiting_approval') {
+            if (Date.now() >= deadline) {
+              return {
+                ok: false,
+                error: createHarborError('TIMEOUT', 'Timed out waiting for delegated Bot')
+              }
+            }
+            await new Promise((r) =>
+              setTimeout(r, Math.min(400, Math.max(50, deadline - Date.now())))
+            )
+            await ctx.deps.reconcileRemote?.(d.dispatchId)
+            d = workers.get(d.dispatchId)
+            if (!d) return { ok: false, error: createHarborError('INVALID_ARGUMENT', 'Worker removed') }
+          }
+          return readOneDispatch(d)
+        }
+
+        if (!d.finishedAtMs && d.status !== 'uncertain') {
+          const remaining = Math.max(1, deadline - Date.now())
+          const wait = await agentSupervisor.waitForIdle(d.workerSessionId, {
+            afterSeq: d.beforeSeq,
+            timeoutMs: remaining
+          })
+          if (!wait.ok && wait.error.code !== 'BACKPRESSURE') {
+            return { ok: false, error: wait.error }
+          }
+          d = workers.get(d.dispatchId)
+          if (!d) return { ok: false, error: createHarborError('INVALID_ARGUMENT', 'Worker removed') }
+        }
+        return readOneDispatch(d)
+      }
+
+      const rawDispatchStr = asNonEmptyString(params.dispatchId)
+      const explicitList = asOptionalStringArray(params.dispatchIds)
+        ?.map((s) => s.trim())
+        .filter(Boolean)
+      const commaList =
+        !explicitList && rawDispatchStr && rawDispatchStr.includes(',')
+          ? rawDispatchStr
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined
+      const multiIds = explicitList ?? commaList
+      const waitAll = method === RPC_METHOD.WORKER_WAIT && params.all === true
+
+      if (waitAll || (method === RPC_METHOD.WORKER_WAIT && multiIds && multiIds.length > 0)) {
+        const timeout = Number(params.timeoutMs ?? 180000)
+        if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 180000) {
+          return invalid('timeoutMs must be 1..180000')
+        }
+        let targets: WorkerDispatch[] = []
+        if (waitAll) {
+          if (!parent) return invalid('parentSessionId is required for worker.wait --all')
+          targets = workers.unconsumedByParent(parent)
+        } else if (multiIds) {
+          const deduped = [...new Set(multiIds)]
+          const callerBotId = parent ? sessionService.getSession(parent)?.botId : undefined
+          for (const did of deduped) {
+            const found = workers.get(did)
+            if (
+              !found ||
+              (parent &&
+                found.parentSessionId !== parent &&
+                (!callerBotId || found.botId !== callerBotId))
+            ) {
+              return invalid(`Unknown dispatch: ${did}`)
+            }
+            targets.push(found)
+          }
+        }
+        if (targets.length === 0) {
+          return rpcOk(id, { items: [], allSettled: true })
+        }
+        const deadline = Date.now() + timeout
+        const settled = await Promise.all(targets.map((target) => waitOneDispatch(target, deadline)))
+        const firstError = settled.find((r) => !r.ok)
+        if (firstError && !firstError.ok) {
+          return rpcErr(id, firstError.error)
+        }
+        return rpcOk(id, {
+          items: settled.filter((r): r is { ok: true; value: Record<string, unknown> } => r.ok).map((r) => r.value),
+          allSettled: true
+        })
+      }
+
+      let d = workers.get(rawDispatchStr ?? '')
+      if (!d) return invalid('Unknown dispatch')
+      if (worker && d.workerSessionId !== worker) return invalid('Unknown dispatch')
+      if (parent && d.parentSessionId !== parent) {
+        const callerBotId = sessionService.getSession(parent)?.botId
+        if (!callerBotId || d.botId !== callerBotId) {
+          return invalid('Unknown dispatch')
+        }
+      }
+      if (method === RPC_METHOD.WORKER_WAIT) {
+        const timeout = Number(params.timeoutMs ?? 180000)
+        if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 180000) {
+          return invalid('timeoutMs must be 1..180000')
+        }
+        const waited = await waitOneDispatch(d, Date.now() + timeout)
+        return waited.ok ? rpcOk(id, waited.value) : rpcErr(id, waited.error)
+      }
+      if (resourceHost(d.workerSessionId)) {
         await ctx.deps.reconcileRemote?.(d.dispatchId)
         d = workers.get(d.dispatchId)
         if (!d) return invalid('Worker removed')
-        if (method === RPC_METHOD.WORKER_WAIT && !d.finishedAtMs && d.status !== 'uncertain' && d.status !== 'waiting_input') {
-          const timeout = Number(params.timeoutMs ?? 180000)
-          if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 180000)
-            return invalid('timeoutMs must be 1..180000')
-          const deadline = Date.now() + timeout
-          while (!d.finishedAtMs && d.status !== 'uncertain' && d.status !== 'waiting_input') {
-            if (Date.now() >= deadline) {
-              return rpcErr(id, createHarborError('TIMEOUT', 'Timed out waiting for delegated Bot'))
-            }
-            await new Promise((r) => setTimeout(r, Math.min(400, Math.max(50, deadline - Date.now()))))
-            await ctx.deps.reconcileRemote?.(d.dispatchId)
-            d = workers.get(d.dispatchId)
-            if (!d) return invalid('Worker removed')
-          }
-        }
-        const summary = d.resultSummary ? JSON.parse(d.resultSummary) : undefined
-        const ackSeq = d.finishedAtMs
-          ? Number.MAX_SAFE_INTEGER
-          : (d.endSeq ?? summary?.lastSeq ?? (d.status === 'waiting_input' ? d.startSeq : null))
-        if (consume && ackSeq) workers.outbox.consume(d.dispatchId, ackSeq)
-        return rpcOk(id, { dispatch: d, ...(summary ? { summary } : {}) })
       }
-
-      if (method === RPC_METHOD.WORKER_WAIT && !d.finishedAtMs && d.status !== 'uncertain') {
-        const timeout = Number(params.timeoutMs ?? 180000)
-        if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 180000)
-          return invalid('timeoutMs must be 1..180000')
-        const wait = await agentSupervisor.waitForIdle(d.workerSessionId, {
-          afterSeq: d.beforeSeq,
-          timeoutMs: timeout
-        })
-        if (!wait.ok) return rpcErr(id, wait.error)
-        d = workers.get(d.dispatchId)
-        if (!d) return invalid('Worker removed')
-      }
-      if (!d.startSeq) {
-        if (consume && d.endSeq) workers.outbox.consume(d.dispatchId, d.endSeq)
-        return rpcOk(id, { dispatch: d })
-      }
-      const result = agentSupervisor.readLatestSummary(d.workerSessionId, d.endSeq ?? undefined)
-      if (!result.ok) return rpcErr(id, result.error)
-      if (result.value.turnId && d.turnId && result.value.turnId !== d.turnId)
-        return invalid('Read original turn in Agent history')
-      if (consume) workers.outbox.consume(d.dispatchId, result.value.lastSeq)
-      return rpcOk(id, { dispatch: d, summary: result.value })
+      const readRes = await readOneDispatch(d)
+      return readRes.ok ? rpcOk(id, readRes.value) : rpcErr(id, readRes.error)
     }
 
     if (method === RPC_METHOD.WORKER_START) {
@@ -238,6 +533,79 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         if (workspaceId && resourceHost(workspaceId)) {
           return invalid('项目 Worker 仅限在当前 Bot 所在主机启动；跨主机协作请委派给目标主机上的 Bot')
         }
+        const useWorktree = asOptionalBoolean(params.worktree) === true
+        const requestedBranch = asOptionalString(params.branch)?.trim()
+        if (!useWorktree && requestedBranch) {
+          return invalid('--branch requires --worktree')
+        }
+        let effectiveCwd = params.cwd
+        let managedWorktree: import('@harbor/contracts').ManagedWorkerWorktree | undefined
+        if (useWorktree) {
+          if (!workspaceId || workspaceId === '__harbor_bots__') {
+            return invalid('Managed worktree requires a registered project workspaceId')
+          }
+          const baseProject = ctx.deps.workspaceService.get(workspaceId)
+          if (!baseProject) {
+            return rpcErr(id, createHarborError('NOT_FOUND', 'Workspace not found: ' + workspaceId))
+          }
+          if (!ctx.deps.workspaceService.createManagedWorkerWorktree) {
+            return rpcErr(
+              id,
+              createHarborError('UNAVAILABLE', 'Managed worktree service unavailable')
+            )
+          }
+          const requestId = asNonEmptyString(params.requestId) ?? id
+          const prior = workers.prior(parent, requestId)
+          if (prior) {
+            const existingSession = sessionService.getSession(prior.workerSessionId)
+            return rpcOk(id, {
+              ...(existingSession ? withApprovals(existingSession) : {}),
+              sessionId: prior.workerSessionId,
+              workerId: prior.workerSessionId,
+              dispatchId: prior.dispatchId,
+              dispatchStatus: prior.status
+            })
+          }
+          const parentSession = sessionService.getSession(parent)
+          if (
+            !parentSession?.botId ||
+            parentSession.management !== 'active' ||
+            !sessionService.acceptsRuntimeInput(parent)
+          ) {
+            return conflict('Worker requires an active Bot conversation')
+          }
+          try {
+            workers.checkCapacity(parentSession.botId, parent)
+          } catch (e) {
+            return conflict(e instanceof Error ? e.message : 'Cannot dispatch')
+          }
+          const wtRes = await ctx.deps.workspaceService.createManagedWorkerWorktree({
+            repoPath: baseProject.repoPath || baseProject.path,
+            ...(requestedBranch ? { branch: requestedBranch } : {}),
+            title: asOptionalString(params.title) ?? initialPrompt
+          })
+          if (!wtRes.ok) return rpcErr(id, wtRes.error)
+          managedWorktree = wtRes.value
+          if (params.cwd !== undefined && params.cwd !== baseProject.path) {
+            const subdir = asNonEmptyString(params.cwd)
+            if (!subdir) {
+              await ctx.deps.workspaceService
+                .cleanupManagedWorkerWorktree?.(managedWorktree)
+                .catch(() => {})
+              return invalid('Expected a valid relative working directory inside worktree')
+            }
+            try {
+              effectiveCwd = await workerDirectory(managedWorktree.path, subdir)
+            } catch {
+              await ctx.deps.workspaceService
+                .cleanupManagedWorkerWorktree?.(managedWorktree)
+                .catch(() => {})
+              return invalid('Invalid project working directory inside worktree')
+            }
+          } else {
+            effectiveCwd = managedWorktree.path
+          }
+        }
         const hasExplicitAgent =
           params.useDefaultAgent !== true &&
           Boolean(
@@ -245,15 +613,27 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
               asNonEmptyString(params.agent) ??
               asNonEmptyString(params.kind)
           )
-        return agents[RPC_METHOD.AGENT_CREATE]!({
+        const createRes = await agents[RPC_METHOD.AGENT_CREATE]!({
           ...call,
           params: {
             ...params,
+            ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
+            ...(managedWorktree ? { managedWorktree } : {}),
             ...(!hasExplicitAgent ? { useDefaultAgent: true } : {}),
             createdBySessionId: parent,
             mode: 'structured'
           }
         })
+        if (managedWorktree && createRes.error) {
+          await ctx.deps.workspaceService
+            .cleanupManagedWorkerWorktree?.(managedWorktree)
+            .catch(() => {})
+        }
+        return createRes
+      }
+
+      if (params.worktree !== undefined || params.branch !== undefined) {
+        return invalid('委派给其他 Bot 时运行在目标 Bot 目录，不接受 --worktree 或 --branch 参数')
       }
 
       if (
@@ -486,7 +866,13 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
           return conflict(e instanceof Error ? e.message : '远端停止失败')
         }
         const active = workers.open(worker)
-        if (active) workers.resolve(active.dispatchId, true)
+        if (active) {
+          if (!source) {
+            workers.syncRemote(active.dispatchId, { status: 'interrupted' })
+          } else {
+            workers.resolve(active.dispatchId, true)
+          }
+        }
         return rpcOk(id, { sessionId: worker, sent: true })
       }
       const content = asNonEmptyString(params.content)
@@ -579,8 +965,21 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       })
     }
 
-    if (!worker || (!session?.createdByBotId && !session?.delegatedFrom) || (parent && session.createdBySessionId !== parent))
+    if (!worker || (!session?.createdByBotId && !session?.delegatedFrom)) {
       return invalid('Unknown Worker')
+    }
+    if (parent && session.createdBySessionId !== parent) {
+      const parentBotId = sessionService.getSession(parent)?.botId
+      if (!parentBotId || session.createdByBotId !== parentBotId) {
+        return invalid('Unknown Worker')
+      }
+      if (
+        (method === RPC_METHOD.WORKER_SEND || method === RPC_METHOD.WORKER_STOP) &&
+        (workers.open(worker) || (session.activity && session.activity !== 'idle'))
+      ) {
+        return conflict('Worker currently has an unfinished dispatch in another conversation')
+      }
+    }
     if (method === RPC_METHOD.WORKER_SET_KEEP_ALIVE) {
       if (typeof params.keepAlive !== 'boolean' || source) return invalid('User setting required')
       return fromResult(id, await sessionService.setKeepAlive(worker, params.keepAlive))

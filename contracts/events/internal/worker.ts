@@ -8,6 +8,13 @@ export type DispatchStatus =
   | 'interrupted'
   | 'uncertain'
 
+export type WorkerFailureReason =
+  | 'timeout'
+  | 'approval_timeout'
+  | 'daemon_restart'
+  | 'interrupted'
+  | 'execution_error'
+
 export interface WorkerDispatch {
   dispatchId: string
   workerSessionId: string
@@ -23,6 +30,7 @@ export interface WorkerDispatch {
   startSeq: number | null
   endSeq: number | null
   errorMessage: string | null
+  failureReason?: WorkerFailureReason | null
   resultSummary?: string | null
   createdAtMs: number
   startedAtMs: number | null

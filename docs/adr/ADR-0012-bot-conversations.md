@@ -12,7 +12,7 @@ Bot 持有人格、长期记忆、Home 和新会话的默认执行配置，可�
 
 SQLite 升级在同一事务中补齐旧主会话缺失的 bot_id，移除 bots.main_session_id 及其索引，保留原会话 ID 和引用。仅当事件连续且没有对话内容时才允许旧空会话首次启动。无法续聊的历史保留查阅。升级前应停机备份数据库及 WAL，回滚旧服务需恢复升级前备份。先更新控制端，旧前端依赖 mainSessionId。
 
-Worker 是真实项目中的独立 Session。createdByBotId 和 createdBySessionId 保存发起来源，不授予权限。新建时校验来源仍属于同一 Bot 和有效项目。旧记录不推测父会话。父会话或 Bot 移除后保留来源 ID 和项目工作记录，不级联终止、转移或删除 Worker。Worker 的输入、审批、归档和删除一律按自身 ID 处理。
+Worker 是真实项目中的独立 Session。`createdByBotId` 和 `createdBySessionId` 保存发起来源；同一 `ownerBotId` 可跨对话查询（`harbor worker list --scope bot`）、复用无活跃派发单的自有空闲 Worker 并执行休眠/归档，但严禁越权触碰用户手动创建的会话或其他 Bot 的会话。新建时校验来源仍属于同一 Bot 和有效项目。旧记录不推测父会话。对父会话执行 Stop / Interrupt（或在等待回调期点击「停止在途子任务 (N)」）默认级联中断该父会话名下所有未完结子派发单（收口为 `interrupted` 并静默消费回调，不反向唤醒父会话）；父会话归档或删除时自动级联归档其名下无活跃派发单的子 Worker（保留来源 ID 与项目历史记录，不物理删除代码；若绑定了干净且无未合入提交的受管临时 worktree 则自动回收目录）。Worker 的输入、原生工具审批与永久删除仍按自身 ID 独立处理。
 
 ## 2026-12-17 任务和交付
 

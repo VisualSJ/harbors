@@ -808,6 +808,7 @@ function ReplyMetaBar({
 
 export interface TurnViewProps {
   readonly onOpenWorker?: () => void
+  readonly resolveWorkerAction?: (worker: string) => (() => void) | undefined
   readonly sessionId?: string
   readonly active: boolean
   readonly turn: AgentTurnModel
@@ -822,6 +823,7 @@ export interface TurnViewProps {
 
 export function TurnView({
   onOpenWorker,
+  resolveWorkerAction,
   sessionId,
   active,
   turn,
@@ -992,20 +994,48 @@ export function TurnView({
     <ResourceContext.Provider value={sessionId ? resources : undefined}>
     <article data-history-row data-turn-id={turn.turnId} className="hb-chat__turn">
       {turn.workerNotice &&
-        (onOpenWorker ? (
-          <button
-            type="button"
-            className="hb-chat__system hb-chat__worker-notice"
-            onClick={onOpenWorker}
-          >
-            <span>{t(`chat.worker.${turn.workerNotice.outcome}`, { title: turn.workerNotice.title })}</span>
-            <span className="hb-chat__worker-notice-cta">{t('chat.openWorker')}</span>
-          </button>
-        ) : (
-          <div className="hb-chat__system">
-            {t(`chat.worker.${turn.workerNotice.outcome}`, { title: turn.workerNotice.title })}
-          </div>
-        ))}
+        (turn.workerNotice.batch && turn.workerNotice.batch.length > 1
+          ? turn.workerNotice.batch.map((entry) => {
+              const openEntry = resolveWorkerAction?.(entry.worker)
+              return openEntry ? (
+                <button
+                  key={`${entry.dispatchId ?? entry.worker}:${entry.seq}`}
+                  type="button"
+                  className="hb-chat__system hb-chat__worker-notice"
+                  onClick={openEntry}
+                >
+                  <span>{t(`chat.worker.${entry.outcome}`, { title: entry.title })}</span>
+                  <span className="hb-chat__worker-notice-cta">{t('chat.openWorker')}</span>
+                </button>
+              ) : (
+                <div
+                  key={`${entry.dispatchId ?? entry.worker}:${entry.seq}`}
+                  className="hb-chat__system"
+                >
+                  {t(`chat.worker.${entry.outcome}`, { title: entry.title })}
+                </div>
+              )
+            })
+          : onOpenWorker ? (
+              <button
+                type="button"
+                className="hb-chat__system hb-chat__worker-notice"
+                onClick={onOpenWorker}
+              >
+                <span>
+                  {t(`chat.worker.${turn.workerNotice.outcome}`, {
+                    title: turn.workerNotice.title
+                  })}
+                </span>
+                <span className="hb-chat__worker-notice-cta">{t('chat.openWorker')}</span>
+              </button>
+            ) : (
+              <div className="hb-chat__system">
+                {t(`chat.worker.${turn.workerNotice.outcome}`, {
+                  title: turn.workerNotice.title
+                })}
+              </div>
+            ))}
       {turn.userPrompt || turn.attachments?.length ? (
         <div className="hb-chat__user-turn">
           <div className="hb-chat__user-bubble">

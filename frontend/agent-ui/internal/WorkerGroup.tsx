@@ -10,6 +10,7 @@ export function groupWorkers(sessions: readonly SessionRecord[]) {
     const ended =
       s.dispatchStatus === 'completed' ||
       s.dispatchStatus === 'interrupted' ||
+      (s.dispatchStatus === 'failed' && s.status === 'dormant' && !s.pendingApprovalCount) ||
       (!s.dispatchStatus && ['dormant', 'exited'].includes(s.status))
     if (ended && !s.keepAlive && !['running', 'waiting_input', 'waiting_approval'].includes(s.status))
       finished.push(s)

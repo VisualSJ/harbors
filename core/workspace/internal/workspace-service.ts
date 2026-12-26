@@ -4,10 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHarborError, err, isScopeIconKey, ok } from '@harbor/contracts'
 import type {
+  CreateManagedWorkerWorktreeInput,
   IEventBus,
   ISessionStorage,
   IWorkspaceService,
+  ManagedWorkerWorktree,
   Result,
+  SessionId,
   UpdateWorkspaceInput,
   WorkspaceId,
   WorkspaceInfo,
@@ -21,6 +24,7 @@ import {
   runGit
 } from './git-helpers.js'
 import { destroyWorktree } from './destroy.js'
+import { isDangerousWorktreeRemovalPath } from './removal-safety.js'
 import type { RuntimeDiagnostics } from '../../event-bus/index.js'
 
 export interface WorkspaceServiceOptions {
@@ -40,6 +44,24 @@ function sanitizeSegment(input: string): string | null {
   const slug = trimmed.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
   if (slug === '' || slug === '.' || slug === '..') return null
   return slug
+}
+
+function sanitizeBranchName(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^\/+|\/+$/g, '')
+  if (!trimmed || trimmed.includes('..') || trimmed.includes('\\') || trimmed.includes('\0') || trimmed.startsWith('-')) {
+    return null
+  }
+  const parts = trimmed
+    .split('/')
+    .map((p) =>
+      p
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .replace(/\.lock$/i, '')
+    )
+    .filter((p) => p.length > 0 && p !== '.' && p !== '..')
+  if (parts.length === 0) return null
+  return parts.join('/')
 }
 
 async function pathExists(targetPath: string): Promise<boolean> {
@@ -95,11 +117,16 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
       const gitRepo = await isGitRepo(resolvedPath)
       if (!gitRepo.ok) return gitRepo
       const branch = gitRepo.value ? await getCurrentBranch(resolvedPath) : 'main'
+      const realResolved = await fs.realpath(resolvedPath).catch(() => resolvedPath)
       let isMainWorktree = true
       if (gitRepo.value) {
         const worktrees = await listGitWorktrees(resolvedPath)
         if (worktrees.length > 0 && worktrees[0] !== undefined) {
-          isMainWorktree = path.resolve(worktrees[0]) === resolvedPath
+          const firstWorktree = worktrees[0]
+          const firstReal = await fs
+            .realpath(firstWorktree)
+            .catch(() => path.resolve(firstWorktree))
+          isMainWorktree = firstReal === realResolved
         }
       }
 
@@ -254,6 +281,207 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
           eventBus.publish({ kind: 'workspace', payload: { type: 'workspace.removed', workspaceId: workspace.workspaceId } })
         }
       }
+    },
+
+    async createManagedWorkerWorktree(
+      input: CreateManagedWorkerWorktreeInput
+    ): Promise<Result<ManagedWorkerWorktree>> {
+      if (!input.repoPath || input.repoPath.trim() === '') {
+        return err(createHarborError('INVALID_ARGUMENT', 'repoPath must not be empty'))
+      }
+      const resolvedRepo = path.resolve(input.repoPath)
+      try {
+        const stat = await fs.stat(resolvedRepo)
+        if (!stat.isDirectory()) {
+          return err(
+            createHarborError('INVALID_ARGUMENT', `repoPath is not a directory: ${resolvedRepo}`)
+          )
+        }
+      } catch {
+        return err(createHarborError('NOT_FOUND', `repoPath does not exist: ${resolvedRepo}`))
+      }
+
+      const gitRepo = await isGitRepo(resolvedRepo)
+      if (!gitRepo.ok) return gitRepo
+      if (!gitRepo.value) {
+        return err(
+          createHarborError(
+            'INVALID_ARGUMENT',
+            'A Git repository is required to create a managed Worker worktree'
+          )
+        )
+      }
+
+      const commit = await runGit(resolvedRepo, ['rev-parse', '--verify', 'HEAD^{commit}'])
+      if (!commit.ok) {
+        return err(
+          createHarborError('CONFLICT', 'Cannot resolve HEAD commit for worktree: ' + commit.stderr)
+        )
+      }
+      const baseCommit = commit.stdout.trim()
+
+      const shortId = randomUUID().slice(0, 8)
+      const explicitBranch = input.branch?.trim()
+      let branchName: string
+      let dirName: string
+      if (explicitBranch) {
+        const cleanBranch = sanitizeBranchName(explicitBranch)
+        if (!cleanBranch) {
+          return err(
+            createHarborError('INVALID_ARGUMENT', `Invalid --branch name: "${explicitBranch}"`)
+          )
+        }
+        const refCheck = await runGit(resolvedRepo, ['check-ref-format', '--branch', cleanBranch])
+        if (!refCheck.ok) {
+          return err(
+            createHarborError('INVALID_ARGUMENT', `Invalid Git branch name: "${explicitBranch}"`)
+          )
+        }
+        branchName = cleanBranch
+        const slug =
+          sanitizeSegment(cleanBranch.replace(/\//g, '-').slice(0, 40)) ?? 'worker'
+        dirName = `wt-${slug}-${shortId}`
+      } else {
+        const titleSlug = input.title
+          ? sanitizeSegment(input.title.slice(0, 32))
+          : null
+        dirName = titleSlug ? `wt-${titleSlug}-${shortId}` : `wt-${shortId}`
+        branchName = `harbor/${dirName}`
+      }
+
+      const repoSlug = sanitizeSegment(path.basename(resolvedRepo)) ?? 'repo'
+      const repoWorktreesDir = path.resolve(worktreesRoot, repoSlug)
+      const targetPath = path.resolve(repoWorktreesDir, dirName)
+      if (await pathExists(targetPath)) {
+        return err(
+          createHarborError('CONFLICT', `Worktree target already exists: ${targetPath}`)
+        )
+      }
+
+      await fs.mkdir(repoWorktreesDir, { recursive: true })
+      const branchExists = await runGit(resolvedRepo, [
+        'show-ref',
+        '--verify',
+        '--quiet',
+        `refs/heads/${branchName}`
+      ])
+      const args = branchExists.ok
+        ? ['worktree', 'add', '--', targetPath, branchName]
+        : ['worktree', 'add', '-b', branchName, '--', targetPath, baseCommit]
+      const added = await runGit(resolvedRepo, args)
+      if (!added.ok) {
+        return err(
+          createHarborError(
+            'CONFLICT',
+            `Failed to create Git worktree: ${added.stderr.trim() || 'git worktree add failed'}`
+          )
+        )
+      }
+      const headRes = await runGit(targetPath, ['rev-parse', '--verify', 'HEAD^{commit}'])
+      const effectiveBaseCommit = headRes.ok ? headRes.stdout.trim() : baseCommit
+      const realTarget = await fs.realpath(targetPath).catch(() => targetPath)
+
+      return ok({
+        path: realTarget,
+        branch: branchName,
+        repoPath: resolvedRepo,
+        baseCommit: effectiveBaseCommit
+      })
+    },
+
+    async cleanupManagedWorkerWorktree(
+      worktree: ManagedWorkerWorktree,
+      excludeSessionId?: SessionId
+    ): Promise<{ readonly removed: boolean; readonly reason?: string }> {
+      if (!worktree?.path || !worktree?.repoPath) {
+        return { removed: false, reason: 'invalid_metadata' }
+      }
+      if (!(await pathExists(worktree.path))) {
+        return { removed: true }
+      }
+      let rootReal: string
+      let targetReal: string
+      let repoReal: string
+      try {
+        rootReal = await fs.realpath(worktreesRoot)
+        targetReal = await fs.realpath(worktree.path)
+        repoReal = await fs.realpath(worktree.repoPath)
+      } catch {
+        return { removed: false, reason: 'path_unresolvable' }
+      }
+
+      if (
+        isDangerousWorktreeRemovalPath(targetReal, repoReal, homeDir) ||
+        path.dirname(path.dirname(targetReal)) !== rootReal
+      ) {
+        return { removed: false, reason: 'unsafe_path' }
+      }
+
+      // Never remove a worktree that is registered as a standalone project or still referenced by another active session.
+      const registeredAsWorkspace = storage.listWorkspaces().some((ws) => {
+        const p = path.resolve(ws.path)
+        return p === targetReal || p === path.resolve(worktree.path)
+      })
+      if (registeredAsWorkspace) {
+        return { removed: false, reason: 'registered_workspace' }
+      }
+      const inUseByOtherSession = storage.listSessions().some((s) => {
+        if (s.sessionId === excludeSessionId || s.management === 'archived') return false
+        const cwd = path.resolve(s.cwd)
+        return (
+          cwd === targetReal ||
+          cwd.startsWith(targetReal + path.sep) ||
+          s.launch?.managedWorktree?.path === worktree.path ||
+          s.launch?.managedWorktree?.path === targetReal
+        )
+      })
+      if (inUseByOtherSession) {
+        return { removed: false, reason: 'in_use' }
+      }
+
+      const registeredTrees = await listGitWorktrees(repoReal)
+      if (!registeredTrees.includes(targetReal) || registeredTrees[0] === targetReal) {
+        return { removed: false, reason: 'not_linked_worktree' }
+      }
+
+      // 1. Must have zero uncommitted / staged / untracked changes (excluding gitignored files so normal tools don't block clean GC, while untracked files are protected by -uall).
+      const status = await runGit(targetReal, [
+        'status',
+        '--porcelain',
+        '-uall',
+        '--ignore-submodules=none'
+      ])
+      if (!status.ok || status.stdout.trim().length > 0) {
+        return { removed: false, reason: 'dirty_working_tree' }
+      }
+
+      // 2. Must have zero unique unmerged commits (either still at baseCommit, or already merged into main repo HEAD).
+      const head = await runGit(targetReal, ['rev-parse', '--verify', 'HEAD^{commit}'])
+      if (!head.ok) {
+        return { removed: false, reason: 'head_unresolvable' }
+      }
+      const headCommit = head.stdout.trim()
+      if (headCommit !== worktree.baseCommit) {
+        const mergedIntoRepoHead = await runGit(repoReal, [
+          'merge-base',
+          '--is-ancestor',
+          headCommit,
+          'HEAD'
+        ])
+        if (!mergedIntoRepoHead.ok) {
+          return { removed: false, reason: 'unmerged_commits' }
+        }
+      }
+
+      const removed = await runGit(repoReal, ['worktree', 'remove', '--', targetReal])
+      if (!removed.ok) {
+        return { removed: false, reason: 'git_worktree_remove_failed' }
+      }
+      if (worktree.branch) {
+        // Safe '-d' (never '-D') deletes the temporary branch only when Git confirms no unmerged commits remain.
+        await runGit(repoReal, ['branch', '-d', '--', worktree.branch]).catch(() => {})
+      }
+      return { removed: true }
     }
   }
 }

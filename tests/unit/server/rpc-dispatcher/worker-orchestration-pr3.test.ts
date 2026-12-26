@@ -1,0 +1,820 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import {
+  hostKey,
+  ok,
+  RPC_METHOD,
+  type AgentEvent,
+  type IAgentAdapter,
+  type IAgentRegistry,
+  type IPtyRuntime,
+  type SessionRecord,
+  type TaskRecord
+} from '@harbor/contracts'
+import {
+  createAgentSupervisor,
+  createBotService,
+  createEventBus,
+  createSessionService,
+  createSqliteStorage,
+  createTaskService,
+  createWorkerService,
+  createWorkspaceService
+} from '@harbor/core'
+import { createRpcDispatcher, type DispatcherConnection } from '../../../../server/rpc-dispatcher/index.js'
+
+const REMOTE_HOST = 'f'.repeat(64)
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  return dir
+}
+
+function initGitRepo(repoDir: string): void {
+  mkdirSync(repoDir, { recursive: true })
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir })
+  execFileSync('git', ['config', 'user.email', 'test@harbors.local'], { cwd: repoDir })
+  execFileSync('git', ['config', 'user.name', 'Harbor Test'], { cwd: repoDir })
+  writeFileSync(join(repoDir, 'index.ts'), 'export const v = 1\n', 'utf8')
+  execFileSync('git', ['add', 'index.ts'], { cwd: repoDir })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+}
+
+function makeConn(
+  id: string,
+  opts: {
+    kind?: 'frontend' | 'cli'
+    managedAgent?: boolean
+    managedSessionId?: string
+  } = {}
+): DispatcherConnection {
+  const kind = opts.kind ?? 'frontend'
+  return {
+    id,
+    clientKind: kind,
+    transport: kind === 'cli' ? 'unix' : 'ws',
+    capabilities: [],
+    ...(opts.managedAgent ? { managedAgent: true } : {}),
+    ...(opts.managedSessionId ? { managedSessionId: opts.managedSessionId } : {}),
+    sendFrame: () => true,
+    sendEvent: () => true,
+    sendPtyData: () => true,
+    close: () => {}
+  }
+}
+
+describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, task inheritance, worktrees & same-Bot cross-chat ops', () => {
+  function setupFixture() {
+    const rootDir = makeTempDir('hb-pr3-rpc-')
+    const repoDir = join(rootDir, 'project-repo')
+    const unregisteredDir = join(rootDir, 'unregistered-repo')
+    initGitRepo(repoDir)
+    initGitRepo(unregisteredDir)
+
+    const dbPath = join(rootDir, 'state.db')
+    const storage = createSqliteStorage(dbPath)
+    onTestFinished(() => storage.close())
+    const eventBus = createEventBus()
+    const ptyStub = {
+      listSessionIds: () => [],
+      onData: () => () => {},
+      onExit: () => () => {}
+    } as unknown as IPtyRuntime
+
+    const tasks = createTaskService(join(rootDir, 'tasks.db'), { nodeId: 'a'.repeat(64) })
+    onTestFinished(() => tasks.close())
+    const workers = createWorkerService(dbPath, eventBus)
+    onTestFinished(() => workers.close())
+
+    let onArchived = (_s: SessionRecord) => {}
+    const sessionService = createSessionService({
+      storage,
+      eventBus,
+      ptyRuntime: ptyStub,
+      archiveBlocker: (id) => workers.archiveBlocker(id),
+      onSessionArchived: (s) => onArchived(s)
+    })
+    onTestFinished(() => sessionService.dispose())
+
+    const workspaceService = createWorkspaceService({
+      storage,
+      eventBus,
+      worktreesRoot: join(rootDir, 'worktrees'),
+      removalsDir: join(rootDir, 'removals'),
+      closeSession: async (id) => {
+        const res = await sessionService.stopSession(id)
+        return res.ok ? ok(undefined) : res
+      }
+    })
+    onArchived = (s) => {
+      if (s.launch?.managedWorktree) {
+        void workspaceService.cleanupManagedWorkerWorktree?.(s.launch.managedWorktree, s.sessionId)
+      }
+    }
+
+    const spawnedEnvs = new Map<string, Readonly<Record<string, string>> | undefined>()
+    const emitters = new Map<string, (ev: AgentEvent) => void>()
+    const interruptedSessions: string[] = []
+    let autoCompleteTurns = true
+    let customReplyGenerator: ((sessionId: string, prompt: string) => string[]) | undefined
+
+    const adapter: IAgentAdapter = {
+      kind: 'codex',
+      supportsStructured: true,
+      manifest: {
+        kind: 'codex',
+        displayName: 'Codex',
+        description: 'Codex',
+        defaultCommand: 'codex',
+        supportsStructured: true,
+        supportsPty: false,
+        supportsResume: true,
+        supportsInterrupt: true,
+        source: 'builtin'
+      },
+      async spawnStructured(opts) {
+        spawnedEnvs.set(opts.sessionId, opts.env)
+        let listener: ((ev: AgentEvent) => void) | undefined
+        let turnSeq = 0
+        return ok({
+          sessionId: opts.sessionId,
+          agentKind: 'codex',
+          onEvent(fn) {
+            listener = fn
+            emitters.set(opts.sessionId, fn)
+            fn({
+              type: 'agent.session_bound',
+              externalSessionId: `ext_${opts.sessionId}`,
+              resumable: true,
+              title: 'Auto adapter bound title that must not clobber explicit --title'
+            })
+            return () => {
+              if (listener === fn) listener = undefined
+              emitters.delete(opts.sessionId)
+            }
+          },
+          async sendTurn(content, turnOpts) {
+            if (turnOpts?.interrupt && !content.trim()) {
+              interruptedSessions.push(opts.sessionId)
+              listener?.({ type: 'turn.finished', turnId: `t_${turnSeq}`, outcome: 'interrupted' })
+              listener?.({ type: 'session.status', status: 'idle' })
+              return ok(undefined)
+            }
+            turnSeq += 1
+            const tid = `t_${turnSeq}`
+            listener?.({ type: 'turn.started', turnId: tid, userPrompt: content })
+            if (autoCompleteTurns) {
+              const deltas = customReplyGenerator?.(opts.sessionId, content) ?? [`reply:${tid}`]
+              for (let i = 0; i < deltas.length; i++) {
+                listener?.({
+                  type: 'message.delta',
+                  turnId: tid,
+                  messageId: `m_${tid}_${i}`,
+                  role: 'assistant',
+                  delta: deltas[i]!
+                })
+              }
+              listener?.({ type: 'turn.finished', turnId: tid, outcome: 'completed' })
+              listener?.({ type: 'session.status', status: 'idle' })
+            }
+            return ok(undefined)
+          },
+          async resolveApproval() {
+            return ok(undefined)
+          },
+          async stop() {
+            interruptedSessions.push(opts.sessionId)
+            return ok(undefined)
+          }
+        })
+      }
+    }
+
+    const registry: IAgentRegistry = {
+      register: () => {},
+      unregister: () => false,
+      getAdapter: (k) => (k === 'codex' ? adapter : undefined),
+      listKinds: () => ['codex'],
+      listManifests: () => [adapter.manifest],
+      catalog: async () => [{ ...adapter.manifest, resolvedBinaryPath: '/bin/codex', installed: true }],
+      detector: { detectFromProcess: () => null },
+      hookBridge: { parseHook: () => [] }
+    }
+
+    const resolveTaskId = ({
+      sessionId,
+      createdBySessionId
+    }: {
+      readonly sessionId: string
+      readonly createdBySessionId?: string | null
+    }) => {
+      const localNid = tasks.getNodeId()
+      const matches = (t: TaskRecord, sid: string) => {
+        if (t.archived) return false
+        const ids = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
+        const qual = localNid ? hostKey(localNid, sid) : undefined
+        return (
+          t.launchSessionId === sid ||
+          ids.includes(sid) ||
+          (qual !== undefined && ids.includes(qual))
+        )
+      }
+      const all = tasks.list()
+      return (
+        all.find((t) => matches(t, sessionId))?.id ??
+        (createdBySessionId ? all.find((t) => matches(t, createdBySessionId))?.id : undefined)
+      )
+    }
+
+    const supervisor = createAgentSupervisor({
+      storage,
+      eventBus,
+      sessionService,
+      ptyRuntime: ptyStub,
+      agentRegistry: registry,
+      harborHome: rootDir,
+      resolveTaskId
+    })
+    onTestFinished(() => supervisor.dispose())
+    sessionService.registerRuntime({
+      kind: 'structured',
+      isLive: supervisor.hasLiveSession,
+      supportsResume: supervisor.supportsResume,
+      supportsInterrupt: supervisor.supportsInterrupt,
+      supportsConfigure: supervisor.supportsConfigure,
+      hibernate: supervisor.hibernate,
+      stop: supervisor.stop
+    })
+
+    const botService = createBotService({
+      storage,
+      eventBus,
+      sessionService,
+      botsRootDir: join(rootDir, 'bots')
+    })
+
+    const remoteDelegateCalls: Array<{ action: string; sessionId?: string }> = []
+    const dispatcher = createRpcDispatcher({
+      tasks,
+      workers,
+      eventBus,
+      ptyRuntime: ptyStub,
+      workspaceService,
+      sessionService,
+      agentSupervisor: supervisor,
+      botService,
+      defaults: storage.defaults,
+      resolvePeerHost: () => REMOTE_HOST,
+      delegatePeer: async (_host, input) => {
+        remoteDelegateCalls.push({ action: input.action, sessionId: input.sessionId })
+        return {
+          hostId: REMOTE_HOST,
+          hostName: 'Remote Mac',
+          sessionId: input.reservedSessionId ?? input.sessionId ?? 'sess_rem',
+          botId: input.botId ?? 'bot_rem',
+          title: input.title ?? 'Remote Task',
+          beforeSeq: 0,
+          sessionState: 'present',
+          status: input.action === 'stop' ? 'interrupted' : 'running'
+        }
+      },
+      getMetadata: () => ({
+        pid: 1,
+        bootId: 'boot-pr3',
+        protocolVersion: 1,
+        socketPath: '',
+        wsUrl: '',
+        startedAtMs: 1
+      }),
+      onShutdown: () => {}
+    })
+    onTestFinished(() => dispatcher.dispose())
+
+    const uiConn = makeConn('ui-1', { kind: 'frontend' })
+    dispatcher.handler.onConnect(uiConn)
+
+    return {
+      rootDir,
+      repoDir,
+      unregisteredDir,
+      tasks,
+      workers,
+      workspaceService,
+      sessionService,
+      supervisor,
+      botService,
+      dispatcher,
+      uiConn,
+      spawnedEnvs,
+      emitters,
+      interruptedSessions,
+      remoteDelegateCalls,
+      setAutoComplete: (v: boolean) => {
+        autoCompleteTurns = v
+      },
+      setCustomReply: (fn?: (sid: string, prompt: string) => string[]) => {
+        customReplyGenerator = fn
+      }
+    }
+  }
+
+  it('supports idle parent one-click worker.stop --all across local & remote child dispatches without self-waking parent', async () => {
+    const f = setupFixture()
+    const wsRes = await f.workspaceService.registerExisting(f.repoDir, 'main-project')
+    expect(wsRes.ok).toBe(true)
+    if (!wsRes.ok) return
+
+    const botRes = await f.botService.create({ name: 'Alpha', agentKind: 'codex' })
+    expect(botRes.ok).toBe(true)
+    if (!botRes.ok) return
+    const parentRes = await f.botService.createSession(botRes.value.botId, 'Parent Idle Chat')
+    expect(parentRes.ok).toBe(true)
+    if (!parentRes.ok) return
+    const parentId = parentRes.value.sessionId
+
+    const botCli = makeConn('cli-parent', {
+      kind: 'cli',
+      managedAgent: true,
+      managedSessionId: parentId
+    })
+    f.dispatcher.handler.onConnect(botCli)
+
+    f.setAutoComplete(false)
+    const localStart = await f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 's1',
+      method: RPC_METHOD.WORKER_START,
+      params: {
+        workspaceId: wsRes.value.workspaceId,
+        title: 'Custom Explicit Worker Title',
+        initialPrompt: 'Long running local task'
+      }
+    })
+    expect(localStart.error).toBeUndefined()
+    const localWorker = localStart.result as SessionRecord & { dispatchId: string }
+    expect(localWorker.title).toBe('Custom Explicit Worker Title')
+
+    const remoteStart = await f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 's2',
+      method: RPC_METHOD.WORKER_START,
+      params: {
+        targetBotId: 'bot_rem',
+        targetHost: REMOTE_HOST,
+        title: 'Remote Child Bot',
+        initialPrompt: 'Long running remote task'
+      }
+    })
+    expect(remoteStart.error).toBeUndefined()
+    const remoteWorker = remoteStart.result as SessionRecord & { dispatchId: string }
+
+    // Parent is idle/dormant waiting for 2 active subtasks
+    const parentBefore = (
+      await f.dispatcher.handler.onRpcRequest(f.uiConn, {
+        id: 'g1',
+        method: RPC_METHOD.SESSION_GET,
+        params: { sessionId: parentId }
+      })
+    ).result as SessionRecord
+    expect(parentBefore.execution?.activeWorkerCount).toBe(2)
+
+    // User clicks "停止在途子任务 (2)" from frontend UI
+    const stopAllRes = await f.dispatcher.handler.onRpcRequest(f.uiConn, {
+      id: 'stop-all',
+      method: RPC_METHOD.WORKER_STOP,
+      params: { parentSessionId: parentId, all: true }
+    })
+    expect(stopAllRes.error).toBeUndefined()
+    expect(stopAllRes.result).toMatchObject({
+      parentSessionId: parentId,
+      stoppedCount: 2
+    })
+
+    expect(f.workers.get(localWorker.dispatchId)?.status).toBe('interrupted')
+    expect(f.workers.get(remoteWorker.dispatchId)?.status).toBe('interrupted')
+    expect(f.interruptedSessions).toContain(localWorker.sessionId)
+    expect(f.remoteDelegateCalls.some((c) => c.action === 'stop')).toBe(true)
+    // Outbox remains empty so parent is NOT woken back up!
+    expect(f.workers.outbox.due()).toEqual([])
+
+    const parentAfter = (
+      await f.dispatcher.handler.onRpcRequest(f.uiConn, {
+        id: 'g2',
+        method: RPC_METHOD.SESSION_GET,
+        params: { sessionId: parentId }
+      })
+    ).result as SessionRecord
+    expect(parentAfter.execution?.activeWorkerCount).toBe(0)
+  })
+
+  it('supports worker.wait barriers (--dispatch id1,id2 & --all) and worker.read cross-turn aggregation, >2MiB smart truncation, pagination & changedFiles', async () => {
+    const f = setupFixture()
+    const wsRes = await f.workspaceService.registerExisting(f.repoDir, 'main-project')
+    if (!wsRes.ok) throw new Error(wsRes.error.message)
+    const botRes = await f.botService.create({ name: 'Builder', agentKind: 'codex' })
+    if (!botRes.ok) throw new Error(botRes.error.message)
+    const parentRes = await f.botService.createSession(botRes.value.botId, 'Orchestrator')
+    if (!parentRes.ok) throw new Error(parentRes.error.message)
+    const parentId = parentRes.value.sessionId
+    const botCli = makeConn('cli-orch', {
+      kind: 'cli',
+      managedAgent: true,
+      managedSessionId: parentId
+    })
+    f.dispatcher.handler.onConnect(botCli)
+
+    // Start 2 in-flight workers asynchronously, complete them while worker.wait --all is waiting
+    f.setAutoComplete(false)
+    const w1Res = await f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 'w1',
+      method: RPC_METHOD.WORKER_START,
+      params: { workspaceId: wsRes.value.workspaceId, initialPrompt: 'Task 1' }
+    })
+    const w2Res = await f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 'w2',
+      method: RPC_METHOD.WORKER_START,
+      params: { workspaceId: wsRes.value.workspaceId, initialPrompt: 'Task 2' }
+    })
+    const w1 = w1Res.result as SessionRecord & { dispatchId: string }
+    const w2 = w2Res.result as SessionRecord & { dispatchId: string }
+
+    const waitAllPromise = f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 'wait-all',
+      method: RPC_METHOD.WORKER_WAIT,
+      params: { all: true, timeoutMs: 5000 }
+    })
+
+    // Emit multi-turn output on w1 (> 2.5 MiB total streamed across Turn 1 and Turn 2!) and normal output on w2
+    const timer1 = setTimeout(() => {
+      const emit1 = f.emitters.get(w1.sessionId)
+      if (!emit1) return
+      const headMarker = 'HEAD_MARKER_ALPHA_' + 'A'.repeat(15_000)
+      const streamChunk = 'M'.repeat(250_000)
+      const tailMarker = 'Z'.repeat(15_000) + '_TAIL_MARKER_OMEGA'
+      emit1({
+        type: 'message.delta',
+        turnId: 't_1',
+        messageId: 'm1',
+        role: 'assistant',
+        delta: headMarker
+      })
+      // Simulate a second turn inside the same dispatch range streaming > 2.5 MiB of deltas
+      emit1({ type: 'turn.started', turnId: 't_1_followup', userPrompt: 'continue' })
+      for (let i = 0; i < 10; i++) {
+        emit1({
+          type: 'message.delta',
+          turnId: 't_1_followup',
+          messageId: 'm2',
+          role: 'assistant',
+          delta: streamChunk
+        })
+      }
+      emit1({
+        type: 'message.delta',
+        turnId: 't_1_followup',
+        messageId: 'm2',
+        role: 'assistant',
+        delta: tailMarker
+      })
+      emit1({ type: 'turn.finished', turnId: 't_1_followup', outcome: 'completed' })
+    }, 25)
+    onTestFinished(() => clearTimeout(timer1))
+
+    // Finish t_1 on w1 & w2 so both dispatches settle cleanly
+    const timer2 = setTimeout(() => {
+      const emit1 = f.emitters.get(w1.sessionId)
+      if (emit1) {
+        emit1({ type: 'turn.finished', turnId: 't_1', outcome: 'completed' })
+        emit1({ type: 'session.status', status: 'idle' })
+      }
+      const emit2 = f.emitters.get(w2.sessionId)
+      if (emit2) {
+        emit2({
+          type: 'message.delta',
+          turnId: 't_1',
+          messageId: 'm_w2',
+          role: 'assistant',
+          delta: 'Worker 2 completed cleanly'
+        })
+        emit2({ type: 'turn.finished', turnId: 't_1', outcome: 'completed' })
+        emit2({ type: 'session.status', status: 'idle' })
+      }
+    }, 45)
+    onTestFinished(() => clearTimeout(timer2))
+
+    const waitAllRes = await waitAllPromise
+    expect(waitAllRes.error).toBeUndefined()
+    const waitResult = waitAllRes.result as {
+      allSettled: boolean
+      items: Array<{
+        dispatch: { dispatchId: string }
+        failureReason: string | null
+        summary: {
+          assistantReply: string
+          truncated: boolean
+          totalChars: number
+          nextOffset?: number | null
+        }
+      }>
+    }
+    expect(waitResult.allSettled).toBe(true)
+    expect(waitResult.items).toHaveLength(2)
+
+    // Modify a file in repoDir to verify changedFiles detection on worker.read
+    writeFileSync(join(f.repoDir, 'NEW_MODIFIED.ts'), 'export const changed = true\n', 'utf8')
+
+    // Default worker.read on > 2.2 MiB multi-turn dispatch: NO BACKPRESSURE, <= 32768 chars, preserves BOTH head & tail + changedFiles!
+    const readRes = await f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 'read-huge',
+      method: RPC_METHOD.WORKER_READ,
+      params: { dispatchId: w1.dispatchId }
+    })
+    expect(readRes.error).toBeUndefined()
+    const readPayload = readRes.result as {
+      failureReason: string | null
+      changedFiles?: string[]
+      summary: {
+        assistantReply: string
+        truncated: boolean
+        totalChars: number
+        nextOffset?: number | null
+      }
+    }
+    expect(readPayload.failureReason).toBeNull()
+    expect(readPayload.changedFiles).toContain('NEW_MODIFIED.ts')
+    expect(readPayload.summary.truncated).toBe(true)
+    expect(readPayload.summary.totalChars).toBeGreaterThan(2_200_000)
+    expect(readPayload.summary.assistantReply.length).toBeLessThanOrEqual(32_768)
+    expect(readPayload.summary.assistantReply).toContain('HEAD_MARKER_ALPHA_')
+    expect(readPayload.summary.assistantReply).toContain('_TAIL_MARKER_OMEGA')
+    expect(readPayload.summary.assistantReply).toContain('--offset')
+
+    // Paginated worker.read with --offset and --limit reads exact middle segment
+    const pageRes = await f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 'read-page',
+      method: RPC_METHOD.WORKER_READ,
+      params: {
+        dispatchId: w1.dispatchId,
+        offset: readPayload.summary.nextOffset ?? 12_000,
+        limit: 4096
+      }
+    })
+    expect(pageRes.error).toBeUndefined()
+    const pageSummary = (pageRes.result as { summary: { assistantReply: string; limit: number } })
+      .summary
+    expect(pageSummary.assistantReply.length).toBe(4096)
+    expect(pageSummary.limit).toBe(4096)
+
+    // Multi-ID worker.wait --dispatch id1,id2 also works immediately on settled dispatches
+    const multiWaitRes = await f.dispatcher.handler.onRpcRequest(botCli, {
+      id: 'wait-multi',
+      method: RPC_METHOD.WORKER_WAIT,
+      params: { dispatchIds: [w1.dispatchId, w2.dispatchId], timeoutMs: 2000 }
+    })
+    expect(multiWaitRes.error).toBeUndefined()
+    expect((multiWaitRes.result as { items: unknown[] }).items).toHaveLength(2)
+  })
+
+  it('enforces controlled workspace.create, HARBOR_TASK_ID read-only inheritance, and same-ownerBotId cross-conversation isolation', async () => {
+    const f = setupFixture()
+    f.setAutoComplete(true)
+
+    const wsRes = await f.workspaceService.registerExisting(f.repoDir, 'registered-main')
+    if (!wsRes.ok) throw new Error(wsRes.error.message)
+
+    const botARes = await f.botService.create({ name: 'BotA', agentKind: 'codex' })
+    const botBRes = await f.botService.create({ name: 'BotB', agentKind: 'codex' })
+    if (!botARes.ok || !botBRes.ok) throw new Error('bot create failed')
+
+    const chatA1 = (await f.botService.createSession(botARes.value.botId, 'BotA Chat 1'))
+    const chatA2 = (await f.botService.createSession(botARes.value.botId, 'BotA Chat 2'))
+    const chatB1 = (await f.botService.createSession(botBRes.value.botId, 'BotB Chat 1'))
+    if (!chatA1.ok || !chatA2.ok || !chatB1.ok) throw new Error('session create failed')
+
+    // User manual project session (must NEVER be controllable by any Bot!)
+    const manualUserSess = await f.supervisor.createStructuredAgent({
+      workspaceId: wsRes.value.workspaceId,
+      cwd: f.repoDir,
+      kind: 'codex',
+      title: 'Human Project Session'
+    })
+    if (!manualUserSess.ok) throw new Error(manualUserSess.error.message)
+
+    // Bind a Task to BotA Chat 1
+    const boundTask = f.tasks.command({
+      action: 'create',
+      fields: {
+        title: 'Harden runtime PR 3',
+        description: 'Task bound to BotA Chat 1',
+        sessionIds: [chatA1.value.sessionId]
+      }
+    })
+    const secretOtherTask = f.tasks.command({
+      action: 'create',
+      fields: { title: 'Unrelated private task' }
+    })
+
+    const connA1 = makeConn('conn-a1', {
+      kind: 'cli',
+      managedAgent: true,
+      managedSessionId: chatA1.value.sessionId
+    })
+    const connA2 = makeConn('conn-a2', {
+      kind: 'cli',
+      managedAgent: true,
+      managedSessionId: chatA2.value.sessionId
+    })
+    const connB1 = makeConn('conn-b1', {
+      kind: 'cli',
+      managedAgent: true,
+      managedSessionId: chatB1.value.sessionId
+    })
+    f.dispatcher.handler.onConnect(connA1)
+    f.dispatcher.handler.onConnect(connA2)
+    f.dispatcher.handler.onConnect(connB1)
+
+    // 1. Controlled workspace.create:
+    // - Main Bot A CAN call workspace.create on registered main project repoDir
+    const okCreateWt = await f.dispatcher.handler.onRpcRequest(connA1, {
+      id: 'wt-ok',
+      method: RPC_METHOD.WORKSPACE_CREATE,
+      params: { repoPath: f.repoDir, name: 'bot-derived-wt' }
+    })
+    expect(okCreateWt.error).toBeUndefined()
+    // - Main Bot A CANNOT call workspace.create on unregisteredDir, and CANNOT call workspace.register anywhere!
+    const badCreateUnreg = await f.dispatcher.handler.onRpcRequest(connA1, {
+      id: 'wt-unreg',
+      method: RPC_METHOD.WORKSPACE_CREATE,
+      params: { repoPath: f.unregisteredDir, name: 'escape-wt' }
+    })
+    expect(badCreateUnreg.error?.code).toBe('UNAUTHORIZED')
+    const badRegister = await f.dispatcher.handler.onRpcRequest(connA1, {
+      id: 'ws-reg',
+      method: RPC_METHOD.WORKSPACE_REGISTER,
+      params: { repoPath: f.unregisteredDir }
+    })
+    expect(badRegister.error?.code).toBe('UNAUTHORIZED')
+
+    // 2. Start child Worker from BotA Chat 1 -> receives HARBOR_TASK_ID automatically + read-only Task visibility
+    const workerStart = await f.dispatcher.handler.onRpcRequest(connA1, {
+      id: 'w-a1',
+      method: RPC_METHOD.WORKER_START,
+      params: {
+        workspaceId: wsRes.value.workspaceId,
+        worktree: true,
+        branch: 'feat/pr3-worker',
+        title: 'Task-Aware Worker',
+        initialPrompt: 'Implement task'
+      }
+    })
+    expect(workerStart.error).toBeUndefined()
+    const workerRecord = workerStart.result as SessionRecord & { dispatchId: string }
+    expect(f.spawnedEnvs.get(workerRecord.sessionId)?.HARBOR_TASK_ID).toBe(boundTask.id)
+
+    // Hibernate & resume Worker -> HARBOR_TASK_ID is STILL preserved on resume!
+    await f.supervisor.hibernate(workerRecord.sessionId)
+    f.spawnedEnvs.delete(workerRecord.sessionId)
+    await f.supervisor.sendTurn(workerRecord.sessionId, 'quick check')
+    expect(f.spawnedEnvs.get(workerRecord.sessionId)?.HARBOR_TASK_ID).toBe(boundTask.id)
+
+    // Leaf Worker connection: can READ parent's boundTask (boundOnly & list), CANNOT see secretOtherTask, CANNOT mutate boundTask or call workspace.create!
+    const connLeaf = makeConn('conn-leaf', {
+      kind: 'cli',
+      managedAgent: true,
+      managedSessionId: workerRecord.sessionId
+    })
+    f.dispatcher.handler.onConnect(connLeaf)
+
+    const leafCurrentTasks = await f.dispatcher.handler.onRpcRequest(connLeaf, {
+      id: 'leaf-t-cur',
+      method: RPC_METHOD.TASK_LIST,
+      params: { boundOnly: true }
+    })
+    expect(leafCurrentTasks.error).toBeUndefined()
+    expect((leafCurrentTasks.result as TaskRecord[]).map((t) => t.id)).toEqual([boundTask.id])
+
+    const leafAllVisible = await f.dispatcher.handler.onRpcRequest(connLeaf, {
+      id: 'leaf-t-all',
+      method: RPC_METHOD.TASK_LIST,
+      params: {}
+    })
+    expect((leafAllVisible.result as TaskRecord[]).map((t) => t.id)).toEqual([boundTask.id])
+    expect((leafAllVisible.result as TaskRecord[]).some((t) => t.id === secretOtherTask.id)).toBe(
+      false
+    )
+
+    // Leaf Worker MUST NOT mutate parent's boundTask (complete, comment/note, rename, delete, create) or call workspace.create
+    for (const badMutation of [
+      { action: 'complete', id: boundTask.id },
+      { action: 'comment', id: boundTask.id, note: 'attempt write' },
+      { action: 'edit', id: boundTask.id, fields: { title: 'hijack title' } },
+      { action: 'delete', id: boundTask.id },
+      { action: 'create', fields: { title: 'leaf task' } }
+    ]) {
+      const res = await f.dispatcher.handler.onRpcRequest(connLeaf, {
+        id: `leaf-mut-${badMutation.action}`,
+        method: RPC_METHOD.TASK_CHANGE,
+        params: badMutation
+      })
+      expect(res.error?.code).toBe('UNAUTHORIZED')
+    }
+    const leafWsCreate = await f.dispatcher.handler.onRpcRequest(connLeaf, {
+      id: 'leaf-ws-create',
+      method: RPC_METHOD.WORKSPACE_CREATE,
+      params: { repoPath: f.repoDir, name: 'leaf-wt' }
+    })
+    expect(leafWsCreate.error?.code).toBe('UNAUTHORIZED')
+
+    // 3. Same-ownerBotId cross-conversation Worker discovery, reuse & archive:
+    // Acknowledge Chat 1's report first
+    await f.dispatcher.handler.onRpcRequest(connA1, {
+      id: 'ack-a1',
+      method: RPC_METHOD.WORKER_READ,
+      params: { dispatchId: workerRecord.dispatchId }
+    })
+
+    // Default worker.list in Chat 2 returns ONLY Chat 2's workers (0), preventing cross-chat mixups
+    const defaultListA2 = await f.dispatcher.handler.onRpcRequest(connA2, {
+      id: 'list-a2-default',
+      method: RPC_METHOD.WORKER_LIST,
+      params: {}
+    })
+    expect(defaultListA2.result).toEqual([])
+
+    // worker.list --scope bot in Chat 2 discovers Bot A's own Worker from Chat 1!
+    const botScopeListA2 = await f.dispatcher.handler.onRpcRequest(connA2, {
+      id: 'list-a2-bot',
+      method: RPC_METHOD.WORKER_LIST,
+      params: { scope: 'bot' }
+    })
+    expect(
+      (botScopeListA2.result as Array<{ session: SessionRecord }>).map((x) => x.session.sessionId)
+    ).toContain(workerRecord.sessionId)
+
+    // Bot B --scope bot CANNOT see Bot A's Worker (even if passing botId: botA!)
+    const botScopeListB1 = await f.dispatcher.handler.onRpcRequest(connB1, {
+      id: 'list-b1-bot',
+      method: RPC_METHOD.WORKER_LIST,
+      params: { scope: 'bot', botId: botARes.value.botId }
+    })
+    expect(botScopeListB1.result).toEqual([])
+
+    // Chat 2 (same Bot A) CAN reuse idle workerRecord via worker.send, and can hibernate & archive it once done!
+    const reuseRes = await f.dispatcher.handler.onRpcRequest(connA2, {
+      id: 'reuse-a2',
+      method: RPC_METHOD.WORKER_SEND,
+      params: { sessionId: workerRecord.sessionId, content: 'Follow-up from Chat 2' }
+    })
+    expect(reuseRes.error).toBeUndefined()
+    const reuseDispatchId = (reuseRes.result as { dispatchId: string }).dispatchId
+    expect(f.workers.get(reuseDispatchId)?.parentSessionId).toBe(chatA2.value.sessionId)
+
+    // Consume Chat 2's report so archiveBlocker is clear
+    await f.dispatcher.handler.onRpcRequest(connA2, {
+      id: 'ack-a2',
+      method: RPC_METHOD.WORKER_READ,
+      params: { dispatchId: reuseDispatchId }
+    })
+
+    const hibFromA2 = await f.dispatcher.handler.onRpcRequest(connA2, {
+      id: 'hib-a2',
+      method: RPC_METHOD.AGENT_HIBERNATE,
+      params: { sessionId: workerRecord.sessionId }
+    })
+    expect(hibFromA2.error).toBeUndefined()
+
+    // Strict ownership boundaries: Chat 2 CANNOT touch user manual session or Bot B!
+    for (const forbiddenTarget of [manualUserSess.value.sessionId, chatB1.value.sessionId, chatA1.value.sessionId]) {
+      const sendAttempt = await f.dispatcher.handler.onRpcRequest(connA2, {
+        id: `forbid-send-${forbiddenTarget}`,
+        method: RPC_METHOD.WORKER_SEND,
+        params: { sessionId: forbiddenTarget, content: 'hijack' }
+      })
+      expect(sendAttempt.error).toBeDefined()
+
+      const archAttempt = await f.dispatcher.handler.onRpcRequest(connA2, {
+        id: `forbid-arch-${forbiddenTarget}`,
+        method: RPC_METHOD.SESSION_ARCHIVE,
+        params: { sessionId: forbiddenTarget }
+      })
+      expect(archAttempt.error?.code).toBe('UNAUTHORIZED')
+    }
+    const botBHijack = await f.dispatcher.handler.onRpcRequest(connB1, {
+      id: 'forbid-b1-arch',
+      method: RPC_METHOD.SESSION_ARCHIVE,
+      params: { sessionId: workerRecord.sessionId }
+    })
+    expect(botBHijack.error?.code).toBe('UNAUTHORIZED')
+
+    // Chat 2 CAN archive Bot A's own finished Worker!
+    const archFromA2 = await f.dispatcher.handler.onRpcRequest(connA2, {
+      id: 'arch-a2',
+      method: RPC_METHOD.SESSION_ARCHIVE,
+      params: { sessionId: workerRecord.sessionId }
+    })
+    expect(archFromA2.error).toBeUndefined()
+    expect(f.sessionService.getSession(workerRecord.sessionId)?.management).toBe('archived')
+  })
+})

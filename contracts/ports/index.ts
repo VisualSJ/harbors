@@ -35,6 +35,7 @@ export type {
   WorktreeCreateInput,
   UpdateWorkspaceInput,
   WorktreeRemoveInput,
+  CreateManagedWorkerWorktreeInput,
   ISessionStorage,
   IWorkspaceService,
   IEventBus,

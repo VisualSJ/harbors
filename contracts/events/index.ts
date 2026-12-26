@@ -6,6 +6,7 @@ export {
   type SalvageTurnEnvelopeContext
 } from './internal/event-shape.js'
 export type {
+  WorkerNoticeItem,
   WorkerNotice,
   AgentStatus,
   AgentConfigChoice,
@@ -29,6 +30,7 @@ export type {
   RuntimeState,
   SessionActivity,
   SessionExecution,
+  ManagedWorkerWorktree,
   SessionAction,
   SessionDelegationOrigin,
   SessionRecord,

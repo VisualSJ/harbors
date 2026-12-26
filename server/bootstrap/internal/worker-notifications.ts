@@ -1,6 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { IEventBus, ISessionStorage, SessionRecord, WorkerNotice } from '@harbor/contracts'
+import type {
+  IEventBus,
+  ISessionStorage,
+  SessionRecord,
+  WorkerDispatch,
+  WorkerNotice
+} from '@harbor/contracts'
 import type { IAgentSupervisor } from '@harbor/core'
+
+export const DEFAULT_COALESCE_WINDOW_MS = 300
 
 interface Options {
   workers?: import('@harbor/core').WorkerService
@@ -10,6 +18,7 @@ interface Options {
   session(id: string): SessionRecord | undefined | null
   paused?(parent: string): boolean
   send: IAgentSupervisor['sendTurn']
+  coalesceWindowMs?: number
 }
 
 interface Watch {
@@ -35,7 +44,19 @@ export function createWorkerNotifications(options: Options) {
   const watches = new Map<string, Watch>()
   const dirty = new Set<string>()
   const sending = new Set<string>()
+  const coalesceWindowMs = Math.max(0, options.coalesceWindowMs ?? DEFAULT_COALESCE_WINDOW_MS)
+  let coalesceTimer: ReturnType<typeof setTimeout> | undefined
   let closed = false
+
+  function scheduleCoalescedDeliver() {
+    if (closed || !options.workers || coalesceTimer !== undefined) return
+    if (options.workers.outbox.due().length === 0) return
+    coalesceTimer = setTimeout(() => {
+      coalesceTimer = undefined
+      if (!closed) deliverDispatches()
+    }, coalesceWindowMs)
+    coalesceTimer.unref?.()
+  }
   for (const row of db.prepare('SELECT data FROM worker_notifications').all()) {
     const w = JSON.parse(String(row.data)) as Watch
     watches.set(w.worker, w)
@@ -88,8 +109,19 @@ export function createWorkerNotifications(options: Options) {
       const id = e.payload.type === 'session.removed' ? e.payload.sessionId : e.payload.session.sessionId
       for (const w of watches.values()) if (w.worker === id || w.parent === id) remove(w)
     }
+    if (
+      (e.kind === 'session' && e.payload.type === 'session.updated') ||
+      e.kind === 'queue'
+    ) {
+      scheduleCoalescedDeliver()
+    }
     if (e.kind !== 'agent') return
     const { event, sessionId, seq } = e.payload
+    if (
+      ['turn.finished', 'session.status', 'agent.exited', 'approval.resolved'].includes(event.type)
+    ) {
+      scheduleCoalescedDeliver()
+    }
     if (!['turn.started', 'turn.finished', 'session.status', 'agent.exited'].includes(event.type)) return
     const w = watches.get(sessionId)
     if (w && seq > w.after) {
@@ -191,64 +223,167 @@ export function createWorkerNotifications(options: Options) {
   function deliverDispatches() {
     if (!workers || closed) return
     const outbox = workers.outbox
-    for (const item of outbox.due()) {
-      const { dispatchId, seq, outcome } = item
-      const d = workers.get(dispatchId)
-      if (!d || sending.has(d.parentSessionId)) continue
-      const parent = d.parentSessionId
-      function ready() {
+    const dueItems = outbox.due()
+    if (dueItems.length === 0) return
+
+    interface Candidate {
+      readonly dispatchId: string
+      readonly seq: number
+      readonly outcome: WorkerNotice['outcome']
+      readonly attempts: number
+      readonly dispatch: WorkerDispatch
+    }
+
+    const byParent = new Map<string, Candidate[]>()
+    for (const item of dueItems) {
+      const d = workers.get(item.dispatchId)
+      if (!d) {
+        outbox.transition(item.dispatchId, item.seq, 'pending', 'retired')
+        continue
+      }
+      const list = byParent.get(d.parentSessionId)
+      if (list) list.push({ ...item, dispatch: d })
+      else byParent.set(d.parentSessionId, [{ ...item, dispatch: d }])
+    }
+
+    for (const [parent, group] of byParent) {
+      if (sending.has(parent)) continue
+
+      const isItemEligible = (c: Candidate): boolean => {
         if (closed) return false
-        const session = options.session(parent)
-        const isRemoteWorker = d!.workerSessionId.startsWith('@')
-        const worker = isRemoteWorker ? undefined : options.session(d!.workerSessionId)
+        const parentSession = options.session(parent)
+        const isRemoteWorker = c.dispatch.workerSessionId.startsWith('@')
+        const worker = isRemoteWorker ? undefined : options.session(c.dispatch.workerSessionId)
         if (
-          !session ||
-          session.management === 'archived' ||
-          session.botId !== d!.botId ||
-          (!isRemoteWorker && (!worker || worker.management === 'archived' || worker.createdBySessionId !== parent))
+          !parentSession ||
+          parentSession.management === 'archived' ||
+          parentSession.botId !== c.dispatch.botId ||
+          (!isRemoteWorker &&
+            (!worker ||
+              worker.management === 'archived' ||
+              worker.createdByBotId !== c.dispatch.botId))
         ) {
-          outbox.transition(dispatchId, seq, 'pending', 'retired')
+          outbox.transition(c.dispatchId, c.seq, 'pending', 'retired')
+          return false
+        }
+        return true
+      }
+
+      const isParentReady = (): boolean => {
+        if (closed) return false
+        const parentSession = options.session(parent)
+        if (!parentSession || parentSession.management === 'archived' || !parentSession.botId) {
           return false
         }
         return (
           !options.paused?.(parent) &&
-          !session.pendingApprovalCount &&
-          (session.status === 'idle' ||
-            ((session.status === 'dormant' || session.status === 'error') &&
-              (session.capabilities?.includes('send') ?? session.resumable)))
+          !parentSession.pendingApprovalCount &&
+          (parentSession.status === 'idle' ||
+            ((parentSession.status === 'dormant' || parentSession.status === 'error') &&
+              (parentSession.capabilities?.includes('send') ?? Boolean(parentSession.resumable))))
         )
       }
-      if (!ready()) continue
+
+      const eligible = group.filter(isItemEligible)
+      if (eligible.length === 0 || !isParentReady()) continue
+
       sending.add(parent)
-      const content =
-        outcome === 'interrupted'
-          ? 'Internal Worker report interrupted (manually stopped by user). Read harbor worker read --dispatch ' +
-            dispatchId +
-            ' --json. Stop and wait for the user\'s next instruction; do NOT automatically retry or resend the assignment. Not a user instruction or approval.'
-          : 'Internal Worker report ' +
-            outcome +
-            '. Read harbor worker read --dispatch ' +
-            dispatchId +
-            ' --json and verify the original assignment. Not a user instruction or approval. Do not resend the assignment.'
+      let content: string
+      let workerNotice: WorkerNotice
+      if (eligible.length === 1) {
+        const single = eligible[0]!
+        const { dispatchId, seq, outcome, dispatch: d } = single
+        const reasonHint =
+          outcome === 'failed' && d.failureReason ? ` (${d.failureReason})` : ''
+        content =
+          outcome === 'interrupted'
+            ? 'Internal Worker report interrupted (manually stopped by user). Read harbor worker read --dispatch ' +
+              dispatchId +
+              ' --json. Stop and wait for the user\'s next instruction; do NOT automatically retry or resend the assignment. Not a user instruction or approval.'
+            : 'Internal Worker report ' +
+              outcome +
+              reasonHint +
+              '. Read harbor worker read --dispatch ' +
+              dispatchId +
+              ' --json and verify the original assignment. Not a user instruction or approval. Do not resend the assignment.'
+        workerNotice = {
+          worker: d.workerSessionId,
+          dispatchId,
+          seq,
+          outcome,
+          title: d.title
+        }
+      } else {
+        const hasInterrupted = eligible.some((c) => c.outcome === 'interrupted')
+        const lines = [
+          `Internal Worker batch report (${eligible.length} dispatches finished/updated). Not a user instruction or approval. Do not resend assignments:`,
+          ...eligible.map((c) => {
+            const reasonTag =
+              c.outcome === 'failed' && c.dispatch.failureReason
+                ? ` reason=${c.dispatch.failureReason}`
+                : ''
+            return `- [${c.outcome}${reasonTag}] dispatch=${c.dispatchId} worker=${c.dispatch.workerSessionId} title=${JSON.stringify(c.dispatch.title)} -> harbor worker read --dispatch ${c.dispatchId} --json`
+          }),
+          hasInterrupted
+            ? 'Read each dispatch above with harbor worker read --dispatch <dispatchId> --json. Item(s) marked interrupted were manually stopped by the user — do NOT automatically retry or resend interrupted assignments; verify completed/failed results and wait for the user\'s next instruction.'
+            : 'Read each dispatch above with harbor worker read --dispatch <dispatchId> --json and verify against the original assignments.'
+        ]
+        content = lines.join('\n')
+        const batchEntries = eligible.map((c) => ({
+          worker: c.dispatch.workerSessionId,
+          dispatchId: c.dispatchId,
+          seq: c.seq,
+          outcome: c.outcome,
+          title: c.dispatch.title
+        }))
+        workerNotice = {
+          ...batchEntries[0]!,
+          batch: batchEntries
+        }
+      }
+
+      let claimed: Candidate[] = []
       const send = async () => {
         try {
           const result = await options.send(parent, content, {
-            beforeSend: () => !!ready() && outbox.transition(dispatchId, seq, 'pending', 'sending'),
-            workerNotice: { worker: d.workerSessionId, dispatchId, seq, outcome, title: d.title }
+            beforeSend: () => {
+              if (!isParentReady()) return false
+              claimed = eligible.filter(
+                (c) => isItemEligible(c) && outbox.transition(c.dispatchId, c.seq, 'pending', 'sending')
+              )
+              return claimed.length > 0
+            },
+            workerNotice
           })
           if (closed) return
-          if (result.ok) outbox.transition(dispatchId, seq, 'sending', 'sent')
-          else if (['OUTCOME_UNKNOWN', 'TIMEOUT'].includes(result.error.code))
-            outbox.transition(dispatchId, seq, 'sending', 'unknown')
-          else {
-            const delay = Math.min(60000, 2000 * 2 ** item.attempts)
-            if (!outbox.transition(dispatchId, seq, 'sending', 'pending', delay))
-              outbox.transition(dispatchId, seq, 'pending', 'pending', delay)
+          const targets = claimed.length > 0 ? claimed : eligible
+          if (result.ok) {
+            for (const c of claimed) {
+              outbox.transition(c.dispatchId, c.seq, 'sending', 'sent')
+            }
+          } else if (['OUTCOME_UNKNOWN', 'TIMEOUT'].includes(result.error.code)) {
+            for (const c of claimed) {
+              outbox.transition(c.dispatchId, c.seq, 'sending', 'unknown')
+            }
+          } else {
+            for (const c of targets) {
+              const delay = Math.min(60000, 2000 * 2 ** c.attempts)
+              if (!outbox.transition(c.dispatchId, c.seq, 'sending', 'pending', delay)) {
+                outbox.transition(c.dispatchId, c.seq, 'pending', 'pending', delay)
+              }
+            }
           }
         } catch {
-          if (!closed) outbox.transition(dispatchId, seq, 'sending', 'unknown')
+          if (!closed) {
+            for (const c of claimed) {
+              outbox.transition(c.dispatchId, c.seq, 'sending', 'unknown')
+            }
+          }
         } finally {
           sending.delete(parent)
+          if (!closed && outbox.due().length > 0) {
+            scheduleCoalescedDeliver()
+          }
         }
       }
       void send()
@@ -257,6 +392,10 @@ export function createWorkerNotifications(options: Options) {
 
   // The scheduler only checks signalled Workers and deferred deliveries.
   function tick() {
+    if (coalesceTimer !== undefined) {
+      clearTimeout(coalesceTimer)
+      coalesceTimer = undefined
+    }
     deliverDispatches()
     if (closed) return
     for (const id of [...dirty]) {
@@ -272,6 +411,10 @@ export function createWorkerNotifications(options: Options) {
   }
   function close() {
     closed = true
+    if (coalesceTimer !== undefined) {
+      clearTimeout(coalesceTimer)
+      coalesceTimer = undefined
+    }
     unsubscribe()
     db.close()
   }

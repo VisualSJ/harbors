@@ -21,6 +21,7 @@ import {
   Select,
   ShieldIcon as LucideShieldIcon,
   SlidersIcon,
+  StatusDot,
   ZapIcon,
   useT,
   type SelectOptionItem,
@@ -314,6 +315,8 @@ export interface ComposerDockProps {
   readonly minimalSideChat?: boolean
   readonly onSideChatCommand?: (command: 'btw' | 'side', question: string) => void
   readonly composerPerch?: ReactNode
+  readonly activeChildTaskCount?: number
+  readonly onStopChildTasks?: () => void
 }
 
 export function ComposerDock({
@@ -379,7 +382,9 @@ export function ComposerDock({
   sideChatEnabled = false,
   minimalSideChat = false,
   onSideChatCommand,
-  composerPerch
+  composerPerch,
+  activeChildTaskCount = 0,
+  onStopChildTasks
 }: ComposerDockProps) {
   const t = useT()
   const touchComposerMode = useTouchComposerMode()
@@ -1018,6 +1023,23 @@ export function ComposerDock({
           >
             {t('chat.sessionEndedBanner')}
           </Banner>
+        ) : null}
+
+        {!minimalSideChat && !hostOffline && !isExited && activeChildTaskCount > 0 && onStopChildTasks ? (
+          <div className="hb-chat__subtask-bar" role="status" aria-live="polite">
+            <span className="hb-chat__subtask-bar-label">
+              <StatusDot tone="running" pulse />
+              <span>{t('chat.waitingSubtasks')}</span>
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || Boolean(queue?.busy)}
+              onClick={onStopChildTasks}
+            >
+              {t('chat.stopActiveSubtasks', { count: activeChildTaskCount })}
+            </Button>
+          </div>
         ) : null}
 
         {queue && (

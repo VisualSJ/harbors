@@ -2147,3 +2147,23 @@
     inset: -6px -3px;
   }
 }
+
+.hb-chat__subtask-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--chat-fg-muted);
+  font-size: var(--chat-text-xs);
+}
+
+.hb-chat__subtask-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}

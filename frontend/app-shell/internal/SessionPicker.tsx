@@ -73,9 +73,23 @@ function isTerminalRow(row: PickerRow): boolean {
 
 function needsAttention(row: PickerRow): boolean {
   const state = row.execution?.status ?? row.status ?? ''
+  const hasPendingApprovals = Boolean(
+    row.execution?.pendingApprovalCount || row.pendingApprovalCount
+  )
+  const isManagedWorker = Boolean(row.createdByBotId || row.delegatedFrom)
+  const isDormantWorker =
+    isManagedWorker &&
+    (row.status === 'dormant' || state === 'dormant') &&
+    !hasPendingApprovals &&
+    !['pending', 'running', 'waiting_input', 'waiting_approval', 'uncertain'].includes(
+      row.dispatchStatus ?? ''
+    ) &&
+    !['running', 'waiting_input', 'waiting_approval'].includes(state)
+  if (isDormantWorker) {
+    return false
+  }
   if (
-    row.execution?.pendingApprovalCount ||
-    row.pendingApprovalCount ||
+    hasPendingApprovals ||
     ['waiting_input', 'waiting_approval', 'error', 'pending', 'failed'].includes(state)
   ) {
     return true

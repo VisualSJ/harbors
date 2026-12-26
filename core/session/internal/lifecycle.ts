@@ -40,7 +40,13 @@ export function stateFor(status: AgentStatus): RuntimeState {
   return status === 'error' ? 'failed' : 'online'
 }
 
-export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, types: readonly SessionTypeDefinition[],archiveBlocker?:(id:string)=>string|undefined) {
+export function createLifecycle(
+  storage: ISessionStorage,
+  eventBus: IEventBus,
+  types: readonly SessionTypeDefinition[],
+  archiveBlocker?: (id: string) => string | undefined,
+  onSessionArchived?: (session: SessionRecord) => void
+) {
   const definitions = new Map(types.map(t => [t.kind, t.runtimes]))
   if (definitions.size !== types.length || types.some(t => !t.runtimes.length)) {
     throw new Error('Invalid or duplicate session type')
@@ -252,6 +258,51 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
     })
   }
 
+  async function cascadeArchiveChildrenOfParent(parentId: SessionId): Promise<void> {
+    for (const child of storage.listSessions()) {
+      if (
+        child.createdBySessionId !== parentId ||
+        child.management === 'archived' ||
+        child.sideOfSessionId
+      ) {
+        continue
+      }
+      if (exclusive.has(child.sessionId) || users.has(child.sessionId)) continue
+      if (archiveBlocker?.(child.sessionId)) continue
+      let projectedChild = project(child)
+      if (projectedChild.activity !== 'idle') continue
+      if (projectedChild.capabilities?.includes('hibernate')) {
+        const slept = await sleep(projectedChild).catch(() => undefined)
+        if (!slept?.ok) continue
+        projectedChild = slept.value
+      } else if (drivers.get(runtimeKindOf(projectedChild))?.isLive(child.sessionId)) {
+        const rt = drivers.get(runtimeKindOf(projectedChild))
+        const stopped = await rt?.stop(child.sessionId).catch(() => undefined)
+        if (!stopped?.ok || rt?.isLive(child.sessionId)) continue
+        const reloaded = storage.getSession(child.sessionId)
+        if (!reloaded) continue
+        projectedChild = project(reloaded)
+      }
+      if (
+        drivers.get(runtimeKindOf(projectedChild))?.isLive(child.sessionId) ||
+        archiveBlocker?.(child.sessionId)
+      ) {
+        continue
+      }
+      const latestChild = storage.getSession(child.sessionId)
+      if (!latestChild || latestChild.management === 'archived') continue
+      const archivedChild = save(
+        { ...latestChild, management: 'archived', updatedAtMs: Date.now() },
+        'session.archived'
+      )
+      try {
+        onSessionArchived?.(archivedChild)
+      } catch {
+        // Post-archive cleanup hooks must not abort session lifecycle commits.
+      }
+    }
+  }
+
   function archiveSession(id: SessionId) {
     return manage<SessionRecord>(id, async s => {
       if (s.management === 'archived') return ok(s)
@@ -269,6 +320,11 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       const pending = archiveBlocker?.(id)
       if (pending) return conflict(pending)
       const archived = save({ ...s, management: 'archived', updatedAtMs: Date.now() }, 'session.archived')
+      try {
+        onSessionArchived?.(archived)
+      } catch {
+        // Post-archive cleanup hooks must not abort session lifecycle commits.
+      }
       for (const child of storage.listSessions()) {
         if (child.sideOfSessionId !== id || child.management === 'archived') continue
         if (exclusive.has(child.sessionId) || users.has(child.sessionId)) continue
@@ -276,6 +332,9 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
         if (projectedChild.capabilities?.includes('hibernate')) {
           await sleep(projectedChild).catch(() => {})
         }
+      }
+      if (archived.botId) {
+        await cascadeArchiveChildrenOfParent(id)
       }
       return ok(archived)
     })
@@ -322,6 +381,9 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
           await childRuntime.stop(child.sessionId).catch(() => {})
         }
         erase(child.sessionId)
+      }
+      if (s.botId) {
+        await cascadeArchiveChildrenOfParent(id)
       }
       return erase(id)
     })

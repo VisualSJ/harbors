@@ -6,7 +6,7 @@ import {
   publishQueueSnapshotToListeners,
   removeTextDraft
 } from './composer.js'
-import { randomUuid, resourceHost } from '@harbor/contracts'
+import { onHostId, randomUuid, resourceHost } from '@harbor/contracts'
 import {
   RPC_METHOD,
   type ChatAttachmentMeta,
@@ -171,6 +171,7 @@ export interface AgentsState extends AgentHistoryActions {
   removeAgentSession: (sessionId: SessionId) => void
   createAgent: (input: CreateAgentParams) => Promise<SessionRecord | null>
   promoteSideChat: (sessionId: SessionId) => Promise<SessionRecord | null>
+  stopChildWorkers: (parentSessionId: SessionId) => Promise<boolean>
   sendTurn: (
     sessionId: SessionId,
     content: string,
@@ -983,6 +984,36 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     })
     recordClientDiagnostic({ trace, name, sessionId, phase: 'completed', source: 'client', target: 'state', outcome: 'ok' })
     return true
+  },
+
+  stopChildWorkers: async (parentSessionId) => {
+    if (removed.has(parentSessionId) || get().busyBySession[parentSessionId]) {
+      return false
+    }
+    const current = generation
+    const host = resourceHost(parentSessionId)
+    const rawParentId = host ? onHostId(host, parentSessionId) : parentSessionId
+    set((state) => ({
+      busyBySession: { ...state.busyBySession, [parentSessionId]: true },
+      ...operationStatus(state, parentSessionId),
+      error: null
+    }))
+    const res = host
+      ? await sharedProtocolClient.callHost<unknown>(host, RPC_METHOD.WORKER_STOP, {
+          parentSessionId: rawParentId,
+          all: true
+        })
+      : await sharedProtocolClient.call<unknown>(RPC_METHOD.WORKER_STOP, {
+          parentSessionId: rawParentId,
+          all: true
+        })
+    if (generation !== current || removed.has(parentSessionId)) return false
+    set((state) => ({
+      busyBySession: { ...state.busyBySession, [parentSessionId]: false },
+      ...operationStatus(state, parentSessionId, res.ok ? undefined : res.error),
+      error: res.ok ? null : res.error.message
+    }))
+    return res.ok
   },
 
   approve: async (sessionId, requestId, decision, reason, parent) => {

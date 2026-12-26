@@ -97,7 +97,13 @@ export function nodeResources({
         ...(latestSummary.value.errorMessage ? { errorMessage: latestSummary.value.errorMessage } : {})
       }
       endSeq = latestSummary.value.lastSeq
-      if (delegated.status === 'error' || latestSummary.value.errorMessage) {
+      if (latestSummary.value.outcome === 'interrupted') {
+        status = 'interrupted'
+      } else if (
+        delegated.status === 'error' ||
+        latestSummary.value.outcome === 'failed' ||
+        latestSummary.value.errorMessage
+      ) {
         status = 'failed'
         errorMessage = latestSummary.value.errorMessage ?? '远端子 Bot 执行失败'
       } else {

@@ -6,6 +6,7 @@ import {
   AgentPluginsParamsSchema,
   CHAT_ATTACHMENT_LIMITS,
   HARBOR_VERSION,
+  hostKey,
   isPermissionTier,
   normalizePermissionTier,
   resolveDefaults,
@@ -13,6 +14,7 @@ import {
   createHarborError,
   RPC_METHOD,
   type AgentKind,
+  type ManagedWorkerWorktree,
   type PermissionTier
 } from '@harbor/contracts'
 import { endpoint, recheckAuthorization } from './requests.js'
@@ -123,14 +125,22 @@ export function createAgentHandlers(
     const source = asNonEmptyString(params.fromBotSession)
     const worker = sessionService.getSession(sessionId)
     if (source) {
-      if (conn?.transport !== 'unix' || conn.clientKind !== 'cli' || worker?.createdBySessionId !== source)
+      if (conn?.transport !== 'unix' || conn.clientKind !== 'cli')
         return rpcErr(
           id,
           createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch')
         )
       const owner = sessionService.getSession(source)?.botId
-      if (!owner || worker?.createdByBotId !== owner)
+      if (!owner || !worker || Boolean(worker.botId) || worker.createdByBotId !== owner)
         return rpcErr(id, createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch'))
+      if (worker.createdBySessionId !== source) {
+        if (workers?.open(sessionId) || (worker.activity && worker.activity !== 'idle')) {
+          return rpcErr(
+            id,
+            createHarborError('CONFLICT', 'Worker currently has an unfinished dispatch in another conversation')
+          )
+        }
+      }
     }
     const interrupt = asOptionalBoolean(params.interrupt)
     const enqueueRequested = asOptionalBoolean(params.enqueue) === true
@@ -177,7 +187,7 @@ export function createAgentHandlers(
         queue: enqueued.snapshot
       })
     }
-    const parent = worker?.createdBySessionId
+    const parent = source ?? worker?.createdBySessionId
     if (!stopping && source && parent && workers) {
       const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
       if (prior)
@@ -194,6 +204,9 @@ export function createAgentHandlers(
     const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
     if (rejected) return rejected
     const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
+    if (stopping && worker?.botId && workers) {
+      workers.interruptByParent(sessionId)
+    }
     const store = ctx.deps.queues
     if (stopping && conn && store) {
       const q = store.get(sessionId)
@@ -658,6 +671,23 @@ export function createAgentHandlers(
           ptyCommand = resolvedKind
         }
         const sessionId = 'sess_' + randomUUID()
+        const inheritedTaskId =
+          createdBySessionId && ctx.deps.tasks
+            ? (() => {
+                const localNid = ctx.deps.tasks.getNodeId()
+                const qualified = localNid ? hostKey(localNid, createdBySessionId) : undefined
+                const found = ctx.deps.tasks.list().find((t) => {
+                  if (t.archived) return false
+                  const ids = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
+                  return (
+                    t.launchSessionId === createdBySessionId ||
+                    (qualified !== undefined && t.launchSessionId === qualified) ||
+                    ids.some((sid) => sid === createdBySessionId || (qualified !== undefined && sid === qualified))
+                  )
+                })
+                return found?.id
+              })()
+            : undefined
         const termRes = await sessionService.createTerminalSession({
           sessionId,
           workspaceId,
@@ -672,7 +702,8 @@ export function createAgentHandlers(
             ...env,
             HARBOR_SESSION_ID: sessionId,
             HARBOR_MANAGED_AGENT: '1',
-            ...(createdByBotId ? { HARBOR_WORKER_OWNER: createdByBotId } : {})
+            ...(createdByBotId ? { HARBOR_WORKER_OWNER: createdByBotId } : {}),
+            ...(inheritedTaskId && !env?.HARBOR_TASK_ID ? { HARBOR_TASK_ID: inheritedTaskId } : {})
           }
         })
         if (!termRes.ok) {
@@ -704,6 +735,12 @@ export function createAgentHandlers(
         if (!('dispatchId' in entry)) return entry
         dispatch = entry
       }
+      const managedWorktree =
+        params.managedWorktree &&
+        typeof params.managedWorktree === 'object' &&
+        !Array.isArray(params.managedWorktree)
+          ? (params.managedWorktree as ManagedWorkerWorktree)
+          : undefined
       const res = await track(dispatch, () =>
         agentSupervisor.createStructuredAgent({
           reservedSessionId: dispatch?.workerSessionId,
@@ -719,6 +756,7 @@ export function createAgentHandlers(
           createdBySessionId,
           createdByBotId,
           sideOfSessionId: sideOfSessionId ?? null,
+          ...(managedWorktree ? { managedWorktree } : {}),
           defaultSafetyMode: effectiveWorkerSafety,
           ...(effectiveNativeMode ? { nativeLaunchMode: effectiveNativeMode } : {}),
           ...(effectiveRuntimeMode ? { runtimeNativeMode: effectiveRuntimeMode } : {}),

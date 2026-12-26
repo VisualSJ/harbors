@@ -2,12 +2,16 @@ import type { SessionAttachmentCapabilities, ChatAttachmentMeta } from '../../pr
 import type { AgentKind, RequestId, SessionId, TurnId, WorkspaceId } from '../../primitives/index.js'
 import type { AgentQuotaSnapshot } from './quota.js'
 
-export interface WorkerNotice {
+export interface WorkerNoticeItem {
   readonly dispatchId?: string
   readonly worker: SessionId
   readonly title: string
   readonly seq: number
   readonly outcome: 'completed' | 'failed' | 'waiting_input' | 'interrupted'
+}
+
+export interface WorkerNotice extends WorkerNoticeItem {
+  readonly batch?: readonly WorkerNoticeItem[]
 }
 
 export type AgentStatus =

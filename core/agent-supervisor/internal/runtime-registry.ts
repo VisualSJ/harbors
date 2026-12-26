@@ -120,6 +120,9 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     ) {
       return
     }
+    const isManagedChild = Boolean(
+      session.createdByBotId || session.delegatedFrom || session.launch?.delegatedFrom
+    )
     const timer = setTimeout(() => {
       idleTimers.delete(sessionId)
       if (deps.hasQueuedWork?.(sessionId)) {
@@ -134,7 +137,10 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
         canResume(latest) &&
         activeStructured.has(sessionId)
       ) {
-        if (latest.status === 'error') {
+        const latestIsManagedChild = Boolean(
+          latest.createdByBotId || latest.delegatedFrom || latest.launch?.delegatedFrom
+        )
+        if (latest.status === 'error' && !latestIsManagedChild) {
           const handle = activeStructured.get(sessionId)
           if (!handle) return
           void sessionService
@@ -148,7 +154,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
           if (!result.ok) refreshIdleTimer(sessionId, { skipDrainCheck: true })
         })
       }
-    }, session.createdByBotId ? Math.min(120_000,idleHibernateMs) : idleHibernateMs)
+    }, isManagedChild ? Math.min(120_000, idleHibernateMs) : idleHibernateMs)
     timer.unref?.()
     idleTimers.set(sessionId, timer)
   }

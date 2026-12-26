@@ -1,0 +1,250 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { RPC_METHOD, type SessionRecord } from '@harbor/contracts'
+import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
+import { parseArgv } from '../../../../cli/entry/index.js'
+import { connectRpcClient } from '../../../../cli/rpc-client/index.js'
+import { startHarborDaemon } from '../../../../server/index.js'
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  return dir
+}
+
+describe('PR 3 harbor worker CLI flags & validation', () => {
+  it('validates invalid --scope, --offset, --limit, and --worktree/--branch flag combinations before RPC', async () => {
+    const badScope = await runAgentCommand({
+      worker: true,
+      subcommand: 'list',
+      positionals: [],
+      flags: { scope: 'global' },
+      json: true
+    })
+    expect(badScope.exitCode).toBe(2)
+    expect(badScope.error?.code).toBe('INVALID_ARGUMENT')
+
+    const badOffset = await runAgentCommand({
+      worker: true,
+      subcommand: 'read',
+      positionals: ['disp_1'],
+      flags: { offset: '-5' },
+      json: true
+    })
+    expect(badOffset.exitCode).toBe(2)
+
+    const badLimit = await runAgentCommand({
+      worker: true,
+      subcommand: 'read',
+      positionals: ['disp_1'],
+      flags: { limit: '0' },
+      json: true
+    })
+    expect(badLimit.exitCode).toBe(2)
+
+    const branchWithoutWt = await runAgentCommand({
+      worker: true,
+      subcommand: 'start',
+      positionals: [],
+      flags: { workspace: 'ws_1', branch: 'feat/x', prompt: 'hi' },
+      json: true
+    })
+    expect(branchWithoutWt.exitCode).toBe(2)
+
+    const wtWithBot = await runAgentCommand({
+      worker: true,
+      subcommand: 'start',
+      positionals: [],
+      flags: { bot: 'Reviewer', worktree: true, prompt: 'hi' },
+      json: true
+    })
+    expect(wtWithBot.exitCode).toBe(2)
+  })
+
+  it('executes worker start --title/--worktree/--branch, list --scope bot, wait --dispatch/--all, read --offset/--limit & stop --all over daemon RPC', async () => {
+    const harborHome = makeTempDir('hb-wcli-home-')
+    const repoDir = makeTempDir('hb-wcli-repo-')
+    const mockBinDir = makeTempDir('hb-wcli-bin-')
+
+    mkdirSync(repoDir, { recursive: true })
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@harbors.local'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.name', 'Harbor Test'], { cwd: repoDir })
+    writeFileSync(join(repoDir, 'README.md'), '# CLI Test\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+
+    writeFileSync(
+      join(mockBinDir, 'codex'),
+      `#!${process.execPath}
+if (process.argv.includes('--version') || process.argv.includes('-V')) {
+  process.stdout.write('codex-cli 0.1.0\\n')
+  process.exit(0)
+}
+process.stdin.resume()
+process.stdin.on('end', () => {
+  process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: '22222222-3333-4444-5555-666666666666' }) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'CLI_WORKER_REPLY_0123456789' } }) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }) + '\\n')
+  process.exit(0)
+})
+`,
+      { mode: 0o755 }
+    )
+    const prevPath = process.env.PATH
+    process.env.PATH = `${mockBinDir}:${prevPath ?? ''}`
+    onTestFinished(() => {
+      process.env.PATH = prevPath
+    })
+
+    const daemon = await startHarborDaemon({
+      harborHome,
+      wsHost: '127.0.0.1',
+      wsPort: 0,
+      nodeLoopbackOnly: true,
+      lanLoopbackOnly: true
+    })
+    onTestFinished(async () => {
+      await daemon.shutdown({ stopProcessHost: true }).catch(() => {})
+    })
+
+    const clientRes = await connectRpcClient({ harborHome, autoStart: false })
+    if (!clientRes.ok) throw new Error(clientRes.error.message)
+    const client = clientRes.value
+    onTestFinished(() => client.close())
+
+    const wsRes = await client.call<{ workspaceId: string }>(RPC_METHOD.WORKSPACE_REGISTER, {
+      repoPath: repoDir,
+      name: 'cli-project'
+    })
+    if (!wsRes.ok) throw new Error(wsRes.error.message)
+
+    const botRes = await client.call<{ botId: string }>(RPC_METHOD.BOT_CREATE, {
+      name: 'CliBot',
+      agentKind: 'codex'
+    })
+    if (!botRes.ok) throw new Error(botRes.error.message)
+
+    const chat1 = await client.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: botRes.value.botId,
+      title: 'CLI Chat 1'
+    })
+    const chat2 = await client.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: botRes.value.botId,
+      title: 'CLI Chat 2'
+    })
+    if (!chat1.ok || !chat2.ok) throw new Error('chat create failed')
+
+    const runWorkerCli = (argv: string[]) => {
+      const parsed = parseArgv(['worker', ...argv])
+      return runAgentCommand({
+        worker: true,
+        subcommand: parsed.subcommand,
+        positionals: parsed.positionals,
+        flags: parsed.flags,
+        json: true,
+        harborHome
+      })
+    }
+
+    // 1. worker start --title --worktree --branch
+    const started1 = await runWorkerCli([
+      'start',
+      '--workspace',
+      wsRes.value.workspaceId,
+      '--parent',
+      chat1.value.sessionId,
+      '--agent',
+      'codex',
+      '--title',
+      'Explicit CLI Title',
+      '--worktree',
+      '--branch',
+      'feat/cli-wt',
+      '--prompt',
+      'Run task 1'
+    ])
+    expect(started1.exitCode).toBe(0)
+    const s1Data = started1.data as SessionRecord & { dispatchId: string }
+    expect(s1Data.title).toBe('Explicit CLI Title')
+    expect(s1Data.cwd).not.toBe(repoDir)
+
+    const started2 = await runWorkerCli([
+      'start',
+      '--workspace',
+      wsRes.value.workspaceId,
+      '--parent',
+      chat2.value.sessionId,
+      '--agent',
+      'codex',
+      '--title',
+      'Chat 2 Worker',
+      '--prompt',
+      'Run task 2'
+    ])
+    expect(started2.exitCode).toBe(0)
+    const s2Data = started2.data as SessionRecord & { dispatchId: string }
+
+    // 2. worker wait --all & worker wait --dispatch d1,d2
+    const waitAll = await runWorkerCli([
+      'wait',
+      '--all',
+      '--parent',
+      chat1.value.sessionId,
+      '--timeout-ms',
+      '5000'
+    ])
+    expect(waitAll.exitCode).toBe(0)
+    expect((waitAll.data as { allSettled: boolean }).allSettled).toBe(true)
+
+    const waitMulti = await runWorkerCli([
+      'wait',
+      '--dispatch',
+      `${s1Data.dispatchId},${s2Data.dispatchId}`,
+      '--timeout-ms',
+      '5000'
+    ])
+    expect(waitMulti.exitCode).toBe(0)
+    expect((waitMulti.data as { items: unknown[] }).items).toHaveLength(2)
+
+    // 3. worker read --offset 4 --limit 12
+    const pagedRead = await runWorkerCli([
+      'read',
+      '--dispatch',
+      s1Data.dispatchId,
+      '--offset',
+      '4',
+      '--limit',
+      '12'
+    ])
+    expect(pagedRead.exitCode).toBe(0)
+    const pagedSummary = (pagedRead.data as { summary: { assistantReply: string } }).summary
+    expect(pagedSummary.assistantReply).toBe('WORKER_REPLY')
+
+    // 4. worker list (scoped to chat1) vs worker list --scope bot (both chat1 & chat2 workers)
+    const listSession = await runWorkerCli(['list', '--parent', chat1.value.sessionId])
+    expect(listSession.exitCode).toBe(0)
+    expect((listSession.data as unknown[]).length).toBe(1)
+
+    const listBot = await runWorkerCli([
+      'list',
+      '--parent',
+      chat1.value.sessionId,
+      '--scope',
+      'bot'
+    ])
+    expect(listBot.exitCode).toBe(0)
+    expect((listBot.data as unknown[]).length).toBe(2)
+
+    // 5. worker stop --all --parent chat1
+    const stopAll = await runWorkerCli(['stop', '--all', '--parent', chat1.value.sessionId])
+    expect(stopAll.exitCode).toBe(0)
+    expect(stopAll.data).toMatchObject({
+      parentSessionId: chat1.value.sessionId,
+      stoppedCount: 0
+    })
+  })
+})

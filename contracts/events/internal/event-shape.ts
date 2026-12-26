@@ -76,7 +76,7 @@ export function sanitizeTurnStartedAttachments(value: unknown): ChatAttachmentMe
   return out.length > 0 ? out : undefined
 }
 
-export function isValidWorkerNotice(value: unknown): value is WorkerNotice {
+function isValidWorkerNoticeItem(value: unknown): value is import('./agent-events.js').WorkerNoticeItem {
   return (
     object(value) &&
     id(value.worker) &&
@@ -84,6 +84,15 @@ export function isValidWorkerNotice(value: unknown): value is WorkerNotice {
     Number.isSafeInteger(value.seq) &&
     oneOf(value.outcome, 'completed', 'failed', 'waiting_input', 'interrupted') &&
     optionalText(value.dispatchId)
+  )
+}
+
+export function isValidWorkerNotice(value: unknown): value is WorkerNotice {
+  return (
+    isValidWorkerNoticeItem(value) &&
+    (!('batch' in value) ||
+      value.batch === undefined ||
+      (Array.isArray(value.batch) && value.batch.length <= 32 && value.batch.every(isValidWorkerNoticeItem)))
   )
 }
 
@@ -137,7 +146,20 @@ export function salvageTurnStartedEvent(
         worker: raw.workerNotice.worker,
         title: raw.workerNotice.title,
         seq: raw.workerNotice.seq,
-        outcome: raw.workerNotice.outcome
+        outcome: raw.workerNotice.outcome,
+        ...(Array.isArray(raw.workerNotice.batch) && raw.workerNotice.batch.length > 0
+          ? {
+              batch: raw.workerNotice.batch.map((entry) => ({
+                ...(typeof entry.dispatchId === 'string' && entry.dispatchId
+                  ? { dispatchId: entry.dispatchId }
+                  : {}),
+                worker: entry.worker,
+                title: entry.title,
+                seq: entry.seq,
+                outcome: entry.outcome
+              }))
+            }
+          : {})
       }
     : undefined
 
@@ -235,8 +257,7 @@ export function isSessionAgentEvent(event: unknown): event is AgentEvent {
     case 'turn.started': {
       const notice = event.workerNotice
       return id(event.turnId) && optionalText(event.clientMessageId) && optionalText(event.userPrompt) && validAttachments(event.attachments) &&
-        (notice === undefined || (object(notice) && id(notice.worker) && text(notice.title) &&
-          Number.isSafeInteger(notice.seq) && oneOf(notice.outcome, 'completed', 'failed', 'waiting_input', 'interrupted')))
+        (notice === undefined || isValidWorkerNotice(notice))
     }
     case 'message.delta':
       return id(event.turnId) && id(event.messageId) && text(event.delta) &&
