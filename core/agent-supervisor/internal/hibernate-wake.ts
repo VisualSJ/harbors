@@ -17,6 +17,7 @@ import { applySafety, type safetyMode } from './safety.js'
 import { buildSessionEnv, type ActiveStructuredHandle } from './types.js'
 
 export interface HibernateWakeDeps {
+  readonly handoff: (session: SessionRecord) => string
   readonly managedMode: (session: SessionRecord) => ReturnType<typeof safetyMode>
   readonly attachmentDir?: (sessionId: SessionId) => string
   readonly sessionService: ISessionService
@@ -220,15 +221,16 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       const externalId = session.externalSessionId
       const spawnGeneration = agentRegistry.getGeneration?.(session.agentKind) ?? 1
       // Snapshot previously selected config values before spawning the fresh process
+      const launchConfig = fresh || Boolean(session.launch?.switchedAtSeq && adapter.resumeWithLaunchConfig)
       const priorConfigOptions = fresh ? [] : getSavedConfig(sessionId)
       const savedConfigSelections = new Map<string, string>()
       for (const opt of priorConfigOptions) {
         savedConfigSelections.set(opt.id, opt.currentValue)
       }
-      if (!fresh && session.launch?.model) {
+      if (!launchConfig && session.launch?.model) {
         savedConfigSelections.set('model', session.launch.model)
       }
-      if (!fresh && session.launch?.effort) {
+      if (!launchConfig && session.launch?.effort) {
         savedConfigSelections.set('thought_level', session.launch.effort)
       }
 
@@ -252,13 +254,15 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       const releaseAdapterRef = deps.acquireAdapterRef?.(adapter)
       let handle: ActiveStructuredHandle
       try {
+        const systemContext = adapter.supportsSystemContext && deps.handoff(session)
         const spawned = await adapter.spawnStructured({
+          ...(systemContext ? { systemContext } : {}),
           attachmentDir: deps.attachmentDir?.(sessionId),
           sessionId,
           workspaceId: session.workspaceId,
           cwd: session.cwd,
           ...(externalId && {resumeExternalSessionId: externalId, resumeMode: 'resume' as const}),
-          ...(fresh && session.launch
+          ...(launchConfig && session.launch
             ? {
                 ...(session.launch.model ? { model: session.launch.model } : {}),
                 ...(session.launch.effort ? { effort: session.launch.effort } : {})
@@ -281,7 +285,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         })
 
         if (!spawned.ok) {
-          if (!fresh && spawned.error.code === 'NOT_FOUND') {
+          if (!fresh && !session.launch?.switchedAtSeq && spawned.error.code === 'NOT_FOUND') {
             eventBridge.recordAndPublishEvent(
               sessionId,
               session.workspaceId,
@@ -309,6 +313,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           [],
           { adapter, generation: spawnGeneration }
         )
+        handle.systemContextApplied = Boolean(systemContext)
       } finally {
         releaseAdapterRef?.()
       }

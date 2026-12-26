@@ -49,8 +49,10 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
     const alreadyTrackedIds = new Set(
       sessionService
         .listSessions(input.workspaceId)
-        .filter((s) => !!s.externalSessionId)
-        .map((s) => JSON.stringify([s.agentKind, s.externalSessionId]))
+        .flatMap(s => [
+          JSON.stringify([s.agentKind, s.externalSessionId]),
+          ...(s.launch?.agentThreads ?? []).map(thread => JSON.stringify([thread.kind, thread.externalSessionId]))
+        ])
     )
 
     const kindsToQuery = input.kind ? [input.kind] : [...agentRegistry.listKinds()]
@@ -89,7 +91,8 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
 
     const existing = sessionService
       .listSessions(input.workspaceId)
-      .find((s) => s.agentKind === input.kind && s.externalSessionId === extId)
+      .find((s) => s.agentKind === input.kind && s.externalSessionId === extId ||
+        s.launch?.agentThreads?.some(thread => thread.kind === input.kind && thread.externalSessionId === extId))
     if (existing) {
       return existing.management === 'archived'
         ? err(createHarborError('CONFLICT', 'Restore the archived session before using it'))

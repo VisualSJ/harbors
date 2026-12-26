@@ -94,12 +94,23 @@ export function createTurnReader(
   pendingApprovalCount: (id: SessionId) => number
 ) {
   function config(id: SessionId, throughSeq?: number) {
-    const event = storage.latestAgentEvent(id, 'config.updated', throughSeq)?.event
-    return event?.type === 'config.updated' ? event.options : []
+    const launch = storage.getSession(id)?.launch
+    const latest = storage.latestAgentEvent(id, 'config.updated', throughSeq)
+    if (launch?.switchedAtSeq && (latest?.seq ?? 0) < launch.switchedAtSeq) {
+      if (!launch.configSeq) return []
+      const saved = storage.latestAgentEvent(id, undefined, launch.configSeq)
+      // Permissions follow the current session. Never offer a prior engine's higher mode on return.
+      return saved?.seq === launch.configSeq && saved.event.type === 'config.updated'
+        ? saved.event.options.filter(option => option.id !== 'mode')
+        : []
+    }
+    return latest?.event.type === 'config.updated' ? latest.event.options : []
   }
 
   function commands(id: SessionId, throughSeq?: number) {
-    const event = storage.latestAgentEvent(id, 'commands.updated', throughSeq)?.event
+    const latest = storage.latestAgentEvent(id, 'commands.updated', throughSeq)
+    if ((latest?.seq ?? 0) < (storage.getSession(id)?.launch?.switchedAtSeq ?? 0)) return []
+    const event = latest?.event
     return event?.type === 'commands.updated' ? event.commands : []
   }
 

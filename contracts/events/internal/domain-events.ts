@@ -111,6 +111,20 @@ export interface SessionRecord {
   readonly status: AgentStatus
   readonly externalSessionId?: string | null
   readonly launch?: {
+    /** Inactive native threads. Active fields remain at their v1 locations. */
+    agentThreads?: readonly {
+      kind: AgentKind
+      externalSessionId?: string | null
+      resumable?: boolean
+      lastActiveSeq: number
+      configSeq?: number
+      model?: string
+      effort?: string
+    }[]
+    switchedAtSeq?: number
+    previousParticipant?: AgentKind
+    lastActiveSeq?: number
+    configSeq?: number
     model?: string
     effort?: string
     safetyMode?: PermissionTier

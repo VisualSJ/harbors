@@ -728,3 +728,26 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
     })
   })
 })
+
+it('changes a structured project engine through setConfig without starting a turn', async () => {
+  await withTestHosts('hb-agent-switch-', async (root, boot) => {
+    const agents = join(root, 'config', 'agents')
+    await mkdir(agents, { recursive: true })
+    const target = delegationFixturePlugin.replaceAll('delegation-fixture', 'switch-fixture')
+      .replace('async spawnStructured', "safetyCapabilities: { enforce: true, supportedModes: ['default', 'plan'] }, async spawnStructured")
+    await writeTrustedSingleFilePlugin(agents, 'switch-fixture.mjs', target)
+    const host = await bootHost(boot, root)
+    const { sessionId } = await host.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
+      workspaceId: host.workspaceId, agentKind: 'delegation-fixture', initialPrompt: 'first'
+    })
+    await host.call(RPC_METHOD.AGENT_WAIT_TURN, { sessionId, afterSeq: 0, timeoutMs: 5000 })
+    await host.call(RPC_METHOD.AGENT_SET_CONFIG, { sessionId, configId: 'switchAgent', value: 'switch-fixture' })
+    const snapshot = await host.call<SessionRecord>(RPC_METHOD.SESSION_GET, { sessionId })
+    expect(snapshot).toMatchObject({ sessionId, agentKind: 'switch-fixture', status: 'dormant' })
+    expect((await readFile(join(root, 'adapter-log.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(1)
+    await host.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId, content: 'second' })
+    const page = await host.call<{ items: { role: string; text: string }[] }>(RPC_METHOD.SESSION_HISTORY, { sessionId })
+    expect(page.items.filter(row => row.role === 'user').map(row => row.text)).toEqual(['first', 'second'])
+    expect(page.items.find(row => row.role === 'switch')?.text).toBe('delegation-fixture → switch-fixture')
+  })
+})

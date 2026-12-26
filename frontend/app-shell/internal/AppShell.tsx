@@ -109,7 +109,7 @@ import { WorkspaceSidebar } from './WorkspaceSidebar.js'
 import { SessionBranch } from './SessionBranch.js'
 import type { PickerState } from './SessionPicker.js'
 import { ScopeRail, type RailEntry } from './ScopeRail.js'
-import { SessionDetails } from './SessionDetails.js'
+import { SessionDetails, SwitchAgentModal, canChangeAgent, hasAgentSwitch } from './SessionDetails.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import {
   ShellBanners,
@@ -321,6 +321,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const pageSession = pageHistory.frame?.selection.sessionId
   const [sessionLeading, setSessionLeading] = useState<HTMLDivElement | null>(null)
   const [pageRequest, requestPage] = useState<{ id: string; host?: string }>()
+  const [switchId, setSwitchId] = useState<string | null>(null)
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [batchBusy, setBatchBusy] = useState(false)
@@ -368,6 +369,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const clearBotError = useBotsStore((s) => s.clearError)
 
   const sessionsById = useMemo(() => new Map(sessions.map((s) => [s.sessionId, s])), [sessions])
+  const switchingSession = switchId ? sessionsById.get(switchId) : undefined
   const inspected = detailsId ? sessionsById.get(detailsId) : undefined
 
   // Keep relative timestamps fresh
@@ -392,6 +394,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       requestPage(undefined)
       setActivePage(null)
       setDetailsId(null)
+      setSwitchId(null)
       setBulkFailure(0)
     }
     const unsubConn = sharedProtocolClient.onConnectionState((snapshot) => {
@@ -848,6 +851,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               onSelect: () => parent.management === 'archived' ? setDetailsId(parent.sessionId) : handleNavigateRelatedSession(parent.sessionId)
             }]
           : []),
+        ...(worker && hasAgentSwitch(worker) ? [
+          {
+            id: 'rename', label: t('session.rename'),
+            disabled: !canMutateHost(worker.sessionId),
+            onSelect: () => setDetailsId(worker.sessionId)
+          },
+          {
+            id: 'switchAgent', label: t('session.switchAgent'),
+            disabled: !canChangeAgent(worker, canMutateHost(worker.sessionId)),
+            onSelect: () => setSwitchId(worker.sessionId)
+          }
+        ] : []),
         {
           id: 'details',
           label: t('session.details'),
@@ -2314,6 +2329,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               }
             })
           ]} />}
+
+        {connectionKey && switchingSession && (
+          <SwitchAgentModal key={switchingSession.sessionId} session={switchingSession}
+            canMutate={canMutateHost(switchingSession.sessionId)}
+            onClose={() => setSwitchId(null)} />
+        )}
 
         {connectionKey && inspected && (() => {
           const orig = delegationOrigin(inspected, localNodeId)

@@ -106,6 +106,7 @@ function buildClaudeArgs(options: StructuredAgentSpawnOptions): readonly string[
     args.push('--permission-mode', 'plan')
     return args
   }
+  if (options.systemContext) args.push('--append-system-prompt', options.systemContext)
   if (options.resumeExternalSessionId && options.resumeExternalSessionId.trim().length > 0) {
     args.push('--resume', options.resumeExternalSessionId.trim())
   }
@@ -724,6 +725,8 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
     effortLevels: CLAUDE_EFFORT_LEVELS,
     safetyCapabilities: { enforce: true, supportedModes: ['plan', 'default', 'accept-edits', 'auto', 'bypass'] },
     manifest: CLAUDE_MANIFEST,
+    supportsSystemContext: true,
+    resumeWithLaunchConfig: true,
 
     async spawnStructured(
       options: StructuredAgentSpawnOptions

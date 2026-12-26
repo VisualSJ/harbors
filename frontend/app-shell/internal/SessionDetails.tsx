@@ -1,6 +1,6 @@
-import type { SessionAction, SessionRecord } from '@harbor/contracts'
+import { resourceHost, type SessionAction, type SessionRecord } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Badge, Banner, Button, Field, HistoryPager, Input, Modal, PastApprovals, PluginBoundary, useI18n } from '../../design-system/index.js'
+import { Badge, Banner, Button, Field, Select, HistoryPager, Input, Modal, PastApprovals, PluginBoundary, useI18n } from '../../design-system/index.js'
 import type { ShellSessionDetailSection } from './PluginPage.js'
 import { agentStatusLabel } from '../../agent-ui/index.js'
 import { useAgentsStore, removeTextDraft } from '../../state-agents/index.js'
@@ -43,6 +43,7 @@ function SessionHistory({ session }: { session: SessionRecord }) {
           <p>{t(session.runtimeKind === 'pty' ? 'session.terminalHistory' : 'session.noHistory')}</p>}
         {turns.map(turn => (
           <article data-history-row key={turn.turnId}>
+            {turn.agentSwitch && <p>{turn.agentSwitch.from} → {turn.agentSwitch.to}</p>}
             {turn.userPrompt && <p className="hb-session-history__prompt">{turn.userPrompt}</p>}
             {turn.messages.map(message => <p key={`${message.role}:${message.messageId}`}>{message.text}</p>)}
             {turn.tools.map(tool => (
@@ -199,6 +200,77 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
           {archived && <SessionHistory key={sessionId} session={session} />}
         </>
       )}
+    </Modal>
+  )
+}
+
+export function hasAgentSwitch(session: SessionRecord) {
+  return session.agentMode === 'structured' && !!session.agentKind && !!session.capabilities?.includes('rename') &&
+    Boolean(session.externalSessionId || session.launch?.switchedAtSeq || session.status !== 'dormant')
+}
+
+export function canChangeAgent(session: SessionRecord, canMutate: boolean) {
+  return canMutate && hasAgentSwitch(session) && session.management === 'active' && session.runtimeState !== 'stopped' &&
+    ['idle', 'error', 'dormant'].includes(session.status) && !session.pendingApprovalCount &&
+    !session.execution?.pendingWork && !session.execution?.pendingApprovalCount
+}
+
+export function SwitchAgentModal({ session, canMutate = false, onClose }: Pick<Props, 'session' | 'canMutate' | 'onClose'>) {
+  const { t } = useI18n()
+  const { sessionId } = session
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const host = resourceHost(sessionId)
+  const catalog = useAgentsStore(s => host ? s.pluginsByHost[host]?.snapshot?.catalog : s.catalog)
+  useEffect(() => {
+    if (host && canMutate && !useAgentsStore.getState().pluginsByHost[host]?.loading) {
+      void useAgentsStore.getState().loadPlugins(host)
+    }
+  }, [host, canMutate])
+  const choices = (catalog ?? []).filter(a => a.installed && a.supportsStructured)
+    .map(a => ({ value: a.kind, label: a.displayName, disabled: a.supportsResume === false }))
+  const current = session.agentKind
+  if (current && !choices.some(a => a.value === current)) choices.unshift({ value: current, label: current, disabled: true })
+  const [selected, setSelected] = useState('')
+  const switching = useRef(false)
+  const canSwitch = canChangeAgent(session, canMutate)
+  const valid = !!selected && selected !== current && choices.some(choice => choice.value === selected && !choice.disabled)
+  async function switchAgent() {
+    if (!canSwitch || !valid || switching.current || busy) return
+    switching.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      const changed = await useAgentsStore.getState().setConfigOption(sessionId, 'switchAgent', selected)
+      if (!mounted.current) return
+      if (changed) onClose()
+      else setError(useAgentsStore.getState().errorBySession[sessionId] ?? t('session.conflict'))
+    } finally {
+      switching.current = false
+      if (mounted.current) setBusy(false)
+    }
+  }
+
+  if (!current || !hasAgentSwitch(session)) return null
+  return (
+    <Modal open title={t('session.switchAgent')} subtitle={session.title} onClose={onClose}
+      footer={<>
+        <Button disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
+        <Button variant="primary" disabled={busy || !canSwitch || !valid}
+          onClick={() => void switchAgent()}>{t('session.switchAgent')}</Button>
+      </>}>
+      {error && <Banner variant="danger">{error}</Banner>}
+      {!canSwitch && <Banner>{t('session.switchUnavailable')}</Banner>}
+      <p>{t('session.currentAgent', { name: choices.find(choice => choice.value === current)?.label ?? current })}</p>
+      <Field htmlFor="hb-switch-agent" label={t('chat.configCategoryAgent')}>
+        <Select id="hb-switch-agent" options={choices} value={selected || current}
+          disabled={busy || !canSwitch} onValueChange={setSelected} />
+      </Field>
     </Modal>
   )
 }

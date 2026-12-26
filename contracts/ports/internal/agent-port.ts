@@ -28,6 +28,8 @@ export interface StructuredAgentSpawnOptions {
    * CLI session persistence; hard-deny and terminate on any tool or permission request.
    */
   readonly replyOnly?: boolean
+  /** Supervisor-generated context only. Never populated from client parameters. */
+  readonly systemContext?: string
   readonly initialPrompt?: string
   readonly resumeExternalSessionId?: string
   readonly resumeMode?: 'resume' | 'load'
@@ -109,6 +111,8 @@ export interface AgentQuotaQueryOptions {
 }
 
 export interface IAgentAdapter {
+  readonly supportsSystemContext?: boolean
+  readonly resumeWithLaunchConfig?: boolean
   readonly kind: AgentKind
   readonly supportsStructured: boolean
   readonly manifest: AgentAdapterManifest

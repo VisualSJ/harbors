@@ -56,6 +56,7 @@ export interface AgentTurnUsage {
 }
 
 export interface AgentTurnModel {
+  readonly agentSwitch?: { readonly from: string; readonly to: string }
   readonly turnId: TurnId
   readonly clientMessageId?: string
   readonly attachments?: readonly ChatAttachmentMeta[]
@@ -258,6 +259,15 @@ export function reduceAgentEvent(
             }
           : a
       )
+      if (ev.type === 'session.status' && ev.agentSwitch) {
+        const marker: AgentTurnModel = {
+          turnId: 'harbors-switch/' + envelope.seq, agentSwitch: ev.agentSwitch,
+          startedAtMs: envelope.timestampMs, finishedAtMs: envelope.timestampMs,
+          messages: [], tools: [], status: 'completed'
+        }
+        return { ...next, agentKind: ev.agentSwitch.to, availableCommands: [], configOptions: [],
+          suggestedPrompt: undefined, turns: [...nextTurns, marker], approvals: nextApprovals }
+      }
       return { ...next, turns: nextTurns, approvals: nextApprovals }
     }
 

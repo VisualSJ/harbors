@@ -2167,3 +2167,11 @@
   gap: 6px;
   min-width: 0;
 }
+
+.hb-chat__agent-switch {
+  margin: 12px 0;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

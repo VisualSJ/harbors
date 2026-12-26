@@ -15,6 +15,7 @@ import {
   type SessionRecord
 } from '@harbor/contracts'
 import { TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { SwitchAgentModal, hasAgentSwitch } from '../../../../frontend/app-shell/internal/SessionDetails.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/internal/AgentChatPane.js'
 import { createQuoteItem } from '../../../../frontend/feature-agent-chat/internal/quote-helpers.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
@@ -103,6 +104,33 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value)
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }
+
+  it('keeps the session action picker out of the composer after switching to an unused engine', async () => {
+    const sid = 'switch-agent'
+    const record = makeRecord(sid, { management: 'active', capabilities: ['send', 'rename', 'configure'],
+      launch: { switchedAtSeq: 1, lastActiveSeq: 0 } })
+    const catalog = ['codex', 'claude'].map(kind => ({
+      kind, displayName: kind, description: '', defaultCommand: kind, source: 'builtin' as const,
+      installed: true, supportsStructured: true, supportsPty: false, resolvedBinaryPath: null
+    }))
+    useAgentsStore.setState({ catalog, retainHistory: () => () => {} })
+    useAgentsStore.getState().seedFromSession(record)
+    vi.spyOn(sharedProtocolClient, 'call').mockResolvedValue(ok({ version: 1, turn: 0, items: [] }))
+    const render = (session: SessionRecord) => act(async () => {
+      root.render(<TooltipProvider><AgentChatPane sessionId={sid} record={session} />
+        <SwitchAgentModal session={session} canMutate onClose={() => {}} />
+      </TooltipProvider>)
+    })
+    await render(record)
+    expect(hasAgentSwitch(record)).toBeTruthy()
+    expect(document.querySelector<HTMLButtonElement>('#hb-switch-agent')?.disabled).toBe(false)
+    expect(document.querySelector('.hb-chat__config-bar [aria-label="Agent"]')).toBeNull()
+    await render({ ...record, status: 'waiting_input' })
+    expect(document.querySelector<HTMLButtonElement>('#hb-switch-agent')?.disabled).toBe(true)
+    await render({ ...record, launch: undefined })
+    expect(document.querySelector('#hb-switch-agent')).toBeNull()
+    expect(document.querySelector('.hb-chat__config-bar [aria-label="Agent"]')).toBeTruthy()
+  })
 
   it('clears input, quotes, and ready attachments at 0ms without locking the composer or fabricating HistoryProjection seq, then atomically reconciles on turn.started (both exact clientMessageId and legacy Peer fallback)', async () => {
     const sid = 'sess-opt-1'

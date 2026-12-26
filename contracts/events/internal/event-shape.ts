@@ -243,6 +243,8 @@ export function isSessionAgentEvent(event: unknown): event is AgentEvent {
     case 'agent.session_bound':
       return id(event.externalSessionId) && typeof event.resumable === 'boolean' && optionalText(event.title)
     case 'session.status': {
+      const change = event.agentSwitch
+      if (change !== undefined && (!object(change) || !id(change.from) || !id(change.to) || event.status !== 'dormant')) return false
       const retry = event.retry
       const retryOk = retry === undefined || (
         object(retry) &&

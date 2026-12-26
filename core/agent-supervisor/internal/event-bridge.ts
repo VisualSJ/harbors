@@ -180,7 +180,9 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       (rawEvent.type === 'agent.exited' && rawEvent.confirmed) ||
       (rawEvent.type === 'session.status' && rawEvent.status === 'exited')
     if (exiting) {
-      if (!permanentExit && registry.canResume(currentSession)) {
+      const failedBeforeBinding = currentSession.launch?.switchedAtSeq && !currentSession.externalSessionId &&
+        !currentSession.resumable && currentSession.status === 'error'
+      if (!permanentExit && (failedBeforeBinding || registry.canResume(currentSession))) {
         if (currentSession.status === 'dormant') {
           registry.detachActiveHandle(sessionId)
           return ok(null)
@@ -226,6 +228,10 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     let patch = permanentExit
       ? { status: 'exited' as const, resumable: false }
       : deriveSessionPatch(event, currentSession)
+    if (recordOptions.switchPatch) patch = recordOptions.switchPatch
+    if (currentSession.launch?.switchedAtSeq && (event.type === 'turn.started' || event.type === 'turn.finished')) {
+      patch = { ...patch, launch: { ...currentSession.launch, lastActiveSeq: envelope.seq } }
+    }
     if (detectedKind) patch = { ...patch, agentMode: 'pty', agentKind: detectedKind }
     if (patch?.status && remaining > 0) patch = { ...patch, status: 'waiting_approval' }
 
@@ -360,6 +366,8 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       if (isDisposed() || handle.stopping || registry.activeStructured.get(sessionId) !== handle) {
         return
       }
+      // Only the supervisor can commit a switch.
+      if (event.type === 'session.status' && event.agentSwitch) return
       if(event.type==='turn.started'&& handle.workerContext && event.userPrompt?.endsWith(handle.workerContext)){
         event={...event,userPrompt:event.userPrompt.slice(0,-handle.workerContext.length)}
         handle.workerContext=undefined

@@ -291,6 +291,7 @@ export async function runAgentCommand(
     'list',
     'ls',
     'read',
+    'history',
     'status',
     'hibernate',
     ...SESSION_METHODS.keys(),
@@ -730,6 +731,43 @@ export async function runAgentCommand(
       }
     } finally {
       await clientRes.value.close()
+    }
+  }
+
+  if (sub === 'history') {
+    const owner = process.env.HARBOR_SESSION_ID?.trim() || process.env.HARBOR_BOT_SESSION_ID?.trim()
+    const sessionId = stringFlag(input.flags, 'id', 'session') ?? input.positionals[0] ?? owner
+    if ((owner || process.env.HARBOR_MANAGED_AGENT || process.env.HARBOR_WORKER_OWNER || process.env.HARBOR_BOT_ID) &&
+        (!sameHome || !owner || sessionId !== owner)) {
+      return { exitCode: 1, error: createHarborError('UNAUTHORIZED', '受管 Agent 只能回查本会话') }
+    }
+    if (!sessionId) return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Missing session id') }
+    const query: Record<string, unknown> = { sessionId, search: input.flags.search }
+    for (const key of ['from', 'to', 'recent', 'detail', 'limit', 'before', 'offset']) {
+      const raw = input.flags[key]
+      if (raw === undefined) continue
+      if (typeof raw !== 'string' || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Invalid --' + key) }
+      }
+      query[key] = Number(raw)
+    }
+    const client = await connectRpcClient({ harborHome: input.harborHome })
+    if (!client.ok) return { exitCode: 1, error: client.error }
+    try {
+      const res = await client.value.call<{
+        items: { seq: number; endSeq: number; role: string; text: string; truncated: boolean }[]
+        nextBefore?: number
+        incomplete: boolean
+      }>(RPC_METHOD.SESSION_HISTORY, query)
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      const lines = res.value.items.map(row =>
+        `[#${row.seq}–${row.endSeq}] ${row.role}: ${JSON.stringify(row.text)}` +
+        (row.truncated ? ` … --detail ${row.seq} --offset ${Number(query.offset ?? 0) + row.text.length}` : ''))
+      if (res.value.nextBefore) lines.push('More: --before ' + res.value.nextBefore)
+      if (res.value.incomplete) lines.push('Incomplete history')
+      return { exitCode: 0, data: res.value, text: lines.join('\n') }
+    } finally {
+      await client.value.close()
     }
   }
 

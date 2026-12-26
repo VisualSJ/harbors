@@ -178,6 +178,7 @@ const VALID_SAFETY_MODES: ReadonlySet<string> = new Set([
 
 const KNOWN_CONFIG_OPTION_IDS: ReadonlySet<string> = new Set([
   'agent',
+  'switchAgent',
   'model',
   'effort',
   'thought_level',

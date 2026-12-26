@@ -363,7 +363,13 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
           !session.resumable && !replayGaps?.has(sessionId) && seq < 256 &&
           ['idle', 'dormant', 'exited'].includes(session.status) &&
           (seq === 0 ? session.status === 'dormant' : !!session.botId && hasNoConversation(sessionId, seq))
-        const canHibernate = blankChat || (!exhausted && session.status !== 'exited' && canResume(session))
+        const awaitingFirstTurn = session.launch?.switchedAtSeq && !session.externalSessionId &&
+          !session.resumable && !replayGaps?.has(sessionId) && !exhausted &&
+          (session.status === 'dormant' || session.status === 'error' ||
+            (session.status === 'idle' && (session.launch.lastActiveSeq ?? 0) < session.launch.switchedAtSeq))
+        const switchedThread = session.launch?.switchedAtSeq && session.externalSessionId &&
+          session.resumable && session.status !== 'exited' && !exhausted
+        const canHibernate = switchedThread || awaitingFirstTurn || blankChat || (!exhausted && session.status !== 'exited' && canResume(session))
         const targetStatus: AgentStatus = canHibernate ? 'dormant' : 'exited'
         const wasActive = !['idle', 'dormant', 'exited', 'error'].includes(session.status)
 

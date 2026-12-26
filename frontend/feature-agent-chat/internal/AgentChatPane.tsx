@@ -369,7 +369,7 @@ function SessionChat({
       attachments: metas,
       placement
     })
-    if (okSend && firstTurn && record) {
+    if (okSend && firstTurn && record && !record.launch?.switchedAtSeq) {
       onProjectStarted?.(record)
     }
   }
@@ -608,7 +608,7 @@ function SessionChat({
   if (firstTurn) {
     const isProjectChat = !record?.botId && !record?.createdByBotId && !record?.delegatedFrom
     const structuredEntries = effectiveCatalog.filter((entry) => entry.supportsStructured && entry.installed)
-    if (isProjectChat && structuredEntries.length > 0) {
+    if (isProjectChat && !record?.launch?.switchedAtSeq && structuredEntries.length > 0) {
       const currentKind = activeKind ?? structuredEntries[0]!.kind
       const choices = structuredEntries.some((e) => e.kind === currentKind)
         ? structuredEntries
@@ -842,7 +842,11 @@ function SessionChat({
                   />
                 )
               ) : (
-                turns.map((turn, index) => (
+                turns.map((turn, index) => turn.agentSwitch ? (
+                  <div key={turn.turnId} data-history-row className="hb-chat__agent-switch">
+                    {t('session.switchAgent')} · {turn.agentSwitch.from} → {turn.agentSwitch.to}
+                  </div>
+                ) : (
                   <TurnView
                     onOpenWorker={turn.workerNotice && workerAction?.(turn.workerNotice.worker)}
                     resolveWorkerAction={workerAction}

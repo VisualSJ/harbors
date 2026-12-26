@@ -210,6 +210,7 @@ export interface PendingApprovalEntry {
 }
 
 export interface ActiveStructuredHandle {
+  systemContextApplied?: boolean
   appliedMode?: string
   sending?: boolean
   draining?: boolean
@@ -228,6 +229,7 @@ export interface ActiveStructuredHandle {
 }
 
 export interface RecordEventOptions {
+  readonly switchPatch?: UpdateAgentStateInput
   readonly permanentExit?: boolean
   readonly localId?: RequestId
   readonly detectedKind?: AgentKind

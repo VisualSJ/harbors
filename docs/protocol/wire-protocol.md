@@ -72,6 +72,7 @@ RPC 客户端在业务请求前完成 `hello` 握手，校验协议代际、能�
 | --- | --- |
 | session.list | 可选 workspaceId、includeArchived，默认仅正常会话，返回记录数组 |
 | session.get / session.capabilities | 分别返回完整记录和操作数组 |
+| session.history | 本机按会话读取可见消息，参数和边界见下文 |
 | session.rename | title，返回更新后的记录 |
 | session.promoteSideChat | 清除附属旁路会话的 `sideOfSessionId`（置为 `null`），升格为正式独立会话（解锁完整配置切换能力）并广播 `session.updated` |
 | session.stop | 显式结束进程，返回记录。中断当前轮仍用 agent.sendTurn 的 interrupt |
@@ -102,6 +103,9 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.listExternal`：`{ workspaceId, agentKind? }` → 扫描当前工作区下外部 CLI（如 `agy acp session/list`、`~/.codex/sessions`）尚未导入的已有历史会话。
 - `agent.importExternal`：`{ workspaceId, agentKind, externalSessionId, title? }` → 导入外部历史会话并拉取完整对话记录无缝续聊。
 - `agent.subscribe {sessionId, paged:true, afterSeq?, limit?, maxBytes?}` 先注册本连接的单会话订阅，返回固定上界的历史页、当前有效 pendingApprovals 和 configOptions。首次不传 afterSeq，恢复传已确认的连续序号。
+- `agent.setConfig {sessionId, configId: "switchAgent", value}` 为已有结构化会话更换引擎。value 是目标 kind。成功广播 session.updated 和带可选 `agentSwitch {from, to}` 的 session.status（dormant）。空白会话原有的 `configId: "agent"` 语义保持不变。
+- `session.history {sessionId, recent?, from?, to?, before?, search?, detail?, offset?, limit?}` 返回 `{items, nextBefore?, incomplete}`。默认最近 5 轮，recent 和 limit 各最多 100，limit 默认 30 条。from、to 含端点，before 不含端点。search 忽略大小写，最长 256 个字符。范围和搜索默认跨轮次。每次最多扫描 4 页，每页 500 个事件、2 MiB。用 nextBefore 继续向前翻页，遇到缺口时检查 incomplete。每条含 seq、endSeq、role、text、truncated，按序正排。预览 1500 个 UTF-16 单元，用 detail 指定起始序号，offset 指定字符偏移，每次最多读取 32768 个单元。
+- 历史只投影用户文本、助手可见文本和引擎变更。隐藏思考、系统事件、内部通知、工具参数、审批和附件元数据不返回。受管连接必须有活跃的 managedSessionId 且与请求一致，不能用原始历史或订阅绕过。手工写入正文的内容仍属可见文本。
 - `agent.history {sessionId, beforeSeq? | afterSeq?, throughSeq?, limit?, maxBytes?}` 只回请求方，不订阅、不恢复进程。默认读取末页。beforeSeq 和 afterSeq 互斥且不含端点，throughSeq 是本批补齐的含端点上界。
 - `agent.unsubscribe {sessionId}` 幂等退订，返回 sessionId 和 unsubscribed。面板关闭或隐藏只改变本机订阅，后台会话继续运行。
 - **本地图片安全预览（本机 HTTP Bearer-only 与 Hub E2EE 分块双通道）**：本机回环直连下支持 `GET /api/local-image?path=<absPath>`（**严格 Bearer-only**：仅接受 `Authorization: Bearer <session>`，任何携带 `?token=` 查询参数的请求直接返回 `401`；`realpath` 根目录限制、图片白名单后缀、`<= 25 MiB`、`nosniff`、SVG `sandbox`）；经由任何局域网或公网 `Hub` E2EE 通道连接的浏览设备，一律通过加密通道内的受控图片分块读取 RPC 拉取二进制块并在浏览器本地合成为 `Blob URL` 渲染，严禁向公网/局域网 Hub 发起明文图片 HTTP 请求或在 URL 中暴露任何 token。
