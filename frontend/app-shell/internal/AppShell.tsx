@@ -40,7 +40,8 @@ import {
   type ShellHostOption
 } from '../../plugin-api/index.js'
 import {
-  Banner, Button, Field, Select, SidebarIcon, MaximizeIcon, MinimizeIcon, MenuIcon,
+  acquireUnloadProtection,
+  Banner, Button, Field, installVitePreloadErrorRecovery, Select, SidebarIcon, MaximizeIcon, MinimizeIcon, MenuIcon,
   PluginBoundary,
   TooltipProvider,
   allocateHostTones,
@@ -1217,13 +1218,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
   const shouldWarnBeforeUnload = settingsDirty || hasUploadingAttachments
   useEffect(() => {
+    if (typeof window === 'undefined') return
+    return installVitePreloadErrorRecovery(window)
+  }, [])
+  useEffect(() => {
     if (typeof window === 'undefined' || !shouldWarnBeforeUnload) return
+    const release = acquireUnloadProtection()
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      release()
+    }
   }, [shouldWarnBeforeUnload])
 
   const pendingApprovalTotal = pendingTotal

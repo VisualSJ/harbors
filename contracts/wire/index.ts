@@ -3,7 +3,11 @@ export * from './internal/e2ee.js'
 export * from './internal/hub.js'
 export * from './internal/agent-plugins.js'
 export * from './internal/plugins.js'
-export { workbenchBuilds, workbenchAssetType } from './internal/workbench-assets.js'
+export {
+  workbenchBuilds,
+  workbenchAssetType,
+  extractWorkbenchHtmlBuildId
+} from './internal/workbench-assets.js'
 export * from './internal/tasks.js'
 export {
   MAX_FRAME_PAYLOAD_BYTES,

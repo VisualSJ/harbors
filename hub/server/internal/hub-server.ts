@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs'
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
+import { join, resolve } from 'node:path'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
+  extractWorkbenchHtmlBuildId,
   HUB_CAPABILITIES,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
   HUB_SECRET_MIN_LENGTH,
@@ -157,6 +160,16 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     tls: Boolean(options.tls),
     trustProxy: Boolean(options.trustProxy)
   })
+  const resolveHubWelcomeBuildId = (): string | undefined => {
+    if (options.buildId) return options.buildId
+    if (!options.staticDir) return undefined
+    try {
+      const html = readFileSync(join(resolve(options.staticDir), 'index.html'), 'utf8')
+      return extractWorkbenchHtmlBuildId(html)
+    } catch {
+      return undefined
+    }
+  }
 
   const server: HttpServer | HttpsServer = options.tls
     ? createHttpsServer({ cert: options.tls.cert, key: options.tls.key }, (req, res) =>
@@ -359,6 +372,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
           }
 
           capabilities = negotiated.value.effectiveCapabilities
+          const welcomeBuildId = resolveHubWelcomeBuildId()
           if (admission.value.role === 'node') {
             authenticated = true
             peer.send({
@@ -371,7 +385,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
               protocolVersion: hubProtocolVersion,
               wireVersion: negotiated.value.wireVersion,
               maxFrameBytes: negotiated.value.maxFrameBytes,
-              ...(options.buildId ? { buildId: options.buildId } : {}),
+              ...(welcomeBuildId ? { buildId: welcomeBuildId } : {}),
               capabilities: [...hubCapabilities],
               effectiveCapabilities: [...negotiated.value.effectiveCapabilities]
             })
@@ -423,7 +437,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             protocolVersion: hubProtocolVersion,
             wireVersion: negotiated.value.wireVersion,
             maxFrameBytes: negotiated.value.maxFrameBytes,
-            ...(options.buildId ? { buildId: options.buildId } : {}),
+            ...(welcomeBuildId ? { buildId: welcomeBuildId } : {}),
             capabilities: [...hubCapabilities],
             effectiveCapabilities: [...negotiated.value.effectiveCapabilities]
           })

@@ -7,6 +7,7 @@ import {
   Input,
   Modal,
   PluginBoundary,
+  reloadCurrentPage,
   Select,
   SettingsIcon,
   Tooltip,
@@ -153,6 +154,18 @@ function Section({
       <PluginBoundary
         fallback={
           <Banner variant="danger">{t('workbench.failed', { label: t(definition.label) })}</Banner>
+        }
+        staleChunkFallback={
+          <Banner
+            variant="warning"
+            action={
+              <Button size="sm" variant="primary" onClick={() => reloadCurrentPage()}>
+                {t('conn.refresh')}
+              </Button>
+            }
+          >
+            {t('workbench.staleChunkTitle', { label: t(definition.label) })}
+          </Banner>
         }
       >
         {useFields && <Fields useFields={useFields} />}

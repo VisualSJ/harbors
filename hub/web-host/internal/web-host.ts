@@ -4,6 +4,7 @@ import { join, normalize, resolve, sep } from 'node:path'
 import {
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
+  extractWorkbenchHtmlBuildId,
   HUB_CAPABILITIES,
   MAX_HUB_FRAME_BYTES,
   workbenchAssetType
@@ -139,14 +140,16 @@ export function createHubWebHost(
   options: HubWebHostOptions = {}
 ): HubWebHost {
   const root = staticDir ? resolve(staticDir) : null
-  const healthPayload = JSON.stringify({
-    ok: true,
-    compatTag: COMPAT_PROTOCOL_TAG,
-    protocolVersion: options.protocolVersion ?? COMPAT_PROTOCOL_VERSION,
-    maxFrameBytes: options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
-    capabilities: options.capabilities ?? [...HUB_CAPABILITIES],
-    ...(options.buildId ? { buildId: options.buildId } : {})
-  })
+  const resolveEffectiveBuildId = (rawHtml?: string): string | undefined => {
+    if (options.buildId !== undefined) return options.buildId
+    if (!root) return undefined
+    try {
+      const html = rawHtml ?? readFileSync(join(root, 'index.html'), 'utf8')
+      return extractWorkbenchHtmlBuildId(html)
+    } catch {
+      return undefined
+    }
+  }
 
   return {
     handleRequest(req: IncomingMessage, res: ServerResponse): void {
@@ -168,6 +171,15 @@ export function createHubWebHost(
       }
 
       if (pathname === '/healthz') {
+        const effectiveBuildId = resolveEffectiveBuildId()
+        const healthPayload = JSON.stringify({
+          ok: true,
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: options.protocolVersion ?? COMPAT_PROTOCOL_VERSION,
+          maxFrameBytes: options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
+          capabilities: options.capabilities ?? [...HUB_CAPABILITIES],
+          ...(effectiveBuildId ? { buildId: effectiveBuildId } : {})
+        })
         res.setHeader('Cache-Control', 'no-store')
         res.setHeader('Content-Type', 'application/json; charset=utf-8')
         res.writeHead(200).end(req.method === 'HEAD' ? undefined : healthPayload)
@@ -191,7 +203,8 @@ export function createHubWebHost(
           res.writeHead(404).end()
           return
         }
-        const html = normalizeIndexHtml(readFileSync(indexPath, 'utf8'), options.buildId)
+        const rawHtml = readFileSync(indexPath, 'utf8')
+        const html = normalizeIndexHtml(rawHtml, resolveEffectiveBuildId(rawHtml))
         res.setHeader('Cache-Control', 'no-store')
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
         res.writeHead(200).end(req.method === 'HEAD' ? undefined : html)

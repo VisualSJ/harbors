@@ -1,6 +1,6 @@
 import { type ComponentType, type ReactNode, Suspense, useEffect, useState } from 'react'
 import type { Result, SessionRecord, TaskSessionMirror } from '@harbor/contracts'
-import { EmptyState, PluginBoundary, useT } from '../../design-system/index.js'
+import { Button, EmptyState, PluginBoundary, reloadCurrentPage, useT } from '../../design-system/index.js'
 import type {
   OpenSessionOutcome,
   PeerHost,
@@ -139,8 +139,19 @@ export function PluginPage({ plugin, ...props }: { plugin: PagePlugin } & PagePr
   const failure = props.active && (
     <EmptyState title={t('workbench.failed', { label: t(plugin.label) })} />
   )
+  const staleFailure = props.active && (
+    <EmptyState
+      title={t('workbench.staleChunkTitle', { label: t(plugin.label) })}
+      description={t('workbench.staleChunkDesc')}
+      actions={
+        <Button variant="primary" onClick={() => reloadCurrentPage()}>
+          {t('conn.refresh')}
+        </Button>
+      }
+    />
+  )
   return (
-    <PluginBoundary fallback={failure}>
+    <PluginBoundary fallback={failure} staleChunkFallback={staleFailure}>
       <Suspense
         fallback={
           props.active && (

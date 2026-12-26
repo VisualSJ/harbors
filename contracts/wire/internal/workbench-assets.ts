@@ -12,3 +12,13 @@ export function workbenchAssetType(name: string): string | undefined {
     case 'woff2': return 'font/woff2'
   }
 }
+
+export function extractWorkbenchHtmlBuildId(html: string): string | undefined {
+  const metaMatch =
+    /<meta\s+[^>]*name=["']harbor-build-id["'][^>]*content=["']([A-Za-z0-9._:@/-]{1,128})["']/i.exec(
+      html
+    )
+  if (metaMatch?.[1]) return metaMatch[1]
+  const scriptMatch = /\bsrc=["'](?:\.\/|\/)?assets\/([A-Za-z0-9._-]{1,128})\.js["']/i.exec(html)
+  return scriptMatch?.[1]
+}
