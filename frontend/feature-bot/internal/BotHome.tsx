@@ -1,6 +1,7 @@
 import { resolveDefaults, resourceHost, type BotRecord } from '@harbor/contracts'
 import { useCallback, useContext, useEffect, useState } from 'react'
 import {
+  acquireUnloadProtection,
   Banner, BookOpenIcon, ChevronRightIcon, Modal,
   ScopeIcon, SettingsIcon, useOverlayHistory, useT
 } from '../../design-system/index.js'
@@ -46,12 +47,16 @@ function BotEditor({ bot, editor, close, hostLabel, offline }: {
   useOverlayHistory(true, requestClose)
   useEffect(() => {
     if (!dirty && !busy) return
+    const release = acquireUnloadProtection()
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault()
       event.returnValue = true
     }
     window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
+    return () => {
+      window.removeEventListener('beforeunload', warn)
+      release()
+    }
   }, [dirty, busy])
   const props = { target: bot.botId, status, close: requestClose }
   return (

@@ -5,6 +5,7 @@ import {
   Field,
   Modal,
   PluginBoundary,
+  reloadCurrentPage,
   SettingsIcon,
   Tooltip,
   useOverlayHistory,
@@ -156,6 +157,18 @@ function Section({
       <PluginBoundary
         fallback={
           <Banner variant="danger">{t('workbench.failed', { label: t(definition.label) })}</Banner>
+        }
+        staleChunkFallback={
+          <Banner
+            variant="warning"
+            action={
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={() => reloadCurrentPage()}>
+                {t('conn.refresh')}
+              </v-button>
+            }
+          >
+            {t('workbench.staleChunkTitle', { label: t(definition.label) })}
+          </Banner>
         }
       >
         {useFields && <Fields useFields={useFields} />}

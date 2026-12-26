@@ -1,7 +1,7 @@
 import type { DiagnosticBuffer } from '@harbor/contracts'
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  EmptyState, useT, type DropdownMenuItemSpec
+  EmptyState, reloadCurrentPage, useT, type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
 import { LayoutSurface } from './LayoutSurface.js'
@@ -141,7 +141,22 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           <EmptyState title={t('workbench.failed', { label: t(item.definition.menu.label) })}
             actions={<v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => host.retry(item)}>{t('workbench.retry')}</v-button>} />
         )
-        if (!item.Panel || item.phase === 'failed') return retry
+        if (!item.Panel || item.phase === 'failed') {
+          if (item.failureKind === 'stale_chunk') {
+            return (
+              <EmptyState
+                title={t('workbench.staleChunkTitle', { label: t(item.definition.menu.label) })}
+                description={t('workbench.staleChunkDesc')}
+                actions={
+                  <v-button className="hb-btn hb-btn--primary hb-btn--md" onClick={() => reloadCurrentPage()}>
+                    {t('conn.refresh')}
+                  </v-button>
+                }
+              />
+            )
+          }
+          return retry
+        }
         return (
           <PanelBoundary key={item.revision} fallback={retry}
             onError={error => host.report({ pluginId: item.owner.plugin.id, phase: 'render', error })}>
