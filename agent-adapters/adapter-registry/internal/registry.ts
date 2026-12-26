@@ -264,8 +264,12 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
           const resolvedBinaryPath = adapter.resolveBinary
             ? await adapter.resolveBinary(probeEnv)
             : await probeExecutableOnPath(adapter.manifest.defaultCommand, probeEnv)
+          const effortLevels = (adapter.effortLevels ?? adapter.manifest.effortLevels)?.filter(
+            (lvl): lvl is string => typeof lvl === 'string' && /^[a-z_]{1,32}$/.test(lvl)
+          )
           return {
             ...adapter.manifest,
+            ...(effortLevels?.length ? { effortLevels } : {}),
             ...(baseline !== undefined
               ? {
                   source: 'builtin' as const,
@@ -998,13 +1002,34 @@ export async function readModelOptions(
 ): Promise<AgentModelOptions[]> {
   await (registry as RefreshableAgentRegistry).ensureFresh?.()
   const options: Promise<AgentModelOptions>[] = []
-  for (const { kind, modelInput, supportsStructured } of registry.listManifests()) {
+  for (const manifest of registry.listManifests()) {
+    const { kind, supportsStructured } = manifest
     if (selected && selected !== kind) continue
-    if (!supportsStructured || (modelInput !== 'text' && modelInput !== 'catalog')) continue
     const adapter = registry.getAdapter(kind)
-    if (!adapter) continue
-    const catalog = modelInput === 'catalog' ? readCatalog(adapter, selected === kind && adapter.modelsOnDemand === true) : Promise.resolve([])
-    options.push(catalog.then((models) => ({ kind, input: modelInput, models, ...(adapter.modelsOnDemand && { onDemand: true }) })))
+    if (!adapter || !supportsStructured) continue
+    const declaredEffort = (adapter.effortLevels ?? manifest.effortLevels)?.filter(
+      (level): level is string => typeof level === 'string' && /^[a-z_]{1,32}$/.test(level)
+    )
+    const modelInput =
+      manifest.modelInput === 'text' || manifest.modelInput === 'catalog'
+        ? manifest.modelInput
+        : declaredEffort?.length
+          ? 'text'
+          : undefined
+    if (!modelInput) continue
+    const catalog =
+      modelInput === 'catalog'
+        ? readCatalog(adapter, selected === kind && adapter.modelsOnDemand === true)
+        : Promise.resolve([])
+    options.push(
+      catalog.then((models) => ({
+        kind,
+        input: modelInput,
+        models,
+        ...(declaredEffort?.length ? { effortLevels: [...declaredEffort] } : {}),
+        ...(adapter.modelsOnDemand && { onDemand: true })
+      }))
+    )
   }
   return Promise.all(options)
 }

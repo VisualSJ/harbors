@@ -520,10 +520,12 @@ export function createAgentHandlers(
       let resolvedKind: AgentKind
       let effectiveModel: string | undefined = model
       let effectiveEffort: string | undefined = effort
+      let preResolvedModelConfig = false
       let effectiveWorkerSafety: PermissionTier | undefined = sideOfSessionId
         ? 'plan'
         : (defaultSafetyMode as PermissionTier | undefined)
       let fallbackUnsupportedSafetyToDefault = false
+      let crossEngineFallbackNotice = false
       let effectiveNativeMode: { agent: string; value: string } | undefined
       let effectiveRuntimeMode: { agent: string; value: string } | undefined
 
@@ -534,16 +536,25 @@ export function createAgentHandlers(
           explicitKind ??
           'codex') as AgentKind
         const sameEngine = !parentConfig.agentKind || parentConfig.agentKind === resolvedKind
+        const specList =
+          (!sameEngine || model !== undefined || effort !== undefined) && ctx.deps.modelOptions
+            ? await ctx.deps.modelOptions(resolvedKind)
+            : undefined
+        const targetPluginDefaults = sameEngine
+          ? undefined
+          : resolveDefaults(ctx.deps.defaults?.list() ?? [], {
+              selected: resolvedKind,
+              modelOptions: specList
+            })
 
-        const base = sameEngine
-          ? parentConfig
-          : resolveDefaults(ctx.deps.defaults?.list() ?? [], { selected: resolvedKind })
-        const selection = resolveWorkerModel(base, { model, effort })
+        const base = sameEngine ? parentConfig : targetPluginDefaults!
+        const selection = resolveWorkerModel(base, { model, effort }, resolvedKind, specList)
         effectiveModel = selection.model
         effectiveEffort = selection.effort
+        preResolvedModelConfig = true
 
-        if ((model !== undefined || effort !== undefined) && ctx.deps.modelOptions) {
-          const spec = (await ctx.deps.modelOptions(resolvedKind)).find((item) => item.kind === resolvedKind)
+        if ((model !== undefined || effort !== undefined) && specList) {
+          const spec = specList.find((item) => item.kind === resolvedKind)
           if (spec?.input === 'catalog' && spec.models.length > 0) {
             if (model !== undefined && !spec.models.some((m) => m.name === model)) {
               return rpcErr(
@@ -564,6 +575,16 @@ export function createAgentHandlers(
                 )
               }
             }
+          } else if (
+            spec?.input === 'text' &&
+            effort !== undefined &&
+            spec.effortLevels?.length &&
+            !spec.effortLevels.includes(effort)
+          ) {
+            return rpcErr(
+              id,
+              createHarborError('INVALID_ARGUMENT', `Unsupported effort "${effort}" for ${resolvedKind}`)
+            )
           }
         }
 
@@ -571,19 +592,45 @@ export function createAgentHandlers(
           parentConfig.hasExplicitSafety || parentConfig.safetyMode !== 'default'
             ? parentConfig.safetyMode
             : undefined
-        const target = parentConfig.nativeMode || (!sameEngine && effectiveWorkerSafety)
-          ? (await agentSupervisor.catalog()).find(item => item.kind === resolvedKind) : undefined
+        const target =
+          parentConfig.nativeMode || (!sameEngine && effectiveWorkerSafety)
+            ? (await agentSupervisor.catalog()).find((item) => item.kind === resolvedKind)
+            : undefined
         if (parentConfig.nativeMode && sameEngine) {
           const native = { agent: resolvedKind, value: parentConfig.nativeMode }
-          if (target?.nativeLaunchModes?.some(choice => choice.value === native.value && !choice.disabled)) effectiveNativeMode = native
+          if (target?.nativeLaunchModes?.some((choice) => choice.value === native.value && !choice.disabled))
+            effectiveNativeMode = native
           else effectiveRuntimeMode = native
           effectiveWorkerSafety = undefined
         } else if (!sameEngine && (effectiveWorkerSafety || parentConfig.nativeMode)) {
-          const targetModes = target?.supportedSafetyModes ??
-            (resolvedKind === 'codex' || resolvedKind === 'claude' ? ['plan', 'default', 'accept-edits', 'auto', 'bypass'] : [])
+          const targetModes =
+            target?.supportedSafetyModes ??
+            (resolvedKind === 'codex' || resolvedKind === 'claude'
+              ? ['plan', 'default', 'accept-edits', 'auto', 'bypass']
+              : [])
           if (parentConfig.nativeMode || !targetModes.includes(effectiveWorkerSafety!)) {
-            effectiveWorkerSafety = undefined
-            fallbackUnsupportedSafetyToDefault = true
+            crossEngineFallbackNotice = true
+            if (
+              targetPluginDefaults?.nativeLaunchMode &&
+              target?.nativeLaunchModes?.some(
+                (choice) =>
+                  choice.value === targetPluginDefaults.nativeLaunchMode && !choice.disabled
+              )
+            ) {
+              effectiveNativeMode = {
+                agent: resolvedKind,
+                value: targetPluginDefaults.nativeLaunchMode
+              }
+              effectiveWorkerSafety = undefined
+            } else if (
+              targetPluginDefaults?.safetyMode &&
+              targetModes.includes(targetPluginDefaults.safetyMode)
+            ) {
+              effectiveWorkerSafety = targetPluginDefaults.safetyMode
+            } else {
+              effectiveWorkerSafety = undefined
+              fallbackUnsupportedSafetyToDefault = true
+            }
           }
         }
 
@@ -666,6 +713,7 @@ export function createAgentHandlers(
           title,
           model: effectiveModel,
           effort: effectiveEffort,
+          ...(preResolvedModelConfig ? { preResolvedModelConfig: true } : {}),
           initialPrompt,
           lazy: asOptionalBoolean(params.lazy),
           createdBySessionId,
@@ -684,7 +732,11 @@ export function createAgentHandlers(
         ctx.deps.notifications?.watch(res.value.sessionId, createdBySessionId, 0)
       return fromResult(id, res, (s) => ({
         ...withApprovals(s),
-        ...(fallbackUnsupportedSafetyToDefault ? { safetyModeNotice: `目标引擎没有等价模式，已使用其默认模式 ${s.launch?.safetyMode ?? s.launch?.runtimeNativeMode ?? ''}` } : {}),
+        ...(fallbackUnsupportedSafetyToDefault || crossEngineFallbackNotice
+          ? {
+              safetyModeNotice: `目标引擎没有等价模式，已使用其默认模式 ${s.launch?.safetyMode ?? s.launch?.nativeLaunchMode ?? s.launch?.runtimeNativeMode ?? ''}`
+            }
+          : {}),
         ...(dispatch ? { workerId: s.sessionId, dispatchId: dispatch.dispatchId } : {})
       }))
     },

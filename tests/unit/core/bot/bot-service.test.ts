@@ -266,7 +266,7 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       const old = await botService.createSession(botId)
       if (!old.ok) throw Error(old.error.message)
       expect(storage.defaults.save({scope:'bot', id:botId, version:1,
-        values:{agent:'antigravity', modelAgent:'antigravity', model:'new'}})).toBe(true)
+        values:{agent:'antigravity', model:'new'}})).toBe(true)
       const next = await botService.createSession(botId)
       if (!next.ok) throw Error(next.error.message)
       expect(spawnedCalls).toHaveLength(0)

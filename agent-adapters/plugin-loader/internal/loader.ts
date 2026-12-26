@@ -619,6 +619,18 @@ export function validateAgentPlugin(
       )
     )
   }
+  if (
+    m.effortLevels !== undefined &&
+    (!Array.isArray(m.effortLevels) ||
+      !m.effortLevels.every((item) => typeof item === 'string' && /^[a-z_]{1,32}$/.test(item)))
+  ) {
+    return err(
+      createHarborError(
+        'INVALID_ARGUMENT',
+        `Invalid agent plugin (${sourcePath}): manifest.effortLevels must be an array of lowercase effort tokens when provided`
+      )
+    )
+  }
   if (m.supportsQuota !== undefined && typeof m.supportsQuota !== 'boolean') {
     return err(
       createHarborError(

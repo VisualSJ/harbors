@@ -3,7 +3,7 @@ import type { TraceContext } from '../../primitives/index.js'
 import type { AgentKind, AgentMode, BotId, SessionId, WorkspaceId } from '../../primitives/index.js'
 import type { AgentEventEnvelope, AgentStatus } from './agent-events.js'
 import type { AgentQuotaEvent } from './quota.js'
-import type { LegacySafetyMode, PermissionTier } from './defaults.js'
+import type { PermissionTier } from './defaults.js'
 
 export interface ForegroundProcessSnapshot {
   readonly pid: number
@@ -123,7 +123,6 @@ export interface SessionRecord {
 }
 
 export interface BotRecord {
-  readonly safetyMode?: LegacySafetyMode
   readonly botId: BotId
   readonly name: string
   readonly purpose: string

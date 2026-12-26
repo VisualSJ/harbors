@@ -44,12 +44,12 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
     const onStatusChange = vi.fn()
     const reload = vi.fn()
 
-    const initialGlobal: DefaultsRow = {
-      id: '',
-      scope: 'global',
+    const initialPlugin: DefaultsRow = {
+      id: 'custom-no-modes',
+      scope: 'agent',
       version: 3,
       values: {
-        agent: 'custom-no-modes'
+        model: 'custom-model'
       }
     }
 
@@ -59,10 +59,10 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
       await act(async () => {
         root.render(
           <RunDefaultsForm
-            scope="global"
-            rowTarget=""
-            draftKey="global:"
-            data={{ rows: [initialGlobal], codex: [] }}
+            scope="agent"
+            rowTarget="custom-no-modes"
+            draftKey="agent:custom-no-modes"
+            data={{ rows: [initialPlugin], codex: [] }}
             reload={reload}
             agents={CATALOG}
             onSave={onSave}
@@ -90,14 +90,113 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
       })
 
       expect(onSave).toHaveBeenCalledWith({
-        id: '',
-        scope: 'global',
+        id: 'custom-no-modes',
+        scope: 'agent',
         version: 3,
         values: {}
       })
       expect(container.querySelector('.hb-pref-actions span[role="status"]')?.textContent).toBe(
         t('common.saved')
       )
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('allows Bot scope to independently inherit plugin model while overriding only effort or switching bound Agent plugin', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const onSave = vi.fn(async (row: DefaultsRow) => ok({ ...row, version: row.version + 1 }))
+    const agentsWithClaude: readonly AgentCatalogEntry[] = [
+      ...CATALOG,
+      {
+        kind: 'claude',
+        displayName: 'Claude Code',
+        description: 'Claude',
+        defaultCommand: 'claude',
+        supportsStructured: true,
+        supportsPty: true,
+        installed: true,
+        resolvedBinaryPath: '/usr/local/bin/claude',
+        effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+        source: 'builtin'
+      }
+    ]
+    const codexPluginRow: DefaultsRow = {
+      id: 'codex',
+      scope: 'agent',
+      version: 1,
+      values: { model: 'gpt-5-codex', effort: 'medium', safetyMode: 'auto' }
+    }
+
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <RunDefaultsForm
+            scope="bot"
+            rowTarget="bot_1"
+            draftKey="bot:bot_1"
+            botContext={{ botId: 'bot_1', botAgent: 'codex' }}
+            data={{
+              rows: [codexPluginRow],
+              codex: [{ name: 'gpt-5-codex', levels: ['low', 'medium', 'high', 'xhigh'] }],
+              modelOptions: [
+                {
+                  kind: 'codex',
+                  input: 'catalog',
+                  models: [{ name: 'gpt-5-codex', levels: ['low', 'medium', 'high', 'xhigh'] }]
+                },
+                {
+                  kind: 'claude',
+                  input: 'text',
+                  models: [],
+                  effortLevels: ['low', 'medium', 'high', 'xhigh', 'max']
+                }
+              ]
+            }}
+            reload={() => {}}
+            agents={agentsWithClaude}
+            onSave={onSave}
+          />
+        )
+      })
+
+      // Displays "Follow Codex CLI default (current: gpt-5-codex)" while allowing independent effort override
+      expect(container.textContent).toContain(
+        t('prefs.followPluginDefault', { plugin: 'Codex CLI', value: 'gpt-5-codex' })
+      )
+      const triggers = [...container.querySelectorAll<HTMLButtonElement>('.hb-radix-select__trigger')]
+      // [0] = Agent, [1] = Model, [2] = Effort, [3] = Safety
+      expect(triggers).toHaveLength(4)
+
+      // Override ONLY effort to 'xhigh' while Model remains on '@inherit'
+      await act(async () => {
+        triggers[2]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        triggers[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      const xhighOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (el) => el.textContent?.trim() === 'xhigh'
+      )!
+      await act(async () => {
+        xhighOpt.click()
+      })
+      await vi.waitFor(() => {
+        expect(document.querySelector('[role="listbox"]')).toBeNull()
+      })
+
+      const saveBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === t('common.save')
+      )!
+      await act(async () => {
+        saveBtn.click()
+      })
+      expect(onSave).toHaveBeenCalledWith({
+        id: 'bot_1',
+        scope: 'bot',
+        version: 0,
+        values: { effort: 'xhigh' }
+      })
     } finally {
       act(() => root.unmount())
     }

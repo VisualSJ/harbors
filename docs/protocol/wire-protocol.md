@@ -238,7 +238,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 会话创建时保存解析后的启动选择。底栏通过 `agent.setConfig` 更新该会话，运行时由 `agent.subscribe` 与 `config.updated` 同步。认证暂不可用返回 `UNAVAILABLE`，恢复时保留原外部会话关联。
 
 
-`settings.read` 返回两级运行默认配置 `rows`（仅包含 `scope: 'global' | 'bot'`，平滑忽略旧库遗留的 `workspace` / `worker` 行；`values` 支持 `agent`、`modelAgent`、`model`、`effort`、`safetyMode` 与 `nativeLaunchMode`）、`codex` 与可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save` 接受 `scope: 'global' | 'bot'`（本机桌面、已配对手机与已配对的跨机工作台均可修改 `global` 与 `bot` 范围，仅受管 Agent 子进程禁止调用），版本 CAS 检查不变；两级默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
+`settings.read` 返回三层正交运行默认配置 `rows`（包含 `scope: 'global' | 'agent' | 'bot'`，启动迁移时自动无损升级旧库单槽位全局行并清理遗留的 `workspace` / `worker` 行：`global` 行仅存主机首选 `{ agent }`，`agent` 行按插件 `id = agentKind` 各自独立保存 `{ model, effort, safetyMode, nativeLaunchMode }`，`bot` 行按 `id = botId` 保存逐字段覆盖项）、`codex` 与可选的 `modelOptions` 数组。每项 `modelOptions` 包含 `kind`、`input`（`text` 或 `catalog`）、可选引擎级 `effortLevels` 与 `models`（每项含 `name` 和 `levels`）。目录模式校验所选或继承模型的推理强度（未固定具体模型时允许插件支持的档位并集），声明了 `effortLevels` 的文本模式引擎（如 `claude`）无论是否填写模型均可配置推理强度。`settings.save` 接受 `scope: 'global' | 'agent' | 'bot'`（本机桌面、已配对手机与已配对的跨机工作台均可修改，仅受管 Agent 子进程禁止调用；修改 Bot 的 `agent` 时服务端同步更新 `bots.agent_kind`），版本 CAS 检查不变；默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput`、`effortLevels` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
 
 ## daemon.plugins
 

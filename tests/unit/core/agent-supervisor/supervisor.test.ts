@@ -986,7 +986,7 @@ it('stops before sending when a resumed engine cannot restore explicit effort ov
 })
 
 it('snapshots Bot defaults on creation and keeps only compatible thinking levels on first-turn model changes', async () => {
-  const values = { agent: 'fixture', modelAgent: 'fixture', model: 'first', effort: 'high', safetyMode: 'plan' as const }
+  const values = { agent: 'fixture', model: 'first', effort: 'high', safetyMode: 'plan' as const }
   const { supervisor, sessionService, params } = createRuntimeFixture({
     defaults: { list: () => [{ scope: 'bot', id: 'b', version: 1, values }], save: () => false }
   })
@@ -1002,6 +1002,156 @@ it('snapshots Bot defaults on creation and keeps only compatible thinking levels
     expect(sessionService.getSession(id)?.launch?.effort).toBeUndefined()
     expect(sessionService.getSession(id)?.launch?.model).toBeUndefined()
     expect(values.model).toBe('changed')
+  } finally {
+    await supervisor.dispose()
+    sessionService.dispose()
+  }
+})
+
+it('refreshes expired model catalog via listModels(true) on dormant model switch so compatible effort is never lost, and applies target plugin defaults when switching agent on a blank project session', async () => {
+  const storage = createTestStorage()
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+
+  const listModelsCalls: boolean[] = []
+  const codexAdapter = {
+    kind: 'codex',
+    supportsStructured: true,
+    // Simulate 60s TTL cache expired: listModels(false) returns [], listModels(true) fetches real catalog
+    listModels: async (refresh = false) => {
+      listModelsCalls.push(refresh)
+      return refresh
+        ? [
+            { name: 'gpt-5-codex', levels: ['low', 'medium', 'high'] },
+            { name: 'gpt-5-nano', levels: ['low'] }
+          ]
+        : []
+    },
+    manifest: {
+      kind: 'codex',
+      displayName: 'Codex',
+      description: 'Codex',
+      defaultCommand: 'codex',
+      supportsStructured: true,
+      supportsPty: true,
+      supportsResume: true,
+      source: 'builtin' as const
+    },
+    spawnStructured: async () => err(createHarborError('UNAVAILABLE', 'unused'))
+  }
+  const claudeAdapter = {
+    kind: 'claude',
+    supportsStructured: true,
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
+    nativeLaunchModes: [{ value: 'claude-native', name: 'Claude Native' }],
+    manifest: {
+      kind: 'claude',
+      displayName: 'Claude',
+      description: 'Claude',
+      defaultCommand: 'claude',
+      supportsStructured: true,
+      supportsPty: true,
+      supportsResume: true,
+      effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
+      source: 'builtin' as const
+    },
+    spawnStructured: async () => err(createHarborError('UNAVAILABLE', 'unused'))
+  }
+  const adapters = new Map<string, import('@harbor/contracts').IAgentAdapter>([
+    ['codex', codexAdapter],
+    ['claude', claudeAdapter]
+  ])
+  const registry: IAgentRegistry = {
+    ...createAgentRegistryStub(),
+    getAdapter: (k) => adapters.get(k),
+    listKinds: () => [...adapters.keys()],
+    listManifests: () => [...adapters.values()].map((a) => a.manifest)
+  }
+
+  storage.defaults.save({
+    scope: 'agent',
+    id: 'codex',
+    version: 0,
+    values: { model: 'gpt-5-codex', effort: 'high', safetyMode: 'auto' }
+  })
+  storage.defaults.save({
+    scope: 'agent',
+    id: 'claude',
+    version: 0,
+    values: { model: 'claude-sonnet-4-6', effort: 'xhigh', nativeLaunchMode: { agent: 'claude', value: 'claude-native' } }
+  })
+
+  const supervisor = createAgentSupervisor({
+    storage,
+    eventBus,
+    sessionService,
+    ptyRuntime,
+    agentRegistry: registry,
+    defaults: storage.defaults
+  })
+  sessionService.registerRuntime({
+    kind: 'structured',
+    isLive: supervisor.hasLiveSession,
+    supportsResume: supervisor.supportsResume,
+    supportsConfigure: supervisor.supportsConfigure,
+    hibernate: supervisor.hibernate,
+    stop: supervisor.stop
+  })
+  try {
+    const created = await supervisor.createStructuredAgent({
+      workspaceId: 'ws_1',
+      cwd: '/tmp/ws',
+      kind: 'codex',
+      lazy: true
+    })
+    if (!created.ok) throw new Error(created.error.message)
+    const id = created.value.sessionId
+    expect(sessionService.getSession(id)?.launch).toMatchObject({
+      model: 'gpt-5-codex',
+      effort: 'high',
+      safetyMode: 'auto'
+    })
+
+    // 1. Switch model on dormant session when listModels(false) is empty -> triggers listModels(true) and preserves 'high'!
+    expect((await supervisor.setConfigOption(id, 'model', 'gpt-5-codex')).ok).toBe(true)
+    expect(sessionService.getSession(id)?.launch?.effort).toBe('high')
+
+    // Switch to another model that also supports 'high' -> listModels(false) returns [] -> listModels(true) confirms compatibility!
+    await supervisor.setConfigOption(id, 'thought_level', 'low')
+    listModelsCalls.length = 0
+    expect((await supervisor.setConfigOption(id, 'model', 'gpt-5-nano')).ok).toBe(true)
+    expect(listModelsCalls).toEqual([false, true])
+    expect(sessionService.getSession(id)?.launch).toMatchObject({
+      model: 'gpt-5-nano',
+      effort: 'low'
+    })
+
+    // Switching to gpt-5-nano when effort was 'high' clears incompatible effort after listModels(true) check
+    await supervisor.setConfigOption(id, 'model', 'gpt-5-codex')
+    await supervisor.setConfigOption(id, 'thought_level', 'high')
+    expect((await supervisor.setConfigOption(id, 'model', 'gpt-5-nano')).ok).toBe(true)
+    expect(sessionService.getSession(id)?.launch).toEqual({
+      model: 'gpt-5-nano',
+      safetyMode: 'auto'
+    })
+
+    // 2. Switching Agent plugin on a blank firstTurn project session automatically applies target plugin's defaults!
+    expect((await supervisor.setConfigOption(id, 'agent', 'claude')).ok).toBe(true)
+    const switched = sessionService.getSession(id)
+    expect(switched?.agentKind).toBe('claude')
+    expect(switched?.launch).toEqual({
+      model: 'claude-sonnet-4-6',
+      effort: 'xhigh',
+      nativeLaunchMode: 'claude-native'
+    })
+
+    // And switching text model on dormant Claude session preserves compatible effort via declared effortLevels
+    expect((await supervisor.setConfigOption(id, 'model', 'claude-opus-4-6')).ok).toBe(true)
+    expect(sessionService.getSession(id)?.launch).toMatchObject({
+      model: 'claude-opus-4-6',
+      effort: 'xhigh'
+    })
   } finally {
     await supervisor.dispose()
     sessionService.dispose()

@@ -367,7 +367,10 @@ describe('Mode switching, terminal cwd escape prevention, and remote agent.creat
     const ctx = {
       deps: {
         defaults: { list: () => [], save: saveMock },
-        agentSupervisor: { catalog: async () => [], setConfigOption: setConfigMock },
+        agentSupervisor: {
+          catalog: async () => [{ kind: 'claude', supportsStructured: true }],
+          setConfigOption: setConfigMock
+        },
         botService: { get: () => ({ botId: 'b1', name: 'B', purpose: 'P', safetyMode: 'default' }), update: updateBotMock },
         sessionService: { getSession: () => ({ sessionId: 's1', agentKind: 'claude', capabilities: ['configure'] }) },
         eventBus: { publish: () => {} }
@@ -392,7 +395,7 @@ describe('Mode switching, terminal cwd escape prevention, and remote agent.creat
           await settingsH[RPC_METHOD.SETTINGS_SAVE]!({
             id: `s-${idx}`,
             method: RPC_METHOD.SETTINGS_SAVE,
-            params: { scope: 'global', id: '', version: 0, values: { safetyMode: 'bypass' } },
+            params: { scope: 'agent', id: 'claude', version: 0, values: { safetyMode: 'bypass' } },
             conn,
             state: {} as never,
             remote: Boolean(conn.deviceId)

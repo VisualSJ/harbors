@@ -20,6 +20,7 @@ export interface AgentModelOptions {
   kind: string
   input: 'text' | 'catalog'
   onDemand?: boolean
+  effortLevels?: string[]
   models: { name: string; levels: string[] }[]
 }
 
@@ -44,7 +45,7 @@ const schemas = {
   }).strict().refine(p => p.action !== 'save' || p.text !== undefined),
   'settings.read': z.object({ discoverModels: token.optional() }).strict(),
   'settings.save': z.object({
-    scope: z.enum(['global', 'bot']), id: z.string().max(256),
+    scope: z.enum(['global', 'agent', 'bot']), id: z.string().max(256),
     version: z.number().int().nonnegative().safe(),
     values: z.object({
       agent: token.optional(), modelAgent: token.optional(), model: token.optional(),

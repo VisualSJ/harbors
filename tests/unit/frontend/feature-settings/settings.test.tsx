@@ -73,9 +73,11 @@ it('keeps settingsPlugin 100% pure (zero business sections) while each domain pl
     'appearance',
     'terminal',
     'connection',
-    'global',
     'adapters'
   ])
+  expect(resolveSettingsLocation({ section: 'global' }, agentPlugin.settings)).toEqual({
+    section: 'adapters'
+  })
   expect(agentPlugin.settings.every((s) => s.target === 'host')).toBe(true)
   expect(connectionPlugin.settings[0]?.target).toBe('host')
   expect(connectionPlugin.settings[0]?.navigation?.tabs?.map((item) => item.tab)).toEqual([
@@ -113,7 +115,7 @@ it('keeps settingsPlugin 100% pure (zero business sections) while each domain pl
     settingsGroups(domainRuntime, t, 'reasoning')
       .get('prefs.agentGroup')
       ?.map((e) => e.section.id)
-  ).toContain('global')
+  ).toContain('adapters')
   expect(
     settingsGroups(domainRuntime, t, '模型')
       .get('sidebar.bots')

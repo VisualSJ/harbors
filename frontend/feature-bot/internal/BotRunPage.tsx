@@ -42,8 +42,15 @@ export function BotRunPage({
   )
 
   const handleSave = useCallback(
-    (row: DefaultsRow) => settings.save(row, host),
-    [host]
+    async (row: DefaultsRow) => {
+      const changingAgent = Boolean(row.values.agent && row.values.agent !== bot?.agentKind)
+      const res = await settings.save(row, host)
+      if (res.ok && changingAgent && !host) {
+        void useBotsStore.getState().loadBots()
+      }
+      return res
+    },
+    [host, bot?.agentKind]
   )
 
   return (
@@ -58,8 +65,7 @@ export function BotRunPage({
       rejected={hostPlugins?.snapshot?.rejected}
       botContext={{
         botId: target,
-        botAgent: bot?.agentKind,
-        botSafetyMode: bot?.safetyMode
+        botAgent: bot?.agentKind
       }}
       onDiscoverModels={handleDiscoverModels}
       onSave={handleSave}

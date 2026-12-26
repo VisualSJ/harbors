@@ -39,6 +39,7 @@ export interface AgentAdapterManifest {
   readonly supportsResume?: boolean
   readonly supportsInterrupt?: boolean
   readonly modelInput?: 'text' | 'catalog'
+  readonly effortLevels?: readonly string[]
   readonly supportsConfig?: boolean
   readonly supportsExternalDiscovery?: boolean
   readonly supportsQuota?: boolean

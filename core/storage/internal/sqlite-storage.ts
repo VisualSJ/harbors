@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createEventIndex } from './event-index.js'
 import { createHistoryReader } from './history-page.js'
+import { normalizePermissionTier } from '@harbor/contracts'
 import type {
   DefaultScope,
   DefaultsStore,
@@ -15,6 +16,7 @@ import type {
   BotId,
   BotRecord,
   ISessionStorage,
+  RunDefaults,
   RuntimeState,
   SessionId,
   SessionRecord,
@@ -52,9 +54,7 @@ function migrateSessions(db: DatabaseSync): void {
   const wsColumns = db.prepare('PRAGMA table_info(workspaces)').all()
   if (!wsColumns.some(c => c.name === 'icon')) db.exec('ALTER TABLE workspaces ADD COLUMN icon TEXT')
   const botColumns = db.prepare('PRAGMA table_info(bots)').all()
-  for (const column of ['safety_mode', 'worker_safety_mode', 'icon']) {
-    if (!botColumns.some(c => c.name === column)) db.exec(`ALTER TABLE bots ADD COLUMN ${column} TEXT`)
-  }
+  if (!botColumns.some(c => c.name === 'icon')) db.exec('ALTER TABLE bots ADD COLUMN icon TEXT')
   if (db.prepare('PRAGMA table_info(bots)').all().some(col => col.name === 'main_session_id')) {
     // Preserve the original session row, including its history and external thread.
     db.exec(`UPDATE sessions SET bot_id = (SELECT bot_id FROM bots WHERE main_session_id = session_id)
@@ -75,6 +75,254 @@ function migrateSessions(db: DatabaseSync): void {
     CASE status WHEN 'dormant' THEN 'dormant' WHEN 'exited' THEN 'exited'
       WHEN 'error' THEN 'failed' ELSE 'online' END
   `)
+  migrateRunDefaultsAndBots(db)
+}
+
+function asCleanString(val: unknown): string | undefined {
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined
+}
+
+function asCleanNativeMode(val: unknown): { agent: string; value: string } | undefined {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return undefined
+  const rec = val as Record<string, unknown>
+  const agent = asCleanString(rec.agent)
+  const value = asCleanString(rec.value)
+  return agent && value ? { agent, value } : undefined
+}
+
+function parseRawDefaultsJson(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string') return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function migrateRunDefaultsAndBots(db: DatabaseSync): void {
+  // 1. Purge obsolete legacy scopes ('workspace', 'worker', etc.).
+  db.exec("DELETE FROM run_defaults WHERE scope NOT IN ('global', 'agent', 'bot')")
+
+  const botColInfo = db.prepare('PRAGMA table_info(bots)').all()
+  const hasSafetyCol = botColInfo.some((c) => c.name === 'safety_mode')
+  const hasWorkerSafetyCol = botColInfo.some((c) => c.name === 'worker_safety_mode')
+
+  const botRows = (
+    hasSafetyCol
+      ? db.prepare('SELECT bot_id, agent_kind, safety_mode FROM bots').all()
+      : db.prepare('SELECT bot_id, agent_kind FROM bots').all()
+  ) as Array<{ bot_id: string; agent_kind: string; safety_mode?: string | null }>
+
+  const botsById = new Map<string, { agentKind: string; safetyMode: string | null }>()
+  for (const b of botRows) {
+    botsById.set(String(b.bot_id), {
+      agentKind: String(b.agent_kind),
+      safetyMode: b.safety_mode == null ? null : String(b.safety_mode)
+    })
+  }
+
+  const defaultRows = db
+    .prepare("SELECT scope, id, version, data FROM run_defaults WHERE scope IN ('global', 'agent', 'bot')")
+    .all() as Array<{ scope: string; id: string; version: number; data: string }>
+
+  const existingAgentIds = new Set<string>(
+    defaultRows.filter((r) => r.scope === 'agent').map((r) => String(r.id))
+  )
+
+  const insertAgentRowStmt = db.prepare(
+    "INSERT OR IGNORE INTO run_defaults (scope, id, version, data) VALUES ('agent', ?, 1, ?)"
+  )
+  const updateRowStmt = db.prepare(
+    'UPDATE run_defaults SET data = ? WHERE scope = ? AND id = ?'
+  )
+  const deleteRowStmt = db.prepare('DELETE FROM run_defaults WHERE scope = ? AND id = ?')
+
+  // 2. Normalize existing ('agent', kind) rows (strip legacy resourceRoots / modelAgent / agent).
+  for (const row of defaultRows) {
+    if (row.scope !== 'agent') continue
+    const kind = String(row.id)
+    const raw = parseRawDefaultsJson(row.data)
+    const model = asCleanString(raw.model)
+    const effort = asCleanString(raw.effort)
+    const native = asCleanNativeMode(raw.nativeLaunchMode)
+    const validNative = native && native.agent === kind ? native : undefined
+    const safety = validNative
+      ? undefined
+      : normalizePermissionTier(asCleanString(raw.safetyMode), kind)
+    const clean: RunDefaults = {
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(validNative ? { nativeLaunchMode: validNative } : safety ? { safetyMode: safety } : {})
+    }
+    const serialized = JSON.stringify(clean)
+    if (serialized !== row.data) {
+      updateRowStmt.run(serialized, 'agent', kind)
+    }
+  }
+
+  // 3. Migrate legacy ('global', '') plugin-bound fields into ('agent', targetKind) without data loss.
+  const globalRow = defaultRows.find((r) => r.scope === 'global' && String(r.id) === '')
+  if (globalRow) {
+    const raw = parseRawDefaultsJson(globalRow.data)
+    const rawAgent = asCleanString(raw.agent)
+    const rawModelAgent = asCleanString(raw.modelAgent)
+    const rawModel = asCleanString(raw.model)
+    const rawEffort = asCleanString(raw.effort)
+    const rawNative = asCleanNativeMode(raw.nativeLaunchMode)
+    const rawSafetyStr = asCleanString(raw.safetyMode)
+    const targetKind = rawModelAgent ?? rawAgent ?? rawNative?.agent
+
+    if (targetKind) {
+      if (!existingAgentIds.has(targetKind)) {
+        const validNative = rawNative && rawNative.agent === targetKind ? rawNative : undefined
+        const safety = validNative ? undefined : normalizePermissionTier(rawSafetyStr, targetKind)
+        const migratedAgentValues: RunDefaults = {
+          ...(rawModel ? { model: rawModel } : {}),
+          ...(rawEffort ? { effort: rawEffort } : {}),
+          ...(validNative
+            ? { nativeLaunchMode: validNative }
+            : safety
+              ? { safetyMode: safety }
+              : {})
+        }
+        if (Object.keys(migratedAgentValues).length > 0) {
+          insertAgentRowStmt.run(targetKind, JSON.stringify(migratedAgentValues))
+          existingAgentIds.add(targetKind)
+        }
+      }
+      if (rawNative && rawNative.agent !== targetKind && !existingAgentIds.has(rawNative.agent)) {
+        insertAgentRowStmt.run(
+          rawNative.agent,
+          JSON.stringify({ nativeLaunchMode: rawNative } satisfies RunDefaults)
+        )
+        existingAgentIds.add(rawNative.agent)
+      }
+      if (
+        rawAgent &&
+        rawModelAgent &&
+        rawAgent !== rawModelAgent &&
+        rawSafetyStr &&
+        !existingAgentIds.has(rawAgent)
+      ) {
+        const agentSafety = normalizePermissionTier(rawSafetyStr, rawAgent)
+        if (agentSafety) {
+          insertAgentRowStmt.run(
+            rawAgent,
+            JSON.stringify({ safetyMode: agentSafety } satisfies RunDefaults)
+          )
+          existingAgentIds.add(rawAgent)
+        }
+      }
+    } else if (rawSafetyStr) {
+      // Legacy global row had only safetyMode without agent/modelAgent: preserve across built-in & bot engines.
+      const candidateKinds = new Set<string>(['antigravity', 'codex', 'claude'])
+      for (const b of botsById.values()) {
+        if (b.agentKind) candidateKinds.add(b.agentKind)
+      }
+      for (const kind of candidateKinds) {
+        if (existingAgentIds.has(kind)) continue
+        const tier = normalizePermissionTier(rawSafetyStr, kind)
+        if (tier) {
+          insertAgentRowStmt.run(kind, JSON.stringify({ safetyMode: tier } satisfies RunDefaults))
+          existingAgentIds.add(kind)
+        }
+      }
+    }
+
+    const cleanGlobal: RunDefaults = rawAgent ? { agent: rawAgent } : {}
+    const serializedGlobal = JSON.stringify(cleanGlobal)
+    if (serializedGlobal !== globalRow.data) {
+      updateRowStmt.run(serializedGlobal, 'global', '')
+    }
+  }
+
+  // 4. Migrate ('bot', botId) rows and merge legacy bots.safety_mode into run_defaults('bot', botId).
+  const seenBotDefaultIds = new Set<string>()
+  const updateBotKindStmt = db.prepare('UPDATE bots SET agent_kind = ? WHERE bot_id = ?')
+  const insertBotDefaultStmt = db.prepare(
+    "INSERT OR IGNORE INTO run_defaults (scope, id, version, data) VALUES ('bot', ?, 1, ?)"
+  )
+
+  for (const row of defaultRows) {
+    if (row.scope !== 'bot') continue
+    const botId = String(row.id)
+    seenBotDefaultIds.add(botId)
+    const raw = parseRawDefaultsJson(row.data)
+    const botMeta = botsById.get(botId)
+    const rawAgent = asCleanString(raw.agent)
+    const rawModelAgent = asCleanString(raw.modelAgent)
+
+    if (botMeta && rawAgent && rawAgent !== botMeta.agentKind) {
+      updateBotKindStmt.run(rawAgent, botId)
+      botMeta.agentKind = rawAgent
+    }
+
+    const effectiveKind = botMeta?.agentKind ?? rawAgent ?? rawModelAgent
+    const rawModel = asCleanString(raw.model)
+    const rawEffort = asCleanString(raw.effort)
+    const modelMatchesKind = !rawModelAgent || !effectiveKind || rawModelAgent === effectiveKind
+    const keptModel = modelMatchesKind ? rawModel : undefined
+    const keptEffort = modelMatchesKind ? rawEffort : undefined
+
+    const rawNative = asCleanNativeMode(raw.nativeLaunchMode)
+    const keptNative =
+      rawNative && (!effectiveKind || rawNative.agent === effectiveKind) ? rawNative : undefined
+
+    const tierFromDefaults = normalizePermissionTier(asCleanString(raw.safetyMode), effectiveKind)
+    const rawTierFromBotTable =
+      botMeta?.safetyMode && botMeta.safetyMode !== 'inherit' && botMeta.safetyMode !== 'default'
+        ? normalizePermissionTier(botMeta.safetyMode, effectiveKind)
+        : undefined
+    const tierFromBotTable =
+      rawTierFromBotTable && rawTierFromBotTable !== 'default' ? rawTierFromBotTable : undefined
+    const effectiveSafety = keptNative ? undefined : (tierFromDefaults ?? tierFromBotTable)
+
+    const cleanBotValues: RunDefaults = {
+      ...(!botMeta && rawAgent ? { agent: rawAgent } : {}),
+      ...(keptModel ? { model: keptModel } : {}),
+      ...(keptEffort ? { effort: keptEffort } : {}),
+      ...(keptNative
+        ? { nativeLaunchMode: keptNative }
+        : effectiveSafety
+          ? { safetyMode: effectiveSafety }
+          : {})
+    }
+
+    if (botMeta && Number(row.version) <= 1 && Object.keys(cleanBotValues).length === 0) {
+      // Drop pure redundant { agent: bot.agentKind } rows auto-created by legacy CreateBotModal.
+      deleteRowStmt.run('bot', botId)
+    } else {
+      const serializedBot = JSON.stringify(cleanBotValues)
+      if (serializedBot !== row.data) {
+        updateRowStmt.run(serializedBot, 'bot', botId)
+      }
+    }
+  }
+
+  for (const [botId, botMeta] of botsById.entries()) {
+    if (seenBotDefaultIds.has(botId)) continue
+    if (!botMeta.safetyMode || botMeta.safetyMode === 'inherit' || botMeta.safetyMode === 'default') {
+      continue
+    }
+    const migratedTier = normalizePermissionTier(botMeta.safetyMode, botMeta.agentKind)
+    if (migratedTier && migratedTier !== 'default') {
+      insertBotDefaultStmt.run(
+        botId,
+        JSON.stringify({ safetyMode: migratedTier } satisfies RunDefaults)
+      )
+    }
+  }
+
+  // 5. Physically drop zombie worker_safety_mode and dual-written safety_mode columns from bots.
+  if (hasSafetyCol) {
+    db.exec('ALTER TABLE bots DROP COLUMN safety_mode')
+  }
+  if (hasWorkerSafetyCol) {
+    db.exec('ALTER TABLE bots DROP COLUMN worker_safety_mode')
+  }
 }
 
 function legacyRuntimeState(status: AgentStatus): RuntimeState {
@@ -142,7 +390,6 @@ function toBotRecord(row: SqlRow): BotRecord {
     name: String(row.name),
     purpose: String(row.purpose),
     ...(row.icon != null ? { icon: String(row.icon) } : {}),
-    ...(row.safety_mode != null && { safetyMode: row.safety_mode as BotRecord['safetyMode'] }),
     agentKind: String(row.agent_kind) as AgentKind,
     homePath: String(row.home_path),
     createdAtMs: Number(row.created_at_ms),
@@ -176,18 +423,20 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     PRIMARY KEY(scope, id)
   )`)
   const defaults: DefaultsStore = {
-    list: () => db.prepare("SELECT * FROM run_defaults WHERE scope IN ('global', 'bot')").all().map(row => {
-      const parsed = JSON.parse(String(row.data)) as Record<string, unknown>
-      if (parsed && typeof parsed === 'object' && 'resourceRoots' in parsed) {
-        delete parsed.resourceRoots
-      }
+    list: () => db.prepare("SELECT * FROM run_defaults WHERE scope IN ('global', 'agent', 'bot')").all().map(row => {
+      const parsed = parseRawDefaultsJson(String(row.data))
+      delete parsed.resourceRoots
+      delete parsed.modelAgent
       return {
         scope: row.scope as DefaultScope, id: String(row.id),
-        version: Number(row.version), values: parsed as import('@harbor/contracts').RunDefaults
+        version: Number(row.version), values: parsed as RunDefaults
       }
     }),
     save({ scope, id, version, values }) {
-      const data = JSON.stringify(values)
+      const cleanValues = { ...(values as Record<string, unknown>) }
+      delete cleanValues.resourceRoots
+      delete cleanValues.modelAgent
+      const data = JSON.stringify(cleanValues)
       const result = version === 0
         ? db.prepare('INSERT OR IGNORE INTO run_defaults VALUES (?, ?, 1, ?)').run(scope, id, data)
         : db.prepare('UPDATE run_defaults SET data=?, version=version+1 WHERE scope=? AND id=? AND version=?')
@@ -195,8 +444,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       return result.changes === 1
     }
   }
-  const forgetWorkspaceDefaults = db.prepare("DELETE FROM run_defaults WHERE id=? AND scope='workspace'")
-  const forgetBotDefaults = db.prepare("DELETE FROM run_defaults WHERE id=? AND scope IN ('bot', 'worker')")
+  const forgetBotDefaults = db.prepare("DELETE FROM run_defaults WHERE id=? AND scope='bot'")
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS workspaces (
@@ -347,14 +595,12 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
 
   const upsertBotStmt = db.prepare(`
     INSERT INTO bots (
-      bot_id, name, purpose, icon, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      bot_id, name, purpose, icon, agent_kind, home_path, created_at_ms, updated_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(bot_id) DO UPDATE SET
       name = excluded.name,
       purpose = excluded.purpose,
       icon = excluded.icon,
-      safety_mode = excluded.safety_mode,
-      worker_safety_mode = excluded.worker_safety_mode,
       agent_kind = excluded.agent_kind,
       home_path = excluded.home_path,
       created_at_ms = excluded.created_at_ms,
@@ -362,13 +608,13 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   `)
 
   const getBotStmt = db.prepare(`
-    SELECT bot_id, name, purpose, icon, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
+    SELECT bot_id, name, purpose, icon, agent_kind, home_path, created_at_ms, updated_at_ms
     FROM bots
     WHERE bot_id = ?
   `)
 
   const listBotsStmt = db.prepare(`
-    SELECT bot_id, name, purpose, icon, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
+    SELECT bot_id, name, purpose, icon, agent_kind, home_path, created_at_ms, updated_at_ms
     FROM bots
     ORDER BY created_at_ms ASC, bot_id ASC
   `)
@@ -478,7 +724,6 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     deleteWorkspace(workspaceId: WorkspaceId): void {
       transaction(db, () => {
         deleteWorkspaceStmt.run(workspaceId)
-        forgetWorkspaceDefaults.run(workspaceId)
       })
     },
 
@@ -535,8 +780,6 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         bot.name,
         bot.purpose,
         bot.icon ?? null,
-        bot.safetyMode ?? null,
-        null,
         bot.agentKind,
         bot.homePath,
         bot.createdAtMs,

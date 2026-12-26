@@ -168,7 +168,9 @@ it('bounds slow model catalogs and skips unrelated adapters on save', async () =
   const registry = createAgentRegistry()
   const listModels = vi.fn(() => new Promise<[]>(() => {}))
   registry.register({ ...registry.getAdapter('codex')!, listModels })
-  expect(await readModelOptions(registry, 'claude')).toEqual([{ kind: 'claude', input: 'text', models: [] }])
+  expect(await readModelOptions(registry, 'claude')).toEqual([
+    { kind: 'claude', input: 'text', models: [], effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] }
+  ])
   expect(listModels).not.toHaveBeenCalled()
   vi.useFakeTimers()
   try {

@@ -82,6 +82,9 @@ export interface CreateBotInput {
   readonly icon?: string | null
   readonly agentKind: AgentKind
   readonly model?: string
+  readonly effort?: string
+  readonly safetyMode?: PermissionTier
+  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
 }
 
 export interface UpdateBotInput {
@@ -89,7 +92,9 @@ export interface UpdateBotInput {
   readonly name: string
   readonly purpose: string
   readonly icon?: string | null
-  readonly safetyMode?: BotRecord['safetyMode'] | 'inherit'
+  readonly agentKind?: AgentKind
+  readonly safetyMode?: PermissionTier | 'inherit'
+  readonly skipDefaultsCleanup?: boolean
 }
 
 export interface UpdateBotMemoryInput {

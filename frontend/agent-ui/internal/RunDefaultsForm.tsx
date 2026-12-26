@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   enginePermissionChoices,
+  isEffortCompatibleWithModel,
   isPermissionTier,
+  normalizePermissionTier,
+  resolveAvailableEffortLevels,
   resolveDefaults,
   type AgentCatalogEntry,
   type AgentModelOptions,
   type AgentPluginDiagnostic,
-  type BotRecord,
   type DefaultScope,
   type DefaultsRow,
   type PermissionTier,
@@ -19,6 +21,7 @@ import { formatRejectedAdapterOptions, pickDefaultCatalogEntry } from './selecti
 
 const SOURCE_LABELS = {
   global: 'prefs.global',
+  agent: 'prefs.agentPlugin',
   bot: 'bot.settings',
   identity: 'prefs.identity',
   session: 'prefs.session'
@@ -28,11 +31,48 @@ const INHERIT_VALUE = '@inherit'
 
 type DefaultsSnapshot = RequestResults['settings.read']
 
-function resolveFallbackModelOptions(data: DefaultsSnapshot, kind?: string) {
-  if (data.modelOptions) return data.modelOptions.find((option) => option.kind === kind)
-  if (kind === 'codex') return { input: 'catalog' as const, models: data.codex }
-  if (kind === 'claude' || kind === 'antigravity') return { input: 'text' as const, models: [] }
-  return undefined
+function resolveFallbackModelOptions(
+  data: DefaultsSnapshot,
+  kind?: string,
+  catalogEntry?: AgentCatalogEntry
+): AgentModelOptions | undefined {
+  if (data.modelOptions) {
+    const found = data.modelOptions.find((option) => option.kind === kind)
+    if (found) return found
+  }
+  if (!kind) return undefined
+  if (kind === 'codex') {
+    return {
+      kind,
+      input: 'catalog' as const,
+      models: data.codex,
+      ...(catalogEntry?.effortLevels?.length ? { effortLevels: [...catalogEntry.effortLevels] } : {})
+    }
+  }
+  if (kind === 'claude') {
+    return {
+      kind,
+      input: 'text' as const,
+      models: [],
+      effortLevels: catalogEntry?.effortLevels?.length
+        ? [...catalogEntry.effortLevels]
+        : ['low', 'medium', 'high', 'xhigh', 'max']
+    }
+  }
+  if (kind === 'antigravity') {
+    return {
+      kind,
+      input: 'text' as const,
+      models: [],
+      ...(catalogEntry?.effortLevels?.length ? { effortLevels: [...catalogEntry.effortLevels] } : {})
+    }
+  }
+  return {
+    kind,
+    input: 'text' as const,
+    models: [],
+    ...(catalogEntry?.effortLevels?.length ? { effortLevels: [...catalogEntry.effortLevels] } : {})
+  }
 }
 
 export interface RunDefaultsModelCatalogState {
@@ -54,7 +94,6 @@ export interface RunDefaultsFormProps {
   readonly botContext?: {
     readonly botId: string
     readonly botAgent?: string
-    readonly botSafetyMode?: BotRecord['safetyMode']
   }
   readonly onDiscoverModels?: (
     kind: string,
@@ -63,6 +102,7 @@ export interface RunDefaultsFormProps {
   readonly onSave: (row: DefaultsRow) => Promise<Result<DefaultsRow>>
   readonly onStatusChange?: (dirty: boolean, busy: boolean) => void
   readonly drafts?: Map<string, DefaultsRow>
+  readonly hideHint?: boolean
 }
 
 export function RunDefaultsForm({
@@ -78,7 +118,8 @@ export function RunDefaultsForm({
   onDiscoverModels,
   onSave,
   onStatusChange,
-  drafts
+  drafts,
+  hideHint = false
 }: RunDefaultsFormProps) {
   const t = useT()
   const [draft, setDraft] = useState(() => drafts?.get(draftKey))
@@ -120,13 +161,19 @@ export function RunDefaultsForm({
 
   const current = draft ?? data?.rows.find((row) => row.scope === scope && row.id === rowTarget)
   const currentAgent =
-    current?.values.agent ??
-    botContext?.botAgent ??
-    data?.rows.find((row) => row.scope === 'global')?.values.agent ??
-    pickDefaultCatalogEntry(agents)?.kind
+    scope === 'agent'
+      ? rowTarget
+      : (current?.values.agent ??
+          botContext?.botAgent ??
+          data?.rows.find((row) => row.scope === 'global')?.values.agent ??
+          pickDefaultCatalogEntry(agents)?.kind)
   const baseSpec = data?.modelOptions?.find((item) => item.kind === currentAgent)
   const discoverKind =
-    onDiscoverModels && baseSpec?.onDemand && baseSpec.input === 'catalog' && !baseSpec.models.length
+    scope !== 'global' &&
+    onDiscoverModels &&
+    baseSpec?.onDemand &&
+    baseSpec.input === 'catalog' &&
+    !baseSpec.models.length
       ? baseSpec.kind
       : undefined
 
@@ -169,52 +216,127 @@ export function RunDefaultsForm({
   const editing = draft ?? stored ?? { id: rowTarget, scope, version: 0, values: {} }
   const values = editing.values
   const conflict = Boolean(draft && (stored?.version ?? 0) !== draft.version)
-  const context = {
-    botId: scope === 'bot' ? botContext?.botId : undefined,
-    botAgent: scope === 'bot' ? botContext?.botAgent : undefined,
-    botSafetyMode: scope === 'bot' ? botContext?.botSafetyMode : undefined
-  }
-  const layers = [...rows.filter((row) => row !== stored), editing]
-  const resolved = resolveDefaults(layers, context)
-  const agent = resolved.agent ?? pickDefaultCatalogEntry(agents)?.kind
-  const effective = resolveDefaults(layers, { ...context, selected: agent })
-  const model = values.modelAgent === agent ? values.model : undefined
+
+  const agent =
+    scope === 'agent'
+      ? rowTarget
+      : scope === 'bot'
+        ? (values.agent ?? botContext?.botAgent ?? pickDefaultCatalogEntry(agents)?.kind)
+        : (values.agent ?? pickDefaultCatalogEntry(agents)?.kind)
+
+  const selectedAdapter = agents.find((item) => item.kind === agent)
   const option =
     catalogState.option?.kind === agent
       ? catalogState.option
-      : resolveFallbackModelOptions(data, agent)
-  const levels = option?.models.find((m) => m.name === model)?.levels ?? []
+      : resolveFallbackModelOptions(data, agent, selectedAdapter)
+
+  const modelOptionsList = agent && option ? [option] : undefined
+  const context = {
+    botId: scope === 'bot' ? (botContext?.botId ?? rowTarget) : undefined,
+    botAgent: scope === 'bot' ? agent : undefined,
+    selected: scope === 'agent' ? rowTarget : undefined,
+    modelOptions: modelOptionsList
+  }
+  const layers = [...rows.filter((row) => row !== stored), editing]
+  const resolved = resolveDefaults(layers, context)
+  const effective = resolveDefaults(layers, { ...context, selected: scope === 'bot' ? undefined : agent })
+  const pluginDefaults = agent
+    ? resolveDefaults(
+        rows.filter((row) => !(scope === 'agent' && row.scope === 'agent' && row.id === rowTarget)),
+        { selected: agent, modelOptions: modelOptionsList }
+      )
+    : undefined
+
+  const pluginDisplayName = selectedAdapter?.displayName ?? agent ?? t('prefs.agentPlugin')
+  const model = values.model
+  const effectiveModelForEffort =
+    scope === 'bot' ? (model ?? pluginDefaults?.model) : model
+  const availableEffortLevels = resolveAvailableEffortLevels(
+    option,
+    effectiveModelForEffort,
+    selectedAdapter?.effortLevels
+  )
+  const effortChoices =
+    values.effort && !availableEffortLevels.includes(values.effort)
+      ? [values.effort, ...availableEffortLevels]
+      : availableEffortLevels
+
   const sourceLabel = (name?: keyof typeof SOURCE_LABELS) =>
     name ? t(SOURCE_LABELS[name]) : t('prefs.factory')
-  const selectedAdapter = agents.find((item) => item.kind === agent)
+
   const supported = selectedAdapter?.supportedSafetyModes
-  const knownEngine = agent === 'codex' || agent === 'claude'
+  const knownEngine = agent === 'codex' || agent === 'claude' || agent === 'antigravity'
   const safetyChoices = (supported || knownEngine ? enginePermissionChoices(agent) : [])
     .filter((choice) => !supported || supported.includes(choice.value as PermissionTier))
     .map((choice) => ({ value: choice.value, label: choice.name }))
   const nativeChoices = (selectedAdapter?.nativeLaunchModes ?? []).filter(
     (choice) => !choice.disabled
   )
-  const effectiveSafety = effective.nativeLaunchMode ?? effective.safetyMode ?? 'default'
+
+  const formatSafetyLabel = (safety?: PermissionTier, nativeVal?: string): string => {
+    if (nativeVal) {
+      return nativeChoices.find((c) => c.value === nativeVal)?.name ?? nativeVal
+    }
+    const tier = safety ?? 'default'
+    return safetyChoices.find((c) => c.value === tier)?.label ?? tier
+  }
+
+  const effectiveSafetyRaw = effective.nativeLaunchMode ?? effective.safetyMode ?? 'default'
+  const effectiveSafetyLabel = formatSafetyLabel(effective.safetyMode, effective.nativeLaunchMode)
+
+  const modelFallbackLabel =
+    scope === 'bot'
+      ? t('prefs.followPluginDefault', {
+          plugin: pluginDisplayName,
+          value: pluginDefaults?.model ?? t('prefs.cliDefault')
+        })
+      : t('prefs.cliDefault')
+
+  const inheritedPluginEffort =
+    scope === 'bot' &&
+    pluginDefaults?.effort &&
+    isEffortCompatibleWithModel(
+      pluginDefaults.effort,
+      agent,
+      effectiveModelForEffort,
+      modelOptionsList,
+      selectedAdapter?.effortLevels
+    )
+      ? pluginDefaults.effort
+      : undefined
+
+  const effortFallbackLabel =
+    scope === 'bot'
+      ? t('prefs.followPluginDefault', {
+          plugin: pluginDisplayName,
+          value: inheritedPluginEffort ?? t('prefs.cliDefault')
+        })
+      : t('prefs.cliDefault')
+
+  const safetyFallbackLabel =
+    scope === 'bot'
+      ? t('prefs.followPluginDefault', {
+          plugin: pluginDisplayName,
+          value: formatSafetyLabel(pluginDefaults?.safetyMode, pluginDefaults?.nativeLaunchMode)
+        })
+      : t('prefs.factory')
 
   function update(nextValues: RunDefaults) {
     setFailure('')
     setSaved(false)
     const {
       agent: nextAgent,
-      modelAgent: nextModelAgent,
       model: nextModel,
       effort: nextEffort,
       safetyMode: nextSafetyMode,
       nativeLaunchMode: nextNativeMode
     } = nextValues
     const cleaned: RunDefaults = {
-      ...(nextAgent ? { agent: nextAgent } : {}),
-      ...(nextModelAgent ? { modelAgent: nextModelAgent } : {}),
-      ...(nextModel ? { model: nextModel } : {}),
-      ...(nextEffort ? { effort: nextEffort } : {}),
-      ...(nextSafetyMode ? { safetyMode: nextSafetyMode } : {}),
-      ...(nextNativeMode ? { nativeLaunchMode: nextNativeMode } : {})
+      ...(scope !== 'agent' && nextAgent ? { agent: nextAgent } : {}),
+      ...(scope !== 'global' && nextModel ? { model: nextModel } : {}),
+      ...(scope !== 'global' && nextEffort ? { effort: nextEffort } : {}),
+      ...(scope !== 'global' && nextSafetyMode ? { safetyMode: nextSafetyMode } : {}),
+      ...(scope !== 'global' && nextNativeMode ? { nativeLaunchMode: nextNativeMode } : {})
     }
     const next = { ...editing, values: cleaned }
     drafts?.set(draftKey, next)
@@ -249,184 +371,209 @@ export function RunDefaultsForm({
     reload()
   }
 
-  const fallback = scope === 'global' ? t('prefs.auto') : t('prefs.inherit')
-
   return (
     <div className="hb-pref-form">
-      <p>{t('prefs.hint')}</p>
-      <Field
-        label={t('prefs.agent')}
-        hint={`${t('prefs.source')} · ${sourceLabel(resolved.agentSource)} · ${agent ?? '—'}`}
-      >
-        <Select
-          value={values.agent ?? INHERIT_VALUE}
-          disabled={busy}
-          onValueChange={(v) => {
-            if (values.nativeLaunchMode && v !== values.nativeLaunchMode.agent) {
-              setModeChangeNotice(true)
-            }
-            update(
-              v === INHERIT_VALUE
-                ? { safetyMode: values.safetyMode }
-                : { agent: v, safetyMode: values.safetyMode }
-            )
-          }}
-          options={[
-            {
-              label: scope === 'bot' ? t('prefs.identity') : t('prefs.factory'),
-              value: INHERIT_VALUE
-            },
-            ...agents.map((a) => ({
-              label: a.displayName,
-              value: a.kind,
-              disabled: !a.installed
-            })),
-            ...rejectedOptions
-          ]}
-        />
-      </Field>
-      {(modeChangeNotice ||
-        (values.nativeLaunchMode && values.nativeLaunchMode.agent !== agent)) && (
-        <p role="status">{t('prefs.noEquivalentMode')}</p>
-      )}
-      {agent && option && (
+      {!hideHint && <p>{t('prefs.hint')}</p>}
+
+      {scope !== 'agent' && (
         <Field
-          label={t('prefs.model')}
-          hint={`${t('prefs.source')} · ${sourceLabel(effective.modelSource)} · ${effective.model ?? t('prefs.auto')}${effective.effort ? ` / ${effective.effort}` : ''}`}
+          label={t('prefs.agent')}
+          hint={`${t('prefs.source')} · ${sourceLabel(resolved.agentSource)} · ${agent ?? '—'}`}
         >
-          {option.input === 'catalog' ? (
-            <Select
-              value={model ?? INHERIT_VALUE}
-              disabled={busy}
-              options={[
-                { label: fallback, value: INHERIT_VALUE },
-                ...option.models.map((m) => ({ label: m.name, value: m.name }))
-              ]}
-              onValueChange={(v) =>
-                update(
-                  v === INHERIT_VALUE
-                    ? {
-                        agent: values.agent,
-                        safetyMode: values.safetyMode,
-                        nativeLaunchMode: values.nativeLaunchMode
-                      }
-                    : {
-                        agent: values.agent,
-                        modelAgent: agent,
-                        model: v,
-                        effort:
-                          values.effort &&
-                          option.models.find((m) => m.name === v)?.levels.includes(values.effort)
-                            ? values.effort
-                            : undefined,
-                        safetyMode: values.safetyMode,
-                        nativeLaunchMode: values.nativeLaunchMode
-                      }
-                )
-              }
-            />
-          ) : (
-            <Input
-              value={model ?? ''}
-              disabled={busy}
-              placeholder={fallback}
-              maxLength={128}
-              onChange={(e) =>
-                update(
-                  e.target.value
-                    ? {
-                        agent: values.agent,
-                        modelAgent: agent,
-                        model: e.target.value,
-                        safetyMode: values.safetyMode,
-                        nativeLaunchMode: values.nativeLaunchMode
-                      }
-                    : {
-                        agent: values.agent,
-                        safetyMode: values.safetyMode,
-                        nativeLaunchMode: values.nativeLaunchMode
-                      }
-                )
-              }
-            />
-          )}
-        </Field>
-      )}
-      {catalogState.loading && <p role="status">{t('chat.loadingModels')}</p>}
-      {catalogState.failed && (
-        <Banner
-          variant="danger"
-          action={<Button onClick={catalogState.reload}>{t('prefs.retry')}</Button>}
-        >
-          {t('chat.modelsFailed')}
-        </Banner>
-      )}
-      {option?.input === 'catalog' &&
-        !option.models.length &&
-        !catalogState.loading &&
-        !catalogState.failed && <p>{t('prefs.never')}</p>}
-      {option?.input === 'catalog' && levels.length > 0 && (
-        <Field label={t('prefs.effort')}>
           <Select
-            value={values.effort ?? INHERIT_VALUE}
-            disabled={busy}
-            options={[
-              { label: t('prefs.auto'), value: INHERIT_VALUE },
-              ...levels.map((value) => ({ value, label: value }))
-            ]}
-            onValueChange={(v) =>
-              update({ ...values, effort: v === INHERIT_VALUE ? undefined : v })
+            value={
+              scope === 'bot'
+                ? (values.agent ?? botContext?.botAgent ?? INHERIT_VALUE)
+                : (values.agent ?? INHERIT_VALUE)
             }
+            disabled={busy}
+            onValueChange={(v) => {
+              if (values.nativeLaunchMode && v !== values.nativeLaunchMode.agent) {
+                setModeChangeNotice(true)
+              }
+              if (scope === 'bot') {
+                const targetKind = v === INHERIT_VALUE ? botContext?.botAgent : v
+                const preservedSafety = normalizePermissionTier(values.safetyMode, targetKind)
+                const nextAgentVal =
+                  v === INHERIT_VALUE || (v === botContext?.botAgent && !stored?.values.agent)
+                    ? undefined
+                    : v
+                update({
+                  agent: nextAgentVal,
+                  safetyMode: preservedSafety
+                })
+                return
+              }
+              update(v === INHERIT_VALUE ? {} : { agent: v })
+            }}
+            options={[
+              ...(scope === 'global' || !botContext?.botAgent
+                ? [
+                    {
+                      label: scope === 'bot' ? t('prefs.identity') : t('prefs.factory'),
+                      value: INHERIT_VALUE
+                    }
+                  ]
+                : []),
+              ...agents.map((a) => ({
+                label: a.displayName,
+                value: a.kind,
+                disabled: !a.installed
+              })),
+              ...rejectedOptions
+            ]}
           />
         </Field>
       )}
-      <Field
-        label={t('prefs.safety')}
-        hint={`${t('prefs.source')} · ${sourceLabel(effective.safetySource)} · ${effectiveSafety}`}
-      >
-        <Select
-          value={
-            values.nativeLaunchMode
-              ? `@native:${values.nativeLaunchMode.value}`
-              : (values.safetyMode ?? INHERIT_VALUE)
-          }
-          disabled={busy}
-          options={[
-            {
-              label: scope === 'bot' ? t('prefs.inherit') : t('prefs.factory'),
-              value: INHERIT_VALUE
-            },
-            ...safetyChoices,
-            ...nativeChoices.map((choice) => ({
-              value: `@native:${choice.value}`,
-              label: choice.name
-            }))
-          ]}
-          onValueChange={(v) => {
-            const next = isPermissionTier(v) ? v : undefined
-            const native = nativeChoices.find((choice) => `@native:${choice.value}` === v)
-            update({
-              ...values,
-              safetyMode: next,
-              nativeLaunchMode: native && agent ? { agent, value: native.value } : undefined
-            })
-          }}
-        />
-      </Field>
-      {!nativeChoices.length && !supported && !knownEngine && (
-        <p>{t('prefs.undeclaredStartupModes')}</p>
+
+      {scope !== 'global' && (
+        <>
+          {(modeChangeNotice ||
+            (values.nativeLaunchMode && values.nativeLaunchMode.agent !== agent)) && (
+            <p role="status">{t('prefs.noEquivalentMode')}</p>
+          )}
+          {agent && option && (
+            <Field
+              label={t('prefs.model')}
+              hint={`${t('prefs.source')} · ${sourceLabel(effective.modelSource)} · ${effective.model ?? t('prefs.cliDefault')}${effective.effort ? ` / ${effective.effort}` : ''}`}
+            >
+              {option.input === 'catalog' ? (
+                <Select
+                  value={model ?? INHERIT_VALUE}
+                  disabled={busy}
+                  options={[
+                    { label: modelFallbackLabel, value: INHERIT_VALUE },
+                    ...option.models.map((m) => ({ label: m.name, value: m.name }))
+                  ]}
+                  onValueChange={(v) => {
+                    const nextModel = v === INHERIT_VALUE ? undefined : v
+                    const checkModel =
+                      scope === 'bot' ? (nextModel ?? pluginDefaults?.model) : nextModel
+                    const keepEffort =
+                      values.effort &&
+                      isEffortCompatibleWithModel(
+                        values.effort,
+                        agent,
+                        checkModel,
+                        modelOptionsList,
+                        selectedAdapter?.effortLevels
+                      )
+                        ? values.effort
+                        : undefined
+                    update({
+                      agent: values.agent,
+                      model: nextModel,
+                      effort: keepEffort,
+                      safetyMode: values.safetyMode,
+                      nativeLaunchMode: values.nativeLaunchMode
+                    })
+                  }}
+                />
+              ) : (
+                <Input
+                  value={model ?? ''}
+                  disabled={busy}
+                  placeholder={modelFallbackLabel}
+                  maxLength={128}
+                  onChange={(e) => {
+                    const nextModel = e.target.value || undefined
+                    update({
+                      agent: values.agent,
+                      model: nextModel,
+                      effort: values.effort,
+                      safetyMode: values.safetyMode,
+                      nativeLaunchMode: values.nativeLaunchMode
+                    })
+                  }}
+                />
+              )}
+            </Field>
+          )}
+          {catalogState.loading && <p role="status">{t('chat.loadingModels')}</p>}
+          {catalogState.failed && (
+            <Banner
+              variant="danger"
+              action={<Button onClick={catalogState.reload}>{t('prefs.retry')}</Button>}
+            >
+              {t('chat.modelsFailed')}
+            </Banner>
+          )}
+          {option?.input === 'catalog' &&
+            !option.models.length &&
+            !catalogState.loading &&
+            !catalogState.failed && <p>{t('prefs.never')}</p>}
+          {effortChoices.length > 0 && (
+            <Field
+              label={t('prefs.effort')}
+              hint={`${t('prefs.source')} · ${sourceLabel(effective.effortSource)} · ${effective.effort ?? t('prefs.cliDefault')}`}
+            >
+              <Select
+                value={values.effort ?? INHERIT_VALUE}
+                disabled={busy}
+                options={[
+                  { label: effortFallbackLabel, value: INHERIT_VALUE },
+                  ...effortChoices.map((value) => ({ value, label: value }))
+                ]}
+                onValueChange={(v) =>
+                  update({ ...values, effort: v === INHERIT_VALUE ? undefined : v })
+                }
+              />
+            </Field>
+          )}
+          <Field
+            label={t('prefs.safety')}
+            hint={`${t('prefs.source')} · ${sourceLabel(effective.safetySource)} · ${effectiveSafetyLabel}`}
+          >
+            <Select
+              value={
+                values.nativeLaunchMode
+                  ? `@native:${values.nativeLaunchMode.value}`
+                  : (values.safetyMode ?? INHERIT_VALUE)
+              }
+              disabled={busy}
+              options={[
+                {
+                  label: safetyFallbackLabel,
+                  value: INHERIT_VALUE
+                },
+                ...safetyChoices,
+                ...nativeChoices.map((choice) => ({
+                  value: `@native:${choice.value}`,
+                  label: choice.name
+                }))
+              ]}
+              onValueChange={(v) => {
+                const next = isPermissionTier(v) ? v : undefined
+                const native = nativeChoices.find((choice) => `@native:${choice.value}` === v)
+                update({
+                  ...values,
+                  safetyMode: next,
+                  nativeLaunchMode: native && agent ? { agent, value: native.value } : undefined
+                })
+              }}
+            />
+          </Field>
+          {!nativeChoices.length && !supported && !knownEngine && (
+            <p>{t('prefs.undeclaredStartupModes')}</p>
+          )}
+          {effectiveSafetyRaw === 'bypass' && (
+            <Banner variant="warning" layout="strip">
+              {t('prefs.safetyBypassWarning')}
+            </Banner>
+          )}
+        </>
       )}
-      {effectiveSafety === 'bypass' && (
-        <Banner variant="warning" layout="strip">
-          {t('prefs.safetyBypassWarning')}
-        </Banner>
-      )}
+
       {(conflict || failure || error) && (
         <Banner variant="warning">{conflict ? t('prefs.conflict') : failure || error}</Banner>
       )}
       <div className="hb-pref-actions">
-        <Button disabled={busy} variant="ghost" onClick={() => update({})}>
-          {t(scope === 'global' ? 'prefs.restore' : 'prefs.inherit')}
+        <Button
+          disabled={busy}
+          variant="ghost"
+          onClick={() => update(scope === 'bot' && values.agent ? { agent: values.agent } : {})}
+        >
+          {t(scope === 'bot' ? 'botModal.followPluginDefaults' : 'prefs.restore')}
         </Button>
         {saved && <span role="status">{t('common.saved')}</span>}
         {draft && (

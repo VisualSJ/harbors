@@ -643,8 +643,18 @@ export function wrapCustomPluginAdapter(
       ? rawAdapter.supportsStructured
       : manifest.supportsStructured
 
+  const rawEffortLevels = Array.isArray(rawAdapter.effortLevels)
+    ? rawAdapter.effortLevels
+    : manifest.effortLevels
+  const effortLevels = Array.isArray(rawEffortLevels)
+    ? rawEffortLevels
+        .slice(0, 16)
+        .filter((item): item is string => typeof item === 'string' && /^[a-z_]{1,32}$/.test(item))
+    : undefined
+
   const finalManifest: AgentAdapterManifest = {
     ...manifest,
+    ...(effortLevels?.length ? { effortLevels } : {}),
     supportsStructured,
     source: 'plugin'
   }
@@ -667,6 +677,7 @@ export function wrapCustomPluginAdapter(
     kind: finalManifest.kind,
     supportsStructured,
     manifest: finalManifest,
+    ...(effortLevels?.length ? { effortLevels } : {}),
     ...(safetyCapabilities ? { safetyCapabilities } : {}),
     ...(modelsOnDemand !== undefined ? { modelsOnDemand } : {}),
     ...(nativeLaunchModes.length ? { nativeLaunchModes } : {}),

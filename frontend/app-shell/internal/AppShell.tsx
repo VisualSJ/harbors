@@ -1756,10 +1756,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const offline = isHostOffline(sessionId)
     const snapshot = host ? host === settingsHost && remoteDefaults.data : defaults.data
     const runDefaults = session && snapshot && resolveDefaults(snapshot.rows, {
-      ...session,
+      botId: session.botId,
+      createdByBotId: session.createdByBotId,
       botAgent: selectedBot?.agentKind,
-      botSafetyMode: selectedBot?.safetyMode,
-      selected: session.agentKind ?? undefined
+      selected: session.agentKind ?? undefined,
+      modelOptions: snapshot.modelOptions
     })
     const sideSessions = sessions
       .filter((s) => s.sideOfSessionId === sessionId && s.management !== 'archived')

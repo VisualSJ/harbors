@@ -20,6 +20,9 @@ export interface CreateBotParams {
   readonly icon?: string | null
   readonly agentKind: AgentKind
   readonly model?: string
+  readonly effort?: string
+  readonly safetyMode?: import('@harbor/contracts').PermissionTier
+  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
 }
 
 export interface UpdateBotParams {
@@ -27,7 +30,7 @@ export interface UpdateBotParams {
   readonly name: string
   readonly purpose: string
   readonly icon?: string | null
-  readonly safetyMode?: BotRecord['safetyMode'] | 'inherit'
+  readonly safetyMode?: import('@harbor/contracts').PermissionTier | 'inherit'
 }
 
 export interface UpdateBotMemoryParams {
@@ -77,6 +80,8 @@ export interface BotsState {
       readonly agentKind?: AgentKind
       readonly model?: string
       readonly effort?: string
+      readonly safetyMode?: import('@harbor/contracts').PermissionTier
+      readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
     }
   ) => Promise<SessionRecord | null>
   createBot: (input: CreateBotParams) => Promise<BotRecord | null>
@@ -352,7 +357,9 @@ export const useBotsStore = create<BotsState>((set, get) => ({
         ...(options?.sideOfSessionId ? { sideOfSessionId: options.sideOfSessionId } : {}),
         ...(options?.agentKind ? { agentKind: options.agentKind } : {}),
         ...(options?.model ? { model: options.model } : {}),
-        ...(options?.effort ? { effort: options.effort } : {})
+        ...(options?.effort ? { effort: options.effort } : {}),
+        ...(options?.safetyMode ? { safetyMode: options.safetyMode } : {}),
+        ...(options?.nativeLaunchMode ? { nativeLaunchMode: options.nativeLaunchMode } : {})
       }
     )
     if (connection !== sharedProtocolClient.getConnectionSnapshot() || (!resourceHost(botId) && !get().bots.some(b => b.botId === botId))) return null
@@ -373,6 +380,9 @@ export const useBotsStore = create<BotsState>((set, get) => ({
         purpose: input.purpose,
         agentKind: input.agentKind,
         model: input.model,
+        ...(input.effort ? { effort: input.effort } : {}),
+        ...(input.safetyMode ? { safetyMode: input.safetyMode } : {}),
+        ...(input.nativeLaunchMode ? { nativeLaunchMode: input.nativeLaunchMode } : {}),
         ...(input.icon !== undefined ? { icon: input.icon } : {})
       },
       60_000

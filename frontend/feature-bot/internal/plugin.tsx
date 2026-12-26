@@ -136,6 +136,7 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
     <>
       <CreateBotModal
         models={launchModels}
+        defaultsRows={launchRows}
         host={creationHost}
         hostField={hostField}
         open={createModalOpen}

@@ -54,17 +54,11 @@ export function safetyMode(
     botId: session.botId,
     createdByBotId: session.createdByBotId,
     botAgent: bot?.agentKind,
-    botSafetyMode: bot?.safetyMode,
     selected: session.agentKind ?? undefined
   })
   if (resolved.safetyMode) return resolved.safetyMode
 
-  if (!bot) return session.agentKind === 'antigravity' ? 'default' : undefined
-  if (bot.safetyMode && bot.safetyMode !== 'compat') {
-    return normalizePermissionTier(bot.safetyMode, session.agentKind)
-  }
-  // Converge unconfigured Bots (including Antigravity without explicit tier) to fail-safe 'default'.
-  // Bots with explicit persisted 'auto' are already handled by resolveDefaults/bot.safetyMode above.
+  // Converge unconfigured Antigravity Bot/Worker sessions to fail-safe 'default'.
   return session.agentKind === 'antigravity' ? 'default' : undefined
 }
 

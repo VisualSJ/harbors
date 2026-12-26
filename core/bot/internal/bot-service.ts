@@ -158,11 +158,24 @@ export function createBotService(options: BotServiceOptions): IBotService {
       }
 
       storeUpsert(bot)
-      storage.defaults?.save({ scope: 'bot', id: botId, version: 0, values: {
-        agent: input.agentKind,
-        ...(input.model && { modelAgent: input.agentKind, model: input.model })
-      } })
-      eventBus.publish({kind: 'settings', payload: {type: 'settings.changed'}})
+      const overrideValues: import('@harbor/contracts').RunDefaults = {
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.effort ? { effort: input.effort } : {}),
+        ...(input.nativeLaunchMode && input.nativeLaunchMode.agent === input.agentKind
+          ? { nativeLaunchMode: input.nativeLaunchMode }
+          : input.safetyMode
+            ? { safetyMode: input.safetyMode }
+            : {})
+      }
+      if (Object.keys(overrideValues).length > 0 && storage.defaults) {
+        storage.defaults.save({
+          scope: 'bot',
+          id: botId,
+          version: 0,
+          values: overrideValues
+        })
+        eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
+      }
       eventBus.publish({
         kind: 'bot',
         payload: { type: 'bot.created', bot }
@@ -180,12 +193,66 @@ export function createBotService(options: BotServiceOptions): IBotService {
         }
         const purpose = input.purpose.trim()
         const nextIcon = input.icon === undefined ? existing.icon : (input.icon ?? undefined)
-        const safetyMode =
-          input.safetyMode === 'inherit'
-            ? undefined
-            : (input.safetyMode ?? existing.safetyMode)
-        if (existing.name === name && existing.purpose === purpose &&
-            existing.icon === nextIcon && existing.safetyMode === safetyMode) return ok(existing)
+        const nextAgentKind = input.agentKind?.trim() ? input.agentKind.trim() : existing.agentKind
+        const agentChanged = nextAgentKind !== existing.agentKind
+
+        let settingsChanged = false
+        if ((agentChanged && !input.skipDefaultsCleanup) || input.safetyMode !== undefined) {
+          if (storage.defaults) {
+            const currentRow = storage.defaults
+              .list()
+              .find((r) => r.scope === 'bot' && r.id === existing.botId)
+            const nextValues: import('@harbor/contracts').RunDefaults = {
+              ...(currentRow?.values ?? {})
+            }
+            if (agentChanged && !input.skipDefaultsCleanup) {
+              delete nextValues.agent
+              delete nextValues.model
+              delete nextValues.effort
+              if (nextValues.nativeLaunchMode && nextValues.nativeLaunchMode.agent !== nextAgentKind) {
+                delete nextValues.nativeLaunchMode
+              }
+            }
+            if (input.safetyMode !== undefined) {
+              const syncedTier =
+                input.safetyMode === 'inherit'
+                  ? undefined
+                  : normalizePermissionTier(input.safetyMode, nextAgentKind)
+              if (syncedTier) {
+                nextValues.safetyMode = syncedTier
+                delete nextValues.nativeLaunchMode
+              } else {
+                delete nextValues.safetyMode
+              }
+            }
+            if (currentRow || Object.keys(nextValues).length > 0) {
+              const prevJson = JSON.stringify(currentRow?.values ?? {})
+              const nextJson = JSON.stringify(nextValues)
+              if (!currentRow || prevJson !== nextJson) {
+                storage.defaults.save({
+                  scope: 'bot',
+                  id: existing.botId,
+                  version: currentRow?.version ?? 0,
+                  values: nextValues
+                })
+                settingsChanged = true
+              }
+            }
+          }
+        }
+
+        if (settingsChanged) {
+          eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
+        }
+
+        if (
+          existing.name === name &&
+          existing.purpose === purpose &&
+          existing.icon === nextIcon &&
+          !agentChanged
+        ) {
+          return ok(existing)
+        }
         // Profile metadata is independent of the live session and user-authored SOUL.md,
         // while managed instruction headers refresh to reflect the latest name/purpose.
         const { icon: _prevIcon, ...rest } = existing
@@ -193,25 +260,8 @@ export function createBotService(options: BotServiceOptions): IBotService {
           ...rest,
           name,
           purpose,
-          ...(nextIcon ? { icon: nextIcon } : {}),
-          safetyMode
-        }
-        if (input.safetyMode !== undefined && storage.defaults) {
-          const currentRow = storage.defaults.list().find((r) => r.scope === 'bot' && r.id === existing.botId)
-          const syncedTier =
-            safetyMode && safetyMode !== 'compat'
-              ? normalizePermissionTier(safetyMode, existing.agentKind)
-              : undefined
-          if (currentRow) {
-            const nextValues = { ...currentRow.values }
-            if (syncedTier) {
-              nextValues.safetyMode = syncedTier
-              delete nextValues.nativeLaunchMode
-            }
-            else delete nextValues.safetyMode
-            storage.defaults.save({ ...currentRow, values: nextValues })
-            eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
-          }
+          agentKind: nextAgentKind,
+          ...(nextIcon ? { icon: nextIcon } : {})
         }
         if (existing.name !== name || existing.purpose !== purpose) {
           await memoryStore.syncInstructions(next).catch(() => {})
@@ -225,8 +275,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
         await memoryStore.syncInstructions(bot).catch(() => {})
         const defaults = resolveDefaults(storage.defaults?.list() ?? [], {
           botId,
-          botAgent: bot.agentKind,
-          botSafetyMode: bot.safetyMode
+          botAgent: bot.agentKind
         })
         const isSide = Boolean(options?.sideOfSessionId)
         const count = sessionService

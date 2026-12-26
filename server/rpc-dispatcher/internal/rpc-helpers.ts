@@ -1,10 +1,12 @@
 import {
   createHarborError,
+  isEffortCompatibleWithModel,
   normalizePermissionTier,
   resolveDefaults,
   type AgentModelOptions,
   type AuthzPort,
   type DaemonPidMetadata,
+  type DefaultsModelOptionShape,
   type HarborError,
   type IEventBus,
   type IPtyRuntime,
@@ -259,21 +261,10 @@ export function resolveEffectiveSessionTier(
     botId: session?.botId ?? fallbackBotId,
     createdByBotId: session?.createdByBotId,
     botAgent: ownerBot?.agentKind,
-    botSafetyMode: ownerBot?.safetyMode,
     selected: agentKind
   })
   if (resolved.safetyMode) {
     return { tier: resolved.safetyMode, hasExplicitPolicy: true }
-  }
-
-  if (ownerBot?.safetyMode) {
-    const botTier = normalizePermissionTier(ownerBot.safetyMode, agentKind)
-    if (botTier) {
-      return {
-        tier: botTier,
-        hasExplicitPolicy: ownerBot.safetyMode !== 'compat'
-      }
-    }
   }
 
   const fallback: PermissionTier = liveTier ?? 'default'
@@ -294,10 +285,19 @@ export interface EffectiveSessionConfig {
 
 type ModelSelection = Pick<EffectiveSessionConfig, 'model' | 'effort'>
 
-export function resolveWorkerModel(base: ModelSelection, override: ModelSelection) {
+export function resolveWorkerModel(
+  base: ModelSelection,
+  override: ModelSelection,
+  agentKind?: string,
+  modelOptions?: readonly DefaultsModelOptionShape[]
+) {
   const model = override.model ?? base.model
-  // Effort levels belong to a model and may be invalid after a switch.
-  const effort = override.effort ?? (!override.model || override.model === base.model ? base.effort : undefined)
+  const canKeepBaseEffort =
+    !override.model ||
+    override.model === base.model ||
+    (Boolean(modelOptions) &&
+      isEffortCompatibleWithModel(base.effort, agentKind, model, modelOptions))
+  const effort = override.effort ?? (canKeepBaseEffort ? base.effort : undefined)
   return { model, effort }
 }
 
@@ -312,29 +312,52 @@ export function resolveEffectiveSessionConfig(
     botId: session?.botId ?? fallbackBotId,
     createdByBotId: session?.createdByBotId,
     botAgent: ownerBot?.agentKind,
-    botSafetyMode: ownerBot?.safetyMode,
     selected: session?.agentKind ?? undefined
   })
   const agentKind = (session?.agentKind ?? ownerBot?.agentKind ?? resolved.agent) as
     | import('@harbor/contracts').AgentKind
     | undefined
 
-  const liveOptions = session && deps.agentSupervisor.hasLiveSession?.(session.sessionId)
-    ? deps.agentSupervisor.readAgentHistory?.(session.sessionId, { limit: 1 }, true)?.configOptions
-    : undefined
+  const liveOptions =
+    session && deps.agentSupervisor.hasLiveSession?.(session.sessionId)
+      ? deps.agentSupervisor.readAgentHistory?.(session.sessionId, { limit: 1 }, true)
+          ?.configOptions
+      : undefined
   const liveModelOpt = liveOptions?.find((o) => o.id === 'model')?.currentValue
   const liveEffortOpt = liveOptions?.find((o) => o.id === 'thought_level')?.currentValue
+  const liveModeOpt = liveOptions?.find((o) => o.id === 'mode')?.currentValue
 
-  const model = liveModelOpt !== undefined
-    ? liveModelOpt === 'cli-default' || !liveModelOpt.trim() ? undefined : liveModelOpt.trim()
-    : session?.launch?.model ?? resolved.model
+  // When a parent session record exists, its launch snapshot already captured initial defaults;
+  // an omitted launch.model / launch.effort (or 'cli-default' live option) means CLI default
+  // and MUST NOT be reverse-overwritten back to resolved Bot/plugin defaults.
+  const model =
+    liveModelOpt !== undefined
+      ? liveModelOpt === 'cli-default' || !liveModelOpt.trim()
+        ? undefined
+        : liveModelOpt.trim()
+      : session
+        ? session.launch?.model
+        : resolved.model
 
-  const effort = liveEffortOpt !== undefined
-    ? liveEffortOpt === 'cli-default' || !liveEffortOpt.trim() ? undefined : liveEffortOpt.trim()
-    : session?.launch?.effort ?? (!model || model === resolved.model ? resolved.effort : undefined)
+  const effort =
+    liveEffortOpt !== undefined
+      ? liveEffortOpt === 'cli-default' || !liveEffortOpt.trim()
+        ? undefined
+        : liveEffortOpt.trim()
+      : session
+        ? session.launch?.effort
+        : (!model || model === resolved.model ? resolved.effort : undefined)
 
   const safety = resolveEffectiveSessionTier(session, deps, fallbackBotId)
-  const nativeMode = session?.launch?.runtimeNativeMode ?? session?.launch?.nativeLaunchMode ?? resolved.nativeLaunchMode
+  const liveModeIsStandardTier =
+    liveModeOpt !== undefined && Boolean(normalizePermissionTier(liveModeOpt, agentKind))
+  const nativeMode = liveModeIsStandardTier
+    ? undefined
+    : liveModeOpt?.trim()
+      ? liveModeOpt.trim()
+      : session
+        ? (session.launch?.runtimeNativeMode ?? session.launch?.nativeLaunchMode)
+        : resolved.nativeLaunchMode
   return {
     ...(agentKind ? { agentKind } : {}),
     ...(model ? { model } : {}),

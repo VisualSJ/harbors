@@ -64,17 +64,19 @@ export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
     const read = settings.read(host, abort.signal)
     void read.then((result) => {
       if (abort.signal.aborted) return
-      if (result.ok) {
+      if (result.ok && Array.isArray(result.value?.rows)) {
         setData(
           host
             ? {
                 ...result.value,
-                rows: result.value.rows.map((row) => ({ ...row, id: hostKey(host, row.id) }))
+                rows: result.value.rows.map((row) =>
+                  row.scope === 'bot' ? { ...row, id: hostKey(host, row.id) } : row
+                )
               }
             : result.value
         )
         setError('')
-      } else {
+      } else if (!result.ok) {
         setData((prev) => prev)
         setError(result.error.message)
       }
@@ -92,10 +94,14 @@ export const settings = {
       ? client.callHost<Snapshot>(host, 'settings.read', {}, undefined, signal ? { signal } : undefined)
       : client.request('settings.read', {}, signal ? { signal } : undefined),
   save: (row: DefaultsRow, explicitHost?: string) => {
-    const host = explicitHost || resourceHost(row.id)
+    const host = explicitHost || (row.scope === 'bot' ? resourceHost(row.id) : '')
+    const wireId =
+      row.scope === 'bot' && host && resourceHost(row.id) === host
+        ? onHostId(host, row.id)
+        : row.id
     return host
-      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: row.id ? onHostId(host, row.id) : '' })
-      : client.request('settings.save', row)
+      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: wireId })
+      : client.request('settings.save', { ...row, id: wireId })
   },
   onSettingsChanged: (refresh: () => void, host = '') =>
     client.onServerEvent((event) => {
