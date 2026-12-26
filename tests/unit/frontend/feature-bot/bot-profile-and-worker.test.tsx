@@ -20,7 +20,6 @@ const SAMPLE_BOT: BotRecord = {
   name: 'Steward',
   purpose: 'Architecture guardian',
   agentKind: 'codex',
-  safetyMode: 'auto',
   homePath: '/tmp/bots/bot_1',
   createdAtMs: 1,
   updatedAtMs: 1

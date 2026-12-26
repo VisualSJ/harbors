@@ -136,24 +136,24 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect(snapshot.bots[0]).not.toHaveProperty('homePath')
     expect(snapshot.sessions[0]).not.toHaveProperty('cwd')
     await expect(
-      remote('settings.save', { scope: 'global', id: '', values: { safetyMode: 'bypass' }, version: 0 })
-    ).resolves.toMatchObject({ result: { scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } } })
+      remote('settings.save', { scope: 'agent', id: 'task-fixture', values: { safetyMode: 'bypass' }, version: 0 })
+    ).resolves.toMatchObject({ result: { scope: 'agent', id: 'task-fixture', version: 1, values: { safetyMode: 'bypass' } } })
     await expect(
-      remote('settings.save', { scope: 'bot', id: bot.botId, values: { safetyMode: 'auto' }, version: 1 })
-    ).resolves.toMatchObject({ result: { id: bot.botId, version: 2, values: { safetyMode: 'auto' } } })
+      remote('settings.save', { scope: 'bot', id: bot.botId, values: { safetyMode: 'auto' }, version: 0 })
+    ).resolves.toMatchObject({ result: { id: bot.botId, version: 1, values: { safetyMode: 'auto' } } })
     await expect(
       remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: 'Remote updated', safetyMode: 'bypass' })
-    ).resolves.toMatchObject({ result: { botId: bot.botId, safetyMode: 'bypass' } })
+    ).resolves.toMatchObject({ result: { botId: bot.botId, purpose: 'Remote updated' } })
     await expect(remote('settings.read')).resolves.toMatchObject({
       result: {
         rows: expect.arrayContaining([
-          expect.objectContaining({ scope: 'global', id: '', values: { safetyMode: 'bypass' } }),
-          expect.objectContaining({ scope: 'bot', id: bot.botId })
+          expect.objectContaining({ scope: 'agent', id: 'task-fixture', values: { safetyMode: 'bypass' } }),
+          expect.objectContaining({ scope: 'bot', id: bot.botId, values: { safetyMode: 'bypass' } })
         ])
       }
     })
     // Reset defaults to inherit/factory before exercising the non-configurable task-fixture session below
-    await remote('settings.save', { scope: 'global', id: '', values: {}, version: 1 })
+    await remote('settings.save', { scope: 'agent', id: 'task-fixture', values: {}, version: 1 })
     await remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: '', safetyMode: 'inherit' })
     await expect(remote('bot.getMemory', { botId: bot.botId })).resolves.toMatchObject({
       result: { botId: bot.botId }

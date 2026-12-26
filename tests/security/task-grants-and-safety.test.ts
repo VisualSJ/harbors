@@ -724,8 +724,7 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     }
     const explicitAutoBot: BotRecord = {
       ...unconfiguredBot,
-      botId: 'agy-auto',
-      safetyMode: 'auto'
+      botId: 'agy-auto'
     }
     expect(
       safetyMode(unconfiguredBot, {
@@ -736,11 +735,15 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     ).toBe('default')
 
     expect(
-      safetyMode(explicitAutoBot, {
-        agentKind: 'antigravity',
-        botId: explicitAutoBot.botId,
-        createdByBotId: null
-      })
+      safetyMode(
+        explicitAutoBot,
+        {
+          agentKind: 'antigravity',
+          botId: explicitAutoBot.botId,
+          createdByBotId: null
+        },
+        [{ scope: 'bot', id: explicitAutoBot.botId, version: 1, values: { safetyMode: 'auto' } }]
+      )
     ).toBe('auto')
   })
 })

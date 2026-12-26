@@ -53,6 +53,7 @@ const EXIT_STDIO_DRAIN_MS = 250
 const MAX_STARTUP_STDERR_BYTES = 4096
 
 const CLAUDE_MODE_CHOICES = enginePermissionChoices('claude')
+export const CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 function toClaudeNativeMode(tier: PermissionTier): string {
   switch (tier) {
@@ -697,6 +698,7 @@ const CLAUDE_MANIFEST: AgentAdapterManifest = {
   description: 'Anthropic coding agent for deep codebase reasoning and edits',
   defaultCommand: 'claude',
   modelInput: 'text',
+  effortLevels: CLAUDE_EFFORT_LEVELS,
   supportsStructured: true,
   supportsPty: true,
   supportsConfig: true,
@@ -719,6 +721,7 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
   return {
     kind: 'claude',
     supportsStructured: true,
+    effortLevels: CLAUDE_EFFORT_LEVELS,
     safetyCapabilities: { enforce: true, supportedModes: ['plan', 'default', 'accept-edits', 'auto', 'bypass'] },
     manifest: CLAUDE_MANIFEST,
 

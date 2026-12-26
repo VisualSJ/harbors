@@ -10,6 +10,7 @@
   "entry": "./index.ts",
   "defaultCommand": "claude",
   "modelInput": "text",
+  "effortLevels": ["low", "medium", "high", "xhigh", "max"],
   "supportsStructured": true,
   "supportsPty": true,
   "supportsConfig": true,

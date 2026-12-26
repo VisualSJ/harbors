@@ -2,7 +2,6 @@ import type { AgentConfigChoice } from './agent-events.js'
 
 export const PERMISSION_TIERS = ['plan', 'default', 'accept-edits', 'auto', 'bypass'] as const
 export type PermissionTier = (typeof PERMISSION_TIERS)[number]
-export type LegacySafetyMode = PermissionTier | 'compat'
 
 const PERMISSION_TIER_SET: ReadonlySet<string> = new Set(PERMISSION_TIERS)
 
@@ -95,86 +94,219 @@ export function enginePermissionChoices(agentKind?: string | null): readonly Age
 
 export interface RunDefaults {
   agent?: string
-  modelAgent?: string
   model?: string
   effort?: string
   safetyMode?: PermissionTier
   nativeLaunchMode?: { agent: string; value: string }
 }
-export type DefaultScope = 'global' | 'bot'
+export type DefaultScope = 'global' | 'agent' | 'bot'
 export interface DefaultsTarget { scope: DefaultScope; id: string }
 export interface DefaultsRow extends DefaultsTarget { version: number; values: RunDefaults }
 export interface DefaultsStore {
   list(): DefaultsRow[]
   save(row: DefaultsRow): boolean
 }
+export interface DefaultsModelOptionShape {
+  readonly kind: string
+  readonly input: 'text' | 'catalog'
+  readonly onDemand?: boolean
+  readonly effortLevels?: readonly string[]
+  readonly models: readonly { readonly name: string; readonly levels: readonly string[] }[]
+}
 export interface DefaultsContext {
-  workspaceId?: string
   botId?: string | null
   createdByBotId?: string | null
   botAgent?: string
-  botSafetyMode?: LegacySafetyMode | 'inherit'
   selected?: string
+  modelOptions?: readonly DefaultsModelOptionShape[]
 }
 
-// Two-tier defaults: Global fallback -> Bot profile (inherited by both Bot chats and its same-host Workers).
-// Legacy 'workspace' / 'worker' rows are ignored; explicit launcher selections win without crossing adapter boundaries.
-export function resolveDefaults(rows: readonly { scope: string; id: string; values: RunDefaults }[], context: DefaultsContext) {
+export function resolveAvailableEffortLevels(
+  spec: DefaultsModelOptionShape | undefined,
+  effectiveModel?: string,
+  fallbackEffortLevels?: readonly string[]
+): readonly string[] {
+  const declared = spec?.effortLevels?.length ? spec.effortLevels : fallbackEffortLevels
+  if (!spec) {
+    return declared ? [...declared] : []
+  }
+  if (spec.input === 'catalog') {
+    if (effectiveModel) {
+      const matched = spec.models.find((m) => m.name === effectiveModel)
+      if (matched) return matched.levels
+      if (spec.models.length > 0) return []
+      return declared ? [...declared] : []
+    }
+    if (spec.models.length > 0) {
+      const union: string[] = []
+      const seen = new Set<string>()
+      for (const m of spec.models) {
+        for (const lvl of m.levels) {
+          if (!seen.has(lvl)) {
+            seen.add(lvl)
+            union.push(lvl)
+          }
+        }
+      }
+      return union
+    }
+    return declared ? [...declared] : []
+  }
+  return declared ? [...declared] : []
+}
+
+export function isEffortCompatibleWithModel(
+  effort: string | undefined,
+  agentKind: string | undefined,
+  effectiveModel: string | undefined,
+  modelOptions?: readonly DefaultsModelOptionShape[],
+  fallbackEffortLevels?: readonly string[]
+): boolean {
+  if (!effort || !agentKind) return true
+  const spec = modelOptions?.find((item) => item.kind === agentKind)
+  if (!spec) {
+    if (fallbackEffortLevels && fallbackEffortLevels.length > 0) {
+      return fallbackEffortLevels.includes(effort)
+    }
+    return true
+  }
+  if (spec.input === 'catalog') {
+    if (effectiveModel) {
+      const entry = spec.models.find((m) => m.name === effectiveModel)
+      if (entry) return entry.levels.includes(effort)
+      if (spec.models.length > 0) return false
+      if (spec.effortLevels && spec.effortLevels.length > 0) {
+        return spec.effortLevels.includes(effort)
+      }
+      return true
+    }
+    if (spec.models.length > 0) {
+      return spec.models.some((m) => m.levels.includes(effort))
+    }
+    if (spec.effortLevels && spec.effortLevels.length > 0) {
+      return spec.effortLevels.includes(effort)
+    }
+    return true
+  }
+  const declared = spec.effortLevels?.length ? spec.effortLevels : fallbackEffortLevels
+  if (declared && declared.length > 0) {
+    return declared.includes(effort)
+  }
+  return true
+}
+
+// Three-tier orthogonal defaults:
+// 1. Host Global ('global', '') -> preferred default Agent plugin pointer;
+// 2. Agent Plugin ('agent', agentKind) -> per-plugin { model, effort, safetyMode | nativeLaunchMode };
+// 3. Bot Profile ('bot', botId) -> field-by-field overrides inheriting from the Bot's Agent plugin.
+export function resolveDefaults(
+  rows: readonly { scope: string; id: string; values: RunDefaults }[],
+  context: DefaultsContext
+) {
   const targetBotId = context.botId || context.createdByBotId || undefined
-  const layers: DefaultsTarget[] = [{ scope: 'global', id: '' }]
-  if (targetBotId) layers.push({ scope: 'bot', id: targetBotId })
+  const globalRow = rows.find((row) => row.scope === 'global' && row.id === '')
+  const botRow = targetBotId
+    ? rows.find((row) => row.scope === 'bot' && row.id === targetBotId)
+    : undefined
 
   let agent: string | undefined
   let agentSource: DefaultScope | 'identity' | 'session' | undefined
-  const stack = layers.map(({ scope, id }) => rows.find(row => row.scope === scope && row.id === id))
-  for (const layer of stack) {
-    if (layer?.values.agent) {
-      agent = layer.values.agent
-      agentSource = layer.scope as DefaultScope
-    }
+  if (globalRow?.values.agent) {
+    agent = globalRow.values.agent
+    agentSource = 'global'
   }
-  if (context.botAgent && agentSource !== 'bot') {
+  if (context.botAgent) {
     agent = context.botAgent
     agentSource = 'identity'
+  }
+  if (botRow?.values.agent) {
+    agent = botRow.values.agent
+    agentSource = 'bot'
   }
   if (context.selected) {
     agent = context.selected
     agentSource = 'session'
   }
-  const profile = [...stack].reverse().find(row => agent && row?.values.modelAgent === agent && row.values.model)
+
+  const agentRow = agent
+    ? rows.find((row) => row.scope === 'agent' && row.id === agent)
+    : undefined
+  const botBoundAgent = botRow?.values.agent ?? context.botAgent
+  const botAppliesToAgent = Boolean(
+    botRow && agent && (!botBoundAgent || botBoundAgent === agent)
+  )
+
+  let model: string | undefined
+  let modelSource: DefaultScope | undefined
+  if (botAppliesToAgent && botRow?.values.model) {
+    model = botRow.values.model
+    modelSource = 'bot'
+  } else if (agentRow?.values.model) {
+    model = agentRow.values.model
+    modelSource = 'agent'
+  }
+
+  let effort: string | undefined
+  let effortSource: DefaultScope | undefined
+  if (botAppliesToAgent && botRow?.values.effort) {
+    effort = botRow.values.effort
+    effortSource = 'bot'
+  } else if (
+    agentRow?.values.effort &&
+    isEffortCompatibleWithModel(
+      agentRow.values.effort,
+      agent,
+      model,
+      context.modelOptions
+    )
+  ) {
+    effort = agentRow.values.effort
+    effortSource = 'agent'
+  }
 
   let safetyMode: PermissionTier | undefined
   let nativeLaunchMode: string | undefined
-  let safetySource: DefaultScope | 'identity' | undefined
-  for (const layer of stack) {
-    const normalized = normalizePermissionTier(layer?.values.safetyMode, agent)
-    if (normalized) {
-      safetyMode = normalized
-      nativeLaunchMode = undefined
-      safetySource = layer!.scope as DefaultScope
-    }
-    const native = layer?.values.nativeLaunchMode
-    if (native && native.agent === agent) {
-      nativeLaunchMode = native.value
+  let safetySource: DefaultScope | undefined
+
+  if (agentRow) {
+    const agentNative = agentRow.values.nativeLaunchMode
+    if (agentNative && agentNative.agent === agent) {
+      nativeLaunchMode = agentNative.value
       safetyMode = undefined
-      safetySource = layer!.scope as DefaultScope
+      safetySource = 'agent'
+    } else {
+      const normalized = normalizePermissionTier(agentRow.values.safetyMode, agent)
+      if (normalized) {
+        safetyMode = normalized
+        nativeLaunchMode = undefined
+        safetySource = 'agent'
+      }
     }
   }
-  if (targetBotId && context.botSafetyMode && context.botSafetyMode !== 'inherit' && safetySource !== 'bot') {
-    const normalized = normalizePermissionTier(context.botSafetyMode, agent)
-    if (normalized) {
-      safetyMode = normalized
-      nativeLaunchMode = undefined
+
+  if (botAppliesToAgent && botRow) {
+    const botNative = botRow.values.nativeLaunchMode
+    if (botNative && botNative.agent === agent) {
+      nativeLaunchMode = botNative.value
+      safetyMode = undefined
       safetySource = 'bot'
+    } else {
+      const normalized = normalizePermissionTier(botRow.values.safetyMode, agent)
+      if (normalized) {
+        safetyMode = normalized
+        nativeLaunchMode = undefined
+        safetySource = 'bot'
+      }
     }
   }
 
   return {
     agent,
     agentSource,
-    model: profile?.values.model,
-    effort: profile?.values.effort,
-    modelSource: profile?.scope as DefaultScope | undefined,
+    model,
+    effort,
+    modelSource,
+    effortSource,
     safetyMode,
     nativeLaunchMode,
     safetySource
@@ -184,16 +316,22 @@ export function resolveDefaults(rows: readonly { scope: string; id: string; valu
 // Ordinary delegation uses the target Bot's profile, independent of the caller.
 export function resolveBotDelegation(
   rows: readonly DefaultsRow[],
-  bot: { botId: string; agentKind: string; safetyMode?: LegacySafetyMode }
+  bot: { botId: string; agentKind: string }
 ) {
   const defaults = resolveDefaults(rows, {
-    botId: bot.botId, botAgent: bot.agentKind, botSafetyMode: bot.safetyMode
+    botId: bot.botId,
+    botAgent: bot.agentKind
   })
   const kind = defaults.agent ?? bot.agentKind
-  const tier = defaults.safetyMode ?? normalizePermissionTier(bot.safetyMode, kind) ?? 'default'
+  const tier: PermissionTier = defaults.safetyMode ?? 'default'
   return {
-    kind, model: defaults.model, effort: defaults.effort, tier,
-    explicitTier: Boolean(defaults.safetyMode || (bot.safetyMode && bot.safetyMode !== 'compat')),
-    nativeLaunchMode: defaults.nativeLaunchMode ? { agent: kind, value: defaults.nativeLaunchMode } : undefined
+    kind,
+    model: defaults.model,
+    effort: defaults.effort,
+    tier,
+    explicitTier: Boolean(defaults.safetyMode),
+    nativeLaunchMode: defaults.nativeLaunchMode
+      ? { agent: kind, value: defaults.nativeLaunchMode }
+      : undefined
   }
 }

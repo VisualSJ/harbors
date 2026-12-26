@@ -65,7 +65,6 @@ describe('sqlite storage round-trip invariants', () => {
         botId: 'bot_alpha',
         name: 'Alpha Steward',
         purpose: 'Retain repo conventions and coordinate sessions',
-        safetyMode: 'default',
         agentKind: 'antigravity',
         homePath: path.join(tmpDir, 'bots/bot_alpha'),
         createdAtMs: 1050,
@@ -385,6 +384,142 @@ it('retains two-tier defaults across restart, ignores legacy scopes, and clears 
     expect(storage.defaults.list()).toEqual([{ scope: 'global', id: '', values: { agent: 'codex' }, version: 1 }])
   } finally {
     storage.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('losslessly migrates legacy single-slot global defaults, legacy Bot rows, and bots.safety_mode/worker_safety_mode columns idempotently', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hb-legacy-mig-'))
+  const file = path.join(dir, 'legacy.db')
+  try {
+    // 1. Seed a schema matching pre-PR2 databases (with bots.safety_mode, bots.worker_safety_mode, single-slot global row, and redundant CreateBotModal rows)
+    const seed = createSqliteStorage(file)
+    seed.close()
+
+    const raw = new DatabaseSync(file)
+    try {
+      raw.exec(`
+        ALTER TABLE bots ADD COLUMN safety_mode TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE bots ADD COLUMN worker_safety_mode TEXT NOT NULL DEFAULT 'bypass';
+      `)
+      const insertBot = raw.prepare(`
+        INSERT INTO bots(bot_id, name, purpose, agent_kind, home_path, created_at_ms, updated_at_ms, safety_mode, worker_safety_mode)
+        VALUES (?, ?, ?, ?, ?, 1000, 1000, ?, 'bypass')
+      `)
+      // Redundant row created by old CreateBotModal (version 1, only {"agent":"claude"}, default safety)
+      insertBot.run('bot_redundant', 'Redundant', '', 'claude', '/tmp/b1', 'default')
+      // Bot switched engine in old settings (agent='codex' in run_defaults while bots.agent_kind='claude', plus bots.safety_mode='bypass' and model='o3')
+      insertBot.run('bot_switched', 'Switched', '', 'claude', '/tmp/b2', 'bypass')
+      // Legacy 'compat' safety_mode on Antigravity -> must normalize to 'auto'
+      insertBot.run('bot_compat_agy', 'Compat AGY', '', 'antigravity', '/tmp/b3', 'compat')
+      // Legacy 'compat' safety_mode on Claude -> normalizes to 'default' (omitted as clean default)
+      insertBot.run('bot_compat_claude', 'Compat Claude', '', 'claude', '/tmp/b4', 'compat')
+
+      const insertDef = raw.prepare(
+        'INSERT INTO run_defaults(scope, id, version, data) VALUES (?, ?, ?, ?)'
+      )
+      // Legacy global row had preferred agent 'claude' while modelAgent='codex' carried Codex's model/effort + safetyMode
+      insertDef.run(
+        'global',
+        '',
+        4,
+        JSON.stringify({
+          agent: 'claude',
+          modelAgent: 'codex',
+          model: 'gpt-5-codex',
+          effort: 'high',
+          safetyMode: 'auto'
+        })
+      )
+      insertDef.run('bot', 'bot_redundant', 1, JSON.stringify({ agent: 'claude' }))
+      insertDef.run(
+        'bot',
+        'bot_switched',
+        2,
+        JSON.stringify({ agent: 'codex', modelAgent: 'codex', model: 'o3' })
+      )
+      insertDef.run('workspace', 'ws_old', 1, JSON.stringify({ agent: 'codex', model: 'legacy' }))
+      insertDef.run('worker', 'bot_switched', 1, JSON.stringify({ model: 'legacy-worker' }))
+    } finally {
+      raw.close()
+    }
+
+    // 2. Open storage twice to verify migration + 100% idempotency
+    for (let pass = 0; pass < 2; pass++) {
+      const migrated = createSqliteStorage(file)
+      try {
+        const rows = migrated.defaults.list()
+        // Global row converged to preferred agent pointer only
+        expect(rows.find((r) => r.scope === 'global' && r.id === '')?.values).toEqual({
+          agent: 'claude'
+        })
+        // Codex plugin row received { model, effort, safetyMode } losslessly
+        expect(rows.find((r) => r.scope === 'agent' && r.id === 'codex')?.values).toEqual({
+          model: 'gpt-5-codex',
+          effort: 'high',
+          safetyMode: 'auto'
+        })
+        // Redundant empty CreateBotModal row was cleaned up so bot_redundant dynamically inherits from (agent, 'claude')
+        expect(rows.find((r) => r.scope === 'bot' && r.id === 'bot_redundant')).toBeUndefined()
+        // bot_switched synced bots.agent_kind to 'codex' and merged bots.safety_mode='bypass' + model='o3' without losing inherited effort
+        expect(migrated.getBot?.('bot_switched')?.agentKind).toBe('codex')
+        expect(rows.find((r) => r.scope === 'bot' && r.id === 'bot_switched')?.values).toEqual({
+          model: 'o3',
+          safetyMode: 'bypass'
+        })
+        // Legacy 'compat' normalized: antigravity -> 'auto', claude -> 'default' (no override row needed)
+        expect(rows.find((r) => r.scope === 'bot' && r.id === 'bot_compat_agy')?.values).toEqual({
+          safetyMode: 'auto'
+        })
+        expect(rows.find((r) => r.scope === 'bot' && r.id === 'bot_compat_claude')).toBeUndefined()
+      } finally {
+        migrated.close()
+      }
+    }
+
+    // 3. Verify zombie columns and workspace/worker rows were physically removed from SQLite
+    const verifyDb = new DatabaseSync(file)
+    try {
+      const cols = (
+        verifyDb.prepare('PRAGMA table_info(bots)').all() as { name: string }[]
+      ).map((c) => c.name)
+      expect(cols).not.toContain('safety_mode')
+      expect(cols).not.toContain('worker_safety_mode')
+
+      const scopes = (
+        verifyDb.prepare('SELECT DISTINCT scope FROM run_defaults').all() as { scope: string }[]
+      ).map((r) => r.scope)
+      expect(scopes).not.toContain('workspace')
+      expect(scopes).not.toContain('worker')
+    } finally {
+      verifyDb.close()
+    }
+
+    // 4. Also verify legacy global row with ONLY safetyMode (no agent/modelAgent) fans out losslessly to built-in plugin kinds
+    const fileSafetyOnly = path.join(dir, 'safety-only.db')
+    const s1 = createSqliteStorage(fileSafetyOnly)
+    s1.close()
+    const raw2 = new DatabaseSync(fileSafetyOnly)
+    try {
+      raw2
+        .prepare('INSERT INTO run_defaults(scope, id, version, data) VALUES (?, ?, ?, ?)')
+        .run('global', '', 1, JSON.stringify({ safetyMode: 'accept-edits' }))
+    } finally {
+      raw2.close()
+    }
+    const s2 = createSqliteStorage(fileSafetyOnly)
+    try {
+      const list = s2.defaults.list()
+      expect(list.find((r) => r.scope === 'global' && r.id === '')?.values).toEqual({})
+      for (const kind of ['antigravity', 'codex', 'claude']) {
+        expect(list.find((r) => r.scope === 'agent' && r.id === kind)?.values).toEqual({
+          safetyMode: 'accept-edits'
+        })
+      }
+    } finally {
+      s2.close()
+    }
+  } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }
 })

@@ -1,6 +1,6 @@
 import { resourceHost } from '@harbor/contracts'
 import { useEffect } from 'react'
-import { BoxIcon, CpuIcon } from '../../design-system/index.js'
+import { BoxIcon } from '../../design-system/index.js'
 import type {
   SettingSection,
   ShellChromeWidget,
@@ -11,7 +11,6 @@ import { useAgentsStore } from '../../state-agents/index.js'
 import { useDefaults } from '../../state-settings/index.js'
 import { AgentAdaptersPage } from './AgentAdaptersPage.js'
 import { AgentLauncher } from './AgentLauncher.js'
-import { GlobalRunPage } from './GlobalRunPage.js'
 import { QuotaMenu } from './QuotaMenu.js'
 import './agent.css'
 
@@ -74,22 +73,14 @@ export const agentPlugin = {
   panels: [],
   settings: [
     {
-      id: 'global',
-      group: 'runtime',
-      target: 'host',
-      label: 'prefs.global',
-      navigation: { group: agentGroup, order: 10, icon: CpuIcon },
-      keywords: 'model reasoning effort permission safety default Agent 模型 推理 思考 权限 默认',
-      Page: GlobalRunPage
-    },
-    {
       id: 'adapters',
+      aliases: ['global'],
       group: 'runtime',
       target: 'host',
       label: 'prefs.adapters',
-      navigation: { group: agentGroup, order: 20, icon: BoxIcon },
+      navigation: { group: agentGroup, order: 10, icon: BoxIcon },
       keywords:
-        'adapter agent plugin custom cursor opencode aider 适配器 插件 自定义 版本 兼容',
+        'adapter agent plugin custom cursor opencode aider model reasoning effort permission safety default Agent 适配器 插件 自定义 版本 兼容 模型 推理 思考 权限 默认',
       Page: AgentAdaptersPage
     }
   ] satisfies SettingSection[],

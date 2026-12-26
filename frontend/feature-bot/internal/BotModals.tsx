@@ -1,10 +1,17 @@
 import { useModelCatalog } from '../../state-settings/index.js'
-import type {
-  AgentModelOptions,
-  AgentCatalogEntry,
-  AgentKind,
-  BotRecord,
-  SessionRecord
+import {
+  enginePermissionChoices,
+  isEffortCompatibleWithModel,
+  isPermissionTier,
+  resolveAvailableEffortLevels,
+  resolveDefaults,
+  type AgentModelOptions,
+  type AgentCatalogEntry,
+  type AgentKind,
+  type BotRecord,
+  type DefaultsRow,
+  type PermissionTier,
+  type SessionRecord
 } from '@harbor/contracts'
 import { useEffect, useState, type FormEvent } from 'react'
 import {
@@ -25,6 +32,7 @@ import { AgentPicker, pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 
 export interface CreateBotModalProps {
   models?: readonly AgentModelOptions[]
+  defaultsRows?: readonly DefaultsRow[]
   host?: string
   hostField?: import('react').ReactNode
   readonly preferred?: string
@@ -36,6 +44,7 @@ export interface CreateBotModalProps {
 
 export function CreateBotModal({
   models,
+  defaultsRows,
   host,
   hostField,
   open,
@@ -45,7 +54,10 @@ export function CreateBotModal({
   onCreated
 }: CreateBotModalProps) {
   const { t } = useI18n()
+  const [customizing, setCustomizing] = useState(false)
   const [model, setModel] = useState('')
+  const [effort, setEffort] = useState('')
+  const [safetySelection, setSafetySelection] = useState('@inherit')
   const [botNameInput, setBotNameInput] = useState('')
   const [botPurposeInput, setBotPurposeInput] = useState('')
   const [botIcon, setBotIcon] = useState<ScopeIconKey | null>(null)
@@ -58,7 +70,10 @@ export function CreateBotModal({
 
   useEffect(() => {
     if (open) {
+      setCustomizing(false)
       setModel('')
+      setEffort('')
+      setSafetySelection('@inherit')
       setBotIcon(null)
       setPickedBotAgent(undefined)
     }
@@ -66,7 +81,76 @@ export function CreateBotModal({
 
   const selectedBotAgentEntry = pickDefaultCatalogEntry(structuredCatalog, pickedBotAgent ?? preferred)
   const botAgentKindInput = selectedBotAgentEntry?.kind ?? preferred ?? 'codex'
-  const { option: options, loading, failed, reload } = useModelCatalog(host ?? '', open ? models?.find(m => m.kind === botAgentKindInput) : undefined)
+  const baseModelOption = models?.find((m) => m.kind === botAgentKindInput)
+  const { option: loadedOptions, loading, failed, reload } = useModelCatalog(
+    host ?? '',
+    open && customizing ? baseModelOption : undefined
+  )
+  const options: AgentModelOptions | undefined =
+    loadedOptions ??
+    baseModelOption ??
+    (botAgentKindInput === 'claude'
+      ? {
+          kind: 'claude',
+          input: 'text',
+          models: [],
+          effortLevels: selectedBotAgentEntry?.effortLevels?.length
+            ? [...selectedBotAgentEntry.effortLevels]
+            : ['low', 'medium', 'high', 'xhigh', 'max']
+        }
+      : selectedBotAgentEntry?.effortLevels?.length
+        ? {
+            kind: botAgentKindInput,
+            input: 'text',
+            models: [],
+            effortLevels: [...selectedBotAgentEntry.effortLevels]
+          }
+        : undefined)
+
+  const modelOptionsList = options ? [options] : undefined
+  const pluginDefaults = resolveDefaults(defaultsRows ?? [], {
+    selected: botAgentKindInput,
+    modelOptions: modelOptionsList
+  })
+  const pluginDisplayName = selectedBotAgentEntry?.displayName ?? botAgentKindInput
+  const supportedModes = selectedBotAgentEntry?.supportedSafetyModes
+  const knownTierEngine =
+    botAgentKindInput === 'codex' ||
+    botAgentKindInput === 'claude' ||
+    botAgentKindInput === 'antigravity'
+  const safetyChoices = (
+    supportedModes || knownTierEngine ? enginePermissionChoices(botAgentKindInput) : []
+  )
+    .filter((c) => !supportedModes || supportedModes.includes(c.value as PermissionTier))
+    .map((c) => ({ value: c.value, label: c.name }))
+  const nativeChoices = (selectedBotAgentEntry?.nativeLaunchModes ?? []).filter((c) => !c.disabled)
+
+  const pluginSafetyLabel = pluginDefaults.nativeLaunchMode
+    ? (nativeChoices.find((c) => c.value === pluginDefaults.nativeLaunchMode)?.name ??
+        pluginDefaults.nativeLaunchMode)
+    : (safetyChoices.find((c) => c.value === (pluginDefaults.safetyMode ?? 'default'))?.label ??
+        pluginDefaults.safetyMode ??
+        t('prefs.factory'))
+  const inheritSummaryText = `${pluginDefaults.model ?? t('prefs.cliDefault')} · ${pluginDefaults.effort ?? t('prefs.cliDefault')} · ${pluginSafetyLabel}`
+
+  const effectiveModel = model.trim() || pluginDefaults.model
+  const availableEffortLevels = resolveAvailableEffortLevels(
+    options,
+    effectiveModel,
+    selectedBotAgentEntry?.effortLevels
+  )
+  const inheritedEffortValue =
+    pluginDefaults.effort &&
+    isEffortCompatibleWithModel(
+      pluginDefaults.effort,
+      botAgentKindInput,
+      effectiveModel,
+      modelOptionsList,
+      selectedBotAgentEntry?.effortLevels
+    )
+      ? pluginDefaults.effort
+      : t('prefs.cliDefault')
+
   const canCreateBot =
     botNameInput.trim().length > 0 && !creatingBot
 
@@ -74,18 +158,34 @@ export function CreateBotModal({
     event.preventDefault()
     if (!canCreateBot || !botAgentKindInput) return
     clearBotError()
+    const customModel = customizing ? model.trim() || undefined : undefined
+    const customEffort = customizing ? effort.trim() || undefined : undefined
+    const customSafety =
+      customizing && isPermissionTier(safetySelection) ? safetySelection : undefined
+    const selectedNative = customizing
+      ? nativeChoices.find((c) => `@native:${c.value}` === safetySelection)
+      : undefined
     const created = await createBot({
       host,
       name: botNameInput.trim(),
       purpose: botPurposeInput.trim() || undefined,
       icon: botIcon,
       agentKind: botAgentKindInput,
-      model: model.trim() || undefined
+      ...(customModel ? { model: customModel } : {}),
+      ...(customEffort ? { effort: customEffort } : {}),
+      ...(customSafety ? { safetyMode: customSafety } : {}),
+      ...(selectedNative
+        ? { nativeLaunchMode: { agent: botAgentKindInput, value: selectedNative.value } }
+        : {})
     })
     if (created) {
       setBotNameInput('')
       setBotPurposeInput('')
       setBotIcon(null)
+      setCustomizing(false)
+      setModel('')
+      setEffort('')
+      setSafetySelection('@inherit')
       onCreated(created)
     }
   }
@@ -162,34 +262,149 @@ export function CreateBotModal({
           onSelect={(entry) => {
             setPickedBotAgent(entry.kind)
             setModel('')
+            setEffort('')
+            setSafetySelection('@inherit')
           }}
         />
       </Field>
 
-      {loading && <span role="status">{t('chat.loadingModels')}</span>}
-      {failed && <p>{t('chat.modelsFailed')} <button type="button" onClick={reload}>{t('prefs.retry')}</button></p>}
-      {options && (
-        <Field label={t('botModal.modelLabel')}>
-          {options.input === 'catalog' ? (
-            <Select
-              ariaLabel={t('botModal.modelLabel')}
-              value={model || '__default'}
-              onValueChange={(v) => setModel(v === '__default' ? '' : v)}
-              options={[
-                { value: '__default', label: t('botModal.hostDefaultModel') },
-                ...options.models.map((m) => ({ value: m.name, label: m.name }))
-              ]}
-            />
-          ) : (
-            <Input
-              aria-label={t('botModal.modelLabel')}
-              value={model}
-              placeholder={t('botModal.hostDefaultModel')}
-              onChange={(e) => setModel(e.target.value)}
-            />
+      <div className="hb-bot-inherit-box">
+        <span className="hb-bot-inherit-box__summary">
+          {t('botModal.inheritSummary', {
+            plugin: pluginDisplayName,
+            summary: inheritSummaryText
+          })}
+        </span>
+        {!customizing ? (
+          <Button size="sm" variant="ghost" onClick={() => setCustomizing(true)}>
+            {t('botModal.customizeDefaults')}
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              setCustomizing(false)
+              setModel('')
+              setEffort('')
+              setSafetySelection('@inherit')
+            }}
+          >
+            {t('botModal.followPluginDefaults')}
+          </Button>
+        )}
+      </div>
+
+      {customizing ? (
+        <div className="hb-bot-inherit-overrides">
+          {loading && <span role="status">{t('chat.loadingModels')}</span>}
+          {failed && (
+            <p>
+              {t('chat.modelsFailed')}{' '}
+              <button type="button" onClick={reload}>
+                {t('prefs.retry')}
+              </button>
+            </p>
           )}
-        </Field>
-      )}
+          {options && (
+            <Field label={t('botModal.modelLabel')}>
+              {options.input === 'catalog' ? (
+                <Select
+                  ariaLabel={t('botModal.modelLabel')}
+                  value={model || '__default'}
+                  onValueChange={(v) => {
+                    const nextModel = v === '__default' ? '' : v
+                    setModel(nextModel)
+                    if (
+                      effort &&
+                      !isEffortCompatibleWithModel(
+                        effort,
+                        botAgentKindInput,
+                        nextModel || pluginDefaults.model,
+                        modelOptionsList,
+                        selectedBotAgentEntry?.effortLevels
+                      )
+                    ) {
+                      setEffort('')
+                    }
+                  }}
+                  options={[
+                    {
+                      value: '__default',
+                      label: t('prefs.followPluginDefault', {
+                        plugin: pluginDisplayName,
+                        value: pluginDefaults.model ?? t('prefs.cliDefault')
+                      })
+                    },
+                    ...options.models.map((m) => ({ value: m.name, label: m.name }))
+                  ]}
+                />
+              ) : (
+                <Input
+                  aria-label={t('botModal.modelLabel')}
+                  value={model}
+                  placeholder={t('prefs.followPluginDefault', {
+                    plugin: pluginDisplayName,
+                    value: pluginDefaults.model ?? t('prefs.cliDefault')
+                  })}
+                  onChange={(e) => setModel(e.target.value)}
+                />
+              )}
+            </Field>
+          )}
+
+          {availableEffortLevels.length > 0 && (
+            <Field label={t('botModal.effortLabel')}>
+              <Select
+                ariaLabel={t('botModal.effortLabel')}
+                value={effort || '__default'}
+                onValueChange={(v) => setEffort(v === '__default' ? '' : v)}
+                options={[
+                  {
+                    value: '__default',
+                    label: t('prefs.followPluginDefault', {
+                      plugin: pluginDisplayName,
+                      value: inheritedEffortValue
+                    })
+                  },
+                  ...availableEffortLevels.map((lvl) => ({ value: lvl, label: lvl }))
+                ]}
+              />
+            </Field>
+          )}
+
+          {(safetyChoices.length > 0 || nativeChoices.length > 0) && (
+            <Field label={t('botModal.safetyLabel')}>
+              <Select
+                ariaLabel={t('botModal.safetyLabel')}
+                value={safetySelection}
+                onValueChange={setSafetySelection}
+                options={[
+                  {
+                    value: '@inherit',
+                    label: t('prefs.followPluginDefault', {
+                      plugin: pluginDisplayName,
+                      value: pluginSafetyLabel
+                    })
+                  },
+                  ...safetyChoices,
+                  ...nativeChoices.map((choice) => ({
+                    value: `@native:${choice.value}`,
+                    label: choice.name
+                  }))
+                ]}
+              />
+            </Field>
+          )}
+
+          {(safetySelection === 'bypass' ||
+            (safetySelection === '@inherit' && pluginDefaults.safetyMode === 'bypass')) && (
+            <Banner variant="warning" layout="strip">
+              {t('prefs.safetyBypassWarning')}
+            </Banner>
+          )}
+        </div>
+      ) : null}
 
       {selectedBotAgentEntry && !selectedBotAgentEntry.installed ? (
         <Banner

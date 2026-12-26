@@ -113,6 +113,7 @@ export interface IAgentAdapter {
   readonly supportsStructured: boolean
   readonly manifest: AgentAdapterManifest
   readonly safetyCapabilities?: AdapterSafetyCapabilities
+  readonly effortLevels?: readonly string[]
   /** Native modes the adapter guarantees it can apply before the first turn. */
   readonly nativeLaunchModes?: readonly import('../../events/index.js').AgentConfigChoice[]
   readonly modelsOnDemand?: boolean

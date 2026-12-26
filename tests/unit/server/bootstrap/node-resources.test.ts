@@ -102,7 +102,8 @@ it('uses the target Bot default for ordinary cross-host delegation', async () =>
     ok: true, value: { sessionId: 'child', botId: 'B', title: 'test' }
   })
   const run = nodeResources({
-    botService: { get: () => ({ botId: 'B', agentKind: 'codex', safetyMode: 'bypass', homePath: '/tmp/b' }) },
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex', homePath: '/tmp/b' }) },
+    defaults: { list: () => [{ scope: 'bot', id: 'B', version: 1, values: { safetyMode: 'bypass' } }] },
     sessionService: { getSession: () => undefined },
     agentSupervisor: { createStructuredAgent }
   } as unknown as Parameters<typeof nodeResources>[0])
@@ -116,7 +117,7 @@ it('blocks nativeLaunchMode injection from non-task delegation while honoring ta
     ok: true, value: { sessionId: 'child', botId: 'B', title: 'test' }
   })
   const run = nodeResources({
-    botService: { get: () => ({ botId: 'B', agentKind: 'codex', safetyMode: 'default', homePath: '/tmp/b' }) },
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex', homePath: '/tmp/b' }) },
     sessionService: { getSession: () => undefined },
     agentSupervisor: { createStructuredAgent }
   } as unknown as Parameters<typeof nodeResources>[0])

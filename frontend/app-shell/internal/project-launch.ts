@@ -20,7 +20,8 @@ export function lastProjectLaunch(workspace: string, catalog: readonly AgentCata
     const valid = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$/.test(v)
     return {
       agent: item.agent,
-      ...(valid(item.model) ? { model: item.model, effort: valid(item.effort) ? item.effort : undefined } : {})
+      ...(valid(item.model) ? { model: item.model } : {}),
+      ...(valid(item.effort) ? { effort: item.effort } : {})
     }
   } catch { return undefined }
 }

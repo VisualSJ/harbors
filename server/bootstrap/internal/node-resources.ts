@@ -224,8 +224,11 @@ export function nodeResources({
         if (input.nativeLaunchMode && input.origin.botId !== 'harbor-task') {
           throw Error('仅任务委派支持指定原厂启动模式')
         }
+        const fallbackSafetyMode = config.explicitTier ? config.tier : undefined
         const effectiveSafetyMode =
-          input.origin.botId === 'harbor-task' ? (input.safetyMode ?? config.tier) : config.tier
+          input.origin.botId === 'harbor-task'
+            ? (input.safetyMode ?? fallbackSafetyMode)
+            : fallbackSafetyMode
         const effectiveNativeMode =
           input.origin.botId === 'harbor-task'
             ? (input.nativeLaunchMode ?? (input.safetyMode ? undefined : config.nativeLaunchMode))

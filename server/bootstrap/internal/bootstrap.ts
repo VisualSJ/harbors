@@ -1071,8 +1071,7 @@ export async function startHarborDaemon(
           if (!bot) return {}
           const resolved = resolveDefaults(storage.defaults.list(), {
             botId,
-            botAgent: bot.agentKind,
-            botSafetyMode: bot.safetyMode
+            botAgent: bot.agentKind
           })
           return {
             agentKind: resolved.agent ?? bot.agentKind,

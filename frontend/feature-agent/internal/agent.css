@@ -261,6 +261,43 @@
   color: var(--text-muted);
 }
 
+.hb-adapter-card__defaults {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+.hb-adapter-card__defaults-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hb-adapter-card__defaults-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: var(--font-size-meta);
+}
+.hb-adapter-card__defaults-label {
+  color: var(--text-muted);
+}
+.hb-adapter-card__defaults-summary {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.hb-adapter-card__defaults-editor {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
 .hb-resource-roots__add {
   display: flex;
   gap: 8px;

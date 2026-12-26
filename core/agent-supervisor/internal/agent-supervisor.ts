@@ -623,9 +623,9 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       const ownerBotId = input.botId || input.createdByBotId
       const ownerBot = ownerBotId ? storage.getBot?.(ownerBotId) : undefined
       const defaults = resolveDefaults(options.defaults?.list() ?? [], {
-        ...input,
+        botId: input.botId,
+        createdByBotId: input.createdByBotId,
         botAgent: input.botId ? input.kind : ownerBot?.agentKind,
-        botSafetyMode: ownerBot?.safetyMode,
         selected: input.botId ? undefined : input.kind
       })
       if (defaults.agent) input = { ...input, kind: defaults.agent }
@@ -692,14 +692,20 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
 
       const suppressDefaults = Boolean(input.commandOverride || input.argsOverride)
-      const effectiveModel = input.model ?? (suppressDefaults ? undefined : defaults.model)
+      const effectiveModel = suppressDefaults
+        ? undefined
+        : input.preResolvedModelConfig
+          ? input.model
+          : (input.model ?? defaults.model)
       const effectiveEffort = suppressDefaults
         ? undefined
-        : input.effort !== undefined
+        : input.preResolvedModelConfig
           ? input.effort
-          : !input.model || input.model === defaults.model
-            ? defaults.effort
-            : undefined
+          : input.effort !== undefined
+            ? input.effort
+            : !input.model || input.model === defaults.model
+              ? defaults.effort
+              : undefined
 
       if (disposed || !sessionService.canStartRuntime('agent', 'structured')) {
         return err(createHarborError('UNAVAILABLE', 'Structured runtime unavailable'))
@@ -1008,13 +1014,30 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       value: string
     ): Promise<Result<readonly AgentConfigOption[]>> {
       return sessionService.withRuntimeUse(sessionId, async () => {
-        // Consult only a locally available catalog. Never hold a stale session
-        // snapshot across this read or trigger network discovery during edits.
+        // Consult locally cached models first; if the 60s TTL expired and returned an empty
+        // catalog during a dormant model switch, trigger on-demand discovery so compatible
+        // launch.effort is preserved instead of resetting to CLI default.
         const before = sessionService.getSession(sessionId)
-        const available = configId === 'model' && (before?.status === 'dormant' || before?.status === 'error') &&
-          before.launch?.effort && before.agentKind && !before.externalSessionId
-          ? await agentRegistry.getAdapter(before.agentKind)?.listModels?.(false).catch(() => undefined)
+        const preEditAdapter =
+          before?.agentKind ? agentRegistry.getAdapter(before.agentKind) : undefined
+        const needsModelCompatibilityCheck =
+          configId === 'model' &&
+          (before?.status === 'dormant' || before?.status === 'error') &&
+          Boolean(before.launch?.effort) &&
+          Boolean(before.agentKind) &&
+          !before.externalSessionId
+        let available = needsModelCompatibilityCheck
+          ? await preEditAdapter?.listModels?.(false).catch(() => undefined)
           : undefined
+        if (
+          needsModelCompatibilityCheck &&
+          value !== 'cli-default' &&
+          Boolean(value.trim()) &&
+          (!available || available.length === 0) &&
+          preEditAdapter?.listModels
+        ) {
+          available = await preEditAdapter.listModels(true).catch(() => undefined)
+        }
         const initialRecord = sessionService.getSession(sessionId)
         if (initialRecord?.sideOfSessionId && configId === 'mode') {
           const requestedTier = normalizePermissionTier(value, initialRecord.agentKind)
@@ -1052,8 +1075,27 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
               if (!nextAdapter?.supportsStructured) {
                 return err(createHarborError('INVALID_ARGUMENT', `Agent "${value}" does not support structured chat`))
               }
+              const targetDefaults = resolveDefaults(options.defaults?.list() ?? [], {
+                selected: value
+              })
+              const nextNativeMode =
+                !current.sideOfSessionId &&
+                targetDefaults.nativeLaunchMode &&
+                nextAdapter.nativeLaunchModes?.some(
+                  (choice) =>
+                    choice.value === targetDefaults.nativeLaunchMode && !choice.disabled
+                )
+                  ? targetDefaults.nativeLaunchMode
+                  : undefined
+              const nextSafetyMode = current.sideOfSessionId
+                ? ('plan' as const)
+                : nextNativeMode
+                  ? undefined
+                  : normalizePermissionTier(targetDefaults.safetyMode, value)
               const compatibility = checkAdapterSafetyCapabilities(
-                nextAdapter.safetyCapabilities, normalizePermissionTier(current.launch?.safetyMode, value), value
+                nextAdapter.safetyCapabilities,
+                nextSafetyMode,
+                value
               )
               if (!compatibility.ok) return compatibility
               const nextTitle = isGenericDefaultTitle(current.title, current.agentKind)
@@ -1066,14 +1108,42 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                   value,
                   nextAdapter.manifest.attachmentCapabilities
                 ),
-                launch: { ...current.launch, model: undefined, effort: undefined, nativeLaunchMode: undefined, runtimeNativeMode: undefined }
+                launch: {
+                  ...current.launch,
+                  model: targetDefaults.model,
+                  effort: targetDefaults.effort,
+                  safetyMode: nextSafetyMode,
+                  nativeLaunchMode: nextNativeMode,
+                  runtimeNativeMode: undefined
+                }
               })
               return updated.ok ? ok([]) : updated
             }
             if (configId === 'mode') {
               const tier = normalizePermissionTier(value, current.agentKind)
               if (!tier) {
-                return err(createHarborError('INVALID_ARGUMENT', `Unsupported permission mode "${value}"`))
+                const currentAdapter = current.agentKind
+                  ? agentRegistry.getAdapter(current.agentKind)
+                  : undefined
+                const supportsNative =
+                  !current.sideOfSessionId &&
+                  Boolean(
+                    currentAdapter?.nativeLaunchModes?.some(
+                      (choice) => choice.value === value && !choice.disabled
+                    )
+                  )
+                if (!supportsNative) {
+                  return err(createHarborError('INVALID_ARGUMENT', `Unsupported permission mode "${value}"`))
+                }
+                const updatedNative = sessionService.updateAgentState(sessionId, {
+                  launch: {
+                    ...current.launch,
+                    safetyMode: undefined,
+                    nativeLaunchMode: value,
+                    runtimeNativeMode: undefined
+                  }
+                })
+                return updatedNative.ok ? ok([]) : updatedNative
               }
               const updated = sessionService.updateAgentState(sessionId, {
                 launch: { ...current.launch, safetyMode: tier, nativeLaunchMode: undefined, runtimeNativeMode: undefined }
@@ -1083,8 +1153,19 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             if (configId === 'model') {
               const model = value === 'cli-default' || !value.trim() ? undefined : value.trim()
               const previous = current.launch?.effort
-              const compatible = current.agentKind === before?.agentKind && previous &&
-                available?.some(entry => entry.name === model && entry.levels.includes(previous))
+              const currentAdapter = current.agentKind
+                ? agentRegistry.getAdapter(current.agentKind)
+                : undefined
+              const declaredEffort =
+                currentAdapter?.effortLevels ?? currentAdapter?.manifest.effortLevels
+              const compatible =
+                current.agentKind === before?.agentKind &&
+                Boolean(previous) &&
+                (available && available.length > 0
+                  ? available.some(
+                      (entry) => entry.name === model && entry.levels.includes(previous!)
+                    )
+                  : Boolean(declaredEffort?.includes(previous!)))
               const effort = model && (model === current.launch?.model || compatible) ? previous : undefined
               const updated = sessionService.updateAgentState(sessionId, {
                 launch: { ...current.launch, model, effort }

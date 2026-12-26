@@ -214,6 +214,8 @@ export interface Props {
     readonly targetId: string
     readonly title: string
     readonly prefillPrompt?: string
+    readonly safetyMode?: import('@harbor/contracts').PermissionTier
+    readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
   }) => Promise<Result<SessionRecord>>
   onSessionPrefill?: (sessionId: string, prompt: string | null, options?: { readonly consume?: boolean }) => void
   onOpenSettings?: (section: string) => void
@@ -1174,12 +1176,22 @@ export function TaskCenter({
     if (!latest) return
     const prefillPrompt =
       targetType !== 'terminal' ? computeTaskPrefillPrompt(latest, targetId) : undefined
+    const taskNativeMode =
+      targetType === 'bot'
+        ? (latest.nativeLaunchMode ?? latest.schedule?.recurrence?.nativeLaunchMode)
+        : undefined
+    const taskSafetyMode =
+      targetType === 'bot' && !taskNativeMode
+        ? (latest.launchSafetyMode ?? latest.schedule?.recurrence?.launchSafetyMode)
+        : undefined
     setError('', String(taskId))
     const createdResult = await onCreateSession({
       targetType,
       targetId,
       title: latest.title,
-      prefillPrompt
+      prefillPrompt,
+      ...(taskSafetyMode ? { safetyMode: taskSafetyMode } : {}),
+      ...(taskNativeMode ? { nativeLaunchMode: taskNativeMode } : {})
     })
     if (!mounted.current) return
     if (!createdResult.ok) {

@@ -466,10 +466,10 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
 it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier managed-agent control-plane guardrails', async () => {
   await withTestHosts('hb-t010-guardrails-', async (root, boot) => {
     const host = await bootHost(boot, root)
-    // 1. Set global default permission tier to 'bypass' via settings.save -> Turbo Bot inherits 'bypass'
+    // 1. Set plugin default permission tier to 'bypass' via settings.save -> Turbo Bot inherits 'bypass'
     await host.call(RPC_METHOD.SETTINGS_SAVE, {
-      scope: 'global',
-      id: '',
+      scope: 'agent',
+      id: 'delegation-fixture',
       version: 0,
       values: { safetyMode: 'bypass' }
     })

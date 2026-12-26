@@ -140,11 +140,13 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
     })
     const stored = storage.getBot!(original.botId)
     expect(reply).toMatchObject({ id: 'edit', result: stored })
-    expect(stored).toMatchObject({ ...edit, safetyMode: 'bypass', homePath: '/unused', agentKind: 'generic' })
+    expect(stored).toMatchObject({ ...edit, homePath: '/unused', agentKind: 'generic' })
+    expect(storage.defaults.list().find((r) => r.scope === 'bot' && r.id === original.botId)?.values.safetyMode).toBe('bypass')
     for (const client of [local, remote]) {
-      expect(client.sendEvent).toHaveBeenCalledExactlyOnceWith({
-        kind: 'bot', payload: { type: 'bot.updated', bot: stored }
-      })
+      expect(client.sendEvent.mock.calls).toEqual([
+        [{ kind: 'settings', payload: { type: 'settings.changed' } }],
+        [{ kind: 'bot', payload: { type: 'bot.updated', bot: stored } }]
+      ])
     }
   } finally {
     dispatcher.dispose()

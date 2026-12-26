@@ -76,6 +76,7 @@ function makeAdapter(
   const adapter: IAgentAdapter = {
     kind,
     supportsStructured: true,
+    ...(kind === 'claude' ? { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const } : {}),
     nativeLaunchModes: kind === 'claude' ? [{ value: 'native-special', name: 'Special' }] : [],
     manifest: {
       kind,
@@ -85,6 +86,7 @@ function makeAdapter(
       supportsStructured: true,
       supportsPty: false,
       supportsResume: true,
+      ...(kind === 'claude' ? { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const } : {}),
       source: 'builtin'
     },
     spawnStructured: async (opts: StructuredAgentSpawnOptions) => {
@@ -257,7 +259,12 @@ export function createWorkerHarness(tasks?: RpcDispatcherDeps['tasks']) {
       input: 'catalog',
       models: [{ name: 'gpt-5-codex', levels: ['low', 'medium', 'high', 'xhigh'] }]
     },
-    { kind: 'claude', input: 'text', models: [] }
+    {
+      kind: 'claude',
+      input: 'text',
+      models: [],
+      effortLevels: ['low', 'medium', 'high', 'xhigh', 'max']
+    }
   ]
   const workspaceService = {
     get: (id: string) =>

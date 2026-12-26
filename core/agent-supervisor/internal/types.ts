@@ -75,6 +75,7 @@ export interface CreateStructuredAgentInput {
   readonly title?: string
   readonly model?: string
   readonly effort?: string
+  readonly preResolvedModelConfig?: boolean
   readonly initialPrompt?: string
   readonly lazy?: boolean
   readonly botId?: BotId | null

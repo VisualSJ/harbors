@@ -257,7 +257,7 @@ it('SEC-10: delivers each decision once and persists mode changes with an unwrit
     expect(f.resolveApproval.mock.calls.map(([id, decision]) => [id, decision]))
       .toEqual([['req-allow', 'allow'], ['req-deny', 'deny']])
 
-    const row = { scope: 'global', id: '', version: 0, values: { safetyMode: 'bypass' } }
+    const row = { scope: 'agent', id: 'codex', version: 0, values: { safetyMode: 'bypass' } }
     expect((await untrusted.call(RPC_METHOD.SETTINGS_SAVE, row)).error?.code).toBe('UNAUTHORIZED')
     expect((await desk.call(RPC_METHOD.SETTINGS_SAVE, row)).result).toMatchObject({ version: 1 })
     expect(f.storage.defaults.list()[0]?.values.safetyMode).toBe('bypass')
@@ -279,7 +279,7 @@ it('validates scoped settings, publishes after commit and rejects stale device c
   const phone = f.peer('remote', secret)
   const revoked = f.peer('remote', 'revoked', false)
   try {
-    const row = { scope: 'global', id: '', version: 0, values: { modelAgent: 'codex', model: 'test', effort: 'high' } }
+    const row = { scope: 'agent', id: 'codex', version: 0, values: { model: 'test', effort: 'high' } }
     const observed: number[] = []
     f.eventBus.subscribe(e => {
       if (e.kind === 'settings') observed.push(f.storage.defaults.list()[0]!.version)
@@ -289,7 +289,7 @@ it('validates scoped settings, publishes after commit and rejects stale device c
     expect((await phone.call('settings.save', row)).error?.code).toBe('CONFLICT')
     expect((await desk.call('settings.save', { ...row, scope: 'bot', id: 'missing' })).error?.code).toBe('NOT_FOUND')
     for (const values of [{ model: '-bad' }, { token: secret }, { ...row.values, effort: 'unavailable' },
-      { modelAgent: 'codex', model: 'missing' }, { agent: 'claude', ...row.values }]) {
+      { model: 'missing' }, { agent: 'claude', ...row.values }, { modelAgent: 'claude', ...row.values }]) {
       expect((await phone.call('settings.save', { ...row, values })).error?.code).toBe('INVALID_ARGUMENT')
     }
     expect(observed).toEqual([1])
@@ -314,8 +314,8 @@ it('validates third-party model selection and preserves the legacy model catalog
       codex: [{ name: 'test', levels: ['high'] }],
       modelOptions: expect.arrayContaining([expect.objectContaining({ kind: 'fixture', input: 'text' })])
     })
-    const values = { agent: 'fixture', modelAgent: 'fixture', model: 'team/model-1' }
-    const row = { scope: 'global', id: '', version: 0, values }
+    const values = { model: 'team/model-1' }
+    const row = { scope: 'agent', id: 'fixture', version: 0, values }
     for (const invalid of [{ ...values, effort: 'high' }, { modelAgent: 'unknown', model: 'team' }]) {
       expect((await desk.call('settings.save', { ...row, values: invalid })).error?.code).toBe('INVALID_ARGUMENT')
     }

@@ -70,7 +70,16 @@ export function useSessionCommands(context: Context) {
           return fail('UNAVAILABLE', t('pageSession.chatUnavailable'))
         }
         useBotsStore.getState().clearError()
-        const created = await useBotsStore.getState().createConversation(req.targetId, cleanTitle)
+        const sessionOptions =
+          req.safetyMode || req.nativeLaunchMode
+            ? {
+                ...(req.safetyMode ? { safetyMode: req.safetyMode } : {}),
+                ...(req.nativeLaunchMode ? { nativeLaunchMode: req.nativeLaunchMode } : {})
+              }
+            : undefined
+        const created = await (sessionOptions
+          ? useBotsStore.getState().createConversation(req.targetId, cleanTitle, sessionOptions)
+          : useBotsStore.getState().createConversation(req.targetId, cleanTitle))
         if (!created) {
           return fail(
             'INTERNAL',
@@ -110,12 +119,29 @@ export function useSessionCommands(context: Context) {
       const targetCatalog = targetHost ? (targetHost === settingsHost ? remoteDefaults.catalog : []) : catalog
       const targetRows = targetHost ? (targetHost === settingsHost ? remoteDefaults.data?.rows ?? [] : []) : rows
       const previous = hasTargetDefaults ? lastProjectLaunch(req.targetId, targetCatalog) : undefined
-      const globalPref = resolveDefaults(targetRows, { selected: previous?.agent })
-      const launch = hasTargetDefaults ? resolveInstantProjectLaunch(targetCatalog, { ...globalPref, ...previous }) : undefined
+      const preferredAgent = previous?.agent ?? resolveDefaults(targetRows, {}).agent
+      const basePick = hasTargetDefaults
+        ? resolveInstantProjectLaunch(targetCatalog, { agent: preferredAgent })
+        : undefined
+      const chosenKind = basePick?.agentKind
+      const pluginPref =
+        hasTargetDefaults && chosenKind
+          ? resolveDefaults(targetRows, { selected: chosenKind })
+          : undefined
+      const usePreviousModel = Boolean(previous && chosenKind && previous.agent === chosenKind)
+      const launch =
+        hasTargetDefaults && chosenKind
+          ? {
+              agentKind: chosenKind,
+              model: usePreviousModel ? previous!.model : pluginPref?.model,
+              effort: usePreviousModel ? previous!.effort : pluginPref?.effort,
+              safetyMode: pluginPref?.safetyMode
+            }
+          : undefined
       const created = await useAgentsStore.getState().createAgent({
         workspaceId: req.targetId,
         agentKind: launch?.agentKind ?? 'codex',
-        ...(!hasTargetDefaults || !globalPref.agent ? { useDefaultAgent: true } : {}),
+        ...(!hasTargetDefaults || (!preferredAgent && !chosenKind) ? { useDefaultAgent: true } : {}),
         mode: 'structured',
         ...(launch?.model ? { model: launch.model } : {}),
         ...(launch?.effort ? { effort: launch.effort } : {}),

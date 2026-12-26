@@ -971,6 +971,34 @@
   flex: 0 0 auto;
 }
 
+.hb-bot-inherit-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: var(--font-size-meta);
+  color: var(--text-secondary);
+}
+.hb-bot-inherit-box__summary {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hb-bot-inherit-overrides {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
 @media (max-width: 720px) {
   .hb-memory-row {
     flex-direction: column;

@@ -54,6 +54,8 @@ export interface PageCreateSessionRequest {
   readonly targetId: string
   readonly title: string
   readonly prefillPrompt?: string
+  readonly safetyMode?: import('@harbor/contracts').PermissionTier
+  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
 }
 
 export interface PageSessionOption {

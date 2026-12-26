@@ -36,39 +36,137 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
       () => defaults,
       'Settings unavailable',
       async (store, { id, params, conn }) => {
-        const row = params as unknown as DefaultsRow // validated by guardRequests
-        const { agent, modelAgent, model, effort } = row.values
-        const invalid = () => rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Unsupported agent or model selection'))
-        if (agent && !(await agentSupervisor.catalog()).some((a) => a.kind === agent && a.supportsStructured))
-          return invalid()
-        if (!!model !== !!modelAgent || (model && agent && agent !== modelAgent)) return invalid()
-        const option = modelAgent && (await options(modelAgent)).find((item) => item.kind === modelAgent)
-        if (modelAgent && !option) return invalid()
-        if (option && option.input === 'catalog') {
-          const entry = option.models.find((m) => m.name === model)
-          if (!entry || (effort && !entry.levels.includes(effort))) return invalid()
-        } else if (effort) return invalid()
-        const targetBot = row.scope === 'bot' ? botService?.get(row.id) : undefined
-        const exists = row.scope === 'global' ? row.id === '' : Boolean(targetBot)
-        if (!exists) return rpcErr(id, createHarborError('NOT_FOUND', 'Settings target unavailable'))
-        const native = row.values.nativeLaunchMode
-        if (native) {
+        const row = params as unknown as DefaultsRow & {
+          values: DefaultsRow['values'] & { modelAgent?: string }
+        }
+        const invalid = () =>
+          rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Unsupported agent or model selection'))
+        const notFound = () =>
+          rpcErr(id, createHarborError('NOT_FOUND', 'Settings target unavailable'))
+
+        const catalog = await agentSupervisor.catalog()
+        const { agent, modelAgent, model, effort, safetyMode, nativeLaunchMode } = row.values
+
+        let targetKind: string | undefined
+        let targetBot: ReturnType<NonNullable<typeof botService>['get']> | undefined
+        let normalizedValues: import('@harbor/contracts').RunDefaults
+
+        if (row.scope === 'global') {
+          if (row.id !== '') return notFound()
           if (
-            row.values.safetyMode ||
-            (agent && native.agent !== agent) ||
-            (targetBot && !agent && native.agent !== targetBot.agentKind)
-          )
+            model !== undefined ||
+            effort !== undefined ||
+            safetyMode !== undefined ||
+            nativeLaunchMode !== undefined ||
+            modelAgent !== undefined
+          ) {
             return invalid()
-          const target = (await agentSupervisor.catalog()).find((item) => item.kind === native.agent)
-          if (!target?.nativeLaunchModes?.some((mode) => mode.value === native.value && !mode.disabled)) {
-            return rpcErr(
-              id,
-              createHarborError('INVALID_ARGUMENT', '该引擎未声明支持此启动模式，请在运行时选择')
-            )
+          }
+          if (agent && !catalog.some((a) => a.kind === agent && a.supportsStructured)) {
+            return invalid()
+          }
+          normalizedValues = {
+            ...(agent ? { agent } : {})
+          }
+        } else if (row.scope === 'agent') {
+          if (!row.id) return notFound()
+          const entry = catalog.find((a) => a.kind === row.id)
+          if (!entry) return notFound()
+          if (!entry.supportsStructured) return invalid()
+          if ((agent && agent !== row.id) || (modelAgent && modelAgent !== row.id)) {
+            return invalid()
+          }
+          targetKind = row.id
+          normalizedValues = {
+            ...(model ? { model } : {}),
+            ...(effort ? { effort } : {}),
+            ...(safetyMode ? { safetyMode } : {}),
+            ...(nativeLaunchMode ? { nativeLaunchMode } : {})
+          }
+        } else {
+          targetBot = botService?.get(row.id)
+          if (!targetBot) return notFound()
+          if (agent && !catalog.some((a) => a.kind === agent && a.supportsStructured)) {
+            return invalid()
+          }
+          targetKind = agent ?? targetBot.agentKind
+          if (modelAgent && modelAgent !== targetKind) {
+            return invalid()
+          }
+          normalizedValues = {
+            ...(model ? { model } : {}),
+            ...(effort ? { effort } : {}),
+            ...(safetyMode ? { safetyMode } : {}),
+            ...(nativeLaunchMode ? { nativeLaunchMode } : {})
           }
         }
+
+        if (targetKind) {
+          const catalogEntry = catalog.find((a) => a.kind === targetKind)
+          if (safetyMode && nativeLaunchMode) return invalid()
+          if (nativeLaunchMode) {
+            if (nativeLaunchMode.agent !== targetKind) return invalid()
+            if (
+              !catalogEntry?.nativeLaunchModes?.some(
+                (mode) => mode.value === nativeLaunchMode.value && !mode.disabled
+              )
+            ) {
+              return rpcErr(
+                id,
+                createHarborError('INVALID_ARGUMENT', '该引擎未声明支持此启动模式，请在运行时选择')
+              )
+            }
+          }
+
+          if (model !== undefined || effort !== undefined) {
+            const option = (await options(targetKind)).find((item) => item.kind === targetKind)
+            const declaredLevels =
+              option?.effortLevels ??
+              (catalogEntry?.effortLevels ? [...catalogEntry.effortLevels] : undefined)
+
+            if (model !== undefined) {
+              if (!option) return invalid()
+              if (option.input === 'catalog') {
+                const entry = option.models.find((m) => m.name === model)
+                if (!entry || (effort && !entry.levels.includes(effort))) return invalid()
+              } else if (effort) {
+                if (!declaredLevels?.length || !declaredLevels.includes(effort)) return invalid()
+              }
+            } else if (effort !== undefined) {
+              const inheritedModel =
+                row.scope === 'bot'
+                  ? store.list().find((r) => r.scope === 'agent' && r.id === targetKind)?.values
+                      .model
+                  : undefined
+              if (option?.input === 'catalog') {
+                const matched = inheritedModel
+                  ? option.models.find((m) => m.name === inheritedModel)
+                  : undefined
+                if (matched) {
+                  if (!matched.levels.includes(effort)) return invalid()
+                } else if (option.models.length > 0) {
+                  if (!option.models.some((m) => m.levels.includes(effort))) return invalid()
+                } else if (declaredLevels?.length) {
+                  if (!declaredLevels.includes(effort)) return invalid()
+                } else {
+                  return invalid()
+                }
+              } else if (!declaredLevels?.length || !declaredLevels.includes(effort)) {
+                return invalid()
+              }
+            }
+          }
+        }
+
+        const auditTarget =
+          row.scope === 'global'
+            ? 'settings:global'
+            : row.scope === 'agent'
+              ? `agent:${row.id}`
+              : `bot:${row.id}`
+
         const prevRow = store.list().find((r) => r.scope === row.scope && r.id === row.id)
-        const isEnablingBypass = row.values.safetyMode === 'bypass'
+        const isEnablingBypass = normalizedValues.safetyMode === 'bypass'
         const isLeavingBypass = prevRow?.values.safetyMode === 'bypass' && !isEnablingBypass
         if (isEnablingBypass && securityAudit) {
           await securityAudit.record({
@@ -77,25 +175,37 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
             action: 'settings.save.bypass',
             outcome: 'allowed',
             subject: auditSubjectForConn(conn),
-            target: row.scope === 'global' ? 'settings:global' : `bot:${row.id}`,
+            target: auditTarget,
             meta: {
               scope: row.scope,
-              safetyMode: row.values.safetyMode,
+              safetyMode: normalizedValues.safetyMode,
               version: row.version
             }
           })
           const denied = recheckAuthorization(conn, RPC_METHOD.SETTINGS_SAVE, params, deps)
           if (denied) return rpcErr(id, denied)
         }
-        if (!store.save(row)) return rpcErr(id, createHarborError('CONFLICT', 'Settings changed on another device'))
-        if (targetBot && targetBot.safetyMode !== row.values.safetyMode) {
+
+        const cleanRow: DefaultsRow = {
+          scope: row.scope,
+          id: row.id,
+          version: row.version,
+          values: normalizedValues
+        }
+        if (!store.save(cleanRow)) {
+          return rpcErr(id, createHarborError('CONFLICT', 'Settings changed on another device'))
+        }
+
+        if (targetBot && targetKind && targetBot.agentKind !== targetKind) {
           await botService?.update({
             botId: targetBot.botId,
             name: targetBot.name,
             purpose: targetBot.purpose,
-            safetyMode: row.values.safetyMode ?? 'inherit'
+            agentKind: targetKind,
+            skipDefaultsCleanup: true
           })
         }
+
         if (!isEnablingBypass && securityAudit) {
           await securityAudit.record({
             actionClass: isLeavingBypass ? 'privilege_reduction' : 'informational',
@@ -103,17 +213,17 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
             action: 'settings.save',
             outcome: 'allowed',
             subject: auditSubjectForConn(conn),
-            target: row.scope === 'global' ? 'settings:global' : `bot:${row.id}`,
+            target: auditTarget,
             meta: {
               scope: row.scope,
-              safetyMode: row.values.safetyMode ?? null,
-              agent: row.values.agent ?? null,
+              safetyMode: normalizedValues.safetyMode ?? null,
+              agent: normalizedValues.agent ?? targetKind ?? null,
               version: row.version
             }
           })
         }
         eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
-        return rpcOk(id, { ...row, version: row.version + 1 })
+        return rpcOk(id, { ...cleanRow, version: row.version + 1 })
       }
     )
   }

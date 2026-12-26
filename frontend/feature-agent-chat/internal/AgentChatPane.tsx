@@ -2,6 +2,7 @@ import { useModelCatalog } from '../../state-settings/index.js'
 import {
   enginePermissionChoices,
   normalizePermissionTier,
+  resolveAvailableEffortLevels,
   resourceHost
 } from '@harbor/contracts'
 import type {
@@ -534,17 +535,50 @@ function SessionChat({
         ? t('chat.placeholderRunning')
         : t('chat.placeholderReady')
 
+  const activeCatalogEntry = activeKind
+    ? effectiveCatalog.find((entry) => entry.kind === activeKind)
+    : undefined
+  const activeNativeModes = (activeCatalogEntry?.nativeLaunchModes ?? []).filter(
+    (choice) => !choice.disabled
+  )
+  const preLaunchNativeValue =
+    record?.launch?.nativeLaunchMode &&
+    activeNativeModes.some((choice) => choice.value === record.launch?.nativeLaunchMode)
+      ? record.launch.nativeLaunchMode
+      : undefined
+
   const fallbackSafetyTier: PermissionTier =
     normalizePermissionTier(record?.launch?.safetyMode, activeKind) ??
     'default'
+
+  const supportedSafetyModes = activeCatalogEntry?.supportedSafetyModes
+  const knownTierEngine =
+    activeKind === 'codex' || activeKind === 'claude' || activeKind === 'antigravity'
+  const baseTierChoices = (
+    supportedSafetyModes || knownTierEngine || !activeNativeModes.length
+      ? enginePermissionChoices(activeKind)
+      : []
+  ).filter(
+    (choice) =>
+      !supportedSafetyModes || supportedSafetyModes.includes(choice.value as PermissionTier)
+  )
 
   const synthesizedModeOption: AgentConfigOption = {
     id: 'mode',
     name: t('chat.configCategoryMode'),
     category: 'mode',
     type: 'select',
-    currentValue: fallbackSafetyTier,
-    options: enginePermissionChoices(activeKind)
+    currentValue: preLaunchNativeValue ?? fallbackSafetyTier,
+    options: [
+      ...baseTierChoices,
+      ...activeNativeModes
+        .filter((choice) => !baseTierChoices.some((base) => base.value === choice.value))
+        .map((choice) => ({
+          value: choice.value,
+          name: choice.name,
+          ...(choice.description ? { description: choice.description } : {})
+        }))
+    ]
   }
 
   // Runtime choices can be narrower than the launch catalog (e.g. Turbo).
@@ -594,21 +628,24 @@ function SessionChat({
           ...modelSpec.models.map((m) => ({ value: m.name, name: m.name }))
         ]
       })
-      const matchedModel =
-        modelSpec.models.find((m) => m.name === record?.launch?.model) ?? (modelSpec.onDemand ? undefined : modelSpec.models[0])
-      if (matchedModel && matchedModel.levels.length > 0) {
-        preLaunchOptions.push({
-          id: 'thought_level',
-          name: t('chat.configCategoryThought'),
-          category: 'thought_level',
-          type: 'select',
-          currentValue: record?.launch?.effort || 'cli-default',
-          options: [
-            { value: 'cli-default', name: 'cli-default' },
-            ...matchedModel.levels.map((level) => ({ value: level, name: level }))
-          ]
-        })
-      }
+    }
+    const effortLevels = resolveAvailableEffortLevels(
+      modelSpec,
+      record?.launch?.model,
+      activeCatalogEntry?.effortLevels
+    )
+    if (effortLevels.length > 0) {
+      preLaunchOptions.push({
+        id: 'thought_level',
+        name: t('chat.configCategoryThought'),
+        category: 'thought_level',
+        type: 'select',
+        currentValue: record?.launch?.effort || 'cli-default',
+        options: [
+          { value: 'cli-default', name: 'cli-default' },
+          ...effortLevels.map((level) => ({ value: level, name: level }))
+        ]
+      })
     }
     if (isStructured) {
       preLaunchOptions.push(synthesizedModeOption)

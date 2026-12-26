@@ -449,10 +449,10 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
           createStructuredAgent: createSpy,
           approve: approveSpy,
           setConfigOption: setConfigSpy,
-          catalog: async () => []
+          catalog: async () => [{ kind: 'codex', supportsStructured: true }]
         },
         defaults: {
-          list: () => [{ scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } }],
+          list: () => [{ scope: 'agent', id: 'codex', version: 1, values: { safetyMode: 'bypass' } }],
           save: defaultsSaveSpy
         },
         botService: {
@@ -514,7 +514,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const settingsBypassRes = await settingsHandlers[RPC_METHOD.SETTINGS_SAVE]!({
       id: '3',
       method: RPC_METHOD.SETTINGS_SAVE,
-      params: { scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } },
+      params: { scope: 'agent', id: 'codex', version: 1, values: { safetyMode: 'bypass' } },
       conn,
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
@@ -574,7 +574,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const device = { ...conn, deviceId: 'phone', trusted: true }
     const pending = settingsHandlers[RPC_METHOD.SETTINGS_SAVE]!({
       id: 'revoked', method: RPC_METHOD.SETTINGS_SAVE,
-      params: { scope: 'global', id: '', version: 2, values: { safetyMode: 'bypass' } },
+      params: { scope: 'agent', id: 'codex', version: 2, values: { safetyMode: 'bypass' } },
       conn: device, state: { conn: device, attachedPtySessions: new Set(), agentSubscriptions: {} as never }, remote: true
     })
     audit.markDeviceRevoked('phone')
@@ -1245,7 +1245,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       const saveReq = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
         id: 'save_1',
         method: RPC_METHOD.SETTINGS_SAVE,
-        params: { scope: 'global', id: '', version: 0, values: { safetyMode: 'bypass' } }
+        params: { scope: 'agent', id: 'claude', version: 0, values: { safetyMode: 'bypass' } }
       })
       expect(saveReq.ok).toBe(true)
       if (saveReq.ok) ws.send(saveReq.value)

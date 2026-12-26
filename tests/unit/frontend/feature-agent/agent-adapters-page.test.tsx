@@ -458,4 +458,147 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       act(() => root.unmount())
     }
   })
+
+  it('consolidates host default Agent badge/switch and independent per-plugin model + effort + permission configuration on AgentAdaptersPage', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    let savedRows: import('@harbor/contracts').DefaultsRow[] = [
+      { scope: 'global', id: '', version: 1, values: { agent: 'codex' } },
+      {
+        scope: 'agent',
+        id: 'codex',
+        version: 2,
+        values: { model: 'gpt-5-codex', effort: 'high', safetyMode: 'auto' }
+      }
+    ]
+
+    const snapshotWithEfforts: AgentPluginsResult = {
+      ...SAMPLE_SNAPSHOT,
+      catalog: SAMPLE_SNAPSHOT.catalog.map((entry) =>
+        entry.kind === 'claude'
+          ? { ...entry, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] }
+          : entry
+      )
+    }
+
+    const reqSpy = vi
+      .spyOn(sharedProtocolClient, 'request')
+      .mockImplementation(async (method: string, params?: unknown) => {
+        if (method === 'agent.plugins') {
+          return { ok: true, value: snapshotWithEfforts }
+        }
+        if (method === 'settings.read') {
+          return {
+            ok: true,
+            value: {
+              rows: structuredClone(savedRows),
+              codex: [{ name: 'gpt-5-codex', levels: ['low', 'medium', 'high'] }],
+              modelOptions: [
+                {
+                  kind: 'codex',
+                  input: 'catalog' as const,
+                  models: [{ name: 'gpt-5-codex', levels: ['low', 'medium', 'high'] }]
+                },
+                {
+                  kind: 'claude',
+                  input: 'text' as const,
+                  models: [],
+                  effortLevels: ['low', 'medium', 'high', 'xhigh', 'max']
+                }
+              ]
+            }
+          }
+        }
+        if (method === 'settings.save') {
+          const incoming = params as import('@harbor/contracts').DefaultsRow
+          const nextRow = { ...incoming, version: incoming.version + 1 }
+          savedRows = [
+            ...savedRows.filter((r) => !(r.scope === incoming.scope && r.id === incoming.id)),
+            nextRow
+          ]
+          return { ok: true, value: nextRow }
+        }
+        return { ok: true, value: snapshotWithEfforts }
+      })
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
+      })
+
+      // 1. Collapsed cards show Default Agent badge on Codex, summary on Codex ('gpt-5-codex · high'), and [Set as default] on Claude
+      const cards = [...document.querySelectorAll<HTMLElement>('.hb-adapter-card')]
+      const codexCard = cards.find((c) => c.textContent?.includes('Codex CLI'))!
+      const claudeCard = cards.find((c) => c.textContent?.includes('Claude Code'))!
+      expect(codexCard.textContent).toContain(t('prefs.adaptersDefaultBadge'))
+      expect(codexCard.textContent).toContain('gpt-5-codex · high')
+      expect(claudeCard.textContent).toContain(t('prefs.adaptersSetDefault'))
+
+      // 2. Click [Set as default] on Claude -> updates global defaultAgent to 'claude' WITHOUT wiping Codex's config!
+      const setDefaultBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersSetDefault'))
+      )!
+      await act(async () => {
+        setDefaultBtn.click()
+      })
+      expect(reqSpy).toHaveBeenCalledWith('settings.save', {
+        scope: 'global',
+        id: '',
+        version: 1,
+        values: { agent: 'claude' }
+      })
+      expect(savedRows.find((r) => r.scope === 'agent' && r.id === 'codex')?.values).toEqual({
+        model: 'gpt-5-codex',
+        effort: 'high',
+        safetyMode: 'auto'
+      })
+      expect(claudeCard.textContent).toContain(t('prefs.adaptersDefaultBadge'))
+      expect(codexCard.textContent).toContain('gpt-5-codex · high')
+
+      // 3. Expand Claude Code's defaults editor -> configure reasoning effort ('xhigh') WITHOUT filling model!
+      const expandClaudeBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.includes(t('prefs.adaptersConfigureDefaults'))
+      )!
+      await act(async () => {
+        expandClaudeBtn.click()
+      })
+
+      const triggers = [...claudeCard.querySelectorAll<HTMLButtonElement>('.hb-radix-select__trigger')]
+      // Claude has 2 Select dropdowns (Reasoning effort + Default permissions) and 1 text Input (Default model)
+      expect(triggers).toHaveLength(2)
+      const effortTrigger = triggers[0]!
+      await act(async () => {
+        effortTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        effortTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      const xhighOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (el) => el.textContent?.trim() === 'xhigh'
+      )!
+      expect(xhighOpt).toBeTruthy()
+      await act(async () => {
+        xhighOpt.click()
+      })
+      // Wait for Radix Select portal to unmount cleanly
+      await vi.waitFor(() => {
+        expect(document.querySelector('[role="listbox"]')).toBeNull()
+      })
+
+      const saveBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === t('common.save')
+      )!
+      await act(async () => {
+        saveBtn.click()
+      })
+
+      expect(reqSpy).toHaveBeenCalledWith('settings.save', {
+        scope: 'agent',
+        id: 'claude',
+        version: 0,
+        values: { effort: 'xhigh' }
+      })
+      expect(claudeCard.textContent).toContain(`${t('prefs.cliDefault')} · xhigh`)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
 })

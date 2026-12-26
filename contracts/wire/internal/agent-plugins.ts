@@ -215,6 +215,7 @@ const AGENT_PLUGIN_MANIFEST_SHAPE = {
     .strict()
     .optional(),
   modelInput: z.enum(['text', 'catalog']).optional(),
+  effortLevels: z.array(z.string().regex(/^[a-z_]{1,32}$/)).max(16).optional(),
   icon: z.string().trim().min(1).max(64).optional(),
   installHint: z.string().trim().min(1).max(500).optional(),
   upgradeHint: z.string().trim().min(1).max(500).optional(),
@@ -306,6 +307,7 @@ export function normalizePluginManifestJson(
     ...(m.quotaMode ? { quotaMode: m.quotaMode } : {}),
     ...(m.attachmentCapabilities ? { attachmentCapabilities: m.attachmentCapabilities } : {}),
     ...(m.modelInput ? { modelInput: m.modelInput } : {}),
+    ...(m.effortLevels?.length ? { effortLevels: m.effortLevels } : {}),
     ...(m.icon ? { icon: m.icon } : {}),
     ...(m.installHint ? { installHint: m.installHint } : {}),
     ...(m.upgradeHint ? { upgradeHint: m.upgradeHint } : {}),

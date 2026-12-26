@@ -1,12 +1,26 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent
+} from 'react'
 import {
   HARBOR_VERSION,
   MAX_HARBOR_AGENT_PACKAGE_BYTES,
+  enginePermissionChoices,
+  resolveDefaults,
   type AgentCatalogEntry,
   type AgentPluginDiagnostic,
   type AgentPluginOnlineUpdateEntry,
-  type AgentPluginRejectReason
+  type AgentPluginRejectReason,
+  type DefaultsRow,
+  type PermissionTier
 } from '@harbor/contracts'
+import { pickDefaultCatalogEntry, RunDefaultsForm } from '../../agent-ui/index.js'
 import {
   Badge,
   Banner,
@@ -31,6 +45,7 @@ import {
 } from '../../design-system/index.js'
 import type { SettingsPageProps } from '../../plugin-api/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
+import { DefaultsContext, settings, useDefaults } from '../../state-settings/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
 import './agent.css'
 
@@ -117,9 +132,17 @@ interface PendingRemoveTarget {
   readonly builtinVersion?: string
 }
 
-export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
+export function AgentAdaptersPage({
+  target,
+  status,
+  drafts
+}: SettingsPageProps & { drafts?: Map<string, DefaultsRow> }) {
   const { locale, t } = useI18n()
   const host = target
+
+  const localDefaults = useContext(DefaultsContext)
+  const remoteDefaults = useDefaults(host ? host : localDefaults ? '' : 'standalone', host)
+  const activeDefaults = host ? remoteDefaults : (localDefaults ?? remoteDefaults)
 
   const hostState = useAgentsStore((s) => s.pluginsByHost[host || ''])
   const fallbackCatalog = useAgentsStore((s) => s.catalog)
@@ -137,6 +160,11 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
   const [installingPkg, setInstallingPkg] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null)
+  const [settingDefaultAgent, setSettingDefaultAgent] = useState<string | null>(null)
+  const [expandedPlugins, setExpandedPlugins] = useState<ReadonlySet<string>>(() => new Set())
+  const [formStatuses, setFormStatuses] = useState<
+    Readonly<Record<string, { readonly dirty: boolean; readonly busy: boolean }>>
+  >({})
   const [checkedOnlineOnce, setCheckedOnlineOnce] = useState(false)
   const [actionError, setActionError] = useState('')
   const [pendingRemove, setPendingRemove] = useState<PendingRemoveTarget | null>(null)
@@ -173,6 +201,9 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
     setInstallingPkg(false)
     setCheckingUpdates(false)
     setUpdatingPluginId(null)
+    setSettingDefaultAgent(null)
+    setExpandedPlugins(new Set())
+    setFormStatuses({})
     setCheckedOnlineOnce(false)
     setActionError('')
     setShowAddFolder(false)
@@ -183,9 +214,31 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
     setPurgeData(false)
   }, [host])
 
+  const anyFormDirty = useMemo(() => {
+    if (Object.values(formStatuses).some((item) => item.dirty)) return true
+    if (drafts) {
+      const prefix = `agent:${host ? `@${host}/` : ''}`
+      for (const key of drafts.keys()) {
+        if (key.startsWith(prefix)) {
+          const rest = key.slice(prefix.length)
+          if (host || !rest.startsWith('@')) return true
+        }
+      }
+    }
+    return false
+  }, [formStatuses, drafts, host])
+
+  const anyFormBusy = useMemo(
+    () => Object.values(formStatuses).some((item) => item.busy),
+    [formStatuses]
+  )
+
   useEffect(() => {
-    status(false, actionBusy || checkingUpdates)
-  }, [status, actionBusy, checkingUpdates])
+    status(
+      anyFormDirty,
+      actionBusy || checkingUpdates || settingDefaultAgent !== null || anyFormBusy
+    )
+  }, [status, anyFormDirty, actionBusy, checkingUpdates, settingDefaultAgent, anyFormBusy])
 
   useEffect(() => {
     void loadPlugins(host)
@@ -196,8 +249,79 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
   const loadError = hostState?.error ?? null
   const canManageLocal = Boolean(snapshot?.canManageLocal)
   const catalog: readonly AgentCatalogEntry[] = snapshot?.catalog ?? (host ? [] : fallbackCatalog)
+  const structuredCatalog = useMemo(
+    () => catalog.filter((entry) => entry.supportsStructured),
+    [catalog]
+  )
   const rejected: readonly AgentPluginDiagnostic[] = snapshot?.rejected ?? []
   const onlineUpdates: readonly AgentPluginOnlineUpdateEntry[] = snapshot?.updates ?? []
+
+  const defaultsData = activeDefaults?.data
+  const defaultsRows = useMemo(
+    () => (Array.isArray(defaultsData?.rows) ? defaultsData.rows : []),
+    [defaultsData]
+  )
+  const globalRow = useMemo(
+    () => defaultsRows.find((row) => row.scope === 'global' && row.id === ''),
+    [defaultsRows]
+  )
+  const effectiveDefaultAgent =
+    globalRow?.values.agent ?? pickDefaultCatalogEntry(structuredCatalog)?.kind
+
+  const handleDiscoverModels = useCallback(
+    (kind: string, signal: AbortSignal) => settings.discoverModels(host, kind, signal),
+    [host]
+  )
+
+  const handleSaveDefaults = useCallback(
+    (row: DefaultsRow) => settings.save(row, host),
+    [host]
+  )
+
+  const handleSetDefaultAgent = async (kind: string) => {
+    if (!kind || actionBusy || settingDefaultAgent !== null) return
+    const seq = ++actionSeqRef.current
+    const activeHost = host
+    const baseVersion = globalRow?.version ?? 0
+    setActionError('')
+    setSettingDefaultAgent(kind)
+    const res = await settings.save(
+      {
+        scope: 'global',
+        id: '',
+        version: baseVersion,
+        values: { agent: kind }
+      },
+      activeHost
+    )
+    if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) {
+      return
+    }
+    setSettingDefaultAgent(null)
+    if (!res.ok) {
+      setActionError(res.error.code === 'CONFLICT' ? t('prefs.conflict') : res.error.message)
+      activeDefaults?.reload()
+      return
+    }
+    activeDefaults?.reload()
+  }
+
+  const toggleExpanded = (kind: string) => {
+    setExpandedPlugins((prev) => {
+      const next = new Set(prev)
+      if (next.has(kind)) next.delete(kind)
+      else next.add(kind)
+      return next
+    })
+  }
+
+  const updateFormStatus = useCallback((kind: string, dirty: boolean, formBusy: boolean) => {
+    setFormStatuses((prev) => {
+      const existing = prev[kind]
+      if (existing && existing.dirty === dirty && existing.busy === formBusy) return prev
+      return { ...prev, [kind]: { dirty, busy: formBusy } }
+    })
+  }, [])
 
   const updatesById = useMemo(() => {
     const map = new Map<string, AgentPluginOnlineUpdateEntry>()
@@ -686,6 +810,9 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
                         })}
                       </Badge>
                     )}
+                    {entry.supportsStructured && entry.kind === effectiveDefaultAgent ? (
+                      <Badge variant="accent">{t('prefs.adaptersDefaultBadge')}</Badge>
+                    ) : null}
                     {entry.supportsStructured ? (
                       <Badge variant="neutral">{t('prefs.adaptersModeChat')}</Badge>
                     ) : null}
@@ -699,65 +826,80 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
                     </Badge>
                   </div>
 
-                  {canManageLocal ? (
-                    <div className="hb-adapter-card__actions">
-                      {onlineUpdate?.status === 'update_available' ? (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={actionBusy}
-                          onClick={() => void handleInstallOnline(entry.kind)}
-                        >
-                          <DownloadIcon size={13} aria-hidden />
-                          {updatingPluginId === entry.kind
-                            ? t('prefs.adaptersInstallingPackage')
-                            : t('prefs.adaptersHotUpdateTo', {
-                                version: onlineUpdate.remoteVersion
-                              })}
-                        </Button>
-                      ) : null}
+                  <div className="hb-adapter-card__actions">
+                    {entry.supportsStructured &&
+                    entry.installed &&
+                    entry.kind !== effectiveDefaultAgent ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={actionBusy || settingDefaultAgent !== null}
+                        onClick={() => void handleSetDefaultAgent(entry.kind)}
+                      >
+                        {t('prefs.adaptersSetDefault')}
+                      </Button>
+                    ) : null}
 
-                      {hasBuiltinOverride ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={actionBusy}
-                          onClick={() => {
-                            setPurgeData(false)
-                            setPendingRemove({
-                              key: entry.kind,
-                              id: entry.kind,
-                              name: entry.displayName,
-                              linked: isLinked,
-                              restoreBuiltin: true,
-                              builtinVersion
-                            })
-                          }}
-                        >
-                          <RotateCcwIcon size={13} aria-hidden />
-                          {t('prefs.adaptersRestoreBuiltin')}
-                        </Button>
-                      ) : isPlugin ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={actionBusy}
-                          onClick={() => {
-                            setPurgeData(false)
-                            setPendingRemove({
-                              key: entry.kind,
-                              id: entry.kind,
-                              name: entry.displayName,
-                              linked: isLinked
-                            })
-                          }}
-                        >
-                          <TrashIcon size={13} aria-hidden />
-                          {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
+                    {canManageLocal ? (
+                      <>
+                        {onlineUpdate?.status === 'update_available' ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={actionBusy}
+                            onClick={() => void handleInstallOnline(entry.kind)}
+                          >
+                            <DownloadIcon size={13} aria-hidden />
+                            {updatingPluginId === entry.kind
+                              ? t('prefs.adaptersInstallingPackage')
+                              : t('prefs.adaptersHotUpdateTo', {
+                                  version: onlineUpdate.remoteVersion
+                                })}
+                          </Button>
+                        ) : null}
+
+                        {hasBuiltinOverride ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={actionBusy}
+                            onClick={() => {
+                              setPurgeData(false)
+                              setPendingRemove({
+                                key: entry.kind,
+                                id: entry.kind,
+                                name: entry.displayName,
+                                linked: isLinked,
+                                restoreBuiltin: true,
+                                builtinVersion
+                              })
+                            }}
+                          >
+                            <RotateCcwIcon size={13} aria-hidden />
+                            {t('prefs.adaptersRestoreBuiltin')}
+                          </Button>
+                        ) : isPlugin ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={actionBusy}
+                            onClick={() => {
+                              setPurgeData(false)
+                              setPendingRemove({
+                                key: entry.kind,
+                                id: entry.kind,
+                                name: entry.displayName,
+                                linked: isLinked
+                              })
+                            }}
+                          >
+                            <TrashIcon size={13} aria-hidden />
+                            {isLinked ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')}
+                          </Button>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
                 </div>
 
                 <p className="hb-adapter-card__desc">{desc}</p>
@@ -798,6 +940,99 @@ export function AgentAdaptersPage({ target, status }: SettingsPageProps) {
                     ) : null}
                   </div>
                 )}
+
+                {entry.supportsStructured ? (() => {
+                  const pluginDraftKey = `agent:${host ? `@${host}/${entry.kind}` : entry.kind}`
+                  const pendingDraft = drafts?.get(pluginDraftKey)
+                  const effectiveRowsForCard = pendingDraft
+                    ? [
+                        ...defaultsRows.filter(
+                          (row) => !(row.scope === 'agent' && row.id === entry.kind)
+                        ),
+                        pendingDraft
+                      ]
+                    : defaultsRows
+                  const pluginResolved = resolveDefaults(effectiveRowsForCard, {
+                    selected: entry.kind
+                  })
+                  const supported = entry.supportedSafetyModes
+                  const knownTier =
+                    entry.kind === 'codex' ||
+                    entry.kind === 'claude' ||
+                    entry.kind === 'antigravity'
+                  const tierChoices = (
+                    supported || knownTier ? enginePermissionChoices(entry.kind) : []
+                  ).filter(
+                    (choice) =>
+                      !supported || supported.includes(choice.value as PermissionTier)
+                  )
+                  const nativeChoices = (entry.nativeLaunchModes ?? []).filter((c) => !c.disabled)
+                  const safetySummary = pluginResolved.nativeLaunchMode
+                    ? (nativeChoices.find((c) => c.value === pluginResolved.nativeLaunchMode)?.name ??
+                        pluginResolved.nativeLaunchMode)
+                    : (tierChoices.find(
+                        (c) => c.value === (pluginResolved.safetyMode ?? 'default')
+                      )?.name ??
+                        pluginResolved.safetyMode ??
+                        t('prefs.factory'))
+                  const modelSummary = pluginResolved.model ?? t('prefs.cliDefault')
+                  const effortSummary = pluginResolved.effort ?? t('prefs.cliDefault')
+                  const isExpanded = expandedPlugins.has(entry.kind)
+                  const isPluginDirty =
+                    Boolean(formStatuses[entry.kind]?.dirty) || Boolean(pendingDraft)
+
+                  return (
+                    <div className="hb-adapter-card__defaults">
+                      <div className="hb-adapter-card__defaults-bar">
+                        <div className="hb-adapter-card__defaults-meta">
+                          <span className="hb-adapter-card__defaults-label">
+                            {t('prefs.adaptersSummaryLabel')}
+                          </span>
+                          <span className="hb-adapter-card__defaults-summary">
+                            {modelSummary} · {effortSummary} · {safetySummary}
+                          </span>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant={isExpanded ? 'secondary' : 'ghost'}
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleExpanded(entry.kind)}
+                        >
+                          {isExpanded
+                            ? t('prefs.adaptersCollapseDefaults')
+                            : t('prefs.adaptersConfigureDefaults')}
+                          {isPluginDirty ? ' •' : ''}
+                        </Button>
+                      </div>
+
+                      {isExpanded ? (
+                        <div className="hb-adapter-card__defaults-editor">
+                          <RunDefaultsForm
+                            scope="agent"
+                            rowTarget={entry.kind}
+                            draftKey={pluginDraftKey}
+                            data={
+                              defaultsData ??
+                              (!activeDefaults?.error && !localDefaults && !host
+                                ? { rows: [], codex: [] }
+                                : undefined)
+                            }
+                            error={activeDefaults?.error}
+                            reload={() => activeDefaults?.reload()}
+                            agents={structuredCatalog}
+                            onDiscoverModels={handleDiscoverModels}
+                            onSave={handleSaveDefaults}
+                            onStatusChange={(dirty, formBusy) =>
+                              updateFormStatus(entry.kind, dirty, formBusy)
+                            }
+                            drafts={drafts}
+                            hideHint
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })() : null}
               </article>
             )
           })}

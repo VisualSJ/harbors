@@ -11,7 +11,13 @@ function seedGlobal({ storage }: Harness) {
     scope: 'global',
     id: '',
     version: 0,
-    values: { agent: 'claude', modelAgent: 'claude', model: 'sonnet', effort: 'medium', safetyMode: 'accept-edits' }
+    values: { agent: 'claude' }
+  })
+  storage.defaults.save({
+    scope: 'agent',
+    id: 'claude',
+    version: 0,
+    values: { model: 'sonnet', effort: 'medium', safetyMode: 'accept-edits' }
   })
 }
 
@@ -24,7 +30,7 @@ async function createBotA({ botService, storage }: Harness) {
     scope: 'bot',
     id: botA.botId,
     version: botARow?.version ?? 0,
-    values: { agent: 'claude', modelAgent: 'claude', model: 'sonnet', effort: 'medium', safetyMode: 'default' }
+    values: { model: 'sonnet', effort: 'medium', safetyMode: 'default' }
   })
   return botA
 }
@@ -38,7 +44,7 @@ async function createBotB({ botService, storage }: Harness) {
     scope: 'bot',
     id: botB.botId,
     version: botBRow?.version ?? 0,
-    values: { agent: 'codex', modelAgent: 'codex', model: 'gpt-5-codex', effort: 'xhigh', safetyMode: 'bypass' }
+    values: { model: 'gpt-5-codex', effort: 'xhigh', safetyMode: 'bypass' }
   })
   return botB
 }
@@ -146,7 +152,7 @@ it('keeps live Bot edits out of saved defaults and fresh chats', async () => {
   expect(storage.defaults.list()).toEqual(before)
   expect(sessionService.getSession(parentId)?.launch).toMatchObject({ model: 'opus', effort: 'high', safetyMode: 'bypass' })
   expect(storage.defaults.list().find(row => row.id === botA.botId)?.values).toEqual({
-    agent: 'claude', modelAgent: 'claude', model: 'sonnet', effort: 'medium', safetyMode: 'default'
+    model: 'sonnet', effort: 'medium', safetyMode: 'default'
   })
   const botAChat2 = await botService.createSession(botA.botId, 'Fresh')
   if (!botAChat2.ok) throw Error(botAChat2.error.message)
@@ -184,11 +190,11 @@ it('uses target defaults across engines and reports unsupported safety fallback'
   expect(spawns.at(-1)).toMatchObject({ kind: 'limited', safetyMode: undefined })
 })
 
-it('uses the target engine global model and effort when available', async () => {
+it('uses the target engine plugin model and effort when available', async () => {
   const h = createWorkerHarness()
   h.storage.defaults.save({
-    scope: 'global', id: '', version: 0,
-    values: { agent: 'codex', modelAgent: 'codex', model: 'gpt-5-codex', effort: 'medium' }
+    scope: 'agent', id: 'codex', version: 0,
+    values: { model: 'gpt-5-codex', effort: 'medium' }
   })
   const parentId = await createLiveParent(h)
   const result = await h.dispatcher.handler.onRpcRequest(h.cli, {
@@ -406,16 +412,16 @@ it('restores native launch modes and checks current adapter support', async () =
   seedGlobal(h)
   const { storage, dispatcher, ui, cli, botService, supervisor, spawns, adapters, claude } = h
   const botA = await createBotA(h)
-  const oldGlobal = storage.defaults.list().find(row => row.scope === 'global')!
+  const oldClaudePlugin = storage.defaults.list().find(row => row.scope === 'agent' && row.id === 'claude')!
   const saveNative = await dispatcher.handler.onRpcRequest(ui, {
     id: 'native-default', method: RPC_METHOD.SETTINGS_SAVE,
-    params: { ...oldGlobal, values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
+    params: { ...oldClaudePlugin, values: { nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
   })
   expect(saveNative.error).toBeUndefined()
   const botRow = storage.defaults.list().find(row => row.scope === 'bot' && row.id === botA.botId)!
   const saveBotNative = await dispatcher.handler.onRpcRequest(ui, {
     id: 'bot-native-default', method: RPC_METHOD.SETTINGS_SAVE,
-    params: { ...botRow, values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
+    params: { ...botRow, values: { nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
   })
   expect(saveBotNative.error).toBeUndefined()
   const botNative = await botService.createSession(botA.botId, 'Native Bot')
@@ -467,8 +473,193 @@ it('restores native launch modes and checks current adapter support', async () =
 
   const badNative = await dispatcher.handler.onRpcRequest(ui, {
     id: 'native-unsupported', method: RPC_METHOD.SETTINGS_SAVE,
-    params: { scope: 'global', id: '', version: oldGlobal.version + 1,
-      values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'runtime-only' } } }
+    params: { scope: 'agent', id: 'claude', version: oldClaudePlugin.version + 1,
+      values: { nativeLaunchMode: { agent: 'claude', value: 'runtime-only' } } }
   })
   expect(badNative.error?.code).toBe('INVALID_ARGUMENT')
+})
+
+it('strictly preserves parent session cli-default (undefined) on same-engine sub-Workers without secondary resolveDefaults reverse-overwrite', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { dispatcher, ui, cli, supervisor, spawns, sessionService } = h
+  const { parentId } = await createParent(h)
+
+  // Start parent Bot session (initially sonnet / medium / default from BotA + claude defaults)
+  expect((await supervisor.sendTurn(parentId, 'start parent')).ok).toBe(true)
+
+  // User explicitly switches parent bottom bar back to CLI default ('cli-default') for both model and thought_level
+  for (const change of [
+    { configId: 'model', value: 'cli-default' },
+    { configId: 'thought_level', value: 'cli-default' }
+  ]) {
+    const res = await dispatcher.handler.onRpcRequest(ui, {
+      id: `cli-def-${change.configId}`,
+      method: RPC_METHOD.AGENT_SET_CONFIG,
+      params: { sessionId: parentId, ...change }
+    })
+    expect(res.error).toBeUndefined()
+  }
+  expect(sessionService.getSession(parentId)?.launch).toEqual({
+    safetyMode: 'default'
+  })
+
+  // 1. Live parent spawns same-engine sub-Worker -> MUST spawn with model: undefined, effort: undefined!
+  const liveChild = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'w-live-clidef',
+    method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: parentId, workspaceId: 'ws-1', initialPrompt: 'respect live cli-default' }
+  })
+  expect(liveChild.error).toBeUndefined()
+  expect(spawns.at(-1)).toMatchObject({
+    sessionId: (liveChild.result as { sessionId: string }).sessionId,
+    kind: 'claude',
+    model: undefined,
+    effort: undefined,
+    safetyMode: 'default'
+  })
+
+  // 2. Hibernate parent session to dormant -> spawned same-engine sub-Worker MUST STILL preserve undefined!
+  expect((await supervisor.hibernate(parentId)).ok).toBe(true)
+  const dormantChild = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'w-dormant-clidef',
+    method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: parentId, workspaceId: 'ws-1', initialPrompt: 'respect dormant cli-default' }
+  })
+  expect(dormantChild.error).toBeUndefined()
+  expect(spawns.at(-1)).toMatchObject({
+    sessionId: (dormantChild.result as { sessionId: string }).sessionId,
+    kind: 'claude',
+    model: undefined,
+    effort: undefined,
+    safetyMode: 'default'
+  })
+})
+
+it('unlocks effort for Claude text engine and Codex without model, preserves plugin configs across defaultAgent switches, syncs bots.agent_kind, and forwards Task safety overrides to bot.createSession', async () => {
+  const h = createWorkerHarness()
+  const { dispatcher, ui, storage, botService } = h
+
+  // 1. Configure Claude plugin effort WITHOUT specifying a model, and Codex plugin effort WITHOUT specifying a model
+  const saveClaudeEffortOnly = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'claude-effort-only',
+    method: RPC_METHOD.SETTINGS_SAVE,
+    params: {
+      scope: 'agent',
+      id: 'claude',
+      version: 0,
+      values: { effort: 'xhigh', safetyMode: 'auto' }
+    }
+  })
+  expect(saveClaudeEffortOnly.error).toBeUndefined()
+
+  const saveCodexEffortOnly = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'codex-effort-only',
+    method: RPC_METHOD.SETTINGS_SAVE,
+    params: {
+      scope: 'agent',
+      id: 'codex',
+      version: 0,
+      values: { effort: 'high', safetyMode: 'accept-edits' }
+    }
+  })
+  expect(saveCodexEffortOnly.error).toBeUndefined()
+
+  // Invalid Claude effort level is still rejected
+  const badClaudeEffort = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'claude-bad-effort',
+    method: RPC_METHOD.SETTINGS_SAVE,
+    params: {
+      scope: 'agent',
+      id: 'claude',
+      version: 1,
+      values: { effort: 'nonexistent' }
+    }
+  })
+  expect(badClaudeEffort.error?.code).toBe('INVALID_ARGUMENT')
+
+  // 2. Switch global defaultAgent from claude -> codex -> claude: neither plugin's config is wiped!
+  expect(
+    (
+      await dispatcher.handler.onRpcRequest(ui, {
+        id: 'g1',
+        method: RPC_METHOD.SETTINGS_SAVE,
+        params: { scope: 'global', id: '', version: 0, values: { agent: 'claude' } }
+      })
+    ).error
+  ).toBeUndefined()
+  expect(
+    (
+      await dispatcher.handler.onRpcRequest(ui, {
+        id: 'g2',
+        method: RPC_METHOD.SETTINGS_SAVE,
+        params: { scope: 'global', id: '', version: 1, values: { agent: 'codex' } }
+      })
+    ).error
+  ).toBeUndefined()
+
+  expect(storage.defaults.list().find((r) => r.scope === 'agent' && r.id === 'claude')?.values).toEqual({
+    effort: 'xhigh',
+    safetyMode: 'auto'
+  })
+  expect(storage.defaults.list().find((r) => r.scope === 'agent' && r.id === 'codex')?.values).toEqual({
+    effort: 'high',
+    safetyMode: 'accept-edits'
+  })
+
+  // 3. Uncustomized Bot writes zero shadowing row in run_defaults(bot) and inherits Claude's effort & safetyMode
+  const cleanBotRes = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'bot-clean',
+    method: RPC_METHOD.BOT_CREATE,
+    params: { name: 'CleanClaudeBot', agentKind: 'claude' }
+  })
+  expect(cleanBotRes.error).toBeUndefined()
+  const cleanBot = cleanBotRes.result as { botId: string; agentKind: string }
+  expect(storage.defaults.list().find((r) => r.scope === 'bot' && r.id === cleanBot.botId)).toBeUndefined()
+
+  const inheritedSession = await botService.createSession(cleanBot.botId, 'Inherited')
+  if (!inheritedSession.ok) throw new Error(inheritedSession.error.message)
+  expect(inheritedSession.value.launch).toEqual({
+    effort: 'xhigh',
+    safetyMode: 'auto'
+  })
+
+  // 4. Switching Bot's Agent plugin via settings.save updates bots.agent_kind synchronously
+  const switchBotEngine = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'bot-switch-engine',
+    method: RPC_METHOD.SETTINGS_SAVE,
+    params: {
+      scope: 'bot',
+      id: cleanBot.botId,
+      version: 0,
+      values: { agent: 'codex', model: 'gpt-5-codex' }
+    }
+  })
+  expect(switchBotEngine.error).toBeUndefined()
+  expect(botService.get(cleanBot.botId)?.agentKind).toBe('codex')
+  // And the Codex Bot overriding ONLY model still inherits Codex plugin's effort ('high') and safetyMode ('accept-edits')!
+  const codexBotSession = await botService.createSession(cleanBot.botId, 'Codex Partial Override')
+  if (!codexBotSession.ok) throw new Error(codexBotSession.error.message)
+  expect(codexBotSession.value.launch).toEqual({
+    model: 'gpt-5-codex',
+    effort: 'high',
+    safetyMode: 'accept-edits'
+  })
+
+  // 5. Manual Task "New conversation" via bot.createSession forwards Task's safetyMode / nativeLaunchMode override!
+  const taskOverrideSession = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'task-manual-sess',
+    method: RPC_METHOD.BOT_CREATE_SESSION,
+    params: {
+      botId: cleanBot.botId,
+      title: 'Task Manual Session',
+      safetyMode: 'plan'
+    }
+  })
+  expect(taskOverrideSession.error).toBeUndefined()
+  expect((taskOverrideSession.result as { launch?: Record<string, unknown> }).launch).toMatchObject({
+    model: 'gpt-5-codex',
+    effort: 'high',
+    safetyMode: 'plan'
+  })
 })
