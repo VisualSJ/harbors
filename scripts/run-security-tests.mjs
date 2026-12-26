@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,7 @@ export const REQUIRED_SECURITY_TEST_FILES = Object.freeze([
   'tests/security/device-lifecycle.test.ts',
   'tests/security/hub-decouple-and-standalone.test.ts',
   'tests/security/local-surface-hardening.test.ts',
+  'tests/security/managed-session-task-access.test.ts',
   'tests/security/managed-tokens-and-failclosed.test.ts',
   'tests/security/pairing-secrets-and-identity.test.ts',
   'tests/security/peer-authz-and-compat.test.ts',
@@ -148,6 +149,7 @@ export function evaluateSecurityTestReport(report, options = {}) {
 
   for (const suite of report.testResults) {
     const file = normalizeSecurityTestPath(suite?.name ?? '', rootDir)
+    if (file && executedFileSet.has(file)) errors.push('Duplicate test suite: ' + file)
     if (file) executedFileSet.add(file)
     if (suite?.status === 'failed') failedSuites += 1
 
@@ -337,11 +339,11 @@ export function runVitestGate({ mode, rootDir = process.cwd(), args, expectedFil
     const hasCustomReporter = args.some(arg => arg === '--reporter' || arg.startsWith('--reporter='))
     const vitestArgs = [
       vitestEntry,
-      'run',
+      mode === 'watch' ? 'watch' : 'run',
       ...args,
       '--allowOnly=false',
       `--reporter=${noRetryReporter}`,
-      ...(mode === 'filtered'
+      ...(mode === 'filtered' || mode === 'watch'
         ? (hasCustomReporter ? [] : ['--reporter=default'])
         : ['--reporter=default', '--reporter=json', '--outputFile', reportFile])
     ]
@@ -360,7 +362,7 @@ export function runVitestGate({ mode, rootDir = process.cwd(), args, expectedFil
       return 1
     }
 
-    if (mode === 'filtered') return result.status ?? 1
+    if (mode === 'filtered' || mode === 'watch') return result.status ?? 1
 
     let report = null
     if (existsSync(reportFile)) {
@@ -369,6 +371,25 @@ export function runVitestGate({ mode, rootDir = process.cwd(), args, expectedFil
       } catch (cause) {
         console.error(`[test-gate] Failed to parse Vitest JSON report: ${cause.message}`)
       }
+    }
+
+    // Only publish repository-relative paths and timings, never stdout, payloads or test names.
+    if (mode === 'regression' && process.env.GITHUB_STEP_SUMMARY && Array.isArray(report?.testResults)) {
+      const rows = report.testResults.map(suite => ({
+        file: normalizeSecurityTestPath(suite.name, rootDir),
+        ms: Math.round(suite.endTime - suite.startTime),
+        status: ['failed', 'passed'].includes(suite.status) ? suite.status : 'unknown'
+      })).filter(row => /^tests\/[a-zA-Z0-9_./-]+$/.test(row.file)).sort((a, b) => b.ms - a.ms)
+      const failures = rows.filter(row => row.status === 'failed')
+      const slowest = rows.slice(0, 10)
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+        '### Regression · ' + rows.length + ' files · ' + failures.length + ' failed',
+        'Failures and ten slowest files (parallel durations overlap)', '',
+        '| File | ms | Result |', '| --- | ---: | --- |',
+        ...[...new Set([...failures, ...slowest])].map(row =>
+          '| `' + row.file + '` | ' + row.ms + ' | ' + row.status + ' |'),
+        ''
+      ].join('\n'))
     }
 
     // Vitest marks the non-selected siblings of a -t sample as skipped.

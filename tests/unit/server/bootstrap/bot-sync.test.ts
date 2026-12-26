@@ -55,15 +55,6 @@ function legacySigned(body: string): string {
   return `${body}<!-- Harbors generated: ${hash} -->\n`
 }
 
-async function waitFor(check: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await check()) return
-    await new Promise((resolve) => setTimeout(resolve, 15))
-  }
-  throw new Error('Timed out waiting for condition')
-}
-
 describe('bootstrap bot instruction sync lifecycle', () => {
   const tempDirs: string[] = []
 
@@ -202,6 +193,7 @@ describe('bootstrap bot instruction sync lifecycle', () => {
       sessionService,
       botsRootDir
     })
+    const sync = vi.spyOn(botService, 'syncInstructions')
     botSync.attachBotService(botService)
 
     try {
@@ -215,16 +207,21 @@ describe('bootstrap bot instruction sync lifecycle', () => {
 
       // (a) Bot writes to ./MEMORY.md during a turn -> turn.finished triggers automatic sync
       nextTurnDiskWrite = '# Sync Bot Memory\n- Learned during turn 1.\n'
+      sync.mockClear()
       const turn1 = await agentSupervisor.sendTurn(chat.value.sessionId, 'Remember fact 1')
       expect(turn1.ok).toBe(true)
 
-      await waitFor(async () => (await fs.readFile(agentsPath, 'utf8')).includes('Learned during turn 1.'))
+      expect(sync).toHaveBeenCalledWith(bot.botId, { onlyIfModified: true })
+      await Promise.all(sync.mock.results.map(result => result.value))
+      expect(await fs.readFile(agentsPath, 'utf8')).toContain('Learned during turn 1.')
       const statAfterTurn1 = await fs.stat(agentsPath, { bigint: true })
 
       // Next turn does NOT edit MEMORY.md -> turn.finished short-circuits with 0 rewrite
+      sync.mockClear()
       const turn2 = await agentSupervisor.sendTurn(chat.value.sessionId, 'Just say hi')
       expect(turn2.ok).toBe(true)
-      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(sync).toHaveBeenCalledWith(bot.botId, { onlyIfModified: true })
+      await Promise.all(sync.mock.results.map(result => result.value))
       const statAfterTurn2 = await fs.stat(agentsPath, { bigint: true })
       expect(statAfterTurn2.ino).toBe(statAfterTurn1.ino)
       expect(statAfterTurn2.mtimeNs).toBe(statAfterTurn1.mtimeNs)
@@ -268,7 +265,7 @@ describe('bootstrap bot instruction sync lifecycle', () => {
       expect(directSpawn).toBeDefined()
       expect(directSpawn?.agentsDoc).toContain('Updated before fresh conversation spawn.')
     } finally {
-      botSync.dispose()
+      await botSync.dispose()
       await agentSupervisor.dispose()
       sessionService.dispose()
       storage.close()

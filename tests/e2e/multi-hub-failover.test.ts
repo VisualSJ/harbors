@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { runCli } from '../../cli/entry/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
@@ -21,6 +21,28 @@ import { startHarborDaemon } from '../../server/index.js'
 import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
 import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
+// Real sockets, RTT measurements and routing policy. Sample often enough to
+// recover from a slow first pong within the existing reconnect deadline.
+vi.mock(import('../../server/nodes/internal/hub-connector.js'), async importOriginal => {
+  const connector = await importOriginal()
+  return {
+    ...connector,
+    createHubConnector: options => connector.createHubConnector({ ...options, pingIntervalMs: 250 })
+  }
+})
+
+function onceAsync(action: () => Promise<void>) {
+  let pending: Promise<void> | undefined
+  return () => pending ??= action()
+}
+
+async function startHub(options: Parameters<typeof createHubServer>[0]) {
+  const hub = await createHubServer(options)
+  const close = onceAsync(() => hub.close())
+  onTestFinished(close)
+  return { ...hub, close }
+}
+
 async function bootDaemon(harborHome: string, name: string) {
   const agentsDir = join(harborHome, 'config', 'agents')
   const repoDir = join(harborHome, 'repo')
@@ -36,9 +58,13 @@ async function bootDaemon(harborHome: string, name: string) {
     lanLoopbackOnly: true,
     pluginImportModule: nativeEsmImport
   })
+  const shutDown = onceAsync(() => daemon.shutdown())
+  onTestFinished(shutDown)
   const clientRes = await connectRpcClient({ harborHome, autoStart: false })
   if (!clientRes.ok) throw new Error(clientRes.error.message)
   const rpc = clientRes.value
+  const disconnect = onceAsync(() => rpc.close())
+  onTestFinished(disconnect)
   async function call<T>(method: string, params?: unknown): Promise<T> {
     const res = await rpc.call<T>(method, params)
     if (!res.ok) throw new Error(res.error.message)
@@ -58,18 +84,19 @@ async function bootDaemon(harborHome: string, name: string) {
     hubStatus: () => call<HubStatus>(RPC_METHOD.HUB_STATUS, {}),
     nodeStatus: () => call<NodeStatus>(RPC_METHOD.NODE_STATUS),
     async close() {
-      await rpc.close().catch(() => {})
-      await daemon.shutdown().catch(() => {})
+      await disconnect()
+      await shutDown()
     }
   }
 }
 
-it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <100ms preserving terminal/Bot/tasks, recovers on Hub restart, and stays 100% usable offline', async () => {
+it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, switches routes in <250ms after local shutdown, preserves terminal/Bot/tasks and recovers after restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hb-multihub-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
   const secretA = 'lan-hub-secret-aaaa111122223333'
   const secretB = 'cloud-hub-secret-bbbb444455556666'
 
-  let hubA = await createHubServer({
+  let hubA = await startHub({
     host: '127.0.0.1',
     port: 0,
     secret: secretA,
@@ -78,7 +105,7 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
   })
   const hubAPort = hubA.port
 
-  const hubB = await createHubServer({
+  const hubB = await startHub({
     host: '127.0.0.1',
     port: 0,
     secret: secretB,
@@ -89,7 +116,7 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
   const alpha = await bootDaemon(join(root, 'alpha'), 'AlphaStudio')
   const beta = await bootDaemon(join(root, 'beta'), 'BetaLaptop')
 
-  try {
+  {
     // Connect BOTH daemons to BOTH Hub A (low RTT) and Hub B (high RTT)
     const alphaAddB = await alpha.call<HubStatus>(RPC_METHOD.HUB_MANAGE, {
       action: 'addUpstream',
@@ -156,10 +183,10 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
         // Lowest RTT Hub A MUST be automatically selected over high-RTT Hub B!
         expect(peer.activeHubId).toBe(betaHubAId)
         expect(peer.activeHubName).toBe('LanHubA')
+        expect((await alpha.nodeStatus()).peers[0]?.activeHubId).toBe(alphaHubAId)
       },
       { timeout: 8000 }
     )
-    expect((await alpha.nodeStatus()).peers[0]?.activeHubId).toBe(alphaHubAId)
 
     // Enable bidirectional P-010 roaming task ledger sync
     await alpha.call(RPC_METHOD.NODE_MANAGE, { action: 'syncTasks', nodeId: betaId, enabled: true })
@@ -197,7 +224,7 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
     })) as { result: BotRecord }
     const alphaBotId = createdBot.result.botId
 
-    // SUDDEN FAILURE OF HUB A! Verify <100ms automatic failover to backup Hub B!
+    // Measure from active shutdown through route selection on both peers.
     const failoverStart = performance.now()
     await hubA.close()
 
@@ -254,21 +281,23 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
     )
 
     // Restart Hub A on the original port -> connectors auto-reconnect and switch back to low-RTT Hub A!
-    hubA = await createHubServer({
+    hubA = await startHub({
       host: '127.0.0.1',
       port: hubAPort,
       secret: secretA,
       staticDir: null,
       artificialLatencyMs: 0
     })
-    await vi.waitFor(
-      async () => {
-        const peer = (await beta.nodeStatus()).peers[0]!
-        expect(peer.candidateHubCount).toBe(2)
-        expect(peer.activeHubId).toBe(betaHubAId)
-      },
-      { timeout: 10_000 }
-    )
+    await vi.waitFor(async () => {
+      const links = (await beta.hubStatus()).upstreams
+      for (const hubId of [betaHubAId, betaHubBId]) {
+        expect(links.find(link => link.hubId === hubId)).toMatchObject({
+          online: true, rttMs: expect.any(Number)
+        })
+      }
+      const peer = (await beta.nodeStatus()).peers.find(item => item.nodeId === alphaId)
+      expect(peer).toMatchObject({ online: true, candidateHubCount: 2, activeHubId: betaHubAId })
+    }, { timeout: 10_000 })
 
     // Verify `harbor hub` CLI commands (status, lan on/off, invite, remove)
     const cliLines: string[] = []
@@ -296,15 +325,13 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
       fields: { title: 'Created 100% Offline' }
     })
     expect(createdOffline.title).toBe('Created 100% Offline')
-  } finally {
-    await Promise.all([alpha.close(), beta.close(), hubA.close(), hubB.close()])
-    await rm(root, { recursive: true, force: true })
   }
 }, 35_000)
 
 it('keeps official cloud relay disabled by default (zero outbound traffic), enables via harbor hub official on, and fails over between LAN and official public relay', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hb-official-relay-'))
-  const simulatedOfficialRelay = await createHubServer({
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const simulatedOfficialRelay = await startHub({
     host: '127.0.0.1',
     port: 0,
     publicMode: true,
@@ -325,10 +352,11 @@ it('keeps official cloud relay disabled by default (zero outbound traffic), enab
   }
 
   vi.stubEnv('HARBOR_OFFICIAL_HUB_URL', simulatedOfficialRelay.wsUrl)
+  onTestFinished(() => { vi.unstubAllEnvs() })
   const alpha = await bootDaemon(join(root, 'alpha'), 'HomeMac')
   const beta = await bootDaemon(join(root, 'beta'), 'TravelMac')
 
-  try {
+  {
     // 1. Default allowOfficial === false -> zero connection to official relay
     expect((await alpha.hubStatus()).allowOfficial).toBe(false)
     expect((await alpha.hubStatus()).officialOnline).toBe(false)
@@ -402,7 +430,7 @@ it('keeps official cloud relay disabled by default (zero outbound traffic), enab
       expect(peer.activeHubName).toBe('HomeLan')
     })
 
-    // 5. Turn off LAN Hub -> <100ms failover back to official cloud relay!
+    // 5. Observe fallback to the official relay after disabling LAN.
     await alpha.call(RPC_METHOD.HUB_MANAGE, { action: 'setLan', enabled: false })
     await vi.waitFor(
       async () => {
@@ -421,9 +449,5 @@ it('keeps official cloud relay disabled by default (zero outbound traffic), enab
     ).toBe(0)
     expect((await alpha.hubStatus()).allowOfficial).toBe(false)
     expect((await alpha.hubStatus()).officialOnline).toBe(false)
-  } finally {
-    vi.unstubAllEnvs()
-    await Promise.all([alpha.close(), beta.close(), simulatedOfficialRelay.close()])
-    await rm(root, { recursive: true, force: true })
   }
 }, 30_000)

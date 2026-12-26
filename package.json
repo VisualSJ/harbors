@@ -48,14 +48,19 @@
     "check:compat": "node scripts/check-compat.mjs",
     "check:frontend-async": "node scripts/check-frontend-async.mjs",
     "test": "node scripts/run-test-gate.mjs",
+    "test:regression": "node scripts/run-test-gate.mjs --regression",
+    "test:unit": "node scripts/run-test-gate.mjs --project unit",
+    "test:component": "node scripts/run-test-gate.mjs --project component",
+    "test:integration": "node scripts/run-test-gate.mjs --project integration --project pty",
+    "test:e2e": "node scripts/run-test-gate.mjs --project e2e",
     "test:sample": "node scripts/run-test-gate.mjs --sample",
     "review:tests": "node scripts/review-tests.mjs",
     "test:security": "node scripts/run-security-tests.mjs",
     "test:zero-egress": "node scripts/run-security-tests.mjs --mode=zero-egress",
     "test:real-cli": "vitest run --config tests/real-cli/vitest.config.ts",
     "test:main": "node tests/run-main.mjs",
-    "test:watch": "vitest",
-    "check": "pnpm check:docs && pnpm build:full && pnpm check:tests && pnpm check:arch && pnpm check:compat && pnpm check:frontend-async && pnpm test && pnpm test:zero-egress && pnpm test:security"
+    "test:watch": "node scripts/run-test-gate.mjs --watch",
+    "check": "pnpm check:docs && pnpm build:full && pnpm check:tests && pnpm check:arch && pnpm check:compat && pnpm check:frontend-async && pnpm test:regression && pnpm test:zero-egress && pnpm test:security && pnpm test:main && pnpm test:sample"
   },
   "devDependencies": {
     "@harbor/contracts": "workspace:*",

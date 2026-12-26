@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createAgentPluginManager,
   createAgentRegistry,
@@ -593,7 +593,10 @@ export function createAdapter() {
       clientMessageId: 'cm-plugin-1'
     })
 
-    await new Promise((r) => setTimeout(r, 40))
+    expect(events[0]!.turnId).toBeTruthy()
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      type: 'turn.finished', turnId: events[0]!.turnId
+    })))
     // Delayed turn.started from plugin was deduplicated and aliased to host turnId!
     const startedEvents = events.filter((e) => e.type === 'turn.started')
     expect(startedEvents).toHaveLength(1)

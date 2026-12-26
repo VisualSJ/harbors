@@ -157,6 +157,7 @@ async function waitForLegacyStartup(proc: ManagedPipeProcess, fallbackTimeoutMs:
   let exitCode: number | null = proc.getExitCode()
   let exitSignal: string | null = proc.getExitSignal()
   let notify: (() => void) | null = null
+  let finishDrain: (() => void) | undefined
   let drainTimer: ReturnType<typeof setTimeout> | null = null
 
   const unsubOut = proc.onStdout((c) => {
@@ -169,6 +170,7 @@ async function waitForLegacyStartup(proc: ManagedPipeProcess, fallbackTimeoutMs:
   const unsubErr = proc.onStderr((c) => startupStderr.push(c.data))
   const unsubClose = proc.onClose((code, sig) => {
     if (drainTimer) clearTimeout(drainTimer)
+    finishDrain?.()
     closed = true
     exitCode = code
     exitSignal = sig
@@ -204,6 +206,7 @@ async function waitForLegacyStartup(proc: ManagedPipeProcess, fallbackTimeoutMs:
   }
   if (proc.isExited() && !closed) {
     await new Promise<void>((resolve) => {
+      finishDrain = resolve
       drainTimer = setTimeout(() => {
         closed = true
         resolve()
