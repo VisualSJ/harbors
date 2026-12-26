@@ -118,6 +118,7 @@ export type RpcMethodTable = Readonly<Record<string, RpcMethodHandler>>
 
 export interface DispatcherContext {
   readonly deps: RpcDispatcherDeps
+  waitForRemoteStops?(ids: readonly string[]): Promise<void>
   readonly connections: ReadonlyMap<string, ConnectionState>
   readonly control: ReturnType<typeof createTerminalControl>
   withApprovals(session: SessionRecord): SessionRecord

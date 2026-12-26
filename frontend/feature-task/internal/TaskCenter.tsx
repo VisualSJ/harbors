@@ -99,7 +99,9 @@ import {
   type TaskLinkedSessionOption
 } from './task-view.js'
 
-type TaskLayoutMode = 'list' | 'board' | 'archive'
+import { AllSessions } from './AllSessions.js'
+
+type TaskLayoutMode = 'list' | 'board' | 'archive' | 'sessions'
 
 function readSelection(key?: string) {
   if (!key) return
@@ -116,7 +118,7 @@ function readSelection(key?: string) {
             : undefined,
       host: id(saved.selectedHost),
       layout: (
-        saved.layout === 'board' ? 'board' : saved.layout === 'archive' ? 'archive' : 'list'
+        saved.layout === 'sessions' || saved.layout === 'board' || saved.layout === 'archive' ? saved.layout : 'list'
       ) as TaskLayoutMode,
       sort: (
         saved.sort === 'priority' || saved.sort === 'due' || saved.sort === 'created'
@@ -233,7 +235,7 @@ export function TaskCenter({
   defaultHost: _defaultHost = '',
   assignees = [],
   workspaces = [],
-  sessions = [],
+  sessions: directory = [],
   onOpenSession,
   onCreateSession,
   onSessionPrefill,
@@ -243,6 +245,8 @@ export function TaskCenter({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const shellSlots = usePageShellSlots()
+  // Archived sessions are inspectable, but cannot be linked to new tasks.
+  const sessions = useMemo(() => directory.filter(s => !s.archived), [directory])
 
   const [saved] = useState(() => readSelection(storageKey))
   const body = useRef<HTMLDivElement>(null)
@@ -722,7 +726,7 @@ export function TaskCenter({
   selectedKeyRef.current = selected ? taskKey(selected) : null
 
   const effectiveSelection: PageSelection | undefined =
-    isCreateCanvas || layout === 'board' || layout === 'archive'
+    isCreateCanvas || layout !== 'list'
       ? undefined
       : selection ?? (selected ? { id: selected.id, host: selected.host ?? '' } : undefined)
 
@@ -809,7 +813,7 @@ export function TaskCenter({
     if (!draftTitlePreview.trim()) {
       setCreating(null)
     }
-    if (layout === 'board' || layout === 'archive') {
+    if (layout !== 'list') {
       setLayout('list')
     }
     if (sessionId) {
@@ -1608,6 +1612,23 @@ export function TaskCenter({
         searching={hasCriteria}
         matchedKeys={matchedKeys}
         archiveActive={layout === 'archive' && !isCreateCanvas}
+        sessionsEntry={onOpenSession && (
+          <button type="button" className="task-tree__archive-btn" data-sessions-entry="true"
+            data-active={(layout === 'sessions' && !isCreateCanvas) || undefined}
+            aria-current={layout === 'sessions' && !isCreateCanvas ? 'page' : undefined}
+            onClick={() => {
+              if (selection?.sessionId) clearSelection(true)
+              setNavigationError('')
+              setViewingCreate(false)
+              setReturnToArchive(false)
+              setLayout('sessions')
+              shellSlots?.onNavigate?.()
+            }}>
+            <SessionKindIcon kind="project" size={13} />
+            <span className="task-tree__archive-label">{l('全部会话', 'All sessions')}</span>
+            <small className="task-tree__archive-count">{directory.length}</small>
+          </button>
+        )}
         matchedArchiveCount={matchedArchiveCount}
         creatingDraftTitle={isCreateCanvas ? draftTitlePreview : undefined}
         busy={pendingKeys.size > 0}
@@ -1675,6 +1696,11 @@ export function TaskCenter({
       <BoardIcon size={15} aria-hidden />
       <span>{l('看板总览', 'Board overview')}</span>
     </span>
+  ) : layout === 'sessions' ? (
+    <span className="task-topbar-title">
+      <SessionKindIcon kind="project" size={15} />
+      <span>{l('全部会话', 'All sessions')}</span>
+    </span>
   ) : layout === 'archive' ? (
     <span className="task-topbar-title">
       <BoardIcon size={15} aria-hidden />
@@ -1730,7 +1756,7 @@ export function TaskCenter({
     <div className="task-topbar-actions">
       {isCreateCanvas ? (
         <small className="task-topbar-hint">{l('Enter 创建 · ⌘Enter 连建 · Esc 取消', 'Enter add · ⌘Enter next · Esc cancel')}</small>
-      ) : layout === 'board' || layout === 'archive' ? (
+      ) : layout !== 'list' ? (
         <Button
           size="sm"
           variant="secondary"
@@ -2512,7 +2538,16 @@ export function TaskCenter({
               </div>
             )}
 
-            {isCreateCanvas ? null : !loaded ? (
+            {isCreateCanvas ? null : layout === 'sessions' ? (
+              <AllSessions sessions={directory} hostName={hostName}
+                offline={id => Boolean(hosts.find(h => h.id === id)?.offline)}
+                open={id => {
+                  setNavigationError('')
+                  const outcome = onOpenSessionRef.current?.(id)
+                  if (outcome?.status === 'unavailable') setNavigationError(unavailableSessionMessage(outcome.reason))
+                  else if (outcome?.status === 'opened') shellSlots?.onNavigate?.()
+                }} />
+            ) : !loaded ? (
               !loadError && <p role="status">{l('正在加载任务…', 'Loading tasks…')}</p>
             ) : layout === 'board' ? (
               <TaskBoard

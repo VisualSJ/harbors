@@ -970,7 +970,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const taskSessions = useMemo(() => {
     return sessions
-      .filter((s) => s.management !== 'archived' && !s.sideOfSessionId)
+      .filter((s) => !s.sideOfSessionId)
       .flatMap((s) => {
         const kind: 'project' | 'bot' | 'worker' | 'terminal' =
           s.sessionKind === 'terminal'
@@ -981,6 +981,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 ? 'bot'
                 : 'project'
         if (!botEnabled && (kind === 'bot' || kind === 'worker')) return []
+        const botId = s.botId ?? s.createdByBotId
         const wsName =
           s.workspaceId !== BOT_INTERNAL_WORKSPACE_ID
             ? workspacesById.get(s.workspaceId)?.name
@@ -1006,6 +1007,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             title,
             scopeName,
             kind,
+            archived: s.management === 'archived',
+            ...(botId ? { bot: { id: botId, name: bName ?? botId } } : {}),
+            ...(wsName ? { project: { id: s.workspaceId, name: wsName } } : {}),
+            ...(s.agentKind ? { agentKind: s.agentKind } : {}),
             updatedAtMs: s.updatedAtMs ?? s.createdAtMs ?? 0,
             mirror,
             ...(dormant ? { dormant: true } : {}),

@@ -280,6 +280,15 @@ describe('M6 & ADR-0023: Release signing, SRI, .harbor-agent online signature ga
       )
       expect(httpPublicDenied.ok).toBe(false)
 
+      const snapshot = await mgr.checkUpdates(true)
+      if (!snapshot.ok) throw Error(snapshot.error.message)
+      const item = snapshot.value.updates!.find(entry => entry.id === 'codex')!
+      const expected = { version: item.remoteVersion, sha256: item.sha256, downloadUrl: item.downloadUrl }
+      for (const changed of [{ version: '0.0.1' }, { sha256: '0'.repeat(64) }, { downloadUrl: baseUrl + '/stale' }]) {
+        expect(await mgr.installOnline('codex', true, undefined, { ...expected, ...changed }))
+          .toMatchObject({ ok: false, error: { code: 'CONFLICT' } })
+      }
+
       // 2. Untrusted publisher key fingerprint rejected
       const mgrWrongKey = createAgentPluginManager({
         registry: createAgentRegistry(),

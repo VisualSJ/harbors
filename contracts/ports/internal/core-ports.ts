@@ -5,6 +5,7 @@ import type {
   AgentHistoryQuery,
   BotMemorySnapshot,
   BotRecord,
+  DefaultsRow,
   DefaultsStore,
   ManagedWorkerWorktree,
   PermissionTier,
@@ -54,6 +55,7 @@ export interface ISessionStorage {
   /** Atomically append to the active session and optionally update its projection. Throws on failure. */
   commitAgentEvent(envelope: AgentEventEnvelope, session?: SessionRecord): void
 
+  saveBotDefaults?(row: DefaultsRow, expectedAgent: AgentKind, nextAgent: AgentKind, updatedAtMs: number): boolean
   upsertBot?(bot: BotRecord): void
   getBot?(botId: BotId): BotRecord | undefined
   listBots?(): readonly BotRecord[]
@@ -70,6 +72,7 @@ export interface CreateManagedWorkerWorktreeInput {
 }
 
 export interface IWorkspaceService {
+  currentBranch?(workspaceId: WorkspaceId): Promise<string | undefined>
   list(): readonly WorkspaceInfo[]
   get(workspaceId: WorkspaceId): WorkspaceInfo | undefined
   registerExisting(repoPath: string, name?: string, icon?: string | null): Promise<Result<WorkspaceInfo>>
@@ -106,7 +109,6 @@ export interface UpdateBotInput {
   readonly icon?: string | null
   readonly agentKind?: AgentKind
   readonly safetyMode?: PermissionTier | 'inherit'
-  readonly skipDefaultsCleanup?: boolean
 }
 
 export interface UpdateBotMemoryInput {
@@ -140,6 +142,7 @@ export interface IBotService {
     title?: string,
     options?: CreateBotSessionOptions
   ): Promise<Result<SessionRecord>>
+  saveDefaults?(row: DefaultsRow, expectedAgent: AgentKind, nextAgent: AgentKind): Promise<Result<void>>
   update(input: UpdateBotInput): Promise<Result<BotRecord>>
   remove(botId: BotId): Promise<Result<void>>
   getMemory(botId: BotId): Promise<Result<BotMemorySnapshot>>

@@ -60,7 +60,14 @@ export function createWorkspaceHandlers(ctx: DispatcherContext): RpcMethodTable 
       }))
     },
 
-    [RPC_METHOD.WORKSPACE_LIST]: ({ id }) => rpcOk(id, workspaceService.list()),
+    [RPC_METHOD.WORKSPACE_LIST]: async ({ id, params }) => {
+      const target = asNonEmptyString(params?.workspaceId)
+      if (!target || !workspaceService.currentBranch) return rpcOk(id, workspaceService.list())
+      // Project the live branch without changing ownership metadata used by worktree cleanup.
+      const branch = await workspaceService.currentBranch(target)
+      const ws = workspaceService.get(target)
+      return rpcOk(id, ws && branch !== undefined ? [{ ...ws, branch }] : [])
+    },
 
     [RPC_METHOD.WORKSPACE_REGISTER]: async ({ id, params }) => {
       const repoPath = asNonEmptyString(params.repoPath)

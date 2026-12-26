@@ -85,5 +85,8 @@ export function createOutbox(db: DatabaseSync, changed: (id: string) => void) {
       AND dispatch_id IN (SELECT dispatch_id FROM worker_dispatches WHERE parent_session_id=?)`
     ).run(parent)
   }
-  return { notify, due, transition, consume, retire, recover }
+  function isSilenced(id: string) {
+    return Boolean(db.prepare('SELECT 1 FROM worker_silenced WHERE dispatch_id=?').get(id))
+  }
+  return { isSilenced, notify, due, transition, consume, retire, recover }
 }

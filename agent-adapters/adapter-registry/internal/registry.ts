@@ -23,6 +23,7 @@ import {
   type AgentKind,
   type AgentModelOptions,
   type AgentPluginDiagnostic,
+  type AgentPluginsParams,
   type AgentPluginsResult,
   type AgentsIndexV1,
   type IAgentAdapter,
@@ -386,7 +387,8 @@ export interface IAgentPluginManager {
   installOnline(
     pluginId: string,
     canManageLocal: boolean,
-    registryUrl?: string
+    registryUrl?: string,
+    expectedPackage?: AgentPluginsParams['expectedPackage']
   ): Promise<Result<AgentPluginsResult>>
   uninstall(
     pluginIdOrPath: string,
@@ -832,7 +834,8 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
     async installOnline(
       pluginId: string,
       canManageLocal: boolean,
-      registryUrl?: string
+      registryUrl?: string,
+      expectedPackage?: AgentPluginsParams['expectedPackage']
     ): Promise<Result<AgentPluginsResult>> {
       if (!canManageLocal) {
         return err(createHarborError('UNAUTHORIZED', '仅本机或全信任设备可执行线上插件热更'))
@@ -859,6 +862,10 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
         )
       }
 
+      if (expectedPackage && (entry.version !== expectedPackage.version ||
+          entry.sha256 !== expectedPackage.sha256 || entry.downloadUrl !== expectedPackage.downloadUrl)) {
+        return err(createHarborError('CONFLICT', '线上插件版本、来源或内容已变化，请重新检查并确认安装'))
+      }
       const compat = evaluateAdapterCompatibility({
         adapterApiVersion: entry.adapterApiVersion,
         minHarborVersion: entry.minHarborVersion,

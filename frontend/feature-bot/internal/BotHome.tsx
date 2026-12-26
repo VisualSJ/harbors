@@ -18,7 +18,8 @@ const headings = {
   profile: 'bot.profile', soul: 'bot.fullSoul', role: 'bot.role', style: 'bot.wayOfWorking', memory: 'bot.memoryButton', run: 'bot.newDefaults'
 } as const
 
-function BotEditor({ bot, editor, close, hostLabel }: {
+function BotEditor({ bot, editor, close, hostLabel, offline }: {
+  offline: boolean
   bot: BotRecord
   editor: Editor
   close: () => void
@@ -61,12 +62,13 @@ function BotEditor({ bot, editor, close, hostLabel }: {
         <Button onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</Button>
         <Button variant="danger" disabled={busy} onClick={close}>{t('prefs.discard')}</Button>
       </> : undefined}>
-      <div className="hb-bot-home__editor">
+      {offline && <Banner variant="info" layout="strip">{t('nodes.hostOfflineReadonly')}</Banner>}
+      <fieldset disabled={offline} className="hb-bot-home__editor">
         {editor === 'run' ? <BotRunPage {...props} />
           : editor === 'memory' ? <MemoryPage {...props} />
           : <BotSettings bot={bot} initialTab={editor === 'profile' ? 'profile' : 'soul'}
               section={editor === 'role' || editor === 'style' ? editor : undefined} status={status} />}
-      </div>
+      </fieldset>
     </Modal>
   )
 }
@@ -96,10 +98,7 @@ export function BotHome({
     .filter(Boolean).join(' · ')
 
   useEffect(() => {
-    if (!editable) {
-      setEditor(undefined)
-      return
-    }
+    if (!editable) return
     if (initialEditor) {
       setEditor(initialEditor)
       onEditorOpened?.()
@@ -163,7 +162,7 @@ export function BotHome({
           <ChevronRightIcon size={16} aria-hidden />
         </Button>
       </article>
-      {editor && editable && <BotEditor bot={bot} editor={editor} hostLabel={hostLabel} close={() => setEditor(undefined)} />}
+      {editor && <BotEditor offline={!editable} bot={bot} editor={editor} hostLabel={hostLabel} close={() => setEditor(undefined)} />}
     </div>
   )
 }

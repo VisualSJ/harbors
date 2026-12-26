@@ -49,7 +49,7 @@ RPC 客户端在业务请求前完成 `hello` 握手，校验协议代际、能�
 - `daemon.shutdown`：触发优雅停机（落盘状态并按策略清理/保留会话）。
 
 ### 3.2 Workspace / Worktree 管理
-- `workspace.list`：列出已纳管仓库与所有 Worktree（含可选 `icon?: string | null` 专属线框图标标识）。
+- `workspace.list`：默认列出已纳管仓库与所有 Worktree（含可选 `icon?: string | null` 专属线框图标标识）。传入 `workspaceId` 时只查询该项目并读取实时分支，非 Git 目录返回空 `branch`。兼容旧节点时客户端仍按 ID 筛选返回的数组。
 - `workspace.register` 用 `{ repoPath, name?, icon? }` 登记已有目录。`workspace.create` 用 `{ repoPath, name, baseRef?, icon? }` 创建工作区，名称必填。两者均返回工作区元数据，见[工作区处理器](../../server/rpc-dispatcher/internal/handlers-workspace.ts)。
 - `workspace.update`：`{ workspaceId, icon: string | null }` → 更新项目专属线框图标标识，返回更新后的 `WorkspaceInfo` 并广播 `workspace.updated`（本机桌面、已配对手机与已配对的跨机工作台均可调用）。
 - `workspace.remove`：`{ workspaceId, destroy?, deleteBranch?, force? }` → 默认关闭会话并取消注册，保留磁盘文件。仅 destroy=true 时销毁无活动会话的干净受管 Git 工作树。deleteBranch 仅可用于销毁，force 仅允许强制删除对应分支。
@@ -90,7 +90,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ### 3.4 Agent 原生会话、配置与唤醒导入
 - `agent.catalog`：列出已成功加载的内置与自定义插件 Agent 适配器（请求时自动按插件目录与 `agent-links.json` 的 `mtimeMs` 指纹增量热重扫）及本机 CLI 安装探测结果，返回 `AgentCatalogEntry[]` 数组（保持结构稳定以兼容跨机旧节点；`AgentKind` 覆盖 5 个内置枚举与合法的自定义插件 `id`）。
-- `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'installPackage' | 'checkUpdates' | 'installOnline' | 'installCli' | 'uninstall', targetPath?, pluginId?, confirmCli? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）由本人从任一可信工作台或人工 CLI 操作，路径按目标主机解释。禁止受管进程管理插件。
+- `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'installPackage' | 'checkUpdates' | 'installOnline' | 'installCli' | 'uninstall', targetPath?, pluginId?, confirmCli?, expectedPackage? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）由本人从任一可信工作台或人工 CLI 操作，路径按目标主机解释。禁止受管进程管理插件。
 - `agent.commands`：`{ sessionId?, workspaceId?, agentKind? }` → 返回 `{ commands: AgentComposerCommand[] }`，聚合目标主机已缓存的引擎协议可用命令（如 ACP/Antigravity `available_commands_update`、Claude `init` 的 `slash_commands / skills`）与当前工作区/用户目录扫描到的自定义命令、技能（`SKILL.md`）及 Codex 提示词模板（`~/.codex/prompts/*.md`），并统一过滤 `/exit`、`/quit`、`/logout`、`/keybindings`、`/statusline`、`/resume`、`/config`、`/vim` 等纯 TUI 控制命令，供空白懒启动会话与已运行会话零等待呼出 `/`（及 Codex `$`）自动补全菜单。运行期子进程上报命令变更时透出 `commands.updated` 事件；`turn.finished` 可选携带 `suggestedPrompt` 供输入框零成本幽灵建议优先展示。
 - `workspace.files`：`{ workspaceId?, sessionId?, query?, limit? }` → 受控检索目标主机上已登记项目工作区（或会话 `cwd`）下的相对文件与目录列表 `{ entries: WorkspaceMentionEntry[] }`（优先走 `git ls-files -co --exclude-standard`，非 Git 目录回退有界遍历，自动剔除 `.git`、`node_modules`、`dist`、`coverage`、`.worktrees` 等目录并防越界路径穿越），驱动项目会话与项目 Worker 会话的 `@` 上下文引用补全。
 - `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的单流附属旁路只读问答，校验父会话活跃且非嵌套附属会话，强制以 `plan` 只读档位锁定初始化；附属旁路会话不出现在左侧常规主列表与全局搜索列表中）
@@ -104,7 +104,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.importExternal`：`{ workspaceId, agentKind, externalSessionId, title? }` → 导入外部历史会话并拉取完整对话记录无缝续聊。
 - `agent.subscribe {sessionId, paged:true, afterSeq?, limit?, maxBytes?}` 先注册本连接的单会话订阅，返回固定上界的历史页、当前有效 pendingApprovals 和 configOptions。首次不传 afterSeq，恢复传已确认的连续序号。
 - `agent.setConfig {sessionId, configId: "switchAgent", value}` 为已有结构化会话更换引擎。value 是目标 kind。成功广播 session.updated 和带可选 `agentSwitch {from, to}` 的 session.status（dormant）。空白会话原有的 `configId: "agent"` 语义保持不变。
-- `session.history {sessionId, recent?, from?, to?, before?, search?, detail?, offset?, limit?}` 返回 `{items, nextBefore?, incomplete}`。默认最近 5 轮，recent 和 limit 各最多 100，limit 默认 30 条。from、to 含端点，before 不含端点。search 忽略大小写，最长 256 个字符。范围和搜索默认跨轮次。每次最多扫描 4 页，每页 500 个事件、2 MiB。用 nextBefore 继续向前翻页，遇到缺口时检查 incomplete。每条含 seq、endSeq、role、text、truncated，按序正排。预览 1500 个 UTF-16 单元，用 detail 指定起始序号，offset 指定字符偏移，每次最多读取 32768 个单元。
+- `session.history {sessionId, recent?, from?, to?, before?, search?, detail?, offset?, limit?}` 返回 `{items, nextBefore?, incomplete}`。默认最近 5 轮，recent 和 limit 各最多 100，limit 默认 30 条。from、to 含端点，before 不含端点。search 忽略大小写，最长 256 个字符。范围和搜索默认跨轮次。每次最多扫描 4 页，每页 500 个事件、2 MiB。用 nextBefore 继续向前翻页，遇到缺口时检查 incomplete。每条含 seq、endSeq、role、text、truncated，按序正排。预览 1500 个 UTF-16 单元，用 detail 指定起始序号，offset 指定字符偏移，每次最多读取 32768 个单元。长回复达到物理扫描上限时，当前条目返回 `truncated: true` 和 `nextDetail`，下一次用该序号作为 `detail` 并重置 `offset` 为 0。仅有 `truncated` 时继续按本次返回的文本长度累加偏移。
 - 历史只投影用户文本、助手可见文本和引擎变更。隐藏思考、系统事件、内部通知、工具参数、审批和附件元数据不返回。受管连接必须有活跃的 managedSessionId 且与请求一致，不能用原始历史或订阅绕过。手工写入正文的内容仍属可见文本。
 - `agent.history {sessionId, beforeSeq? | afterSeq?, throughSeq?, limit?, maxBytes?}` 只回请求方，不订阅、不恢复进程。默认读取末页。beforeSeq 和 afterSeq 互斥且不含端点，throughSeq 是本批补齐的含端点上界。
 - `agent.unsubscribe {sessionId}` 幂等退订，返回 sessionId 和 unsubscribed。面板关闭或隐藏只改变本机订阅，后台会话继续运行。
@@ -290,7 +290,7 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 | --- | --- |
 | `worker.list` | 可按 `parentSessionId`、`workspaceId`、`botId` 筛选，返回 `{ session, latest }[]`。指定工作区时不合入跨机投影 |
 | `worker.get`、`worker.dispatches` | 传 `sessionId`，分别返回 `{ session, latest }` 和该会话的派发记录列表 |
-| `worker.stop` | 传 `sessionId` 中断单个子会话，保留历史。显式传 `all:true` 并指定或由来源确定父会话时，中断其全部未结子派发，撤下待发通知，返回 `{parentSessionId, stoppedCount, dispatchIds}`。缺少目标或同时指定单个和全部时拒绝执行 |
+| `worker.stop` | 传 `sessionId` 中断单个子会话，保留历史。显式传 `all:true` 并指定或由来源确定父会话时，对其全部未结子派发请求中断并撤下待发通知。确认后返回 `{parentSessionId, stoppedCount, dispatchIds}`。远端未确认时返回 `OUTCOME_UNKNOWN`，相关派发以 `uncertain` 保留，允许核实和重试。缺少目标或同时指定单个和全部时拒绝执行 |
 | `worker.read`、`worker.wait` | 传 `dispatchId`，返回 `{ dispatch, summary? }`。可附带 `sessionId` 校验归属。来源会话读取或本地前端显式 `acknowledge: true` 时可能消费对应回报 |
 
 **批量等待**。`worker.wait` 接受整数 `timeoutMs`（1–180000，默认 180000）。本机等待空闲，跨机可在结束、`uncertain`、`waiting_input` 或 `waiting_approval` 时返回。超时后用原派发编号查询，避免重复启动。
@@ -334,6 +334,10 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 | `evolution.run` | `{ bot, resume?, force? }` → 本次执行结果，两个布尔开关默认关闭 | 个人工作台 |
 
 演进服务缺席时返回 `UNAVAILABLE`。参数与错误处理见[分发器](../../server/rpc-dispatcher/internal/dispatcher.ts)，候选与长期记忆的关系见[操作指南](../guides/usage/bot-memory.md)。
+
+### 在线适配器确认
+
+工作台调用 `agent.plugins` 的 `installOnline` 时携带 `expectedPackage: {version, sha256, downloadUrl}`。执行主机重新读取已验证的索引，版本、摘要或来源变化时返回 `CONFLICT` 并要求重新确认。旧调用方省略该可选字段时沿用既有安装流程。
 
 ### 工作台 CLI 安装
 

@@ -19,6 +19,7 @@ import {
   sharedProtocolClient,
   type ConnectionSnapshot
 } from '../../protocol-client/index.js'
+import { useRefreshWorkspaceBranch } from '../../state-workspaces/index.js'
 import { HarborMark } from './shell-status.js'
 
 export interface LeftSidebarToggleProps {
@@ -301,6 +302,7 @@ export function WorkspaceEmptyState({
   onOpenProject,
   onCreateBot,
 }: WorkspaceEmptyStateProps) {
+  useRefreshWorkspaceBranch(connected && hasConnectionKey && !hostOffline ? activeWorkspace : undefined)
   const { t } = useI18n()
 
   if (!hasWorkspaces) {

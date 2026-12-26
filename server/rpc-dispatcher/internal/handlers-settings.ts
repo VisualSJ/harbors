@@ -192,18 +192,12 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           version: row.version,
           values: normalizedValues
         }
-        if (!store.save(cleanRow)) {
+        if (targetBot && targetKind) {
+          if (!botService?.saveDefaults) return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot settings unavailable'))
+          const saved = await botService.saveDefaults(cleanRow, targetBot.agentKind, targetKind)
+          if (!saved.ok) return rpcErr(id, saved.error)
+        } else if (!store.save(cleanRow)) {
           return rpcErr(id, createHarborError('CONFLICT', 'Settings changed on another device'))
-        }
-
-        if (targetBot && targetKind && targetBot.agentKind !== targetKind) {
-          await botService?.update({
-            botId: targetBot.botId,
-            name: targetBot.name,
-            purpose: targetBot.purpose,
-            agentKind: targetKind,
-            skipDefaultsCleanup: true
-          })
         }
 
         if (!isEnablingBypass && securityAudit) {

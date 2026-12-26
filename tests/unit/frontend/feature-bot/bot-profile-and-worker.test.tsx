@@ -112,6 +112,23 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
         setNativeValue.call(nameInput, 'Steward Pro')
         nameInput.dispatchEvent(new Event('input', { bubbles: true }))
       })
+      const reconnect = async (online: boolean) => {
+        await act(async () => {
+          root.render(
+            <TooltipProvider>
+              <SettingsResources.Provider value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}>
+                <BotEmptyState bot={SAMPLE_BOT} canEdit={online} hostOffline={!online} />
+              </SettingsResources.Provider>
+            </TooltipProvider>
+          )
+        })
+      }
+      await reconnect(false)
+      expect(page().hasAttribute('disabled')).toBe(true)
+      expect(page().querySelector<HTMLInputElement>('#bot-profile-name')!.value).toBe('Steward Pro')
+      await reconnect(true)
+      expect(page().hasAttribute('disabled')).toBe(false)
+      expect(page().querySelector<HTMLInputElement>('#bot-profile-name')!.value).toBe('Steward Pro')
       const form = page().querySelector('form')!
       await act(async () => {
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))

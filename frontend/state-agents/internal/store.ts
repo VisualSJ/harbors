@@ -17,6 +17,7 @@ import {
   type AgentConfigOption,
   type AgentKind,
   type AgentPluginsResult,
+  type AgentPluginOnlineUpdateEntry,
   type AgentQuotaEvent,
   type AgentQuotaSnapshot,
   type ExternalAgentSessionSummary,
@@ -140,7 +141,7 @@ export interface AgentsState extends AgentHistoryActions {
   checkPluginUpdates: (host?: string, registryUrl?: string) => Promise<Result<AgentPluginsResult>>
   installCli: (pluginId: string, host: string) => Promise<Result<AgentPluginsResult>>
   installOnlinePlugin: (
-    pluginId: string,
+    entry: AgentPluginOnlineUpdateEntry,
     host?: string,
     registryUrl?: string
   ) => Promise<Result<AgentPluginsResult>>
@@ -1289,10 +1290,11 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     }
     return res
   },
-  installOnlinePlugin: async (pluginId, host = '', registryUrl) => {
+  installOnlinePlugin: async (entry, host = '', registryUrl) => {
     const input = {
       action: 'installOnline' as const,
-      pluginId,
+      pluginId: entry.id,
+      expectedPackage: { version: entry.remoteVersion, sha256: entry.sha256, downloadUrl: entry.downloadUrl },
       ...(registryUrl ? { registryUrl } : {})
     }
     const res = host

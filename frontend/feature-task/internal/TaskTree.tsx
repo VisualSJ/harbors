@@ -192,6 +192,7 @@ export interface TaskTreeProps {
   readonly onOpen: (task: HostedTask, sessionId?: string) => void
   readonly onComplete: (task: HostedTask) => void
   readonly onReopen: (task: HostedTask) => void
+  readonly sessionsEntry?: ReactNode
   readonly onOpenArchiveView?: () => void
 }
 
@@ -222,6 +223,7 @@ export function TaskTree({
   onOpen,
   onComplete,
   onReopen,
+  sessionsEntry,
   onOpenArchiveView
 }: TaskTreeProps) {
   const { locale } = useI18n()
@@ -669,6 +671,7 @@ export function TaskTree({
 
       {onOpenArchiveView && (
         <div className="task-tree__archive-bar">
+          {sessionsEntry}
           <button
             type="button"
             className="task-tree__archive-btn"

@@ -7,6 +7,7 @@ import {
   type WorkspaceId,
   type WorkspaceInfo
 } from '@harbor/contracts'
+import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
 import { sharedProtocolClient } from '../../protocol-client/index.js'
 
@@ -276,3 +277,31 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
     set(initialState)
   }
 }))
+
+export function useRefreshWorkspaceBranch(workspace?: WorkspaceInfo) {
+  const seqRef = useRef(0)
+  const mountedRef = useRef(false)
+  const targetRef = useRef(workspace)
+  targetRef.current = workspace
+  const id = workspace?.workspaceId
+  useEffect(() => {
+    if (!id) return
+    const seq = ++seqRef.current
+    mountedRef.current = true
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    void sharedProtocolClient.call<unknown>(RPC_METHOD.WORKSPACE_LIST, { workspaceId: id }).then(result => {
+      const current = targetRef.current
+      if (!mountedRef.current || seq !== seqRef.current || current?.workspaceId !== id ||
+          connection !== sharedProtocolClient.getConnectionSnapshot() || !result.ok) return
+      const refreshed = extractWorkspaceList(result.value)?.get(id)
+      if (!refreshed || refreshed.path !== current.path || refreshed.branch === current.branch) return
+      const updated = { ...current, branch: refreshed.branch }
+      if (resourceHost(id)) {
+        for (const listener of remoteWorkspaceListeners) listener(updated)
+      } else {
+        useWorkspacesStore.getState().applyWorkspaceEvent({ type: 'workspace.updated', workspace: updated })
+      }
+    })
+    return () => { mountedRef.current = false; seqRef.current++ }
+  }, [id])
+}

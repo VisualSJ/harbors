@@ -1363,7 +1363,7 @@ export async function startHarborDaemon(
       }
       if (action === 'installOnline') {
         const targetId = params.pluginId ?? params.id ?? ''
-        const res = await agentPluginManager.installOnline(targetId, canManageLocal, params.registryUrl)
+        const res = await agentPluginManager.installOnline(targetId, canManageLocal, params.registryUrl, params.expectedPackage)
         if (res.ok) notifyAgentPluginsChanged(targetId || undefined)
         return res
       }

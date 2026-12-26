@@ -451,14 +451,15 @@ export function AgentAdaptersPage({
     setCheckedOnlineOnce(true)
   }
 
-  const handleInstallOnline = async (pluginId: string) => {
+  const handleInstallOnline = async (entry: AgentPluginOnlineUpdateEntry) => {
+    const pluginId = entry.id
     if (!pluginId || actionBusy) return
     const seq = ++actionSeqRef.current
     const activeHost = host
     setActionError('')
     setActionBusy(true)
     setUpdatingPluginId(pluginId)
-    const res = await installOnlinePlugin(pluginId, activeHost)
+    const res = await installOnlinePlugin(entry, activeHost)
     if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) return
     setUpdatingPluginId(null)
     setActionBusy(false)
@@ -859,7 +860,7 @@ export function AgentAdaptersPage({
                             size="sm"
                             variant="primary"
                             disabled={actionBusy}
-                            onClick={() => void handleInstallOnline(entry.kind)}
+                            onClick={() => void handleInstallOnline(onlineUpdate)}
                           >
                             <DownloadIcon size={13} aria-hidden />
                             {updatingPluginId === entry.kind
@@ -1227,7 +1228,7 @@ export function AgentAdaptersPage({
                         size="sm"
                         variant="primary"
                         disabled={actionBusy}
-                        onClick={() => void handleInstallOnline(item.id)}
+                        onClick={() => void handleInstallOnline(item)}
                       >
                         <DownloadIcon size={13} aria-hidden />
                         {updatingPluginId === item.id

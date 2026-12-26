@@ -339,7 +339,8 @@ export function nodeResources({
         const beforeSeq = agentSupervisor.lastAgentSeq(delegated.sessionId)
         const interrupted = await agentSupervisor.sendTurn(delegated.sessionId, '', { interrupt: true })
         if (!interrupted.ok) {
-          await sessionService.stopSession(delegated.sessionId)
+          const stopped = await sessionService.stopSession(delegated.sessionId)
+          if (!stopped.ok) throw Error(stopped.error.message)
         }
         return NodeDelegateResult.parse({
           sessionId: delegated.sessionId,

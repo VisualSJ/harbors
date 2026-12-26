@@ -297,7 +297,7 @@ it('shows tasks and multi-host sessions directly in the left tree, isolates chec
         storageKey="task-test"
         hosts={[{ id: 'peer', name: 'Remote' }]}
         localName="Home"
-        sessions={sessions}
+        sessions={[...sessions, { ...sessions[0]!, id: 'archive', title: 'Archived chat', archived: true }]}
         onOpenSession={open}
       />
     )
@@ -312,6 +312,19 @@ it('shows tasks and multi-host sessions directly in the left tree, isolates chec
     expect.stringContaining('Remote')
   ])
   expect(el.querySelector('.task-editor .task-inline-card__title')).toBeTruthy()
+
+  await click('[data-sessions-entry]')
+  expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(3)
+  const search = el.querySelector<HTMLInputElement>('.task-session-list input')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Archived chat')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(1)
+  await click('.task-session-list__row')
+  expect(open).toHaveBeenCalledWith('archive')
+  await click('[data-archive-entry]')
+  expect(el.querySelector('.task-session-list')).toBeNull()
 
   // Clicking a session in the left tree opens that session directly
   await act(async () => treeSessions[1]!.click())

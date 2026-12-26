@@ -47,7 +47,7 @@ export function AgentInstall({ host, hostName, entry }: {
         return
       }
       const result = await (action === 'check' ? store.checkPluginUpdates(activeHost)
-        : 'plugin' in action ? store.installOnlinePlugin(action.plugin.id, activeHost)
+        : 'plugin' in action ? store.installOnlinePlugin(action.plugin, activeHost)
         : store.installCli(kind ?? '', activeHost))
       if (!valid()) return
       if (!result.ok) { setError(result.error.message); return }
@@ -84,7 +84,7 @@ export function AgentInstall({ host, hostName, entry }: {
       {'cli' in intent ? <>
         {t('agent.source', { host: target })}
         <code>npm {args?.join(' ')}</code>
-      </> : <>{t('agent.pluginConfirm', { host: target, name: intent.plugin.displayName })}
+      </> : <>{t('agent.pluginConfirm', { host: target, name: intent.plugin.displayName + ' · v' + intent.plugin.remoteVersion })}
         <code>{intent.plugin.downloadUrl}</code></>}
       <Button size="sm" onClick={() => setIntent(undefined)}>{t('common.cancel')}</Button>
       <Button size="sm" variant="primary" disabled={!manageable || busy}

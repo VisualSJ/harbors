@@ -218,7 +218,7 @@ export function ProjectTree(props: ProjectTreeProps) {
                 description={[
                   name,
                   workspace.branch,
-                  workspace.isMainWorktree && t('sidebar.mainBadge'),
+                  workspace.branch && workspace.isMainWorktree && t('sidebar.mainBadge'),
                   workspace.path
                 ]
                   .filter(Boolean)

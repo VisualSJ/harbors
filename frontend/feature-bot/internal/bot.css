@@ -1103,7 +1103,7 @@
 }
 .hb-bot-home__row strong { font-weight: 500; }
 .hb-bot-home__row span { text-align: right; color: var(--text-muted); font-size: 12px; }
-.hb-bot-home__editor { min-width: 0; }
+.hb-bot-home__editor { min-width: 0; margin: 0; padding: 0; border: 0; }
 @container (max-width: 460px) {
   .hb-bot-home header { gap: 8px; }
   .hb-bot-home header h2 { font-size: 18px; }

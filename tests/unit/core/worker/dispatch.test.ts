@@ -492,6 +492,10 @@ it('cascades parent interruption to all open child dispatches, frees slots, sile
     emit('p', 2, { type: 'turn.finished', turnId: 'parent_turn_1', outcome: 'interrupted' })
     expect(cascaded).toHaveLength(1)
     expect(cascaded[0]?.sort()).toEqual([c1.dispatchId, c2.dispatchId, c3.dispatchId].sort())
+    expect(workers.get(c3.dispatchId)).toMatchObject({ status: 'uncertain', finishedAtMs: null })
+    workers.syncRemote(c3.dispatchId, { status: 'running' })
+    expect(workers.openRemote()).toMatchObject([{ dispatchId: c3.dispatchId, status: 'uncertain' }])
+    workers.syncRemote(c3.dispatchId, { status: 'interrupted' })
     for (const id of [c1.dispatchId, c2.dispatchId, c3.dispatchId]) {
       expect(workers.get(id)).toMatchObject({
         status: 'interrupted',

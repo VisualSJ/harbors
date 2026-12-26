@@ -462,7 +462,14 @@ function buildAppServerController(
       timer.unref()
 
       pendingRuntimeRpc.set(reqId, {
-        resolve: (msg) => finish(ok(msg)),
+        resolve: (msg) => {
+          const rpcError = asRecord(msg.error)
+          if (rpcError) {
+            finish(err(createHarborError('INVALID_ARGUMENT', asString(rpcError.message) ?? `Codex ${method} failed`)))
+          } else if (!('result' in msg)) {
+            finish(err(createHarborError('OUTCOME_UNKNOWN', `Missing Codex ${method} result`)))
+          } else finish(ok(msg))
+        },
         fail: (reason) => finish(err(createHarborError('CONFLICT', reason)))
       })
 
@@ -595,14 +602,15 @@ function buildAppServerController(
         }
 
         if (turnOptions?.interrupt && state.threadId && state.activeCodexTurnId) {
-          await sendRuntimeRpc(
+          const stopped = await sendRuntimeRpc(
             'turn/interrupt',
             {
               threadId: state.threadId,
               turnId: state.activeCodexTurnId
             },
             5000
-          ).catch(() => {})
+          )
+          if (!stopped.ok) return stopped
         }
 
         if (!state.threadId) {
@@ -674,23 +682,6 @@ function buildAppServerController(
             reason: startRes.error.message
           })
           return startRes
-        }
-
-        const rpcErr = asRecord(startRes.value.error)
-        if (rpcErr) {
-          const message = asString(rpcErr.message) ?? 'Codex turn/start failed'
-          emitEvent({
-            type: 'turn.finished',
-            turnId,
-            outcome: 'failed',
-            errorMessage: message
-          })
-          emitEvent({
-            type: 'session.status',
-            status: 'error',
-            reason: message
-          })
-          return err(createHarborError('INVALID_ARGUMENT', message))
         }
 
         const turnObj = asRecord(asRecord(startRes.value.result)?.turn)

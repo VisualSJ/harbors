@@ -2551,7 +2551,8 @@ button.task-bot-pill[data-heat='danger']:hover {
   margin-top: auto;
   padding-top: 10px;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 4px;
 }
 
@@ -3528,3 +3529,26 @@ button.task-bot-pill[data-heat='danger']:hover {
     opacity: 1;
   }
 }
+
+.task-session-list__row {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  padding-block: 10px;
+}
+.task-session-list__row > svg { flex-shrink: 0; }
+.task-session-list__text { flex: 1; min-width: 0; }
+.task-session-list__text > span, .task-session-list__text > small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.task-session-list__text > small { color: var(--text-muted); margin-top: 3px; }
+.task-session-list__row:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: -2px; }
+.task-session-list__row:disabled { cursor: default; color: var(--text-muted); }

@@ -771,6 +771,11 @@ export const AgentPluginsParamsSchema = z
       ])
       .optional(),
     confirmCli: z.literal(true).optional(),
+    expectedPackage: z.object({
+      version: z.string().min(1).max(128),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      downloadUrl: z.string().url().max(2048)
+    }).strict().optional(),
     targetPath: z.string().trim().min(1).max(4096).optional(),
     dir: z.string().trim().min(1).max(4096).optional(),
     pluginId: z.string().trim().min(1).max(128).optional(),

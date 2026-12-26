@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
-import { lstat, open, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { lstat, open, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { parseMemoryEntries, type RequestParams, type RequestResults, type WorkspaceInfo } from '@harbor/contracts'
 import { sha256 } from './memory-store.js'
@@ -53,11 +54,13 @@ export async function reviewMemory(text: string, projects: Projects): Promise<Fi
       const policy = policies.get(file)!
       if (!policy) { add('path', undefined, file); continue }
       const next = before.replace('file://' + link + '/AGENTS.md', 'file://' + project.path + '/AGENTS.md')
-      const rule = policy.split('\n').find(s => /origin/.test(s) && /upstream\/main/.test(s) && /PR/.test(s))
-      if (rule && /快进合入\s*`?main`?/.test(before)) {
-        add('policy', next.replace(/快进合入\s*`?main`?/, '推送个人 fork 并向 upstream/main 提 PR'), file + ' · ' + rule)
+      // Workflow statements can contain exceptions, negations and quoted history.
+      // Surface relevant project evidence, never generate executable prose edits.
+      const terms = /合入|合并|提交|推送|分支|工作树|worktree|pull request|\bPR\b|\bpush\b|\bmerge\b/i
+      if (terms.test(before)) {
+        const rules = policy.split(/\r?\n/).filter(s => terms.test(s)).slice(0, 3)
+        add('policy', undefined, [file, ...rules].join('\n').slice(0, 1000))
       } else if (!direct) add('path', next, file)
-      else if (/直接推送|直接提交|直接合入|快进合入|direct push/i.test(before)) add('policy', undefined, file)
       continue
     }
     if (/^[-*+] +\[[Xx ]\][^\s]/.test(before)) {
@@ -106,13 +109,17 @@ export async function prepareRepair(home: string, note: Note, input: RequestPara
     next = lines.join(note.text.includes('\r\n') ? '\r\n' : '\n')
   }
   const version = sha256(next)
-  const file = backupPath(home, note.name, version)
+  // Undo must not overwrite the preceding undo record. Retain the outgoing
+  // revision separately, and leave the restored version's own parent intact.
+  const file = backupPath(home, note.name, input.action === 'restore' ? 'snapshot:' + note.version : version)
   const data = JSON.stringify({ name: note.name, version, text: note.text, hash: note.version })
   if (Buffer.byteLength(data) > 524288 || next.length > 131072) throw Error('Memory too large for repair')
+  const temp = file + '.' + randomUUID()
   try {
-    await writeFile(file, data, { flag: 'wx', mode: 0o600 })
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || await readRegular(file) !== data) throw error
+    await writeFile(temp, data, { flag: 'wx', mode: 0o600 })
+    await rename(temp, file)
+  } finally {
+    await unlink(temp).catch(() => {})
   }
   return next
 }
