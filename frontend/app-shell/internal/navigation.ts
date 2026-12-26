@@ -32,3 +32,12 @@ export function saveNavigation(key: string, {page, scope, hostFilter, settings}:
     }))
   } catch { /* Storage is optional. */ }
 }
+
+// Old saved settings targets and menu links now open the same editor on the Bot home.
+export function botHomeLink(location?: SettingsLocation | null) {
+  if (!location || !['bot', 'bot-run', 'bot-notes'].includes(location.section)) return
+  const editor = location.section === 'bot-run' ? 'run'
+    : location.section === 'bot-notes' || location.tab === 'memory' ? 'memory'
+    : location.tab === 'soul' ? 'soul' : 'profile'
+  return { target: location.target, editor } as const
+}

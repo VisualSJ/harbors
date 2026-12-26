@@ -408,7 +408,7 @@ export function MemoryPage({
                         <Button
                           size="sm"
                           variant="ghost"
-                          disabled={busy || scanning}
+                          disabled={dirty || busy || scanning}
                           onClick={() => handleOpenEvidence(entry.evidenceSessionId!)}
                         >
                           {t('memory.openSourceSession')}

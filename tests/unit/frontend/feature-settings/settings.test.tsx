@@ -116,11 +116,7 @@ it('keeps settingsPlugin 100% pure (zero business sections) while each domain pl
       .get('prefs.agentGroup')
       ?.map((e) => e.section.id)
   ).toContain('adapters')
-  expect(
-    settingsGroups(domainRuntime, t, '模型')
-      .get('sidebar.bots')
-      ?.map((e) => e.section.id)
-  ).toContain('bot-run')
+  expect(settingsGroups(domainRuntime, t, '模型').has('sidebar.bots')).toBe(false)
 })
 
 it('opens a contributed tab, drops disabled pages and restores a single entry on re-enable', () => {

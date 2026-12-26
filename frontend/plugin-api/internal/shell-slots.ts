@@ -147,11 +147,14 @@ export interface ShellComposerPerchContext {
 }
 
 export interface ShellBotEmptyStateContext {
+  readonly canEdit?: boolean
+  readonly onResume?: () => void
+  readonly initialEditor?: 'profile' | 'soul' | 'memory' | 'run'
+  readonly onEditorOpened?: () => void
   readonly bot?: BotRecord
   readonly hostLabel?: string
   readonly leading?: ReactNode
   readonly hideTitle?: boolean
-  readonly hasSessions?: boolean
   readonly hostOffline?: boolean
   readonly canCreate?: boolean
   readonly onNewChat: () => void
