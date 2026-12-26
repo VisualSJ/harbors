@@ -2,7 +2,9 @@
 
 > 适用范围　保留角色与会话归属。旧默认值、任务验收、标签页和平台项目保护描述仅供追溯。现行行为见[Bot](../design/features/bot.md)及[任务看板](../design/features/task.md)。
 
-2026-12-13 · Accepted · 补充 ADR-0005、0007、0008
+- **状态**: Accepted
+- **日期**: 2026-12-13
+- **关联决策**: 补充 [ADR-0005](./ADR-0005-multi-bot-memory-and-session-orchestration.md)、[ADR-0007](./ADR-0007-panel-lifecycle.md)、[ADR-0008](./ADR-0008-session-lifecycle.md)
 
 2026-12-16 修订，取代 ADR-0005、0008 中主会话的特殊规则。
 

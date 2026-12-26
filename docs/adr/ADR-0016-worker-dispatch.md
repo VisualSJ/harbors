@@ -1,11 +1,12 @@
 # ADR-0016 结构化 Worker 的派发与回收
 
-> 适用范围　派发与回报独立于任务看板，旧任务前提已由 [ADR-0021](ADR-0021-personal-workbench.md) 取代。当前规则见[委派](../design/features/worker.md)。
+> 适用范围　派发与回报独立于任务看板，旧任务前提见[后续决策第 3 节](ADR-0021-personal-workbench.md#3-决策)。当前规则见[委派](../design/features/worker.md)。
 
-2026-12-15 · Accepted · 延续 ADR-0008、0012（2026-12 演进补充：Worker 空闲回收与唤醒对前端界面彻底无感化，移除界面保活开关与休眠倒计时）
+- **状态**: Accepted（部分条款由 [ADR-0021](./ADR-0021-personal-workbench.md) 取代）
+- **日期**: 2026-12-15
+- **关联决策**: 延续 [ADR-0008](./ADR-0008-session-lifecycle.md)、[ADR-0012](./ADR-0012-bot-conversations.md)
+- **2026-12 修订**: Worker 空闲回收与唤醒对前端界面彻底无感化，移除界面保活开关与休眠倒计时。
 
-
-> 部分条款已由 [ADR-0021](ADR-0021-personal-workbench.md) 取代。下文保留当时决策，现行范围见新决策第 3 节。
 ## 决策
 
 Worker 复用项目 Session。Bot 派发默认按当前父会话隔离视图，同时支持同一 `HARBOR_BOT_ID` 通过 `--scope bot` 跨对话发现并复用/归档当前无在途未结派发单的自有 Worker。Bot 派发由本机 CLI 带出原会话，服务端按本地连接、来源、当前任务和运行能力校验。具备本机用户权限的程序仍属于受信任客户端。父会话绑有 Task 时自动向同机子 Worker 注入 `HARBOR_TASK_ID` 并授予该绑定任务的只读可见性（`harbor task current / get / list`），子 Worker 仍严禁修改任务状态、排期、删除或自验收。沿用单机 SQLite、事件序号与外部续聊标识。普通 PTY 和没有明确父会话的旧记录不推断派发。

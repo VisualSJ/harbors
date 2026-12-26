@@ -36,13 +36,13 @@
 | 错误（`error`） | `error`（**红 · 静**） | 附错误原因与重试或恢复入口 |
 | 已结束（`exited`） | `muted`（**灰 · 静**） | 用于已退出纯终端或不可恢复只读历史会话 |
 
-第一栏项目行与最左收起窄轨仅在需要关注（黄·闪）、正在运行（绿·闪）或存在未归档错误（红·静）时显示角标，空闲/休眠不加角标；`<StatusIcon>` 在 `running` / `warning`（含 `waiting`）/ `error` 三态下将内部图标同步着色为 `--success-fg` / `--warning-fg` / `--danger-fg`（实心主按钮 `.hb-btn--primary` 内保护 `color: inherit`），而在 `idle` / `muted` 或无状态时保持中性继承色不泛绿，并通过宿主容器声明匹配的 `--status-icon-surface` 让圆点外圈 `1.5px` 描边贴合背景。网络连接与多机节点圆点遵循同一正交规则：已连接在线 `idle`（绿·静）、首次连接/鉴权中 `running` + `pulse`（绿·闪）、断线重连或对端握手/待核验 SAS `warning` + `pulse`（黄·闪）、目标主机离线 `warning`（黄·静）、鉴权失败/吊销/异常 `error`（红·静）、未连接或远端对等主机离线 `muted`（灰·静）。普通总数使用弱化数字，需用户授权的请求使用可辨识提示；只有收到确认结果后才使用成功语义。
+资源浏览器的项目行与左侧功能轨仅在需要关注（黄·闪）、正在运行（绿·闪）或存在未归档错误（红·静）时显示角标，空闲/休眠不加角标；`<StatusIcon>` 在 `running` / `warning`（含 `waiting`）/ `error` 三态下将内部图标同步着色为 `--success-fg` / `--warning-fg` / `--danger-fg`（实心主按钮 `.hb-btn--primary` 内保护 `color: inherit`），而在 `idle` / `muted` 或无状态时保持中性继承色不泛绿，并通过宿主容器声明匹配的 `--status-icon-surface` 让圆点外圈 `1.5px` 描边贴合背景。网络连接与多机节点圆点遵循同一正交规则：已连接在线 `idle`（绿·静）、首次连接/鉴权中 `running` + `pulse`（绿·闪）、断线重连或对端握手/待核验 SAS `warning` + `pulse`（黄·闪）、目标主机离线 `warning`（黄·静）、鉴权失败/吊销/异常 `error`（红·静）、未连接或远端对等主机离线 `muted`（灰·静）。普通总数使用弱化数字，需用户授权的请求使用可辨识提示；只有收到确认结果后才使用成功语义。
 
 ## 排版、间距与动效
 
 - 界面使用 `--font-sans`，命令、路径、代码与终端使用 `--font-mono`。标题、正文、控件、辅助信息依次使用 `--font-size-title`、`--font-size-body`、`--font-size-control`、`--font-size-meta`。动态数字用等宽数字，避免计数变化推挤操作。
 - 以 4px 为基础间距。相关操作靠近，分组留白大于组内留白。小标记、控件、内容块和对话框按层级选 `--radius-xs` 到 `--radius-lg`，胶囊形使用 `--radius-pill`。
-- 悬停、浮层、布局切换分别用 `--motion-fast`（`~120ms`）、`--motion-normal`（`~160–180ms`）、`--motion-layout`（`~200–220ms`）和 `--ease-ui`。脉动只提示持续活动或审批。减少动效时保留静态结果，强制颜色下保留系统焦点提示。
+- 悬停、浮层、布局切换分别用 `--motion-fast`、`--motion-normal`、`--motion-layout`，配合 `--ease-ui`。具体时长统一读取 [tokens.css](../../frontend/design-system/internal/tokens.css)。脉动只提示持续活动或审批。减少动效时保留静态结果，强制颜色下保留系统焦点提示。
 - 正文使用实色，玻璃材质限于需要层次区分的区域。高对比度或减少透明度时检查降级。对比度需要基于实际前景、背景与叠加层测量，不能用旧版色值推断通过。
 
 ### 面板与元素进退场过渡契约（拒绝生硬闪现与硬拔 DOM）

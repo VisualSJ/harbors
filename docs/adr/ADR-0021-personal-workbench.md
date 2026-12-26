@@ -4,6 +4,8 @@
 - **日期** 2026-12-21
 - **关联** [产品原则](../design/product.md)、[操作边界](../security/permission-matrix.md)、[节点协议](../protocol/nodes.md)、[通信协议](../protocol/wire-protocol.md)
 
+> **后续变更**　下文「新对话」保留当时的配置决策。自 [#136](https://github.com/itharbors/harbors/pull/136) 起，主机保存首选 Agent，各插件分别保存默认值，Bot 逐字段覆盖。普通项目还会复用浏览器记录的启动选择。现行范围见[设置中心](../design/features/settings.md)和[项目工作台](../design/features/project.md)。
+
 ## 1. 背景与问题
 
 同一个人在电脑发起工作，在手机继续，后台任务可能跨越多次换机。旧设计把接入设备、目标主机和 Agent 执行模式混在一起，导致同一个人在不同入口获得不同的操作结果。
@@ -30,9 +32,9 @@
 
 仅替代以下条款，其他决策保留。
 
-- ADR-0011、0014、0017、0019 中限定本机浏览器管理、诊断或批准后续设备的条款。
-- ADR-0014 中浏览器记忆项目启动默认值及 Worker 直接继承 Bot 静态默认值的条款。
-- ADR-0016、0017 中把任务业务作为常规 Worker 派发前提或要求任务插件参与交付裁决的条款。
+- [ADR-0011](./ADR-0011-messages-and-diagnostics.md)、[ADR-0014](./ADR-0014-settings-center.md)、[ADR-0017](./ADR-0017-business-plugin-boundaries.md)、[ADR-0019](./ADR-0019-unified-multi-hub-e2ee-gateway.md) 中限定本机浏览器管理、诊断或批准后续设备的条款。
+- [ADR-0014](./ADR-0014-settings-center.md) 中浏览器记忆项目启动默认值及 Worker 直接继承 Bot 静态默认值的条款。
+- [ADR-0016](./ADR-0016-worker-dispatch.md)、[ADR-0017](./ADR-0017-business-plugin-boundaries.md) 中把任务业务作为常规 Worker 派发前提或要求任务插件参与交付裁决的条款。
 
 本决策不改变双发布包、版本协商或永久链式协议兼容策略。
 

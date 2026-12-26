@@ -1,11 +1,11 @@
 # [方案标题]
 
-- **状态**：`Draft`（可选：`Draft` | `Approved` | `In Progress` | `Archived`）
+- **状态**：`Draft`
 - **日期**：`YYYY-MM-DD`
-- **关联需求**：`backlog.md` 中的 `P-xxx` / `T-xxx`
+- **关联需求**：[需求池](../backlog.md)中的 `P-xxx` / `T-xxx`
 - **基线提交**：`<git short sha>`
 
-> 处于 `Draft` 状态时仅供讨论评审，不构成编码授权；确认对齐后改为 `Approved` 再按标准流程切 worktree 实施。全部落地并回填至终态文档后，将状态改为 `Archived`，在顶部注明现行权威文档链接并移入 `docs/roadmap/archive/`。
+> 处于 `Draft` 状态时仅供讨论评审，不构成编码授权；确认对齐后改为 `Approved` 再按[标准流程](../../guides/contributing/development-workflow.md)实施，进行中标为 `In Progress`。归档时移除此提示，在页首写明 `Archived` 和现行文档相对链接，按[归档规范](../../guides/contributing/documentation-rules.md#33-第三步落地消解与原稿归档docsroadmaparchive)更新[索引](../README.md)。
 
 ---
 
@@ -28,7 +28,7 @@
 
 - **受影响分层与模块**：对照[模块边界规范](../../architecture/module-boundaries.md)列出 L0–L4 改动点，确认不破坏单向 DAG。
 - **协议 / 存储 / 兼容性**：若涉及 RPC、事件或 SQLite 变更，说明新旧客户端/守护进程兼容策略、数据迁移与回退方案。
-- **备选方案与取舍**：记录放弃的方案及代价（若构成长期架构决策，落地时须同步沉淀为 `docs/adr/ADR-XXXX.md`）。
+- **备选方案与取舍**：记录放弃的方案及代价（若构成长期架构决策，落地时须同步沉淀为 `docs/adr/ADR-NNNN-<topic>.md`）。
 
 ---
 
@@ -46,6 +46,7 @@
 - [ ] 用户可见交互变更已同步至 `docs/design/` 对应页面
 - [ ] 模块职责或运行时目录变更已同步至 `docs/architecture/`
 - [ ] 跨层/跨端契约变更已同步至 `docs/protocol/`
+- [ ] 信任与权限规则变更已同步至 `docs/security/`
 - [ ] 关键技术取舍已新增或更新 `docs/adr/`
 - [ ] 使用方式或开发流程变更已同步至 `docs/guides/`
 - [ ] `docs/roadmap/backlog.md` 对应条目已标记 `Done` 并指向终态文档

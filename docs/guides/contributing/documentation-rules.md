@@ -1,6 +1,6 @@
 # 知识库编写、需求收集与归档规范
 
-同一条规则只在归属页维护。产品操作见[设计](../../design/README.md)，状态与测试责任见[模块职责](../../architecture/module-responsibilities.md)，通信字段见[协议](../../protocol/wire-protocol.md)。其他页面引用原文。
+同一条规则只在归属页维护。产品操作见[设计](../../design/README.md)，状态与测试责任见[模块职责](../../architecture/module-responsibilities.md)，通信字段见[协议](../../protocol/README.md)。其他页面引用原文。
 
 ## 1. 文档分层与目录定位
 
@@ -14,9 +14,15 @@
 | `docs/protocol/` | 终态 | 跨层与跨端**纯通信与持久化契约** | 中 | 与 `contracts/` 及服务端管理接口严格一致，不含面向终端用户的长篇操作教程 |
 | `docs/guides/usage/` | 终态 | 面向使用者与环境维护者的**操作与运维手册** | 中 | 面向具体使用与运维动作，命令与步骤可直接照做 |
 | `docs/guides/contributing/` | 终态 | 面向开发者与 Agent 的**研发 SOP 与扩展规范** | 中 | 开发流程、测试策略、新增模块/插件清单及文档规范 |
-| `docs/adr/` | 决策史 | 关键技术决策的**背景与权衡** | 只增不删 | 记录“为什么这么选、放弃了什么”；推翻旧决策时新增 ADR 并标注旧文为 `Superseded` |
+| `docs/adr/` | 决策史 | 关键技术决策的**背景与权衡** | 只增不删 | 记录“为什么这么选、放弃了什么”，推翻旧决策时按[替代规则](#决策记录)保留双向链接 |
 | `docs/research/` | 调研 | 外部工具/竞品/源码调研沉淀 | 低 | 标注调研时间与信息源，仅保留对本项目有指导意义的结论 |
 | `docs/roadmap/` | 演进态 | **需求收集池、里程碑、在途方案与历史归档** | 中高 | 承载 `backlog.md`、`milestones.md`、`specs/`（在途方案）与 `archive/`（完工过程稿） |
+
+### 新页放在哪里
+
+- 根目录的[英文](../../../README.md)与[中文](../../../README.zh-CN.md) README 保留上手路径并指向[知识库首页](../../README.md)。[AGENTS.md](../../../AGENTS.md) 保留强制护栏，[RELEASING.md](../../../RELEASING.md) 维护发布命令与回滚步骤。
+- 首页列出分区入口。每个主题页由最近的目录索引直接收录，包括模板和历史记录。[设计](../../design/README.md)覆盖 `features/`，[指南](../README.md)覆盖 `usage/` 和 `contributing/`，[路线图](../../roadmap/README.md)覆盖 `specs/` 和 `archive/`。单篇调研由首页直接收录。正文互链不能替代索引。
+- 普通文件用小写英文单词或数字，以短横线分隔，扩展名 `.md`。索引为 `README.md`，模板为 `TEMPLATE.md`。保留已有文档 URL，调整标题前查找入站锚点。图片用相对链接，停用截图先核对引用、来源和归属，历史资料注明版本与用途。
 
 ---
 
@@ -37,6 +43,13 @@
 4. **文档写作风格**
    - 统一使用中文编写（代码标识符、协议字段、CLI 命令与配置项保留英文原名并用反引号标注）。
    - 结论先行，优先使用结构化表格、清晰目录树和标准 Mermaid 图（不使用 HTML 标签，含括号的节点文案用双引号包裹）。
+
+### 决策记录
+
+1. 从 [ADR 模板](../../adr/TEMPLATE.md)复制到 `docs/adr/ADR-NNNN-<topic>.md`。四位编号从现有最大值顺延，不复用。一级标题以同一编号开头。在[决策索引](../../adr/README.md)登记同号链接、标题、状态与日期（`YYYY-MM-DD`）。
+2. 在首个二级标题前写明状态、日期，链接受影响的现行具体页面（设计、架构、协议、安全或指南）。关联决策、需求与历史归档可另列。记录备选方案、影响与验证依据。
+3. 待评审用 `Proposed`，通过后用 `Accepted`，废弃且无替代时用 `Deprecated`。已合入但待评审的补录仍用 `Proposed`。已接受的核心结论保留原文。
+4. 整体替代时在旧页和索引写 `Superseded by` 并链接新 ADR。仅部分替代时保留原评审状态，附“部分条款由 … 取代”和新 ADR 链接。新页链接旧页并说明范围，例如 [ADR-0021 的影响清单](../../adr/ADR-0021-personal-workbench.md#对既有决策的影响)。
 
 ---
 
@@ -60,17 +73,15 @@
 - 存在多种技术或交互备选方案，需多轮评审对齐。
 
 **操作方式**：
-1. 复制 [docs/roadmap/specs/TEMPLATE.md](../../roadmap/specs/TEMPLATE.md)，命名为 `docs/roadmap/specs/YYYY-MM-<topic>.md`，初始状态为 `Draft`，并将 `backlog.md` 中对应条目更新为 `Planned` 且链接至该方案。
-2. 与用户讨论确认范围、边界和验证计划后，将方案状态改为 `Approved`，再按[标准开发流程](./development-workflow.md)实施。
+1. 复制 [docs/roadmap/specs/TEMPLATE.md](../../roadmap/specs/TEMPLATE.md)，命名为 `docs/roadmap/specs/YYYY-MM-<topic>.md`，初始状态为 `Draft`，在[路线图索引](../../roadmap/README.md)登记，并将 `backlog.md` 中对应条目更新为 `Planned` 且链接至该方案。
+2. 与用户讨论确认范围、边界和验证计划后，将方案状态改为 `Approved`，再按[标准开发流程](./development-workflow.md)实施，进行中标为 `In Progress`。
 
 ### 3.3 第三步：落地消解与原稿归档（`docs/roadmap/archive/`）
 
-为什么旧方案会变成负担？因为代码合入后，如果把过程方案留在主目录充当现行文档，后续读者就必须自己拼凑“哪段话还有效、哪段话已过时”。因此**方案落地时必须“拆骨入库，原稿归档”**：
-
-1. **回填终态真相**：将已实现的交互规则写入 `docs/design/`、架构边界写入 `docs/architecture/`、协议变更写入 `docs/protocol/`、操作步骤写入 `docs/guides/`、关键技术取舍提炼为 `docs/adr/ADR-XXXX.md`。
-2. **归档过程原稿**：
-   - 单期方案全部交付后，在原 `specs/YYYY-MM-<topic>.md` 顶部标注归档说明与现行终态文档链接，将文件移入 `docs/roadmap/archive/`（阶段性架构/测试复查报告同理归入 `archive/`）。
-   - 分多期（如 P0–P4）推进的大型在途方案，在全部阶段收官前保留在 `docs/roadmap/specs/`，每期合入时同步把已生效部分回填至终态文档；全部收官后再整体移入 `archive/`。
+1. **回填现行规则**。将已生效的交互、模块职责、通信字段、权限和操作步骤分别写入设计、架构、协议、安全和指南。关键技术取舍按[决策记录](#决策记录)维护。分期交付时每期回填，全部收官前原稿仍留在 `specs/`。
+2. **归档原稿**。整份方案收官后移入 `docs/roadmap/archive/`，保留 `YYYY-MM-<topic>.md` 文件名。阶段审核也可用 `YYYY-MM-DD-<topic>.md`。同步[路线图索引](../../roadmap/README.md)和所有引用。
+   - 在首个二级标题前单列 `- **状态**：Archived`，写明日期或基线，并用相对链接回到至少一个现行具体页面。仅指向索引、需求池、其他归档或 ADR 无法定位现行规则。
+   - 移除模板提示。保留原提案、当时的状态、未通过项与验收范围。归档不表示方案获批、验证通过或已发布。
 3. **更新需求账本**：在 [backlog.md](../../roadmap/backlog.md) 将对应条目标为 `Done`（附终态文档或 Commit 链接）；评估后决定放弃的需求标为 `Rejected` 并写明一句原因，**不直接删行**，保留决策记忆。
 
 ---
@@ -86,7 +97,12 @@
 
 ## 5. 文档健康度检查清单
 
-在每个里程碑结束或文档整理提交前检查：
+在仓库根目录运行 `pnpm check:docs`。[检查脚本](../../../scripts/check-docs.mjs)离线扫描两份根 README、AGENTS、RELEASING 和 `docs/`，无需构建。CI 与 `pnpm check` 都执行它。
+
+- 按报错的文件与行号修复本地链接、图片和 Markdown 标题锚点。代码示例和外部网址不作本地路径检查。检查未引用图片时先核实来源，避免误删素材。
+- 检查从知识库首页的可达性、归属索引、文件命名、需求编号与状态、方案与决策状态、归档回链、ADR 编号及替代关系。状态以页首元数据为准，历史正文中的旧状态不参与判断。
+
+每个里程碑结束或整理提交前还要人工复核以下事项。
 - [ ] 从 [README.md](../../../README.md) 与 [docs/README.md](../../README.md) 经各子目录 `README.md` 可到达全部文档，无孤儿文件，所有相对链接和图片路径 0 断链；
 - [ ] [docs/architecture/module-boundaries.md](../../architecture/module-boundaries.md) 与源码目录及 `.dependency-cruiser.cjs` 完全一致；
 - [ ] `docs/protocol/` 中的事件、管理动作与帧定义与 `contracts/` 及服务端实现一致。对照 `RPC_METHOD`、`ServerEvent`、`AgentEvent` 检查新增名称，再抽查参数、权限、返回值和失败路径；

@@ -1,5 +1,8 @@
 # Harbors 云端 Hub 与本地后端独立升级审核
 
+- **状态**：`Archived`
+- **现行文档**：[兼容与迁移策略](../../security/compatibility-and-migration.md)、[线协议](../../protocol/wire-protocol.md)
+
 审核日期 2026-12-20 · 分支 `docs/two-package-protocol-compat` · 基准提交 `f7cf8eb6`（含审核时未提交的实现与测试）
 
 设计依据为 [ADR-0020 双发布包与永久链式协议兼容机制](../../adr/ADR-0020-two-package-protocol-compatibility.md)。本文记录该工作区的阶段性结果。审核时有未提交改动，无法用合入版本精确还原当时的行号。下文源码链接仅用于定位相关文件，历史结论不代表当前实现。

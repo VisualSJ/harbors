@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useOverlayHistory } from '../../design-system/index.js'
 
 const preference = 'harbor.sidebar.sessions'
 
@@ -18,10 +17,6 @@ export function useShellLayout() {
     media.addEventListener('change', resize)
     return () => media.removeEventListener('change', resize)
   }, [])
-  useOverlayHistory(overlaySessions && sessionsOpen, () => {
-    setSessionsOpen(false)
-    return true
-  })
   function showSessions(open = true) {
     setFocusMode(false)
     if (!overlaySessions) localStorage.setItem(preference, open ? 'open' : 'closed')

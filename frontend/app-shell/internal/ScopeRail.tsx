@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from 'react'
 import {
   Badge,
+  SearchIcon,
   StatusIcon,
   Tooltip,
   useI18n,
@@ -38,11 +39,13 @@ interface StandardEntry extends ScopeRailItemStatus {
 
 export interface ScopeRailProps {
   readonly entries: readonly RailEntry[]
+  readonly onSearch?: (trigger: HTMLButtonElement) => void
   readonly extraFooterActions?: ReactNode
 }
 
 export function ScopeRail({
   entries,
+  onSearch,
   extraFooterActions,
 }: ScopeRailProps) {
   const { t } = useI18n()
@@ -52,6 +55,13 @@ export function ScopeRail({
         <span className="hb-rail-brand" role="img" aria-label="Harbors">
           <HarborMark size={20} />
         </span>
+        {onSearch && <Tooltip content={t('tools.search')} side="right">
+          <button type="button" className="hb-rail-btn hb-rail-search"
+            aria-label={t('tools.search')} aria-haspopup="dialog"
+            aria-keyshortcuts="Control+k Meta+k" onClick={event => onSearch(event.currentTarget)}>
+            <SearchIcon size={17} aria-hidden />
+          </button>
+        </Tooltip>}
       </div>
       <div className="hb-rail-scroll">
         {[...entries].sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity)).map(entry => {

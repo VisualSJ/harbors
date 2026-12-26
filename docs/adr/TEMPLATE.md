@@ -1,8 +1,10 @@
 # ADR-XXXX: <简短祈使句标题>
 
-- **状态**: Proposed | Accepted | Deprecated | Superseded by ADR-YYYY
+- **状态**: Proposed
 - **日期**: YYYY-MM-DD
-- **相关文档**: `<链接到受影响的 architecture/ 或 protocol/ 文档>`
+- **相关文档**: `[受影响的现行规则页](相对路径)`
+
+> 复制后替换编号、日期和示例链接，去掉链接外的反引号。状态可用 Proposed、Accepted、Deprecated 或 Superseded by 加替代链接。替代旧决策时列出被替代记录和作用范围，同步旧页及[索引](README.md)，再移除此提示。
 
 ## 1. 背景与问题 (Context)
 描述触发本次决策的业务需求、技术约束与面临的核心矛盾。

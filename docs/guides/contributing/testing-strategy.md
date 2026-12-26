@@ -24,6 +24,7 @@ Harbors 遵循**“高信噪比、低维护成本、拒绝过度测试、严堵�
 
 | 入口 | 用途 | 范围 |
 | --- | --- | --- |
+| `pnpm check:docs` | [知识库结构与记录](documentation-rules.md#5-文档健康度检查清单) | CI 和 `pnpm check` 在构建前执行。内容与实现的一致性仍需评审 |
 | `pnpm check:frontend-async` | [前端异步与会话导航](development-workflow.md#前端异步与会话导航)静态检查 | CI 单列执行并已纳入 `pnpm check`；另测慢响应乱序、目标切回、组件卸载、会话未就绪与重复点击 |
 | `pnpm check` | 提交前的全量构建、类型、架构、兼容、回归、零外发与安全检查 | CI 分步执行，已内置完整前后端构建，详见[开发流程](development-workflow.md) |
 | `pnpm test:main` | 逐文件覆盖率和总耗时 | CI 另跑，本地可单独运行，详见下节 |

@@ -1,6 +1,7 @@
 # 循环任务日历化重塑、停机错过补跑护栏与守护进程开机自启方案
 
 - **状态**：`Archived`（已落地并通过全量自动化门禁，现行规则已回填至 `docs/design/`、`docs/protocol/`、`docs/architecture/` 与 `docs/guides/`）
+- **现行文档**：[任务看板](../../design/features/task.md)、[设置中心](../../design/features/settings.md)、[运行时布局](../../architecture/runtime-layout.md)
 - **日期**：`2026-12-19`
 - **关联需求**：[backlog.md](../backlog.md) 中的 `P-012`
 - **基线提交**：`f6bb46b1`（含工作区已落地的 `P-008`..`P-011`）

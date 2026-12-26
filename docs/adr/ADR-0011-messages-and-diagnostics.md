@@ -2,6 +2,7 @@
 
 - **状态** Accepted（部分条款由 [ADR-0021](ADR-0021-personal-workbench.md) 取代）
 - **日期** 2026-12-13
+- **相关文档** [消息与诊断接入](../guides/contributing/messages-and-diagnostics.md)
 - **关联** [工作台插件](./ADR-0006-workbench-plugins.md)、[面板生命周期](./ADR-0007-panel-lifecycle.md)、[历史恢复](./ADR-0010-agent-history.md)
 
 ## 背景

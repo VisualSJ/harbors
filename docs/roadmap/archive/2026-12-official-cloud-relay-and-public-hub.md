@@ -1,6 +1,6 @@
 # 内置官方云端中继 `relay.itharbors.com` 与 `@harbor/hub --public` 公共中继模式方案
 
-- **状态**：`Done / Archived`（代码实施、全量构建、架构门禁、主链路 100% 覆盖率及 169 个测试文件 / 719 条用例全部通过；现行权威规范见 [ADR-0019](../../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)、[节点协议](../../protocol/nodes.md)、[线协议](../../protocol/wire-protocol.md)、[设置中心](../../design/features/settings.md)与[多主机节点指南](../../guides/usage/multi-host-nodes.md)）
+- **状态**：`Archived`（代码实施、全量构建、架构门禁、主链路 100% 覆盖率及 169 个测试文件 / 719 条用例全部通过；现行权威规范见 [ADR-0019](../../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)、[节点协议](../../protocol/nodes.md)、[线协议](../../protocol/wire-protocol.md)、[设置中心](../../design/features/settings.md)与[多主机节点指南](../../guides/usage/multi-host-nodes.md)）
 - **日期**：`2026-12-20`
 - **关联需求**：[backlog.md](../backlog.md) 中的 `P-015`（基于 `P-014` / [ADR-0019](../../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md) 增量扩展）
 

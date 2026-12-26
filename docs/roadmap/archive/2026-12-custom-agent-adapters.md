@@ -1,7 +1,7 @@
 # 自定义 Agent Adapter 文件夹包规范、双向版本兼容门禁与免重启热发现方案
 
 > [!NOTE]
-> **归档状态**：`Done / Archived`（已于 `2026-12-19` 在 `main` 工作区完整落地并通过全量构建、7 层架构门禁与 `166/166` 文件 / `711/711` 用例回归测试）。核对**当前系统行为**请查阅终态权威文档：[动态 Agent 插件系统规范](../../guides/contributing/agent-plugin-system.md)、[设置中心](../../design/features/settings.md)、[Agent 对话与原生交互](../../design/features/agent-chat.md)、[线协议](../../protocol/wire-protocol.md)与[运行时布局](../../architecture/runtime-layout.md)。
+> **当时的验证记录**（已于 `2026-12-19` 在 `main` 工作区完整落地并通过全量构建、7 层架构门禁与 `166/166` 文件 / `711/711` 用例回归测试）。核对**当前系统行为**请查阅终态权威文档：[动态 Agent 插件系统规范](../../guides/contributing/agent-plugin-system.md)、[设置中心](../../design/features/settings.md)、[Agent 对话与原生交互](../../design/features/agent-chat.md)、[线协议](../../protocol/wire-protocol.md)与[运行时布局](../../architecture/runtime-layout.md)。
 
 - **状态**：`Archived`（全部代码与自动化门禁验收通过）
 - **日期**：`2026-12-19`

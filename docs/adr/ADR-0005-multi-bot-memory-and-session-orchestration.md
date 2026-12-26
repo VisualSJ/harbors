@@ -1,6 +1,7 @@
 # ADR-0005: 采用「会话即视图」极简交互与多 Bot（文件级长期记忆 + CLI 跨项目会话编排）机制
 
-- **状态**: Accepted
+- **状态**: Accepted（部分条款由 [ADR-0012](./ADR-0012-bot-conversations.md) 取代）
+- **演进**: 主会话的特殊规则见后续修订。
 - **日期**: 2026-12-12
 - **相关文档**: [system-overview.md](../architecture/system-overview.md), [wire-protocol.md](../protocol/wire-protocol.md), [ADR-0004](./ADR-0004-session-process-decoupling.md)
 
