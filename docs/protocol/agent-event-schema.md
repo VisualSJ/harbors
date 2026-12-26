@@ -41,6 +41,8 @@
 | `quota.updated` | `snapshot: AgentQuotaSnapshot`、`mergeWindows?: boolean` |
 <!-- /AgentEvent -->
 
+`turn.started.workerNotice` 兼容单条与批量回报。单条包含 `worker`、`title`、`seq`、`outcome` 与可选 `dispatchId`。[批量发送](../../server/bootstrap/internal/worker-notifications.ts)时，顶层保留第一项供旧客户端读取，`batch` 包含第一项在内的完整列表。新客户端优先遍历非空 `batch`，否则处理顶层一次。例如 A、B 合并后，顶层为 A，列表为 `[A, B]`，只处理两项。[校验和发送](../../contracts/events/internal/event-shape.ts)共用每批最多 32 项的限制，剩余通知等待下一窗口。[回执恢复](../../core/worker/internal/outbox.ts)按 `dispatchId` 和 `seq` 匹配顶层或批内条目。
+
 `quota.updated` 是主机级瞬态快照，在入库前拦截，不进入 `agent_events` 或会话回放。`mergeWindows: true` 按窗口 ID 增量合并。恢复配置和命令时，在同一序号上限内分别取最近有效的 `config.updated` 和 `commands.updated`，无记录时使用空列表。历史校验器拒绝未知类型和损坏记录，客户端按分页游标继续读取并标示缺口，不能据此补发操作。
 
 ---
@@ -56,7 +58,9 @@
 
 ### Codex 非交互对话
 
-Bot 会话的专属目录由 Harbors 创建，通常没有 Git 仓库。仅在此类会话首次执行和续聊时附加 `--skip-git-repo-check`。普通项目会话（包括 Bot 调度的项目会话）保留 CLI 目录检查。此选项不改变沙箱和审批设置。
+Bot 会话的专属目录由 Harbors 创建，通常没有 Git 仓库。常规交互路径仅在此类会话首次执行和续聊时附加 `--skip-git-repo-check`。普通项目会话（包括 Bot 调度的项目会话）保留 CLI 目录检查。此选项不改变沙箱和审批设置。
+
+[后台记忆抽取](../../server/bootstrap/internal/evolution-runner.ts)走独立的 `replyOnly` 路径。[Codex 启动参数](../../agent-adapters/codex-adapter/internal/exec-session.ts)也跳过 Git 目录检查，使用临时只读执行，关闭 shell 工具、插件和记忆，不续接用户对话。
 
 结构化会话从本机 Codex 的 `models_cache.json` 读取可见模型，通过 `config.updated` 提供模型和所选模型支持的推理档位。缓存不可用或指定自定义参数时，不提供动态菜单。空闲时通过 `agent.setConfig` 选择，下一次执行或续聊时传入 `--model` 和 `--effort`。选择「CLI 默认」会省略对应参数，切换模型时清除不兼容的档位。清单来自本地缓存，实际可用性由 CLI 和账号决定。
 

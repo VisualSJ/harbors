@@ -44,7 +44,7 @@ RPC 客户端在业务请求前完成 `hello` 握手，校验协议代际、能�
 ## 3. 核心控制面 RPC 方法清单（v1）
 
 ### 3.1 守护进程与健康检查
-- `daemon.status`：返回 `pid`, `bootId`, `protocolVersion`, `uptimeMs`, `activeSessions`。
+- `daemon.status` 返回 `running: true`、[启动元数据](../../contracts/wire/internal/rpc-schema.ts)（`pid`、`bootId`、`protocolVersion`、`socketPath`、`wsUrl`、`startedAtMs`）、`activeSessions`、`activePtySessions` 和可选 `processHost`。`startedAtMs` 是 Unix 毫秒时间戳。`activeSessions` 统计 `management=active` 的会话，含已休眠会话。`activePtySessions` 单独统计 PTY 运行时中的会话。
 - `daemon.autostart`：`{ action: 'status' | 'enable' | 'disable' }` → 返回 `{ supported: boolean, enabled: boolean, platform: string, servicePath?: string, reason?: string }`。管理当前操作系统用户登录时的后台守护进程自启动项（macOS `~/Library/LaunchAgents/dev.harbors.daemon.plist`、Linux `~/.config/systemd/user/harbors-daemon.service`）。所有可信工作台均可查询和切换目标主机自启，受管 Agent 禁止修改。系统不支持或需要现场确认时返回明确原因。
 - `daemon.shutdown`：触发优雅停机（落盘状态并按策略清理/保留会话）。
 
@@ -116,7 +116,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 - **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`agent.plugins`（`installLink`/`uninstall`）、`session.promoteSideChat`、`daemon.*`、`hub.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
 - `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
-- Bot 与主会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总本会话、在途 Worker 及名下附属旁路会话（`sideOfSessionId`）的未决审批计数，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
+- Bot 与主会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总本会话、在途 Worker 及名下附属旁路会话（`sideOfSessionId`）的未决审批计数，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`activeWorkerCount?` 只计名下未结束的子派发。全部结束后仍有回报待消费时，计数可以为 0 且 `pendingWork=true`。旧端缺少计数时不能据此判定已完成。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
 - `agent.create` 可带 createdBySessionId 创建项目 Worker。服务器核对活跃的 Bot 对话、所属 Bot 与项目目录，派生 createdByBotId。两者仅为历史来源标识。原有仅带 Bot ID 的调用不推测会话来源。
 - `bot.remove` 要求先归档全部 Bot 对话，移除 Bot 并归档其主目录，项目 Worker 保留。
 - `bot.getMemory`：`{ botId }` → 读取磁盘最新 `SOUL.md`、`MEMORY.md`（附带 `soulHash`、`memoryHash`）、`memory/*.md` 列表与 `overriddenInstructionFiles`（被用户手改跳过覆写的规则文件名），并同步 CLI 指令文件（详见 [ADR-0013](../adr/ADR-0013-bot-instruction-assembly-and-memory-sync.md)）。
@@ -145,7 +145,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 | hasOlder、hasNewer | 同一快照中是否还有前页或后页 |
 | partialStart、partialEnd | 边界切进同一轮次，跨页按 ID 和序号拼接 |
 
-事件预算默认 160 条和 512 KiB，最高 500 条和 2 MiB，按序列化 UTF-8 字节计量。页头和订阅附带的运行时快照单独计量，待办和配置合计上限 2 MiB，超限时返回 BACKPRESSURE，仍可通过 agent.history 查阅。优先在轮次间分页。单条超过本页预算时给出缺口并保留数据库原文。实时单条过大时用 `kind=agent.historyGap` 通知 sessionId 和 seq，客户端按区间补读并显示缺失。当前轮有缺口时摘要标注 historyIncomplete=true。单轮摘要过大返回 BACKPRESSURE，可改读分页历史。
+事件预算默认 160 条和 512 KiB，最高 500 条和 2 MiB，按序列化 UTF-8 字节计量。页头和订阅附带的运行时快照单独计量，待办和配置合计上限 2 MiB，超限时返回 BACKPRESSURE，仍可通过 agent.history 查阅。优先在轮次间分页。单条超过本页预算时保留数据库原文，通常返回 `oversized` 缺口。例外见[历史解码](../../core/storage/internal/history-page.ts)。对原始记录不超过 16 MiB 的合法 `turn.started`，先尝试保留轮次、消息标识和有效附件等字段，必要时缩短 `userPrompt` 并加 `…[内容过长已截断]`。能放进本页就返回同序号的事件，仍放不下才返回缺口。因此 `gaps=[]` 只保证本页序号连续，不能保证提示词完整。实时单条过大时用 `kind=agent.historyGap` 通知 sessionId 和 seq，客户端按区间补读并显示缺失。当前轮有缺口时摘要标注 historyIncomplete=true。单轮摘要过大返回 BACKPRESSURE，可改读分页历史。
 
 订阅者先暂存早于响应到达的实时事件，按序去重。只有已收到的连续事件和服务端明确确认的缺口能推进连续水位。遇到跳号定向读取缺段，向前翻旧页使用独立游标。跨连接、切换主机、撤销授权或会话删除后丢弃旧请求。查看历史不会触发消息、工具或审批动作。参见 [ADR-0010](../adr/ADR-0010-agent-history.md)。
 
@@ -153,7 +153,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ## 7. 消息语义和只读诊断（v1 增量）
 
-RPC 由守护进程按方法路由，响应只发给原连接和原 id。方法表以 `contracts/wire/internal/policies.ts` 为准。workspace.directories、agent.approve、diagnostics.read 共用请求类型和运行时参数校验，其余方法保留 v1 分发器校验。授权以连接实际来源为准，客户端传入的 trace、设备声明或插件 ID 均不能授予权限。
+RPC 由守护进程按方法路由，响应只发给原连接和原 id。方法策略和共享参数校验以 [policies.ts 的 schemas 表](../../contracts/wire/internal/policies.ts)为准。前端协议客户端和服务端对表内方法共同执行 `validateRpcParams`，例如 `settings.read` 拒绝未知字段。表外方法继续按分发器与各处理器的规则校验。授权以连接实际来源为准，客户端传入的 trace、设备声明或插件 ID 均不能授予权限。
 
 | 请求 | 参数与结果 | 范围与限制 |
 | --- | --- | --- |
@@ -215,7 +215,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 - 统一三档定时模型、原地反复触发与 `runs[]` OR-Set：
   - `schedule` / `unschedule` / `pause` / `resume` / `runNow` / `confirmMissedRun` 直接作用于任务本身（无定时 / 单次定时 `{ at }` / 循环定时 `{ at, recurrence }`，其中 `recurrence.mode: 'calendar'` 支持 `daily | weekdays | weekly | monthly | custom_minutes` 绑定 IANA `timeZone` 与 `timeOfDay`，`mode: 'after_completion'` 支持完成后隔 `afterDays` 天，兼容旧 `{ at, minutes }`）。
   - `schedule` 只传 `at` 时替换成单次计划，`edit` 只改 `at` 时保留已有循环。分钟间隔兼容已记录相同 `scheduledAtMs` 的旧 `slot-*`。`runNow` 在进行中、存在活跃期次或待补跑时拒绝执行。撤销完成恢复待确认时间和未派发的启动标识，已关联会话不重复启动。
-  - 每次定时触发或 `runNow` 原地重置 Checklist（`- [ ]`），并以确定性 `runId`（日历槽 `slot-<YYYY-MM-DDTHH-mm>`、分钟间隔 `interval-<计划时间毫秒>`、完成后间隔 `after-<at>`、单次 `oneshot-<at>`、手动 `manual-<ts>-<seq>`）写入 SQLite `task_set_elements`（`set_name = 'runs'`）实现多机离线触发天然幂等。调度器按 Bot 归属主机单点评估（对等账本主机跳过非本机 Bot 定时任务），强制执行不叠跑护栏、7 天截止与最近 1 期合并，并按 `missedPolicy`（`catch_up_once | remind_only | skip`）及单次 Bot `> 15m` 规则决定自动拉起或写入 `missedScheduleAtMs` 等待 `confirmMissedRun`。日历循环 Bot 会话正常跑完回到 `idle` 后自动收尾该期 `run` 为 `done` 并休眠标记 `launch.automated = true`。
+  - 每次定时触发或 `runNow` 原地重置 Checklist（`- [ ]`），并以确定性 `runId`（日历槽 `slot-<YYYY-MM-DDTHH-mm>`、分钟间隔 `interval-<计划时间毫秒>`、完成后间隔 `after-<at>`、单次 `oneshot-<at>`、手动 `manual-<ts>-<seq>`）写入 SQLite `task_set_elements`（`set_name = 'runs'`）实现多机离线触发天然幂等。调度器按 Bot 归属主机单点评估（对等账本主机跳过非本机 Bot 定时任务），遵循[循环任务错过策略](../design/features/task.md)，只评估最近一期。超过 7 天时仅无 Bot 且采用 `catch_up_once` 的循环任务可补一期。其余情况按 `missedPolicy`（`catch_up_once | remind_only | skip`）及单次 Bot `> 15m` 规则决定自动拉起或写入 `missedScheduleAtMs` 等待 `confirmMissedRun`。日历循环 Bot 会话正常跑完回到 `idle` 后自动收尾该期 `run` 为 `done` 并休眠标记 `launch.automated = true`。
 - 本机合并审计与无痕物理剥离回滚：
   - `task.syncLog`：读取当前设备私有的远端合并批次记录 `batches`（含离线依赖成环自动破环记录 `cycleFixes`）、节点同步开关水位 `peers` 与异常时钟漂移告警 `clockDrifts`。
   - `task.unmergePreview` / `task.unmerge`：按 `batchId` 或 `fromNodeId` 预览并执行「先自动关闭与目标节点的 `syncTasks` 共享 + 本机 `Before-Image` 逆向还原与物理抹除（Purge 零墓碑残留，绝不向对端广播删除指令）」，可选 `keepDirty` 保留本机后续手改条目、`stopSessions` 停止受影响本机会话。
@@ -286,10 +286,20 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 | --- | --- |
 | `worker.list` | 可按 `parentSessionId`、`workspaceId`、`botId` 筛选，返回 `{ session, latest }[]`。指定工作区时不合入跨机投影 |
 | `worker.get`、`worker.dispatches` | 传 `sessionId`，分别返回 `{ session, latest }` 和该会话的派发记录列表 |
-| `worker.stop` | 传 `sessionId` 请求中断执行，保留会话和派发历史。按目标端结果核实是否中断 |
+| `worker.stop` | 传 `sessionId` 中断单个子会话，保留历史。显式传 `all:true` 并指定或由来源确定父会话时，中断其全部未结子派发，撤下待发通知，返回 `{parentSessionId, stoppedCount, dispatchIds}`。缺少目标或同时指定单个和全部时拒绝执行 |
 | `worker.read`、`worker.wait` | 传 `dispatchId`，返回 `{ dispatch, summary? }`。可附带 `sessionId` 校验归属。来源会话读取或本地前端显式 `acknowledge: true` 时可能消费对应回报 |
 
-`worker.wait` 需要等待时接受整数 `timeoutMs`（1–180000，默认 180000）。本机等待空闲，跨机会核实至结束、`uncertain` 或 `waiting_input`。超时后用原派发编号查询，避免重复启动。
+**批量等待**。`worker.wait` 接受整数 `timeoutMs`（1–180000，默认 180000）。本机等待空闲，跨机可在结束、`uncertain`、`waiting_input` 或 `waiting_approval` 时返回。超时后用原派发编号查询，避免重复启动。
+
+- `dispatchIds` 数组或逗号分隔的 `dispatchId` 会去重。`all:true` 使用[父会话未消费集合](../../core/worker/internal/service.ts)，含未结束派发和已结束但通知仍为 `pending`、`sending`、`unknown` 的派发。
+- 各项并行等待，共用截止时间。无目标返回 `{items: [], allSettled: true}`。等待出错时整个 RPC 返回首个错误。成功时 `items` 的每一项采用单条结果结构。
+- `allSettled:true` 表示本次等待已返回。即使只有一条 `status: "waiting_approval", finishedAtMs: null` 也可能为真。判断任务是否完成和成功要逐项检查 `dispatch.finishedAtMs` 与 `dispatch.status`。
+
+**读取派发结果**。`worker.read` 聚合本次派发的多轮回复，附 `failureReason`。摘要及分页中的 `totalChars`、`offset`、`limit`、`nextOffset` 均按 UTF-16 码元计，默认限额 32,768，上限 131,072。无 `offset` 时最小限额 256，超长时保留头尾并提示中间段位置。顺序读取从 `offset:0` 开始，`limit` 最小为 1，后续使用返回的 `nextOffset`，直到它为 `null`。
+
+分页不会切开代理对。若起点落在低代理项上，从下一码元开始。若页首字符需要两个码元而 `limit:1`，本页仍返回完整字符。例如 `😀A` 第一页返回 `😀` 和 `nextOffset:2`，第二页返回 `A` 和 `nextOffset:null`。详见[共享分页实现](../../core/agent-supervisor/internal/history.ts)。
+
+只有本机非 Bot 专属工作区的 `worker.read` 才尝试返回 `changedFiles`。[采集器](../../server/rpc-dispatcher/internal/handlers-worker.ts)在读取时执行 `git status --porcelain -uall --ignore-submodules=none`，最多列 100 个去重路径。达到上限时可能还有其他路径。空数组表示本次没有检测到路径，采集失败、超时（1.5 秒）、超出 256 KiB 缓冲或不适用时省略。它可能包含其他人的编辑，也可能漏掉已经提交的工作，不能用于判定派发归属或直接选取提交文件。
 
 带明确来源的结构化子会话（同主机项目 Worker 或 1 跳被委派子 Bot 会话）在 `worker.start` / `agent.create` 有初始工作或原父 Bot 会话通过本地 CLI 指定 `fromBotSession` 追加工作时，服务端先持久化 `WorkerDispatch`，再调用适配器或远端节点。可传 `requestId`（同一父会话内唯一，重试必须复用），响应附带 `dispatchId`。每个子会话最多一个未结束的派发，`previousDispatchId` 关联上一轮。
 

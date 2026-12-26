@@ -17,6 +17,7 @@ export {
 export {
   DEFAULT_DISPATCH_READ_LIMIT,
   MAX_DISPATCH_PAGE_LIMIT,
+  dispatchTextPage,
   type AgentDispatchSummary,
   type DispatchSummaryOptions
 } from './internal/history.js'

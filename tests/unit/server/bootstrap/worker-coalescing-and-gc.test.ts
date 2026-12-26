@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
+  isValidWorkerNotice,
   ok,
   RPC_METHOD,
   type AgentEvent,
@@ -260,6 +261,27 @@ describe('PR 3 coalesced Worker notifications, 2-min delegated hibernation, and 
       b2.dispatchId,
       b3.dispatchId
     ])
+
+    // A busy parent can accumulate more receipts than one protocol batch accepts.
+    const ids: string[] = []
+    for (let i = 0; i < 33; i++) {
+      const workerSessionId = '@' + 'a'.repeat(64) + '/remote_' + i
+      const d = workers.start({
+        workerSessionId, parentSessionId: 'p_1', botId: 'bot_1', title: 'Remote ' + i,
+        requestId: 'remote_' + i, source: 'bot', beforeSeq: 0
+      })
+      ids.push(d.dispatchId)
+      workers.syncRemote(d.dispatchId, { status: 'completed', endSeq: 2 })
+    }
+    notifications.tick()
+    await vi.advanceTimersByTimeAsync(1000)
+    const notices = sentTurns.slice(2).map(t => t.workerNotice!)
+    expect(notices).toHaveLength(2)
+    expect(notices.every(isValidWorkerNotice)).toBe(true)
+    expect(notices[0]!.batch).toHaveLength(32)
+    expect(notices[0]!.dispatchId).toBe(ids[0])
+    expect(notices.flatMap(n => n.batch ?? [n]).map(n => n.dispatchId)).toEqual(ids)
+    expect(workers.outbox.due()).toEqual([])
   })
 
   it('hibernates cross-host delegated sessions and error-state Workers at 2 minutes and reports remote interrupted turns', async () => {

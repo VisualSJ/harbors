@@ -26,6 +26,10 @@ Harbors 的任务中心已作为架在核心层之上的可选个人事项与多
 3. **跨机资源引用与单点幂等 Bot 触发**：`core/task` 继续保持对 `session / bot / worker` 100% 零静态依赖；任务可跨机引用任意已授权节点的会话与 Bot（附带主机显示快照供离线优雅降级）；同步批次必须在单事务完整提交后才唤醒调度钩子——账本内 Bot 严格只由其物理所属主机本地单点触发，非账本纯计算节点上的 Bot 通过确定性 `reservedSessionId = "sess_task_" + taskUid` 保证全局至多启动一次。
 4. **本机私有操作合并记录（Local Merge Reflog）与无痕物理剥离（Purge）**：每台账本机器本地独立维护**绝不跨机同步**的 `task_merge_batches` 与 `task_merge_undo_entries`（保存合入前本机旧值 `Before-Image` 与原始作者 `originNodeId`）；执行回滚剥离时强制遵循**「先关闭账本同步开关 → Dirty-Check 预览 → 本地物理 `DELETE` 纯引入项并还原被改旧值（绝不生成或广播跨机删除墓碑）」**。
 
+### 运行记录保留窗口
+
+为限制任务对象的运行历史大小，[任务服务](../../core/task/internal/service.ts)按 `runId` 新增或替换记录时，取 `triggeredAtMs` 降序、同时间按 `runId` 降序的前 200 条。挤出窗口的已有项按 `runs` 集合移除记录同步，避免对端把旧项当成本地遗漏重新补回。该窗口限定写入时的任务投影，不承诺物理擦除数据库或备份中的原始记录。见[循环任务回归](../../tests/unit/core/task/recurrence.test.ts)。
+
 ## 4. 影响与代价 (Consequences)
 
 - **正向收益**：双主力机离线/在线切换零摩擦、免选存放主机、跨机多会话活书签与跨机 Bot 依赖接力彻底打通，且公私误混库具备 100% 无损无痕的后悔药。

@@ -78,6 +78,8 @@ export interface ManagedWorkerWorktree {
   readonly branch: string
   readonly repoPath: string
   readonly baseCommit: string
+  /** Only branches created with this worktree may be removed. Legacy records keep their branch. */
+  readonly branchCreated?: boolean
 }
 
 export interface SessionDelegationOrigin {

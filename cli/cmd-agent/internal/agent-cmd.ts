@@ -237,6 +237,16 @@ export async function runAgentCommand(
       }
     }
     const allFlag = input.flags.all === true
+    if (sub === 'stop') {
+      const targets = [...input.positionals]
+      if (input.flags.id !== undefined) targets.push(stringFlag(input.flags, 'id') ?? '')
+      if (allFlag ? targets.length !== 0 : targets.length !== 1 || !targets[0]?.trim()) {
+        return {
+          exitCode: 2,
+          error: createHarborError('INVALID_ARGUMENT', 'Usage: harbor worker stop <--id ID | --all>')
+        }
+      }
+    }
     const rawDispatch = stringFlag(input.flags, 'dispatch')
     const rawDispatchTokens = (rawDispatch ? rawDispatch.split(',') : input.positionals)
       .map((s) => s.trim())
