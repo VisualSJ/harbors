@@ -5,7 +5,7 @@ import { createResources, normalizeResourceRoots } from './resources.js'
 import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
-import { DelegateStartRejected, createNodes, type RemoteBrowserDispatcherBridge } from '../../nodes/index.js'
+import { createNodes, type RemoteBrowserDispatcherBridge } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
 import { createAutostartManager } from './autostart.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
@@ -696,8 +696,7 @@ export async function startHarborDaemon(
           botId,
           title,
           prompt,
-          ...(options?.safetyMode ? { safetyMode: options.safetyMode } : {}),
-          ...(options?.nativeLaunchMode ? { nativeLaunchMode: options.nativeLaunchMode } : {}),
+          ...(options?.automated ? { automated: true } : {}),
           origin: {
             hostId: current.nodeId,
             ...(current.name?.trim() ? { hostName: truncateUtf16Safe(current.name.trim(), 160) } : {}),
@@ -705,11 +704,6 @@ export async function startHarborDaemon(
             botName: 'Tasks',
             sessionId: reservedSessionId
           }
-        }).catch(error => {
-          if (options?.nativeLaunchMode && error instanceof DelegateStartRejected) {
-            throw new DelegateStartRejected(`目标主机未能使用原厂启动模式；旧版本可能不支持，请更新目标主机或重新选择。${error.message}`)
-          }
-          throw error
         })) as NodeDelegateResult
         return { ...remoteTaskLaunch(res, reservedSessionId, botId), hostName: peer.alias || peer.name || hostId.slice(0, 8) }
       }

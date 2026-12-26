@@ -223,6 +223,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
             }
             if (agentChanged) {
               delete nextValues.agent
+              delete nextValues.codexNetwork
               delete nextValues.model
               delete nextValues.effort
               if (nextValues.nativeLaunchMode && nextValues.nativeLaunchMode.agent !== nextAgentKind) {
@@ -307,7 +308,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
           ? (options?.nativeLaunchMode?.agent === effectiveKind ? options.nativeLaunchMode.value : defaults.nativeLaunchMode)
           : undefined
         if (options?.nativeLaunchMode && options.nativeLaunchMode.agent !== effectiveKind) {
-          return err(createHarborError('CONFLICT', '任务指定的原厂模式不属于目标引擎，请重新选择'))
+          return err(createHarborError('CONFLICT', '旧任务的启动模式与当前引擎不兼容，请在任务详情改用 Bot 默认权限并检查 Bot 设置'))
         }
         return ok(
           sessionService.createAgentSessionRecord({
@@ -322,6 +323,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
             launch: {
               ...(effectiveModel ? { model: effectiveModel } : {}),
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+              ...(!isSide && effectiveKind === 'codex' && defaults.codexNetwork ? { codexNetwork: defaults.codexNetwork } : {}),
               ...(effectiveSafety ? { safetyMode: effectiveSafety } : {}),
               ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
               ...(options?.automated ? { automated: true } : {})

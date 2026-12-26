@@ -1,4 +1,4 @@
-import { settingsRoute, type ObjectView, type OpenSessionOutcome, type SettingSection } from '../../plugin-api/index.js'
+import { settingsRoute, type WorkbenchInspection, type ObjectView, type OpenSessionOutcome, type SettingSection } from '../../plugin-api/index.js'
 import { randomUuid, type DiagnosticBuffer, type DiagnosticInput, type TraceContext } from '@harbor/contracts'
 import type { ComponentType, ReactNode } from 'react'
 import {
@@ -32,12 +32,7 @@ export interface Resource {
 // A global view never borrows the project currently selected in the sidebar.
 export const workbenchResource: Resource = Object.freeze({ kind: 'workbench', workspaceId: '@workbench', title: '' })
 
-export interface WorkbenchInspection {
-  readonly plugins: readonly { readonly id: string; readonly subscriptions: number }[]
-  readonly panels: readonly {
-    readonly id: string; readonly pluginId: string; readonly visible: boolean; readonly subscriptions: number
-  }[]
-}
+export type { WorkbenchInspection } from '../../plugin-api/index.js'
 
 export interface PanelContext {
   readonly instanceId: string
@@ -429,11 +424,27 @@ export class WorkbenchHost {
     this.publish({ ...this.snapshot, layout })
   }
 
+  settingsFor(owner: Owner): readonly SettingSection[] {
+    return (owner.plugin.settings ?? []).map(section => ({
+      ...section,
+      inspect: owner.plugin.inspect ? () => {
+        if (!this.online || owner.binding.signal.aborted || !this.snapshot.owners.includes(owner)) {
+          throw new WorkbenchRequestError('FORBIDDEN')
+        }
+        return this.inspectionSnapshot()
+      } : undefined
+    }))
+  }
+
   private inspect(binding: Binding): WorkbenchInspection {
     if (binding.signal.aborted || !this.online ||
         !this.snapshot.instances.some(item => item.binding === binding && item.owner.plugin.inspect)) {
       throw new WorkbenchRequestError('FORBIDDEN')
     }
+    return this.inspectionSnapshot()
+  }
+
+  private inspectionSnapshot(): WorkbenchInspection {
     const { owners, instances, layout } = this.snapshot
     const visible = new Set(visibleIds(layout))
     return {

@@ -87,6 +87,18 @@ rl.on('line', (line) => {
   if (msg.method === 'initialized') {
     return;
   }
+  if (msg.method === 'experimentalFeature/list') {
+    send({ id: msg.id, result: { data: [{ name: 'network_proxy', enabled: true }] } });
+    return;
+  }
+  if (msg.method === 'config/read') {
+    const domains = { localhost: 'allow', '127.0.0.1': 'allow' };
+    if (process.env.EXTRA_DOMAIN) domains['*'] = 'allow';
+    send({ id: msg.id, result: { config: { features: { network_proxy: {
+      enabled: true, allow_local_binding: false, domains
+    } } } } });
+    return;
+  }
   if (msg.method === 'model/list') {
     send({
       jsonrpc: '2.0',
@@ -733,4 +745,38 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
       ).toBe(true)
     })
   })
+})
+
+it.each(['restricted', 'localhost', 'enabled'] as const)('applies %s to workspace turns without changing approvals', async codexNetwork => {
+  const dir = await makeTempDir('hb-codex-network-')
+  const log = path.join(dir, 'rpc.jsonl')
+  const argv = path.join(dir, 'argv.jsonl')
+  const spawned = await createCodexAdapter().spawnStructured({
+    sessionId: 'network', workspaceId: 'ws', cwd: dir, commandOverride: await createMockCodexBinary(dir),
+    safetyMode: 'auto', codexNetwork, env: { MOCK_RPC_LOG: log, MOCK_ARGV_LOG: argv }
+  })
+  if (!spawned.ok) throw new Error(spawned.error.message)
+  activeSessions.push(spawned.value)
+  expect((await spawned.value.sendTurn('test')).ok).toBe(true)
+  await vi.waitFor(async () => {
+    const rpc = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(rpc.find(m => m.method === 'turn/start')?.params).toMatchObject({
+      sandboxPolicy: { type: 'workspaceWrite', networkAccess: codexNetwork !== 'restricted' },
+      approvalPolicy: 'never'
+    })
+  })
+  const flags = await readFile(argv, 'utf8')
+  expect(flags.includes('features.network_proxy.enabled=true')).toBe(codexNetwork === 'localhost')
+  expect(flags).not.toContain('dangerously-bypass')
+})
+
+it('refuses local-only startup before thread creation if the proxy also allows external domains', async () => {
+  const dir = await makeTempDir('hb-codex-local-')
+  const log = path.join(dir, 'rpc.jsonl')
+  const result = await createCodexAdapter().spawnStructured({
+    sessionId: 'network', workspaceId: 'ws', cwd: dir, commandOverride: await createMockCodexBinary(dir),
+    safetyMode: 'accept-edits', codexNetwork: 'localhost', env: { MOCK_RPC_LOG: log, EXTRA_DOMAIN: '1' }
+  })
+  expect(result.ok).toBe(false)
+  expect(await readFile(log, 'utf8')).not.toContain('thread/start')
 })

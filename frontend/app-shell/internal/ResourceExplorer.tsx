@@ -1,7 +1,7 @@
 import { CommandBar, type SessionExplorerContext, type SessionFeature } from '../../plugin-api/index.js'
 import type { SessionRecord } from '@harbor/contracts'
-import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
-import { ChevronDownIcon, ChevronRightIcon, PlusIcon, useT } from '../../design-system/index.js'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { TreeDisclosure, PlusIcon, useT } from '../../design-system/index.js'
 import { computeTotalAttentionCount, deriveBotRailStatus, delegationOrigin } from './app-shell-helpers.js'
 
 export function resourceSummary(rows: readonly SessionRecord[], localNodeId?: string) {
@@ -38,7 +38,7 @@ export function ResourceExplorer({ memory, id, children }: {
     el.scrollTop = memory.get(id) ?? 0
     return () => { memory.set(id, el.scrollTop) }
   }, [id, memory])
-  return <div className="hb-explorer-list" ref={list}>{children}</div>
+  return <div className="hb-explorer-list hb-tree" ref={list}>{children}</div>
 }
 
 export function ResourceRow({ name, expanded, toggle, row, children, readOnly }: {
@@ -47,16 +47,16 @@ export function ResourceRow({ name, expanded, toggle, row, children, readOnly }:
   row: ReactNode; children: ReactNode
 }) {
   const t = useT()
-  const branchId = useId()
-  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon
   return <section className="hb-resource">
-    <div className="hb-resource__head">
-      <v-button type="button" aria-label={t(expanded ? 'tools.collapse' : 'tools.expand') + ' · ' + name}
-        aria-expanded={String(expanded)} aria-controls={expanded ? branchId : undefined} onClick={toggle}><Chevron size={14} /></v-button>
-      {row}
-    </div>
-    {readOnly && <small className="hb-sidebar__item-sub" title={t('nodes.readonlyHint')}>{t('nodes.readonlyBadge')}</small>}
-    {expanded && <div id={branchId} role="group" aria-label={name} className="hb-explorer-children">{children}</div>}
+    <TreeDisclosure open={expanded} onOpenChange={toggle} groupLabel={name}
+      label={t(expanded ? 'tools.collapse' : 'tools.expand') + ' · ' + name}
+      bodyClassName="hb-explorer-children"
+      header={trigger => <>
+        <div className="hb-resource__head hb-tree-row">{trigger}{row}</div>
+        {readOnly && <small className="hb-sidebar__item-sub" title={t('nodes.readonlyHint')}>{t('nodes.readonlyBadge')}</small>}
+      </>}>
+      {children}
+    </TreeDisclosure>
   </section>
 }
 

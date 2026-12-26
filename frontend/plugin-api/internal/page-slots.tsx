@@ -1,5 +1,22 @@
+import type { TaskSessionMirror } from '@harbor/contracts'
 import { createContext, useContext, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+
+export interface PageSessionOption {
+  readonly archived?: boolean
+  readonly project?: { id: string; name: string }
+  readonly bot?: { id: string; name: string }
+  readonly agentKind?: string
+  readonly id: string
+  readonly host: string
+  readonly title: string
+  readonly scopeName: string
+  readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
+  readonly updatedAtMs: number
+  readonly mirror: TaskSessionMirror
+  readonly dormant?: boolean
+  readonly parentSessionId?: string
+}
 
 export type OpenSessionUnavailableReason =
   | 'not_found'
@@ -41,6 +58,10 @@ export interface PageShellSlots {
   readonly topbarActions: HTMLElement | null
   readonly onNavigate?: () => void
 }
+
+/** An inline editor can defer leaving until the user has dealt with a draft. */
+export type SubpageLeave = (resume: () => void) => boolean
+export const SubpageLeaveContext = createContext<{ current: SubpageLeave | null } | null>(null)
 
 export const PageShellSlotsContext = createContext<PageShellSlots | null>(null)
 

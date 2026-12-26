@@ -1,3 +1,4 @@
+import { BotSubpage } from './BotSubpage.js'
 import { AgentInstall } from './AgentInstall.js'
 import { useModelCatalog } from '../../state-settings/index.js'
 import {
@@ -14,7 +15,7 @@ import {
   type PermissionTier,
   type SessionRecord
 } from '@harbor/contracts'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   resizeTextarea, Banner,
   Field,
@@ -28,6 +29,7 @@ import { useBotsStore } from '../../state-bots/index.js'
 import { AgentPicker, pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 
 export interface CreateBotModalProps {
+  unavailable?: boolean
   models?: readonly AgentModelOptions[]
   defaultsRows?: readonly DefaultsRow[]
   hostName?: string
@@ -41,6 +43,7 @@ export interface CreateBotModalProps {
 }
 
 export function CreateBotModal({
+  unavailable,
   models,
   defaultsRows,
   host,
@@ -150,7 +153,11 @@ export function CreateBotModal({
       ? pluginDefaults.effort
       : t('prefs.cliDefault')
 
-  const canCreateBot =
+  const createdRef = useRef(onCreated)
+  createdRef.current = onCreated
+  const seqRef = useRef(0)
+  useEffect(() => () => { seqRef.current++ }, [host, open])
+  const canCreateBot = !unavailable &&
     botNameInput.trim().length > 0 && !creatingBot
 
   const handleSubmit = async (event: FormEvent) => {
@@ -164,6 +171,7 @@ export function CreateBotModal({
     const selectedNative = customizing
       ? nativeChoices.find((c) => `@native:${c.value}` === safetySelection)
       : undefined
+    const seq = ++seqRef.current
     const created = await createBot({
       host,
       name: botNameInput.trim(),
@@ -177,7 +185,7 @@ export function CreateBotModal({
         ? { nativeLaunchMode: { agent: botAgentKindInput, value: selectedNative.value } }
         : {})
     })
-    if (created) {
+    if (created && seqRef.current === seq) {
       setBotNameInput('')
       setBotPurposeInput('')
       setBotIcon(null)
@@ -185,28 +193,17 @@ export function CreateBotModal({
       setModel('')
       setEffort('')
       setSafetySelection('@inherit')
-      onCreated(created)
+      createdRef.current(created)
     }
   }
 
+  if (!open) return null
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={t('botModal.title')}
-      size="md"
-      onSubmit={(e) => void handleSubmit(e)}
-      footer={
-        <>
-          <v-button className="hb-btn hb-btn--ghost hb-btn--md" disabled={creatingBot} onClick={onClose}>
-            {t('common.cancel')}
-          </v-button>
-          <v-button className="hb-btn hb-btn--primary hb-btn--md" type="submit" disabled={!canCreateBot}>
-            {creatingBot ? t('botModal.creating') : t('botModal.title')}
-          </v-button>
-        </>
-      }
-    >
+    <BotSubpage back={t('hub.backToStart')} title={t('botModal.title')} close={onClose}
+      busy={creatingBot} dirty={Boolean(botNameInput || botPurposeInput || botIcon || pickedBotAgent || customizing)}>
+      <form onSubmit={handleSubmit}>
+      {unavailable && <Banner variant="info">{t('botModal.hostUnavailable')}</Banner>}
+      <fieldset className="hb-bot-home__editor hb-pref-form" disabled={creatingBot}>
       {hostField}
       <p className="hb-modal-mode-hint">{t('botModal.hint')}</p>
 
@@ -404,7 +401,14 @@ export function CreateBotModal({
       ) : null}
 
       {botError ? <Banner variant="danger">{botError}</Banner> : null}
-    </Modal>
+      <div className="hb-pref-actions">
+        <v-button className="hb-btn hb-btn--primary hb-btn--md" type="submit" disabled={!canCreateBot}>
+          {creatingBot ? t('botModal.creating') : t('botModal.title')}
+        </v-button>
+      </div>
+      </fieldset>
+      </form>
+    </BotSubpage>
   )
 }
 

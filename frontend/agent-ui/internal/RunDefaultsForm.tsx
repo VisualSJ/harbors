@@ -16,7 +16,7 @@ import {
   type Result,
   type RunDefaults
 } from '@harbor/contracts'
-import { Banner, Field, useT } from '../../design-system/index.js'
+import { Banner, Field, useI18n } from '../../design-system/index.js'
 import { formatRejectedAdapterOptions, pickDefaultCatalogEntry } from './selection.js'
 
 const SOURCE_LABELS = {
@@ -121,7 +121,8 @@ export function RunDefaultsForm({
   drafts,
   hideHint = false
 }: RunDefaultsFormProps) {
-  const t = useT()
+  const { t, locale } = useI18n()
+  const zh = locale === 'zh'
   const [draft, setDraft] = useState(() => drafts?.get(draftKey))
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
@@ -333,6 +334,7 @@ export function RunDefaultsForm({
     } = nextValues
     const cleaned: RunDefaults = {
       ...(scope !== 'agent' && nextAgent ? { agent: nextAgent } : {}),
+      ...(scope !== 'global' && nextValues.codexNetwork ? { codexNetwork: nextValues.codexNetwork } : {}),
       ...(scope !== 'global' && nextModel ? { model: nextModel } : {}),
       ...(scope !== 'global' && nextEffort ? { effort: nextEffort } : {}),
       ...(scope !== 'global' && nextSafetyMode ? { safetyMode: nextSafetyMode } : {}),
@@ -461,7 +463,7 @@ export function RunDefaultsForm({
                         ? values.effort
                         : undefined
                     update({
-                      agent: values.agent,
+                      ...values,
                       model: nextModel,
                       effort: keepEffort,
                       safetyMode: values.safetyMode,
@@ -478,7 +480,7 @@ export function RunDefaultsForm({
                   oninput={(e) => {
                     const nextModel = e.detail.value || undefined
                     update({
-                      agent: values.agent,
+                      ...values,
                       model: nextModel,
                       effort: values.effort,
                       safetyMode: values.safetyMode,
@@ -552,6 +554,28 @@ export function RunDefaultsForm({
               }}
             />
           </Field>
+          {agent === 'codex' && (
+            <Field label={zh ? '沙箱网络' : 'Sandbox network'}
+              hint={effectiveSafetyRaw !== 'auto' && effectiveSafetyRaw !== 'accept-edits'
+                ? (zh ? '仅在 Workspace Write 和 Full Auto 下生效。其他模式沿用自身权限。' : 'Applies only to Workspace Write and Full Auto. Other modes use their own permissions.')
+                : effective.codexNetwork === 'localhost'
+                  ? (zh ? '仅允许通过 Codex 代理访问 localhost 和 127.0.0.1。工具需支持代理。' : 'Only localhost and 127.0.0.1 via the Codex proxy. Tools must support proxies.')
+                  : (zh ? '仅影响新会话的沙箱命令，不改变审批方式。' : 'For sandboxed commands in new sessions. Approval policy stays unchanged.')}>
+              <v-select className="hb-select hb-select--default"
+                aria-label={zh ? '沙箱网络' : 'Sandbox network'}
+                disabled={busy} value={values.codexNetwork ?? INHERIT_VALUE}
+                options={[
+                  { value: INHERIT_VALUE, label: scope === 'bot'
+                    ? (zh ? '跟随 Codex 默认设置' : 'Use Codex defaults') : t('prefs.cliDefault') },
+                  { value: 'restricted', label: zh ? '禁止网络访问' : 'Block network' },
+                  { value: 'localhost', label: zh ? '仅本机（代理）' : 'Localhost only (proxy)' },
+                  { value: 'enabled', label: zh ? '允许网络访问' : 'Allow network' }
+                ]}
+                onchange={({ detail: { value } }) => update({ ...values,
+                  codexNetwork: value === 'restricted' || value === 'localhost' || value === 'enabled' ? value : undefined
+                })} />
+            </Field>
+          )}
           {!nativeChoices.length && !supported && !knownEngine && (
             <p>{t('prefs.undeclaredStartupModes')}</p>
           )}

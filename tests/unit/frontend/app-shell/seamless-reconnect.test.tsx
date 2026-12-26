@@ -1021,7 +1021,7 @@ const chatPanel: ShellPlugin = {
   }]
 }
 
-it.each([390, 960, 961, 1440])('opens workspace search from the rail and returns to the same work at %ipx', async width => {
+it.each([390, 960, 961, 1440])('leaves browser shortcuts and current work untouched at %ipx', async width => {
   const { emitSnapshot } = setupShellFixture()
   vi.stubGlobal('innerWidth', width)
   const el = document.body.appendChild(document.createElement('div'))
@@ -1042,30 +1042,18 @@ it.each([390, 960, 961, 1440])('opens workspace search from the rail and returns
     ] }))
     const hash = location.hash
     const push = vi.spyOn(window.history, 'pushState')
-    const opener = el.querySelector(narrow ? '.hb-mobile-nav-trigger' : '.hb-rail-search')
+    expect(el.querySelector('.hb-rail-search')).toBeNull()
     if (narrow) await click('.hb-mobile-nav-trigger')
-    expect(drawer()).toBe('open')
-    await click('.hb-scope-rail__top :is(button, v-button)[aria-haspopup="dialog"]')
-    const search = document.querySelector<HTMLInputElement>('.hb-workspace-search v-input[type="search"]')!
-    expect(document.activeElement).toBe(search)
-    expect(drawer()).toBe(narrow ? 'closed' : 'open')
-    expect(push).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('.hb-search-results')?.textContent).toContain('Chat 1')
-    await act(async () => { window.dispatchEvent(new PopStateEvent('popstate')) })
-    expect(document.querySelector('.hb-workspace-search')).toBeNull()
-    expect(document.activeElement).toBe(opener)
-    expect(location.hash).toBe(hash)
-    expect(drawer()).toBe(narrow ? 'closed' : 'open')
-
-    if (narrow) await click('.hb-mobile-nav-trigger')
-    await click('.hb-rail-search')
-    const older = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results [data-value]')]
-      .find(button => button.textContent?.includes('Older chat'))
-    await act(async () => older!.click())
-    expect(document.querySelector('.hb-workspace-search')).toBeNull()
-    expect(location.hash).toContain('/session/older')
-    expect(drawer()).toBe(narrow ? 'closed' : 'open')
-    expect(document.activeElement).not.toBe(opener)
+    push.mockClear()
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      const event = new KeyboardEvent('keydown', { key: 'k', cancelable: true, ...modifier })
+      await act(async () => { window.dispatchEvent(event) })
+      expect(event.defaultPrevented).toBe(false)
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(drawer()).toBe('open')
+      expect(location.hash).toBe(hash)
+      expect(push).not.toHaveBeenCalled()
+    }
   } finally {
     act(() => root.unmount())
   }
@@ -1085,16 +1073,18 @@ it('browses other resources without selecting, replacing the session or losing i
     act(() => useTerminalsStore.setState({ sessions: [
       { ...LOCAL_SESSION, updatedAtMs: Date.now() }, { ...LOCAL_SESSION, updatedAtMs: Date.now(), sessionId: 'other', botId: LOCAL_BOT.botId, title: 'Other' }
     ] }))
+    const left = el.querySelector('#hb-workspace-sidebar')
+    await click('.hb-resource__head [aria-expanded="false"]')
     await click('.hb-session-picker .hb-sidebar__item')
     const input = el.querySelector<HTMLInputElement>('input[data-session]')!
     input.value = 'keep me'
     const hash = location.hash
     await click('.hb-resource__head > :is(button, v-button):first-child')
     await click('.hb-rail-scroll :is(button, v-button)[aria-label="Bots"]')
-    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true })) })
-    const sameSession = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results [data-value]')]
-      .find(button => button.textContent?.includes('Chat 1'))
-    await act(async () => sameSession!.click())
+    expect(el.querySelector('#hb-workspace-sidebar')).toBe(left)
+    await click('.hb-rail-scroll :is(button, v-button)[aria-label="Projects"]')
+    await click('.hb-resource__head [aria-expanded="false"]')
+    await click('.hb-session-picker .hb-sidebar__item')
     expect(location.hash).toBe(hash)
     expect(el.querySelector('.hb-session-picker')?.textContent).toContain('Chat 1')
     expect(el.querySelector('input[data-session]')).toBe(input)
@@ -1156,6 +1146,7 @@ it('hosts a third session resource with its own selection, membership and create
     }))
     act(() => useTerminalsStore.setState({ sessions: [{ ...LOCAL_SESSION, updatedAtMs: Date.now() },
       { ...LOCAL_SESSION, updatedAtMs: Date.now(), sessionId: 'excluded', title: 'Unrelated' }] }))
+    act(() => el.querySelector<HTMLElement>('.hb-resource__head [aria-expanded="false"]')!.click())
     const picker = el.querySelector('.hb-session-picker')
     expect(picker?.textContent).toContain('Chat 1')
     expect(picker?.textContent).not.toContain('Unrelated')
@@ -1168,7 +1159,7 @@ it('hosts a third session resource with its own selection, membership and create
   }
 })
 
-it('keeps manual branches, follows the selected resource and restores the prior layout after focus', async () => {
+it('keeps disclosure independent of resource selection and restores the prior layout after focus', async () => {
   const { emitSnapshot } = setupShellFixture()
   const el = document.body.appendChild(document.createElement('div'))
   const root = createRoot(el)
@@ -1187,20 +1178,19 @@ it('keeps manual branches, follows the selected resource and restores the prior 
     const choose = (n: number) => click('.hb-resource:nth-child(' + n + ') .hb-resource__head .hb-sidebar__item')
     await choose(2)
     await choose(3)
-    expect(expanded()).toEqual(['false', 'false', 'true'])
+    expect(expanded()).toEqual(['false', 'false', 'false'])
     await click('.hb-resource__head > :is(button, v-button):first-child')
     await choose(2)
-    expect(expanded()).toEqual(['true', 'true', 'false'])
+    expect(expanded()).toEqual(['true', 'false', 'false'])
     await click('.hb-resource:nth-child(2) .hb-resource__head > :is(button, v-button):first-child')
     await choose(2)
     expect(expanded()).toEqual(['true', 'true', 'false'])
-    await click('.hb-session-area__empty .hb-dock-bar__leading [aria-expanded]')
+    expect(el.querySelectorAll('.hb-session-area__empty .hb-dock-bar__leading v-button')).toHaveLength(1)
     await click('.hb-session-area__empty .hb-dock-bar__leading [aria-pressed=false]')
     expect(el.querySelector('.hb-sidebar')?.getAttribute('aria-hidden')).toBe('true')
     await click('.hb-session-area__empty .hb-dock-bar__leading [aria-pressed=true]')
     expect(el.querySelector('.hb-sidebar')?.getAttribute('aria-hidden')).toBe('false')
-    expect(el.querySelector('.hb-workspace-sidebar')?.getAttribute('data-state')).toBe('closed')
-    expect(localStorage.getItem('harbor.sidebar.sessions')).toBe('closed')
+    expect(el.querySelector('.hb-workspace-sidebar')?.getAttribute('data-state')).toBe('open')
   } finally {
     act(() => root.unmount())
   }

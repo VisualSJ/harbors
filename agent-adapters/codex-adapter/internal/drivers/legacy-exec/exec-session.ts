@@ -475,6 +475,9 @@ export async function createExecSession(
   options: StructuredAgentSpawnOptions
 ): Promise<Result<IStructuredAgentSession>> {
   const env = { ...process.env, ...options.env }
+  if (!options.replyOnly && options.codexNetwork && (options.safetyMode === 'auto' || options.safetyMode === 'accept-edits')) {
+    return err(createHarborError('UNAVAILABLE', 'Codex 沙箱网络设置需要 app-server，无法降级至 legacy-exec'))
+  }
   const resolvedDefault = options.commandOverride ? null : await resolveCodexBinary({ env })
   const command = options.commandOverride ?? resolvedDefault ?? 'codex'
   const thread = options.resumeExternalSessionId?.trim()

@@ -139,7 +139,7 @@ it('opens a contributed tab, drops disabled pages and restores a single entry on
     render([review, base, legacy])
     expect(document.querySelector('output')?.textContent).toBe('b')
     expect(document.querySelectorAll('[data-review]')).toHaveLength(2)
-    act(() => document.querySelector<HTMLButtonElement>('nav :is(button, v-button)')!.click())
+    act(() => document.querySelector<HTMLButtonElement>('nav .hb-tree-row')!.click())
     expect(document.querySelector('[aria-current="page"]')?.textContent).toBe(t('prefs.project'))
     render([legacy])
     expect(document.querySelector('nav')?.textContent).not.toContain(t('nav.tasks'))
@@ -280,7 +280,7 @@ it('shows dirty dot only on the modified tab(s) rather than every tab in a multi
         />
       )
     )
-    const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('nav :is(button, v-button)')]
+    const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('nav .hb-tree-row')]
     act(() => setStatus(true, false))
     expect(buttons()[0]?.textContent).toContain('•')
     expect(buttons()[1]?.textContent).not.toContain('•')
@@ -372,7 +372,7 @@ it('renders unified host target selector (auto-hidden for single local host, pre
       document.querySelector('.hb-pref-page:not([hidden]) [data-testid="host-a"]')?.textContent
     ).toBe('peer-1')
 
-    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('nav :is(button, v-button)')]
+    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('nav .hb-tree-row')]
     act(() => navButtons[1]!.click())
     expect(
       document.querySelector('.hb-pref-page:not([hidden]) [data-testid="host-b"]')?.textContent
@@ -384,7 +384,7 @@ it('renders unified host target selector (auto-hidden for single local host, pre
   }
 })
 
-it('opens narrow settings to category directory list when browse=true and switches to detail on selection', () => {
+it('uses grouped navigation without a dialog and switches detail on selection', () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   const onLocation = vi.fn()
@@ -401,12 +401,16 @@ it('opens narrow settings to category directory list when browse=true and switch
         />
       )
     )
-    const layout = () => document.querySelector('.hb-pref-layout')
-    expect(layout()?.getAttribute('data-list')).toBe('true')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    const group = document.querySelector<HTMLElement>('.hb-navigation-tree [aria-expanded="true"]')!
+    act(() => group.click())
+    expect(group.getAttribute('aria-expanded')).toBe('false')
+    act(() => group.click())
+    expect(group.getAttribute('aria-expanded')).toBe('true')
 
-    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('nav :is(button, v-button)')]
+    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('nav .hb-tree-row')]
     act(() => navButtons[1]!.click())
-    expect(layout()?.getAttribute('data-list')).toBe('false')
+    expect(navButtons[1]?.getAttribute('aria-current')).toBe('page')
     expect(document.querySelector('.hb-pref-page:not([hidden]) output')?.textContent).toBe('legacy')
   } finally {
     act(() => root.unmount())

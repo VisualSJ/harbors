@@ -14,7 +14,7 @@ import {
   type SessionQueueSnapshot,
   type SessionRecord
 } from '@harbor/contracts'
-import { SwitchAgentModal, hasAgentSwitch } from '../../../../frontend/app-shell/internal/SessionDetails.js'
+import { SessionDetails, hasAgentSwitch } from '../../../../frontend/app-shell/internal/SessionDetails.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/internal/AgentChatPane.js'
 import { createQuoteItem } from '../../../../frontend/feature-agent-chat/internal/quote-helpers.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
@@ -115,13 +115,18 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     useAgentsStore.setState({ catalog, retainHistory: () => () => {} })
     useAgentsStore.getState().seedFromSession(record)
     vi.spyOn(sharedProtocolClient, 'call').mockResolvedValue(ok({ version: 1, turn: 0, items: [] }))
-    const render = (session: SessionRecord) => act(async () => {
+    const render = (session: SessionRecord, canMutate = true) => act(async () => {
       root.render(<><AgentChatPane sessionId={sid} record={session} />
-        <SwitchAgentModal session={session} canMutate onClose={() => {}} />
+        <SessionDetails workspace="Home" session={session} canMutate={canMutate} onClose={() => {}} />
       </>)
     })
     await render(record)
     expect(hasAgentSwitch(record)).toBeTruthy()
+    expect(document.querySelector('#hb-session-title')).toBeTruthy()
+    await render(record, false)
+    expect(document.querySelector('#hb-session-title')).toBeNull()
+    expect(document.querySelector('#hb-switch-agent')).toBeNull()
+    await render(record)
     expect(document.querySelector('v-select#hb-switch-agent')?.hasAttribute('disabled')).toBe(false)
     expect(document.querySelector('.hb-chat__config-bar [aria-label="Agent"]')).toBeNull()
     await render({ ...record, status: 'waiting_input' })

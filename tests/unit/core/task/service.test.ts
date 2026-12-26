@@ -181,7 +181,6 @@ it('computes ready Bot-assigned tasks, links external conversations cleanly, and
         description: 'Inspect token refresh',
         acceptance: 'Write summary',
         assigneeBotId: 'bot_1',
-        launchSafetyMode: 'plan',
         priority: 2
       }
     })
@@ -201,7 +200,7 @@ it('computes ready Bot-assigned tasks, links external conversations cleanly, and
         depends: [first.id]
       }
     })
-    expect(first.launchSafetyMode).toBe('plan')
+    expect(first.launchSafetyMode).toBeUndefined()
     expect(formatTaskPrompt(first)).toBe(
       '# Audit auth boundary\n\n## 任务描述\n\nInspect token refresh\n\n## 验收标准\n\nWrite summary'
     )
@@ -248,9 +247,7 @@ it('computes ready Bot-assigned tasks, links external conversations cleanly, and
     expect(reset.launchSessionId).toBeUndefined()
     expect(tasks.readyForBot().map(t => t.id)).not.toContain(first.id)
 
-    // Clearing launchSafetyMode on a plain task works via edit with null.
-    const clearedSafety = tasks.command({ action: 'edit', id: first.id, fields: { launchSafetyMode: null } })
-    expect(clearedSafety.launchSafetyMode).toBeUndefined()
+    expect(() => tasks.command({ action: 'edit', id: first.id, fields: { launchSafetyMode: 'plan' } })).toThrow(/Bot 权限/)
 
     const linkedSecond = tasks.linkSession(second.id, startedSecond.version, 'sess-2')
     expect(linkedSecond?.sessionId).toBe('sess-2')

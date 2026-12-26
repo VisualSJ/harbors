@@ -1,6 +1,5 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
-  countPendingMemoryEntries,
   hostKey,
   parseMemoryEntries,
   removeMemoryEntry,
@@ -20,9 +19,10 @@ import {
 import type { SettingsPageProps } from '../../plugin-api/index.js'
 import { botService } from '../../state-bots/index.js'
 import { SettingsResources } from '../../state-settings/index.js'
+import { PendingMemory, candidates, reviewText, type Candidate } from './PendingMemory.js'
 import './bot.css'
 
-type ViewMode = 'checklist' | 'source'
+type ViewMode = 'pending' | 'checklist' | 'source'
 
 export function MemoryPage({
   target,
@@ -37,7 +37,8 @@ export function MemoryPage({
   const [evoStatus, setEvoStatus] = useState<RequestResults['evolution.status']>()
   const [draft, setDraft] = useState('')
   const [topic, setTopic] = useState('')
-  const [view, setView] = useState<ViewMode>('checklist')
+  const [view, setView] = useState<ViewMode>()
+  const [pending, setPending] = useState<Candidate[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -45,6 +46,7 @@ export function MemoryPage({
   const [selected, setSelected] = useState<string[]>([])
   const [repaired, setRepaired] = useState(false)
   const [restore, setRestore] = useState(false)
+  const [resetDraft, setResetDraft] = useState(false)
   const [saved, setSaved] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const mountedRef = useRef(true)
@@ -66,6 +68,11 @@ export function MemoryPage({
   useEffect(() => {
     setRepaired(false)
     setNote(undefined)
+    setPending([])
+    setView(undefined)
+    setTopic('')
+    setResetDraft(false)
+    setEvoStatus(undefined)
     setDraft('')
     setRestore(false)
     setSelected([])
@@ -96,14 +103,32 @@ export function MemoryPage({
       setBusy(true)
       if (input.action === 'review' || input.action === 'repair' || input.action === 'restore') setNotice('')
       setConfirm(false)
+      setResetDraft(false)
       setSaved(false)
       const result = await botService.memory({ ...input, bot: activeTarget })
       if (!mountedRef.current || seq !== memorySeqRef.current || targetRef.current !== activeTarget) {
         return null
       }
+      if (!result.ok) {
+        setBusy(false)
+        setError(result.error.message)
+        return null
+      }
+      setError('')
+      const note = result.value
+      // Search matches file names as well as text. All Bot notes have a .md suffix.
+      // This gives one versioned snapshot of every topic without a request per file.
+      if (input.action !== 'search' && input.action !== 'review') {
+        const all = note.files.some(name => name !== note.name)
+          ? await botService.memory({ action: 'search', bot: activeTarget, text: '.md' })
+          : undefined
+        if (!mountedRef.current || seq !== memorySeqRef.current || targetRef.current !== activeTarget) return null
+        if (all && !all.ok) setError(all.error.message)
+        const rows = candidates(all?.ok && all.value.results ? all.value.results : [note])
+        setPending(rows)
+        setView(previous => previous ?? (rows.length ? 'pending' : 'checklist'))
+      }
       setBusy(false)
-      setError(result.ok ? '' : result.error.message)
-      if (!result.ok) return null
       setSelected([])
       setRestore(false)
       setRepaired(input.action === 'repair' || input.action === 'restore')
@@ -122,8 +147,49 @@ export function MemoryPage({
   }, [request, loadEvolutionStatus])
 
   const entries = useMemo(() => parseMemoryEntries(draft), [draft])
-  const filePendingCount = useMemo(() => countPendingMemoryEntries(draft), [draft])
-  const totalPendingCount = Math.max(filePendingCount, evoStatus?.pendingCount ?? 0)
+  async function reviewPending(rows: Candidate[], accept: boolean) {
+    if (busy || dirty || scanning || !rows.length || !note) return
+    const activeTarget = target
+    const seq = ++memorySeqRef.current
+    const current = () => mountedRef.current && seq === memorySeqRef.current && targetRef.current === activeTarget
+    const files = new Set(rows.map(r => r.file))
+    let saved = 0
+    let fileName = ''
+    let failure = ''
+    setBusy(true)
+    setNotice('')
+    setError('')
+    try {
+      for (const file of files) {
+        fileName = file.name
+        const group = rows.filter(r => r.file === file)
+        const text = reviewText(file, group, accept)
+        if (text === null) throw Error(t('memory.changed'))
+        const result = await botService.memory({
+          bot: activeTarget, name: file.name, action: 'save', version: file.version, text
+        })
+        if (!current()) return
+        if (!result.ok) throw Error(result.error.message)
+        saved += group.length
+        if (!accept) {
+          for (const row of group) {
+            const dismissed = await botService.evolutionDismiss({ bot: activeTarget, text: row.entry.text })
+            if (!current()) return
+            if (!dismissed.ok) throw Error(dismissed.error.message)
+          }
+        }
+      }
+    } catch (err) {
+      failure = t('memory.reviewFailed', {
+        count: saved, file: fileName, reason: err instanceof Error ? err.message : String(err)
+      })
+    }
+    if (!current()) return
+    const refreshed = await request({ action: 'read', name: noteNameRef.current })
+    if (!refreshed || !mountedRef.current || seq + 1 !== memorySeqRef.current || targetRef.current !== activeTarget) return
+    if (failure) setError(failure)
+    void loadEvolutionStatus()
+  }
   const visibleEntries = useMemo(() => entries.filter((e) => e.kind !== 'blank'), [entries])
 
   const handleToggleEntry = useCallback(
@@ -215,6 +281,7 @@ export function MemoryPage({
       }
       if (res.value.addedCount > 0) {
         setNotice(t('memory.evolutionExtracted', { count: res.value.addedCount }))
+        setView('pending')
         await request({ action: 'read', name: noteNameRef.current })
         if (!mountedRef.current || seq !== scanSeqRef.current || targetRef.current !== activeTarget) {
           return
@@ -264,7 +331,7 @@ export function MemoryPage({
         <Banner variant="warning">
           <div className="hb-memory-banner-row">
             <span>{t('memory.evolutionPaused', { reason: evoStatus.pausedReason ?? '' })}</span>
-            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy || scanning} onClick={() => void handleScanNow(true)}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={locked} onClick={() => void handleScanNow(true)}>
               {t('memory.evolutionResume')}
             </v-button>
           </div>
@@ -278,20 +345,20 @@ export function MemoryPage({
           <div className="hb-memory-toolbar">
             <SegmentedControl
               ariaLabel={t('memory.file')}
-              value={view}
-              onChange={setView}
+              value={view ?? 'checklist'}
+              onChange={(next: ViewMode) => {
+                if (locked) return
+                setView(next)
+                setConfirm(false)
+              }}
               size="sm"
               options={[
-                { value: 'checklist', label: t('memory.viewChecklist') },
-                { value: 'source', label: t('memory.viewSource') }
+                { value: 'pending', disabled: locked, label: t('memory.pendingTab', { count: pending.length }) },
+                { value: 'checklist', disabled: locked, label: t('memory.viewChecklist') },
+                { value: 'source', disabled: locked, label: t('memory.viewSource') }
               ]}
             />
             <div className="hb-memory-toolbar__meta">
-              {totalPendingCount > 0 && (
-                <Badge variant="warning">
-                  {t('memory.pendingSummary', { count: totalPendingCount })}
-                </Badge>
-              )}
               <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                 size="sm"
                 disabled={busy || scanning || dirty}
@@ -299,12 +366,18 @@ export function MemoryPage({
               >
                 {scanning ? t('memory.evolutionScanning') : t('memory.evolutionScan')}
               </v-button>
-              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={locked} onClick={() => void request({
-                action: 'review', name: note.name, version: note.version
-              })}>{t('memory.review')}</v-button>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={locked} onClick={() => {
+                setView('checklist')
+                void request({ action: 'review', name: note.name, version: note.version })
+              }}>{t('memory.review')}</v-button>
             </div>
           </div>
 
+          {view === 'pending' ? (
+            <PendingMemory rows={pending} locked={locked} review={reviewPending}
+              open={resources?.openSession ? handleOpenEvidence : undefined}
+              reload={() => { void request({ action: 'read', name: note.name }); void loadEvolutionStatus() }} />
+          ) : <>
           {note.canRestore && <div className="hb-pref-actions">
             <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={locked} onClick={() => restore
               ? void request({ action: 'restore', name: note.name, version: note.version })
@@ -496,6 +569,7 @@ export function MemoryPage({
                 value={draft}
                 disabled={busy || scanning}
                 onChange={(e) => {
+                  setResetDraft(false)
                   setDraft(e.target.value)
                   setConfirm(false)
                   setSaved(false)
@@ -508,13 +582,18 @@ export function MemoryPage({
             <v-button className="hb-btn hb-btn--secondary hb-btn--md"
               disabled={busy || scanning}
               onClick={() => {
+                if (dirty && !resetDraft) {
+                  setResetDraft(true)
+                  return
+                }
                 setNotice('')
                 void request({ action: 'read', name: note.name })
                 void loadEvolutionStatus()
               }}
             >
-              {t('prefs.retry')}
+              {t(resetDraft ? 'prefs.discard' : 'prefs.retry')}
             </v-button>
+            {resetDraft && <v-button className="hb-btn hb-btn--ghost hb-btn--md" onClick={() => setResetDraft(false)}>{t('prefs.keepEditing')}</v-button>}
             {note.name !== 'MEMORY.md' && note.files.includes(note.name) && (
               <v-button className="hb-btn hb-btn--danger hb-btn--md"
                 disabled={locked}
@@ -545,6 +624,7 @@ export function MemoryPage({
               </v-button>
             )}
           </div>
+          </>}
         </>
       )}
     </div>

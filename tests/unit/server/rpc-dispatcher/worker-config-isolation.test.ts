@@ -681,3 +681,29 @@ it('serializes defaults against Bot changes and rejects stale or removed targets
   expect((await botService.saveDefaults!(row, 'codex', 'claude')).ok).toBe(false)
   expect(storage.defaults.list().find(r => r.id === botId)).toBeUndefined()
 })
+
+it('scopes network defaults to Codex, snapshots Bot overrides and excludes side chats', async () => {
+  const { dispatcher, ui, botService } = createWorkerHarness()
+  const save = (scope: 'agent' | 'bot', id: string, codexNetwork: string) =>
+    dispatcher.handler.onRpcRequest(ui, {
+      id: 'network-' + id, method: RPC_METHOD.SETTINGS_SAVE,
+      params: { scope, id, version: 0, values: { codexNetwork, safetyMode: 'auto' } }
+    })
+  expect((await save('agent', 'claude', 'enabled')).error).toBeDefined()
+  expect((await save('agent', 'codex', 'invalid')).error).toBeDefined()
+  expect((await save('agent', 'codex', 'localhost')).error).toBeUndefined()
+  const bot = await botService.create({ name: 'Browser', agentKind: 'codex' })
+  if (!bot.ok) throw new Error(bot.error.message)
+  const id = bot.value.botId
+  const first = await botService.createSession(id, 'First')
+  if (!first.ok) throw new Error(first.error.message)
+  expect(first.value.launch?.codexNetwork).toBe('localhost')
+  expect((await save('bot', id, 'restricted')).error).toBeUndefined()
+  const second = await botService.createSession(id, 'Second')
+  if (!second.ok) throw new Error(second.error.message)
+  expect(second.value.launch?.codexNetwork).toBe('restricted')
+  expect(first.value.launch?.codexNetwork).toBe('localhost')
+  const side = await botService.createSession(id, 'Side', { sideOfSessionId: first.value.sessionId })
+  if (!side.ok) throw new Error(side.error.message)
+  expect(side.value.launch?.codexNetwork).toBeUndefined()
+})

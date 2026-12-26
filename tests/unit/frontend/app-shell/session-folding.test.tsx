@@ -332,8 +332,7 @@ it('auto-folds 24h idle chats and exited or 24h idle unpinned terminals into Old
     expect.arrayContaining(['old-idle', 'old-open', 'term-exited', 'term-old'])
   )
 
-  // P-009: SessionPicker drops its local search box and active-hidden banner;
-  // collapsed groups stay folded and discovery lives in global WorkspaceSearch.
+  // P-009: SessionPicker drops its local search box and active-hidden banner.
   act(() =>
     root.render(
       <SessionPicker

@@ -51,6 +51,7 @@ const schemas = {
     values: z.object({
       agent: token.optional(), modelAgent: token.optional(), model: token.optional(),
       effort: z.string().regex(/^[a-z_]{1,32}$/).optional(),
+      codexNetwork: z.enum(['restricted', 'localhost', 'enabled']).optional(),
       safetyMode: z.enum(['plan', 'default', 'accept-edits', 'auto', 'bypass']).optional(),
       nativeLaunchMode: z.object({ agent: token, value: token }).strict().optional()
     }).strict()

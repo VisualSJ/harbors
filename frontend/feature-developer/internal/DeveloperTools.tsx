@@ -1,6 +1,6 @@
 import type { DiagnosticPage, DiagnosticsSnapshot, Result } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Banner, CpuIcon, PanelHeader, SegmentedControl, useT } from '../../design-system/index.js'
+import { Badge, Banner, ListItem, useOverlayHistory, useT } from '../../design-system/index.js'
 import { failed, matches, mergeRows, stats, type Row } from './feed.js'
 import './developer.css'
 
@@ -12,10 +12,7 @@ interface Props {
   readonly visible: boolean
   readonly connected?: boolean
   readonly connectionKey: string
-  readonly host?: string
-  readonly hosts?: readonly { readonly id: string; readonly name: string }[]
-  readonly offline?: boolean
-  readonly onHostChange?: (host: string) => void
+  readonly runtime?: boolean
   readonly inspect?: () => Inspection
   readonly readClient: (after: number) => DiagnosticPage
   readonly readServer: (after: number, signal: AbortSignal) => Promise<Result<DiagnosticsSnapshot>>
@@ -73,7 +70,17 @@ function Timeline({ rows, traceId, back }: { rows: readonly Row[]; traceId: stri
   const t = useT()
   const chain = rows.filter(row => row.trace.traceId === traceId).reverse()
   const first = chain[0]?.timestampMs ?? 0
-  return <section className="hb-dev__chain">
+  const chainView = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const opener = document.activeElement
+    chainView.current?.querySelector<HTMLElement>('v-button')?.focus({ preventScroll: true })
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected && chainView.current?.contains(document.activeElement)) {
+        opener.focus({ preventScroll: true })
+      }
+    }
+  }, [])
+  return <section ref={chainView} className="hb-dev__chain">
     <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={back}>‹ {t('dev.back')}</v-button>
     <h3>{t('dev.chain')}</h3>
     <code>{traceId}</code>
@@ -97,7 +104,7 @@ function Timeline({ rows, traceId, back }: { rows: readonly Row[]; traceId: stri
 
 export function DeveloperTools(props: Props) {
   const t = useT()
-  const [runtime, setRuntime] = useState(false)
+  const runtime = props.runtime ?? false
   const [paused, setPaused] = useState(false)
   const [query, setQuery] = useState('')
   const [failures, setFailures] = useState(false)
@@ -159,69 +166,51 @@ export function DeveloperTools(props: Props) {
   }
   const filtered = useMemo(() => rows.filter(row =>
     (!failures || failed(row)) && matches(row, query)), [rows, query, failures])
-  const showHostSelect = Boolean(props.onHostChange && props.hosts && (props.hosts.length > 1 || props.offline))
-  return <v-panel padding="none" className="hb-panel">
-    <PanelHeader title={<span className="hb-dev__title"><CpuIcon size={15} /> {t('dev.title')}</span>}
-      actions={<>
-      {showHostSelect && props.hosts && props.onHostChange && (
-        <v-select className="hb-select hb-select--default"
-          aria-label={t('prefs.targetHost')}
-          value={props.host || 'local'}
-          options={[
-            ...props.hosts.map(item => ({ value: item.id || 'local', label: item.name })),
-            ...(props.offline && props.host ? [{ value: props.host, label: t('prefs.offline'), disabled: true }] : [])
-          ]}
-          onchange={({ detail: { value: key } }) => props.onHostChange?.(key === 'local' ? '' : key)}
-        />
-      )}
+  const showChain = props.visible && !runtime && !!selected
+  useOverlayHistory(showChain, () => { select(undefined); return true })
+  useEffect(() => {
+    if (!props.visible || runtime) select(undefined)
+  }, [props.visible, runtime])
+  useEffect(() => {
+    if (!showChain) return
+    function back(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+          document.querySelector('.hb-workspace-sidebar[data-overlay][data-state="open"]')) return
+      event.preventDefault()
+      select(undefined)
+    }
+    document.addEventListener('keydown', back)
+    return () => document.removeEventListener('keydown', back)
+  }, [showChain])
+  return <div className="hb-dev">
+    <div className="hb-dev__bar">
+      {!runtime && !selected && <>
+        <v-input className="hb-input" type="search" placeholder={t('dev.filter')} aria-label={t('dev.filter')}
+          value={query} oninput={e => setQuery(e.detail.value)} />
+        <v-button className={`hb-btn hb-btn--${failures ? 'danger' : 'ghost'} hb-btn--sm`} size="sm"
+          aria-pressed={String(failures)} onClick={() => setFailures(!failures)}>{t('dev.failures')}</v-button>
+      </>}
       <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-pressed={String(paused)} onClick={() => setPaused(!paused)}>
         {t(paused ? 'dev.resume' : 'dev.pause')}
       </v-button>
       <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={clear}>{t('dev.clear')}</v-button>
-    </>} />
-    <div className="hb-panel__body">
-      <div className="hb-dev">
-        {props.offline ? <Banner variant="warning">{t('prefs.offline')}</Banner> : <>
-        <div className="hb-dev__bar">
-          <SegmentedControl
-            size="sm"
-            ariaLabel={t('dev.title')}
-            value={runtime ? 'runtime' : 'feed'}
-            onChange={v => setRuntime(v === 'runtime')}
-            options={[
-              { value: 'feed', label: t('dev.feed'), badge: rows.length },
-              { value: 'runtime', label: t('dev.runtime') }
-            ]}
-          />
-          <Badge variant={drops ? 'warning' : 'neutral'}>{t('dev.dropped', { count: drops })}</Badge>
-        </div>
-        {error && <Banner variant="warning">{t('dev.unavailable')}</Banner>}
-        {runtime ? <Runtime rows={rows} inspection={inspection} snapshot={snapshot} /> : <>
-          <div className="hb-dev__bar">
-            <v-input className="hb-input" type="search" placeholder={t('dev.filter')} aria-label={t('dev.filter')}
-              value={query} oninput={e => { setQuery(e.detail.value); select(undefined) }} />
-            <v-button className={`hb-btn hb-btn--${failures ? 'danger' : 'ghost'} hb-btn--sm`} size="sm" aria-pressed={String(failures)}
-              onClick={() => { setFailures(!failures); select(undefined) }}>{t('dev.failures')}</v-button>
-          </div>
-          <div className="hb-dev__grid" data-selected={!!selected}>
-            <div className="hb-dev__list">
-              {filtered.length === 0 && <p>{t('dev.waiting')}</p>}
-              {filtered.slice(0, take).map(row => <v-button type="button" className="hb-dev__row" key={row.key}
-                data-failed={String(failed(row))} aria-pressed={String(row.trace.traceId === selected)}
-                onClick={() => select(row.trace.traceId)}>
-                <code>{time(row.timestampMs)}</code>
-                <span><b>{row.name}</b><small>{row.source} → {row.target}</small></span>
-                <span><Phase row={row}/><small>{duration(row.durationMs)}</small></span>
-              </v-button>)}
-              {filtered.length > take && <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => setTake(take + 100)}>{t('dev.more')}</v-button>}
-            </div>
-            {selected ? <Timeline key={selected} traceId={selected} rows={rows} back={() => select(undefined)} />
-              : <div className="hb-dev__chain">{t('dev.hint')}</div>}
-          </div>
-        </>}
-        <div className="hb-dev__note">{t('dev.privacy')}</div>
-        </>}
-      </div>
+      {drops > 0 && <Badge variant="warning">{t('dev.dropped', { count: drops })}</Badge>}
     </div>
-  </v-panel>
+    {error && <Banner variant="warning">{t('dev.unavailable')}</Banner>}
+    {runtime ? <Runtime rows={rows} inspection={inspection} snapshot={snapshot} /> : <>
+      <div className="hb-dev__list" hidden={!!selected}>
+        {filtered.length === 0 && <p>{t('dev.waiting')}</p>}
+        <ul>
+          {filtered.slice(0, take).map(row => <ListItem key={row.key}
+            data-failed={String(failed(row))} title={row.name}
+            summary={time(row.timestampMs) + ' · ' + row.source + ' → ' + row.target}
+            status={<><Phase row={row} /><small>{duration(row.durationMs)}</small></>}
+            onOpen={() => select(row.trace.traceId)} />)}
+        </ul>
+        {filtered.length > take && <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => setTake(take + 100)}>{t('dev.more')}</v-button>}
+      </div>
+      {selected && <Timeline key={selected} traceId={selected} rows={rows} back={() => select(undefined)} />}
+    </>}
+    <div className="hb-dev__note">{t('dev.privacy')}</div>
+  </div>
 }

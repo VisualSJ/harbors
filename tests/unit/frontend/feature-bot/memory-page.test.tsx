@@ -150,6 +150,9 @@ describe('MemoryPage checklist & evolution interactions', () => {
       await flush()
 
       expect(statusSpy).toHaveBeenCalledWith('bot_1')
+      const tabs = container.querySelectorAll<HTMLButtonElement>('[role="radio"]')
+      expect(tabs[0]?.getAttribute('aria-checked')).toBe('true')
+      await act(async () => tabs[1]!.click())
       const checkboxes = container.querySelectorAll<HTMLInputElement>('v-checkbox')
       expect(checkboxes).toHaveLength(3)
       expect(checkboxes[1]!.checked).toBe(false)
@@ -193,6 +196,49 @@ describe('MemoryPage checklist & evolution interactions', () => {
         text: 'Avoid noisy candidate'
       })
       expect(text).not.toContain('Avoid noisy candidate')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('reviews across topics with one versioned save per file and reloads on conflict', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const main = { name: 'MEMORY.md', text: '# Normal', version: 'a'.repeat(64), status: 'manual' }
+    const files = [main,
+      { ...main, name: 'a.md', text: '- [ ] Alpha\n- [ ] Bravo\n', version: 'b'.repeat(64) },
+      { ...main, name: 'b.md', text: '- [ ] Charlie\n', version: 'c'.repeat(64) }]
+    const writes: string[] = []
+    vi.spyOn(botService, 'evolutionStatus').mockResolvedValue(ok({} as RequestResults['evolution.status']))
+    vi.spyOn(botService, 'memory').mockImplementation(async input => {
+      const file = files.find(f => f.name === input.name) ?? main
+      if (input.action === 'save') {
+        expect(input.version).toBe(file.version)
+        writes.push(file.name)
+        if (file.name === 'b.md') throw Error('version conflict')
+        file.text = input.text!
+      }
+      return ok({ ...file, path: file.name, files: files.map(f => f.name),
+        results: input.action === 'search' ? files.map(f => ({ ...f })) : undefined })
+    })
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      await act(async () => root.render(<MemoryPage target="bot_1" close={vi.fn()} status={vi.fn()} />))
+      expect(container.querySelectorAll('.hb-memory-candidate')).toHaveLength(3)
+      const selectAll = container.querySelector<HTMLElementTagNameMap['v-checkbox']>('.hb-memory-select-all v-checkbox')!
+      const first = container.querySelector<HTMLElementTagNameMap['v-checkbox']>('.hb-memory-candidate v-checkbox')!
+      expect(first.nextElementSibling?.getAttribute('for')).toBe(first.id)
+      await act(async () => first.click())
+      expect(selectAll.indeterminate).toBe(true)
+      await act(async () => selectAll.click())
+      expect(selectAll.checked).toBe(true)
+      const approve = Array.from(container.querySelectorAll('v-button')).find(b => /批量通过|Approve selected/.test(b.textContent!))
+      await act(async () => approve!.click())
+      expect(writes).toEqual(['a.md', 'b.md'])
+      expect(files[1]!.text).toBe('- [x] Alpha\n- [x] Bravo\n')
+      expect(container.textContent).toContain('version conflict')
+      expect(container.querySelectorAll('.hb-memory-candidate')).toHaveLength(1)
+      expect(container.textContent).toContain('Charlie')
     } finally {
       act(() => root.unmount())
     }

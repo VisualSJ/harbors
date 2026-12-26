@@ -241,7 +241,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       const nativeLaunchMode = session.launch?.nativeLaunchMode
       const runtimeNativeMode = session.launch?.runtimeNativeMode
       if (nativeLaunchMode && !adapter.nativeLaunchModes?.some(choice => choice.value === nativeLaunchMode && !choice.disabled)) {
-        return err(createHarborError('CONFLICT', `${session.agentKind} 未声明支持启动模式 ${nativeLaunchMode}，请重新选择`))
+        return err(createHarborError('CONFLICT', `${session.agentKind} 未声明支持启动模式 ${nativeLaunchMode}，请检查 Bot 或 Agent 默认设置`))
       }
       const mode = nativeLaunchMode || runtimeNativeMode ? undefined : deps.managedMode(session)
       const launchSafety =
@@ -268,6 +268,8 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
                 ...(session.launch.effort ? { effort: session.launch.effort } : {})
               }
             : {}),
+          ...(session.agentKind === 'codex' && !session.sideOfSessionId && session.launch?.codexNetwork
+            ? { codexNetwork: session.launch.codexNetwork } : {}),
           ...(launchSafety ? { safetyMode: launchSafety } : {}),
           ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
           isBotHome: Boolean(session.botId),

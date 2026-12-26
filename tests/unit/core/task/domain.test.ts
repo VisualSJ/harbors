@@ -361,20 +361,25 @@ it('formats structured Markdown task prompts with metadata, comments and DAG con
   expect(p2Prompt).toContain('- 标签：ops')
 })
 
-it('preserves native launch settings and rejects a second launch mode before inserting', () => {
+it('rejects permission overrides on insert but reads legacy native modes', () => {
   const rows: TaskRecord[] = []
   const nativeLaunchMode = { agent: 'claude', value: 'native-special' }
-  const fields = { title: 'Review', nativeLaunchMode }
-  const task = add(rows, '1', fields, 'user')
-  expect(task.nativeLaunchMode).toEqual(nativeLaunchMode)
-  const restored = taskDocument(task)
+  const fields = { title: 'Review' }
+  expect(() => add(rows, '1', { ...fields, nativeLaunchMode }, 'user')).toThrow(/Bot 权限/)
+  expect(() => add(rows, '2', { ...fields, launchSafetyMode: 'plan' }, 'user')).toThrow(/Bot 权限/)
+  expect(rows).toEqual([])
+  const task = add(rows, '3', fields, 'user')
+  const restored = taskDocument({ ...task, nativeLaunchMode })
   expect(restored.nativeLaunchMode).toEqual(nativeLaunchMode)
   expect(restored.launchSafetyMode).toBeUndefined()
+})
 
-  expect(() => add(rows, '2', { ...fields, launchSafetyMode: 'plan' }, 'user')).toThrow(
-    '请选择一种启动模式'
-  )
-  expect(rows).toEqual([task])
+it('preserves a stored legacy permission tier without assigning one to tasks that inherit', () => {
+  const task = add([], '1', { title: 'Legacy task' }, 'user')
+  const restored = taskDocument({ ...task, launchSafetyMode: 'plan' })
+  expect(restored.launchSafetyMode).toBe('plan')
+  expect(restored.nativeLaunchMode).toBeUndefined()
+  expect(taskDocument({ ...task, launchSafetyMode: null })).not.toHaveProperty('launchSafetyMode')
 })
 
 it('discards malformed native launch settings when reading a task', () => {

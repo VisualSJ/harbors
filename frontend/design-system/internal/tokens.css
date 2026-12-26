@@ -857,3 +857,18 @@ v-button::part(base), v-button::part(label) { display: contents; color: inherit;
 v-button::part(prefix), v-button::part(suffix) { display: none; }
 v-button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 v-button[aria-disabled] { cursor: not-allowed; }
+
+/* Explorer rows indent their contents only. Repeating the last level caps deep trees. */
+:root {
+  --tree-height: 32px;
+  --tree-gap: 2px;
+  --tree-pad: 8px;
+  --tree-slot: 16px;
+  --tree-step: 12px;
+  --tree-level-1: calc(var(--tree-pad) + var(--tree-step));
+  --tree-level-2: calc(var(--tree-level-1) + var(--tree-step));
+  --tree-level-3: calc(var(--tree-level-2) + var(--tree-step));
+}
+@media (pointer: coarse), (max-width: 960px) {
+  :root { --tree-height: 38px; }
+}

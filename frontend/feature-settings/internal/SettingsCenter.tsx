@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Banner,
   CpuIcon,
   Field,
-  Modal,
+  NavigationGroup, NavigationItem, NavigationTree,
   PluginBoundary,
   reloadCurrentPage,
   SettingsIcon,
@@ -12,16 +12,16 @@ import {
   useT,
   type I18nKey
 } from '../../design-system/index.js'
-import type { SettingSection, SettingsLocation, ShellChromeWidget } from '../../plugin-api/index.js'
+import { FeatureContent, usePageShellSlots, type SettingSection, type SettingsLocation, type ShellChromeWidget } from '../../plugin-api/index.js'
 import { resolveSettingsLocation, settingsGroups, settingsLinks } from './navigation.js'
 import './settings.css'
 
 const EMPTY_TARGET_OPTION = '__hb_empty_target__'
 
-function SettingsButton({ open }: { open: () => void }) {
+function SettingsButton({ open, active }: { open: () => void; active?: boolean }) {
   const t = useT()
   return <Tooltip content={t('settings.title')} side="right">
-    <v-button type="button" className="hb-rail-btn" aria-label={t('settings.title')} onClick={open}>
+    <v-button type="button" className="hb-rail-btn" data-settings-entry aria-current={active ? 'true' : undefined} aria-label={t('settings.title')} onClick={open}>
       <SettingsIcon size={17} strokeWidth={1.75} aria-hidden />
     </v-button>
   </Tooltip>
@@ -37,7 +37,7 @@ export const settingsPlugin = {
     id: 'settings.open',
     order: 20,
     purpose: 'global',
-    render: ctx => <SettingsButton open={() => ctx.openSettings({ section: 'appearance', browse: true })} />
+    render: ctx => <SettingsButton active={ctx.settingsActive} open={() => ctx.openSettings({ section: 'appearance', browse: true })} />
   }] satisfies ShellChromeWidget[],
   Center: SettingsCenter
 } as const
@@ -59,6 +59,7 @@ export interface SettingsConnectionState {
 }
 
 interface Props {
+  leaveRef?: { current: ((resume?: () => void) => boolean) | null }
   workbenchActions?: readonly { id: string; label: I18nKey; open: () => boolean }[]
   sections: SettingSection[]
   onLocation?: (location: SettingsLocation) => void
@@ -174,6 +175,8 @@ function Section({
         {useFields && <Fields useFields={useFields} />}
         {Page && (
           <Page
+            active={active}
+            inspect={active ? definition.inspect : undefined}
             target={location.target ?? ''}
             tab={location.tab}
             close={close}
@@ -188,6 +191,7 @@ function Section({
 
 function SettingsCenter({
   initial: rawInitial,
+  leaveRef,
   onLocation,
   sections,
   conn,
@@ -209,20 +213,8 @@ function SettingsCenter({
     return resolved.target !== undefined && initialKind ? { [initialKind]: resolved.target } : {}
   })
   const [query, search] = useState('')
-  const [list, showList] = useState(() => Boolean(rawInitial.browse))
-  const [narrowSettings, setNarrowSettings] = useState(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 720px)').matches
-      : false
-  )
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mq = window.matchMedia('(max-width: 720px)')
-    const sync = () => setNarrowSettings(mq.matches)
-    sync()
-    mq.addEventListener('change', sync)
-    return () => mq.removeEventListener('change', sync)
-  }, [])
+  const slots = usePageShellSlots()
+  const destination = useRef<(() => void) | null>(null)
   const mountedInitialRef = useRef(false)
   useEffect(() => {
     if (!mountedInitialRef.current) {
@@ -246,7 +238,6 @@ function SettingsCenter({
       const id = resolved.target
       choose((old) => (old[resolvedKind] === id ? old : { ...old, [resolvedKind]: id }))
     }
-    showList(Boolean(rawInitial.browse))
   }, [rawInitial.section, rawInitial.target, rawInitial.tab, rawInitial.browse])
   const [confirm, setConfirm] = useState(false)
   const [flags, setFlags] = useState<Record<string, Flag>>({})
@@ -315,8 +306,7 @@ function SettingsCenter({
       const nextLoc: SettingsLocation = {
         section: definition.id,
         target,
-        tab,
-        ...(list && rawInitial.browse ? { browse: true } : {})
+        tab
       }
       lastEmittedRef.current = nextLoc
       onLocation?.(nextLoc)
@@ -334,7 +324,6 @@ function SettingsCenter({
     tab,
     offline,
     empty,
-    list,
     rawInitial.browse,
     rawInitial.section,
     rawInitial.target,
@@ -344,27 +333,33 @@ function SettingsCenter({
   const dirty = Object.values(flags).some((f) => f.dirty)
   const busy = Object.values(flags).some((f) => f.busy)
   useEffect(() => {
-    onDirtyChange?.(dirty)
+    onDirtyChange?.(dirty || busy)
     return () => onDirtyChange?.(false)
-  }, [dirty, onDirtyChange])
-  useOverlayHistory(true, () => {
+  }, [dirty, busy, onDirtyChange])
+  function leave(resume?: () => void) {
     if (busy) return false
     if (dirty) {
+      destination.current = resume ?? null
       setConfirm(true)
       return false
     }
     onClose()
     return true
-  })
-  useOverlayHistory(narrowSettings && !list, () => {
-    showList(true)
-    return true
-  })
-  function close() {
-    if (busy) return
-    if (dirty) setConfirm(true)
-    else onClose()
   }
+  useOverlayHistory(!leaveRef, () => leave())
+  useLayoutEffect(() => {
+    if (!leaveRef) return
+    leaveRef.current = leave
+    return () => { leaveRef.current = null }
+  })
+  function close() { leave() }
+  function select(location: SettingsLocation) {
+    navigate(location)
+    slots?.onNavigate?.()
+  }
+  useEffect(() => {
+    if (!dirty) setConfirm(false)
+  }, [dirty])
   if (!definition) return null
   const title = t(settingsLinks(definition).find((link) => link.tab === tab)?.label ?? definition.label)
   const term = query.trim().toLowerCase()
@@ -377,153 +372,125 @@ function SettingsCenter({
         : []
   })).filter((group) => group.entries.length || group.actions.length)
 
-  return (
-    <Modal
-      open
-      title={t('settings.title')}
-      className="hb-prefs"
-      onClose={close}
-      closeOnBackdrop={!dirty}
-      footer={
-        confirm ? (
-          <>
-            <span>{t('prefs.confirmDiscard')}</span>
-            <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</v-button>
-            <v-button className="hb-btn hb-btn--danger hb-btn--md" disabled={busy} onClick={onClose}>
-              {t('prefs.discard')}
-            </v-button>
-          </>
-        ) : undefined
-      }
-    >
-      <div className="hb-pref-layout" data-list={list} data-confirm={confirm ? 'true' : undefined}>
-        <nav aria-label={t('settings.title')}>
-          <v-input className="hb-input"
-            type="search"
-            value={query}
-            aria-label={t('prefs.search')}
-            placeholder={t('prefs.search')}
-            oninput={(e) => search(e.detail.value)}
-          />
-          {!groups.length && <p>{t('prefs.none')}</p>}
-          {groups.map((group) => (
-            <div key={group.label}>
-              <h4>{t(group.label)}</h4>
-              {group.entries.map(({ section, tab: pageTab, label }) => {
-                const Icon = section.navigation?.icon ?? SettingsIcon
-                const entryDirty = Object.entries(visited).some(([id, v]) => {
-                  if (v.section !== section.id) return false
-                  const flag = flags[id]
-                  if (!flag?.dirty) return false
-                  if (pageTab === undefined) return true
-                  return flag.tabs !== undefined ? flag.tabs.includes(pageTab) : v.tab === pageTab
-                })
-                return (
-                  <v-button
-                    key={JSON.stringify([section.id, pageTab])}
-                    type="button"
-                    aria-current={
-                      definition.id === section.id && tab === pageTab ? 'page' : undefined
-                    }
-                    onClick={() => {
-                      navigate({ section: section.id, tab: pageTab })
-                      showList(false)
-                    }}
-                  >
-                    <Icon size={16} aria-hidden />
-                    {t(label)}
-                    {entryDirty && ' •'}
-                  </v-button>
-                )
-              })}
-              {group.actions.map((action) => (
-                <v-button
-                  key={action.id}
-                  type="button"
-                  disabled={dirty || busy || conn.state !== 'connected'}
-                  onClick={() => {
-                    if (action.open()) onClose()
-                  }}
-                >
-                  <CpuIcon size={16} aria-hidden />
-                  {t(action.label)}
-                </v-button>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <section className="hb-pref-main">
-          <header>
-            <v-button className="hb-pref-back" type="button" onClick={() => showList(true)}>
-              ‹ {t('prefs.back')}
-            </v-button>
-            <h2>{title}</h2>
-            {showTargetSelect && kind && source && (
-              <v-select className="hb-select hb-select--default"
-                aria-label={t(source.placeholder)}
-                placeholder={t(source.placeholder)}
-                options={targets.map((option) => ({
-                  value: option.value === '' ? EMPTY_TARGET_OPTION : option.value,
-                  label: option.label
-                }))}
-                value={target === undefined ? '' : target === '' ? EMPTY_TARGET_OPTION : target}
-                onchange={({ detail: { value } }) => {
-                  const decoded = value === EMPTY_TARGET_OPTION ? '' : value
-                  choose((old) => ({ ...old, [kind]: decoded }))
-                  navigate({ section: definition.id, tab, target: decoded })
-                }}
-              />
-            )}
-          </header>
-          {offline ? (
-            <p>{t('prefs.offline')}</p>
-          ) : empty ? (
-            <p>{t(selected !== undefined ? 'prefs.missing' : 'prefs.noTarget')}</p>
-          ) : null}
-          {Object.entries(visited).map(([id, location]) => {
-            const s = availablePage(location)
-            if (!s) return null
-            if (!reports.has(id)) {
-              reports.set(id, (flag, activeTab) =>
-                setFlags((old) => {
-                  const next = { ...old }
-                  if (!flag) {
-                    delete next[id]
-                    return next
-                  }
-                  const prev = old[id]
-                  let nextTabs = flag.tabs
-                  if (nextTabs === undefined) {
-                    if (!flag.dirty) nextTabs = []
-                    else if (prev?.dirty && prev.tabs && prev.tabs.length > 0) nextTabs = prev.tabs
-                    else if (activeTab !== undefined) nextTabs = [activeTab]
-                  }
-                  next[id] = {
-                    dirty: flag.dirty,
-                    busy: flag.busy,
-                    ...(nextTabs !== undefined ? { tabs: nextTabs } : {})
-                  }
-                  return next
-                })
-              )
-            }
+  const explorer = (
+    <NavigationTree label={t('settings.title')}>
+      <v-input className="hb-input"
+        type="search"
+        value={query}
+        aria-label={t('prefs.search')}
+        placeholder={t('prefs.search')}
+        oninput={(e) => search(e.detail.value)}
+      />
+      {!groups.length && <p>{t('prefs.none')}</p>}
+      {groups.map((group) => (
+        <NavigationGroup key={JSON.stringify([group.label, term])} memoryKey={term ? undefined : group.label} label={t(group.label)}>
+          {group.entries.map(({ section, tab: pageTab, label }) => {
+            const Icon = section.navigation?.icon ?? SettingsIcon
+            const entryDirty = Object.entries(visited).some(([id, v]) => {
+              if (v.section !== section.id) return false
+              const flag = flags[id]
+              if (!flag?.dirty) return false
+              if (pageTab === undefined) return true
+              return flag.tabs !== undefined ? flag.tabs.includes(pageTab) : v.tab === pageTab
+            })
             return (
-              <Section
-                key={id}
-                definition={s}
-                location={location}
-                close={close}
-                report={reports.get(id)!}
-                onSelectTab={(nextTab) => {
-                  navigate({ section: s.id, tab: nextTab, target: location.target })
-                  showList(false)
-                }}
-                active={key === id && !offline}
-              />
+              <NavigationItem key={JSON.stringify([section.id, pageTab])} label={t(label)}
+                icon={<Icon size={16} aria-hidden />}
+                active={definition.id === section.id && tab === pageTab}
+                trailing={entryDirty && <small>•</small>}
+                onSelect={() => select({ section: section.id, tab: pageTab })} />
             )
           })}
-        </section>
-      </div>
-    </Modal>
+          {group.actions.map(action => (
+            <NavigationItem key={action.id} label={t(action.label)} icon={<CpuIcon size={16} aria-hidden />}
+              disabled={dirty || busy || conn.state !== 'connected'}
+              onSelect={() => { if (action.open()) onClose() }} />
+          ))}
+        </NavigationGroup>
+      ))}
+    </NavigationTree>
+  )
+  const targetSelect = showTargetSelect && kind && source && (
+    <v-select className="hb-select hb-select--default hb-pref-target"
+      aria-label={t(source.placeholder)}
+      placeholder={t(source.placeholder)}
+      options={targets.map((option) => ({
+        value: option.value === '' ? EMPTY_TARGET_OPTION : option.value,
+        label: option.label
+      }))}
+      value={target === undefined ? '' : target === '' ? EMPTY_TARGET_OPTION : target}
+      onchange={({ detail: { value } }) => {
+        const decoded = value === EMPTY_TARGET_OPTION ? '' : value
+        choose((old) => ({ ...old, [kind]: decoded }))
+        navigate({ section: definition.id, tab, target: decoded })
+      }}
+    />
+  )
+  return (
+    <div className="hb-pref-layout" data-confirm={confirm ? 'true' : undefined}>
+      {slots ? <FeatureContent explorer={explorer} title={title} actions={targetSelect} /> : explorer}
+      <section className="hb-pref-main" aria-label={title}>
+        {!slots && <header><h2>{title}</h2>{targetSelect}</header>}
+        {confirm && <div className="hb-pref-confirm" role="alert">
+          <span>{t('prefs.confirmDiscard')}</span>
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => {
+            destination.current = null
+            setConfirm(false)
+          }}>{t('prefs.keepEditing')}</v-button>
+          <v-button className="hb-btn hb-btn--danger hb-btn--sm" size="sm" disabled={busy} onClick={() => {
+            const resume = destination.current
+            if (leaveRef) leaveRef.current = null
+            onClose()
+            resume?.()
+          }}>{t('prefs.discard')}</v-button>
+        </div>}
+        {offline ? (
+          <p>{t('prefs.offline')}</p>
+        ) : empty ? (
+          <p>{t(selected !== undefined ? 'prefs.missing' : 'prefs.noTarget')}</p>
+        ) : null}
+        {Object.entries(visited).map(([id, location]) => {
+          const s = availablePage(location)
+          if (!s) return null
+          if (!reports.has(id)) {
+            reports.set(id, (flag, activeTab) =>
+              setFlags((old) => {
+                const next = { ...old }
+                if (!flag) {
+                  delete next[id]
+                  return next
+                }
+                const prev = old[id]
+                let nextTabs = flag.tabs
+                if (nextTabs === undefined) {
+                  if (!flag.dirty) nextTabs = []
+                  else if (prev?.dirty && prev.tabs && prev.tabs.length > 0) nextTabs = prev.tabs
+                  else if (activeTab !== undefined) nextTabs = [activeTab]
+                }
+                next[id] = {
+                  dirty: flag.dirty,
+                  busy: flag.busy,
+                  ...(nextTabs !== undefined ? { tabs: nextTabs } : {})
+                }
+                return next
+              })
+            )
+          }
+          return (
+            <Section
+              key={id}
+              definition={s}
+              location={location}
+              close={close}
+              report={reports.get(id)!}
+              onSelectTab={(nextTab) => {
+                select({ section: s.id, tab: nextTab, target: location.target })
+              }}
+              active={key === id && !offline}
+            />
+          )
+        })}
+      </section>
+    </div>
   )
 }

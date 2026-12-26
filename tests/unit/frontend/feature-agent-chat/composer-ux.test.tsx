@@ -40,6 +40,14 @@ const MODE_OPTIONS: readonly AgentConfigOption[] = [
   }
 ]
 
+it('skips disabled modes and never guesses a new tier for an unknown current mode', () => {
+  const mode = MODE_OPTIONS[0]!
+  const options = mode.options.map(c => ({ ...c, disabled: c.value === 'default' }))
+  expect(cycleNextPermissionMode([{ ...mode, options }])?.nextValue).toBe('accept-edits')
+  expect(cycleNextPermissionMode([{ ...mode, options: options.slice(0, 2) }])).toBeNull()
+  expect(cycleNextPermissionMode([{ ...mode, currentValue: 'unknown', options }])).toBeNull()
+})
+
 const SAMPLE_TURNS: readonly AgentTurnModel[] = [
   {
     turnId: 't-1',

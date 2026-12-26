@@ -225,20 +225,13 @@ export function nodeResources({
           sessionId: input.origin.sessionId
         }
         const config = resolveBotDelegation(defaults?.list() ?? [], targetBot)
-        // Ordinary Bot delegation uses the target Bot's own default. Paired task
-        // launches honor the task's configured safety or native launch mode.
-        if (input.nativeLaunchMode && input.origin.botId !== 'harbor-task') {
-          throw Error('仅任务委派支持指定原厂启动模式')
+        const taskLaunch = input.origin.botId === 'harbor-task'
+        if (input.nativeLaunchMode || (taskLaunch && input.safetyMode)) {
+          throw Error('跨主机委派继承目标 Bot 权限，请清除旧任务的权限覆盖后重试')
         }
-        const fallbackSafetyMode = config.explicitTier ? config.tier : undefined
-        const effectiveSafetyMode =
-          input.origin.botId === 'harbor-task'
-            ? (input.safetyMode ?? fallbackSafetyMode)
-            : fallbackSafetyMode
-        const effectiveNativeMode =
-          input.origin.botId === 'harbor-task'
-            ? (input.nativeLaunchMode ?? (input.safetyMode ? undefined : config.nativeLaunchMode))
-            : config.nativeLaunchMode
+        if (input.automated && !taskLaunch) throw Error('自动化标记仅适用于任务派发')
+        const effectiveSafetyMode = config.explicitTier ? config.tier : undefined
+        const effectiveNativeMode = config.nativeLaunchMode
         const reserved = input.reservedSessionId
         if (reserved) {
           if (starting.has(reserved)) {
@@ -272,6 +265,7 @@ export function nodeResources({
             initialPrompt: input.prompt,
             botId: targetBot.botId,
             createdByBotId: null,
+            ...(input.automated ? { automated: true } : {}),
             createdBySessionId: null,
             ...(effectiveNativeMode
               ? { nativeLaunchMode: effectiveNativeMode }

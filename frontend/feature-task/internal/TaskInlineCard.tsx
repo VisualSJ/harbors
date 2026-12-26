@@ -1,10 +1,10 @@
+import { TaskCompletionButton } from './TaskCompletionButton.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   isRecurringSchedule,
   resourceHost,
   taskOperation,
   type DaemonAutostartResult,
-  type PermissionTier,
   type TaskCommand,
   type TaskRecurrence,
   type TaskRecord,
@@ -22,18 +22,19 @@ import {
   FileTextIcon,
   FlagIcon,
   LayersIcon,
+  ListItem,
   PauseIcon,
   PlayIcon,
   PlusIcon,
   ActionSurface,
   RepeatIcon,
   SearchIcon,
-  ShieldIcon,
   StarIcon,
   StatusDot,
   TagIcon,
   TaskIcon,
   Tooltip,
+  useUnloadProtection,
   useI18n
 } from '../../design-system/index.js'
 import { DueDatePopover, PlannedDatePopover } from './TaskDatePopover.js'
@@ -50,10 +51,8 @@ import {
   formatTaskHistoryAuthor,
   parseChecklist,
   resolveLinkedSessions,
-  safetyModeShortLabel,
   serializeChecklist,
   statusLabel,
-  taskLaunchSafetyOptions,
   taskSessionIds,
   type ChecklistItem,
   type TaskLinkedSessionOption
@@ -65,8 +64,6 @@ export interface TaskAssigneeChoice {
   readonly icon?: string | null
   readonly seed?: string
   readonly agentKind?: string | null
-  readonly supportedSafetyModes?: readonly PermissionTier[]
-  readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[]
 }
 
 export interface TaskBlockerChoice {
@@ -84,8 +81,6 @@ export interface InlineCreateInitial {
   readonly tags?: readonly string[]
   readonly depends?: readonly string[]
   readonly assigneeBotId?: string | null
-  readonly launchSafetyMode?: PermissionTier | null
-  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string } | null
   readonly sessionIds?: readonly string[]
   readonly priority?: number
   readonly parent?: string | null
@@ -165,9 +160,6 @@ export function TaskInlineCreateCard({
   const [depends, setDepends] = useState<string[]>(() => [...(initial.depends ?? [])])
   const [tagDraft, setTagDraft] = useState('')
   const [assigneeBotId, setAssigneeBotId] = useState<string | null>(initial.assigneeBotId ?? null)
-  const [launchSafetyMode, setLaunchSafetyMode] = useState<string | null>(
-    initial.nativeLaunchMode ? `@native:${initial.nativeLaunchMode.value}` : initial.launchSafetyMode ?? null
-  )
   const [sessionIds, setSessionIds] = useState<string[]>(() => [...(initial.sessionIds ?? [])])
   const [pendingNewSession, setPendingNewSession] = useState<{
     readonly targetType: 'bot' | 'project' | 'terminal'
@@ -177,8 +169,13 @@ export function TaskInlineCreateCard({
   const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraftValue>({ tier: 'none' })
   const [tagOpen, setTagOpen] = useState(false)
   const [botOpen, setBotOpen] = useState(false)
-  const [safetyOpen, setSafetyOpen] = useState(false)
 
+  useUnloadProtection(Boolean(
+    title || description || tagDraft || items.length || tags.length || depends.length || due ||
+    sessionIds.length || pendingNewSession || scheduleDraft.tier !== 'none' || busy ||
+    planned !== (initial.planned ?? null) || priority !== (initial.priority ?? 2) ||
+    assigneeBotId !== (initial.assigneeBotId ?? null)
+  ))
   const isRecurringDraft = scheduleDraft.tier === 'recurring'
   const draftTaskSchedule: TaskSchedule | undefined =
     scheduleDraft.tier === 'once'
@@ -215,32 +212,16 @@ export function TaskInlineCreateCard({
       tags,
       ...(!isRecurringDraft && depends.length ? { depends } : {}),
       assigneeBotId,
-      ...(assigneeBotId && launchSafetyMode?.startsWith('@native:')
-        ? {
-            nativeLaunchMode: {
-              agent: assignees.find((a) => a.id === assigneeBotId)?.agentKind ?? '',
-              value: launchSafetyMode.slice(8)
-            }
-          }
-        : assigneeBotId && launchSafetyMode
-          ? { launchSafetyMode: launchSafetyMode as PermissionTier }
-          : {}),
       ...(sessionIds.length ? { sessionIds } : {}),
       priority,
       parent: isRecurringDraft ? null : (initial.parent ?? null)
     }
   }
 
-  function buildSchedule(fields: NonNullable<TaskCommand['fields']>): CreateScheduleInput | undefined {
+  function buildSchedule(): CreateScheduleInput | undefined {
     if (scheduleDraft.tier === 'none') return undefined
     if (scheduleDraft.tier === 'once') return { at: scheduleDraft.at }
-    return {
-      recurrence: {
-        ...scheduleDraft.recurrence,
-        ...(fields.nativeLaunchMode ? { nativeLaunchMode: fields.nativeLaunchMode } : {}),
-        ...(fields.launchSafetyMode ? { launchSafetyMode: fields.launchSafetyMode } : {})
-      }
-    }
+    return { recurrence: scheduleDraft.recurrence }
   }
 
   const submitting = useRef(false)
@@ -258,7 +239,7 @@ export function TaskInlineCreateCard({
 
   async function create(clean: string, keepOpen: boolean, startImmediately: boolean) {
     const fields = buildFields(clean)
-    const schedule = buildSchedule(fields)
+    const schedule = buildSchedule()
     if (startImmediately && onCreateAndStart) {
       await onCreateAndStart(fields, schedule)
       return
@@ -509,7 +490,6 @@ export function TaskInlineCreateCard({
                   data-active={!assigneeBotId ? 'true' : undefined}
                   onClick={() => {
                     setAssigneeBotId(null)
-                    setLaunchSafetyMode(null)
                     setBotOpen(false)
                   }}
                 >
@@ -522,7 +502,6 @@ export function TaskInlineCreateCard({
                     className="task-popover-preset"
                     data-active={assigneeBotId === a.id ? 'true' : undefined}
                     onClick={() => {
-                      if (a.id !== assigneeBotId) setLaunchSafetyMode(null)
                       setAssigneeBotId(a.id)
                       setBotOpen(false)
                     }}
@@ -531,54 +510,6 @@ export function TaskInlineCreateCard({
                     <span>{a.name}</span>
                   </v-button>
                 ))}
-              </div>
-            </ActionSurface>
-          )}
-
-          {assigneeBotId && (
-            <ActionSurface
-              open={safetyOpen}
-              onOpenChange={setSafetyOpen}
-              className="task-bot-popover"
-              tooltip={l('启动权限档位（模型与思考强度默认继承 Bot）', 'Launch permission (model & effort inherit Bot)')}
-              trigger={
-                <v-button
-                  type="button"
-                  className="task-attr-chip"
-                  data-active={!!launchSafetyMode ? 'true' : undefined}
-                  aria-label={l('启动权限档位', 'Launch permission')}
-                >
-                  <ShieldIcon size={13} />
-                  <span>
-                    {launchSafetyMode
-                      ? launchSafetyMode.startsWith('@native:')
-                        ? taskLaunchSafetyOptions(assignees.find((a) => a.id === assigneeBotId)).find(
-                            (option) => option.value === launchSafetyMode
-                          )?.en ?? launchSafetyMode.slice(8)
-                        : safetyModeShortLabel(launchSafetyMode as PermissionTier, locale)
-                      : l('权限档位', 'Permission')}
-                  </span>
-                </v-button>
-              }
-            >
-              <div className="task-popover-presets">
-                {taskLaunchSafetyOptions(assignees.find((a) => a.id === assigneeBotId)).map((opt) => {
-                  const val = opt.value === 'inherit' ? null : opt.value
-                  return (
-                    <v-button
-                      type="button"
-                      key={opt.value}
-                      className="task-popover-preset"
-                      data-active={launchSafetyMode === val ? 'true' : undefined}
-                      onClick={() => {
-                        setLaunchSafetyMode(val)
-                        setSafetyOpen(false)
-                      }}
-                    >
-                      <span>{l(opt.zh, opt.en)}</span>
-                    </v-button>
-                  )
-                })}
               </div>
             </ActionSurface>
           )}
@@ -768,6 +699,7 @@ function extractDescriptionLinks(text: string): { readonly url: string; readonly
 export function TaskInlineEditCard({
   task,
   drafts,
+  onDraftChange,
   today,
   assignees = [],
   workspaces = [],
@@ -803,6 +735,7 @@ export function TaskInlineEditCard({
 }: {
   task: TaskRecord & { host?: string }
   drafts?: Map<string, EditDraft>
+  onDraftChange?: () => void
   today: string
   assignees?: readonly TaskAssigneeChoice[]
   workspaces?: readonly TaskSessionCreateTarget[]
@@ -846,6 +779,7 @@ export function TaskInlineEditCard({
     drafts?.set(key, next)
     setDraft(next)
   }
+  useEffect(() => { onDraftChange?.() }, [draft, onDraftChange])
   const title = draft.title ?? task.title
   const description = draft.description ?? task.description
   const items = draft.items ?? parseChecklist(task.acceptance)
@@ -857,7 +791,6 @@ export function TaskInlineEditCard({
   const [checklistFocusReq, setChecklistFocusReq] = useState(0)
   const [tagOpen, setTagOpen] = useState(false)
   const [botOpen, setBotOpen] = useState(false)
-  const [safetyOpen, setSafetyOpen] = useState(false)
 
   // A refresh can acknowledge one field while the next one is already being typed.
   useEffect(() => {
@@ -921,7 +854,6 @@ export function TaskInlineEditCard({
     await onCreateSession(targetType, targetId)
   }
 
-  const isDone = task.status === 'done' || task.status === 'cancelled'
   const isRule = isRecurringSchedule(task.schedule)
   const canRunNow = task.status !== 'in_progress' && !task.activeCycleRunId && task.missedScheduleAtMs === undefined
   const dueInfo = !isRule && task.due != null ? formatShortDue(task.due, today, locale) : undefined
@@ -930,7 +862,15 @@ export function TaskInlineEditCard({
   const assignedLabel = task.assigneeBotId ? (botName?.(task.assigneeBotId) ?? task.assigneeBotId) : undefined
   const isRemoteAssignee = Boolean(task.assigneeBotId && resourceHost(task.assigneeBotId))
   const mergedTags = Array.from(new Set([...knownTags, ...task.tags]))
+  const pending = task.pendingLaunchOverride
+  const once = pending && ('safetyMode' in pending ? pending.safetyMode
+    : 'nativeLaunchMode' in pending ? pending.nativeLaunchMode?.value : l('Bot 默认', 'Bot defaults'))
+  const rule = task.nativeLaunchMode?.value ?? task.launchSafetyMode ??
+    task.schedule?.recurrence?.nativeLaunchMode?.value ?? task.schedule?.recurrence?.launchSafetyMode
+  const legacyPermission = [rule, once && l('本次 ' + once, 'This run ' + once)].filter(Boolean).join(' · ')
   const linkedIds = taskSessionIds(task)
+  const dispatching = !!task.activeLaunchId || (task.status === 'in_progress' && !!task.assigneeBotId &&
+    !task.launchError && !task.schedule && (!linkedIds.length || task.dispatchRequestedAtMs !== undefined))
   const canChangeBot =
     linkedIds.length === 0 || (isRule && task.status === 'todo' && !task.activeCycleRunId)
   const resolvedSessions = resolveLinkedSessions(task, {
@@ -941,14 +881,6 @@ export function TaskInlineEditCard({
   })
   const willLaunchBot = Boolean(task.assigneeBotId && (linkedIds.length === 0 || isRule))
   const descriptionLinks = extractDescriptionLinks(description)
-  const checkTooltip = isDone
-    ? l('重新打开', 'Reopen')
-    : blocked
-      ? l('等待前置任务完成', 'Waiting on prerequisites')
-      : isRule
-        ? l('完成本期', 'Complete this cycle')
-        : l('标记完成', 'Mark done')
-
   return (
     <div
       className="task-inline-card task-inline-card--expanded"
@@ -964,6 +896,18 @@ export function TaskInlineEditCard({
       }}
     >
       {error && <Banner variant="danger">{error}</Banner>}
+      {legacyPermission && (
+        <Banner variant="warning">
+          {l('旧版任务权限', 'Legacy task permissions')} · {legacyPermission}
+          {dispatching
+            ? l('。正在派发，请等待派发结束或退回待办后再调整。', '. Dispatch in progress. Wait or move the task back to To Do.')
+            : editable && (
+              <v-button size="sm" disabled={busy} onClick={() => void saveFieldsWithFlush({ launchSafetyMode: null, nativeLaunchMode: null })}>
+                {l('改用 Bot 默认权限', 'Use Bot defaults')}
+              </v-button>
+            )}
+        </Banner>
+      )}
       {task.missedScheduleAtMs !== undefined && task.status === 'todo' && (
         <Banner variant="warning">
           {formatMissedTime(task.missedScheduleAtMs, locale)}{' '}
@@ -994,19 +938,8 @@ export function TaskInlineEditCard({
       )}
 
       <div className="task-inline-card__head">
-        <Tooltip content={checkTooltip}>
-          <v-button
-            type="button"
-            className="task-checkbox"
-            data-checked={isDone ? 'true' : undefined}
-            data-blocked={(!isDone && blocked) ? 'true' : undefined}
-            disabled={!editable || (!isDone && blocked)}
-            aria-label={checkTooltip + ' ' + task.title}
-            onClick={() => void flushTextIfChanged().then(saved => { if (saved) onToggleComplete() })}
-          >
-            {isDone && <CheckIcon size={11} strokeWidth={3} />}
-          </v-button>
-        </Tooltip>
+        <TaskCompletionButton task={task} blocked={!!blocked} disabled={!editable || !!busy}
+          onToggle={() => void flushTextIfChanged().then(saved => { if (saved) onToggleComplete() })} />
         <textarea rows={1}
           className="task-inline-card__title"
           aria-label={l('任务标题', 'Task title')}
@@ -1246,62 +1179,6 @@ export function TaskInlineEditCard({
                 </div>
               </ActionSurface>
             ))}
-
-          {!!task.assigneeBotId && editable && (
-            <ActionSurface
-              open={safetyOpen}
-              onOpenChange={setSafetyOpen}
-              className="task-bot-popover"
-              tooltip={l('启动权限档位（模型与思考强度默认继承 Bot）', 'Launch permission (model & effort inherit Bot)')}
-              trigger={
-                <v-button
-                  type="button"
-                  className="task-attr-chip"
-                  data-active={!!task.launchSafetyMode || !!task.nativeLaunchMode ? 'true' : undefined}
-                  aria-label={l('启动权限档位', 'Launch permission')}
-                >
-                  <ShieldIcon size={13} />
-                  <span>
-                    {task.nativeLaunchMode
-                      ? taskLaunchSafetyOptions(assignees.find((a) => a.id === task.assigneeBotId)).find(
-                          (option) => option.value === `@native:${task.nativeLaunchMode!.value}`
-                        )?.en ?? task.nativeLaunchMode.value
-                      : task.launchSafetyMode
-                        ? safetyModeShortLabel(task.launchSafetyMode, locale)
-                        : l('权限档位', 'Permission')}
-                  </span>
-                </v-button>
-              }
-            >
-              <div className="task-popover-presets">
-                {taskLaunchSafetyOptions(assignees.find((a) => a.id === task.assigneeBotId)).map((opt) => {
-                  const val = opt.value === 'inherit' ? null : opt.value
-                  const activeOpt =
-                    (task.nativeLaunchMode ? `@native:${task.nativeLaunchMode.value}` : task.launchSafetyMode ?? null) ===
-                    val
-                  return (
-                    <v-button
-                      type="button"
-                      key={opt.value}
-                      className="task-popover-preset"
-                      data-active={activeOpt ? 'true' : undefined}
-                      onClick={() => {
-                        const agent = assignees.find((a) => a.id === task.assigneeBotId)?.agentKind
-                        void saveFieldsWithFlush(
-                          val?.startsWith('@native:') && agent
-                            ? { launchSafetyMode: null, nativeLaunchMode: { agent, value: val.slice(8) } }
-                            : { launchSafetyMode: val as PermissionTier | null, nativeLaunchMode: null }
-                        )
-                        setSafetyOpen(false)
-                      }}
-                    >
-                      <span>{l(opt.zh, opt.en)}</span>
-                    </v-button>
-                  )
-                })}
-              </div>
-            </ActionSurface>
-          )}
 
           {busy && <small role="status">{l('正在保存…', 'Saving…')}</small>}
           {!busy && getDirtyTextFields() && (
@@ -1625,7 +1502,7 @@ function TaskDependenciesSection({
           </div>
         )}
       </div>
-      <div className="task-session-list__rows">
+      <ul className="task-session-list__rows">
         {depends.map((depId) => {
           const info = candidateMap.get(depId)
           const depTitle = info?.title ?? `#${depId}`
@@ -1641,37 +1518,19 @@ function TaskDependenciesSection({
                 ? `${l('等待完成', 'Waiting')} · ${statusLabel({ status: info.status }, locale)}`
                 : l('等待完成', 'Waiting')
           return (
-            <div
+            <ListItem
               key={depId}
               className="task-session-item"
+              data-done={isDone || undefined}
               data-heat={isWaiting ? 'warning' : undefined}
-            >
-              <v-button
-                type="button"
-                className="task-session-item__main"
-                disabled={!onOpenDependency || !info}
-                onClick={() => {
-                  if (info && onOpenDependency) onOpenDependency(depId)
-                }}
-              >
-                <span className="task-session-item__top">
-                  <StatusDot tone={tone} pulse={tone === 'running'} />
-                  <span
-                    className="task-session-item__name"
-                    data-done={isDone || undefined}
-                    title={depTitle}
-                  >
-                    {depTitle}
-                  </span>
-                  <span
-                    className="task-session-item__state"
-                    data-heat={isWaiting ? 'warning' : undefined}
-                  >
-                    {stateText}
-                  </span>
-                </span>
-              </v-button>
-              {editable && (
+              disabled={!onOpenDependency || !info}
+              onOpen={() => onOpenDependency?.(depId)}
+              icon={<StatusDot tone={tone} pulse={tone === 'running'} />}
+              title={depTitle}
+              status={<span className="task-session-item__state" data-heat={isWaiting ? 'warning' : undefined}>
+                {stateText}
+              </span>}
+              actions={editable && (
                 <Tooltip content={l('移除前置依赖', 'Remove prerequisite')}>
                   <v-button
                     type="button"
@@ -1684,10 +1543,10 @@ function TaskDependenciesSection({
                   </v-button>
                 </Tooltip>
               )}
-            </div>
+            />
           )
         })}
-      </div>
+      </ul>
     </section>
   )
 }

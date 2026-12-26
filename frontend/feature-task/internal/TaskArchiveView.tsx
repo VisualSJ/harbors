@@ -83,6 +83,7 @@ export interface TaskArchiveViewProps {
   readonly hostBadge?: (host: string) => HostBadgeMeta
   readonly readOnly?: (host: string) => boolean
   readonly busy?: boolean
+  readonly onOpenSyncLog: () => void
   readonly onOpenTask: (task: HostedTask) => void
   readonly onReopen: (task: HostedTask) => void
   readonly onArchive: (task: HostedTask) => void
@@ -104,6 +105,7 @@ export function TaskArchiveView({
   hostBadge,
   readOnly,
   busy = false,
+  onOpenSyncLog,
   onOpenTask,
   onReopen,
   onArchive,
@@ -358,6 +360,9 @@ export function TaskArchiveView({
             ))}
           </div>
 
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={onOpenSyncLog}>
+            {l('同步与合并记录', 'Sync & merge log')}
+          </v-button>
           {state.segment === 'unarchived' && writableCount > 0 && (
             <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"

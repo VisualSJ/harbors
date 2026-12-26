@@ -89,13 +89,13 @@ it('restores a pending launch but never redispatches a linked session on undo', 
     at: Date.now() + 60000,
     minutes: 60
   })
-  const run = tasks.command({ action: 'runNow', id, runNowSafetyMode: 'plan' })
+  const run = tasks.command({ action: 'runNow', id })
   tasks.command({ action: 'complete', id })
   const restored = tasks.command({ action: 'reopen', id })
   expect(tasks.readyForBot()[0]).toMatchObject({
     activeLaunchId: run.activeLaunchId,
-    pendingLaunchOverride: { safetyMode: 'plan' }
   })
+  expect(tasks.readyForBot()[0]?.pendingLaunchOverride).toBeUndefined()
   expect(
     tasks.linkSession(id, restored.version, 'session', undefined, 'bot', run.activeLaunchId)
   ).toBeDefined()

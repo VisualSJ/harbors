@@ -127,6 +127,7 @@ export interface SessionRecord {
     configSeq?: number
     model?: string
     effort?: string
+    codexNetwork?: import('./defaults.js').CodexNetwork
     safetyMode?: PermissionTier
     nativeLaunchMode?: string
     runtimeNativeMode?: string

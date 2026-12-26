@@ -2184,3 +2184,23 @@
     .hb-side-drawer__backdrop[data-state='open'] { opacity: 0; }
   }
 }
+
+.hb-chat__permission-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 60px;
+  max-width: 180px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--chat-text-2xs);
+  cursor: help;
+}
+.hb-chat__permission-info svg { flex-shrink: 0; }
+.hb-chat__permission-info span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hb-chat__permission-info[data-warning] { border-color: var(--warning-border); background: var(--warning-bg); }
+.hb-chat__permission-detail { max-width: min(275px, 76vw); padding: 10px 12px; font-size: var(--font-size-body); }

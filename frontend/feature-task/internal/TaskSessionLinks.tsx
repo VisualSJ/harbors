@@ -4,6 +4,7 @@ import {
   CheckIcon,
   CloseIcon,
   LinkIcon,
+  ListItem,
   PlusIcon,
   ActionSurface,
   ScopeIcon,
@@ -389,34 +390,32 @@ export function TaskLinkedSessionsList({
       </div>
 
       {totalCount > 0 && (
-        <div className="task-session-list__rows">
+        <ul className="task-session-list__rows">
           {pendingNewSession && (
-            <div className="task-session-item" data-pending-new="true">
-              <div className="task-session-item__main">
-                <span className="task-session-item__top">
-                  <span className="task-session-item__kind">
-                    <SessionKindIcon kind={pendingNewSession.kind} size={15} />
-                  </span>
-                  <span className="task-session-item__name">{pendingNewSession.label}</span>
-                  <span className="task-session-item__state">
-                    {pendingNewSession.kind === 'terminal'
-                      ? l('保存后新建并关联终端', 'Create & link terminal on save')
-                      : l('保存后新建并关联对话', 'Create & link chat on save')}
-                  </span>
-                </span>
-              </div>
-              <Tooltip content={l('取消待新建会话', 'Clear pending new session')}>
-                <v-button
-                  type="button"
-                  className="task-session-item__unlink"
-                  disabled={busy}
-                  aria-label={l('取消待新建会话', 'Clear pending new session')}
-                  onClick={pendingNewSession.onClear}
-                >
-                  <CloseIcon size={12} />
-                </v-button>
-              </Tooltip>
-            </div>
+            <ListItem
+              className="task-session-item"
+              data-pending-new="true"
+              icon={<SessionKindIcon kind={pendingNewSession.kind} size={15} />}
+              title={pendingNewSession.label}
+              status={<span className="task-session-item__state">
+                {pendingNewSession.kind === 'terminal'
+                  ? l('保存后新建并关联终端', 'Create & link terminal on save')
+                  : l('保存后新建并关联对话', 'Create & link chat on save')}
+              </span>}
+              actions={
+                <Tooltip content={l('取消待新建会话', 'Clear pending new session')}>
+                  <v-button
+                    type="button"
+                    className="task-session-item__unlink"
+                    disabled={busy}
+                    aria-label={l('取消待新建会话', 'Clear pending new session')}
+                    onClick={pendingNewSession.onClear}
+                  >
+                    <CloseIcon size={12} />
+                  </v-button>
+                </Tooltip>
+              }
+            />
           )}
           {items.map((item) => {
             const displayHead =
@@ -425,69 +424,57 @@ export function TaskLinkedSessionsList({
                 : item.scopeName || item.title
             const cleanPreview = item.mirror.preview ? stripInlineMarkdown(item.mirror.preview) : ''
             return (
-              <div
+              <ListItem
                 key={item.id}
                 className="task-session-item"
                 data-heat={item.heat}
                 data-closed={item.isClosed || undefined}
-              >
-                <v-button
-                  type="button"
-                  className="task-session-item__main"
-                  data-task-target={'session:' + item.id}
-                  disabled={!onOpenSession || item.isClosed}
-                  onClick={() => {
-                    if (!item.isClosed) onOpenSession?.(item.id)
-                  }}
-                >
-                  <span className="task-session-item__top">
-                    <StatusIcon tone={item.tone} pulse={item.pulse} title={item.stateText}>
-                      <SessionKindIcon kind={item.kind} size={15} />
-                    </StatusIcon>
-                    <span className="task-session-item__name" title={displayHead}>
-                      {displayHead}
-                    </span>
-                    <span className="task-session-item__state" data-heat={item.heat}>
-                      {item.stateText}
-                    </span>
-                  </span>
-                  {cleanPreview && (
-                    <span className="task-session-item__preview" title={cleanPreview}>
-                      {cleanPreview}
-                    </span>
-                  )}
-                </v-button>
-                {editable && onSendToSession && item.kind !== 'terminal' && !item.isRemoteOffline && !item.isClosed && (
-                  <Tooltip content={l('将当前任务标题与描述发送到该会话', 'Send task details to this session')}>
-                    <v-button
-                      type="button"
-                      className="task-session-item__send"
-                      disabled={busy}
-                      aria-label={l('发送任务内容到 ', 'Send task to ') + displayHead}
-                      onClick={() => onSendToSession(item.id)}
-                    >
-                      <ArrowUpIcon size={11} aria-hidden />
-                      <span>{l('发送任务', 'Send task')}</span>
-                    </v-button>
-                  </Tooltip>
+                buttonData={{ 'data-task-target': 'session:' + item.id }}
+                disabled={!onOpenSession || item.isClosed}
+                onOpen={() => onOpenSession?.(item.id)}
+                icon={
+                  <StatusIcon tone={item.tone} pulse={item.pulse} title={item.stateText}>
+                    <SessionKindIcon kind={item.kind} size={15} />
+                  </StatusIcon>
+                }
+                title={displayHead}
+                status={<span className="task-session-item__state" data-heat={item.heat}>{item.stateText}</span>}
+                summary={cleanPreview}
+                actions={editable && (
+                  <>
+                    {onSendToSession && item.kind !== 'terminal' && !item.isRemoteOffline && !item.isClosed && (
+                      <Tooltip content={l('将当前任务标题与描述发送到该会话', 'Send task details to this session')}>
+                        <v-button
+                          type="button"
+                          className="task-session-item__send"
+                          disabled={busy}
+                          aria-label={l('发送任务内容到 ', 'Send task to ') + displayHead}
+                          onClick={() => onSendToSession(item.id)}
+                        >
+                          <ArrowUpIcon size={11} aria-hidden />
+                          <span>{l('发送任务', 'Send task')}</span>
+                        </v-button>
+                      </Tooltip>
+                    )}
+                    {onUnlink && (
+                      <Tooltip content={l('解除关联（不删除原会话）', 'Unlink (keeps original session)')}>
+                        <v-button
+                          type="button"
+                          className="task-session-item__unlink"
+                          disabled={busy}
+                          aria-label={l('解除关联 ', 'Unlink ') + displayHead}
+                          onClick={() => onUnlink(item.id)}
+                        >
+                          <CloseIcon size={12} />
+                        </v-button>
+                      </Tooltip>
+                    )}
+                  </>
                 )}
-                {editable && onUnlink && (
-                  <Tooltip content={l('解除关联（不删除原会话）', 'Unlink (keeps original session)')}>
-                    <v-button
-                      type="button"
-                      className="task-session-item__unlink"
-                      disabled={busy}
-                      aria-label={l('解除关联 ', 'Unlink ') + displayHead}
-                      onClick={() => onUnlink(item.id)}
-                    >
-                      <CloseIcon size={12} />
-                    </v-button>
-                  </Tooltip>
-                )}
-              </div>
+              />
             )
           })}
-        </div>
+        </ul>
       )}
     </section>
   )

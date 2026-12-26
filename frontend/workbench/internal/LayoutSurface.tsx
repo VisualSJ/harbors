@@ -50,6 +50,7 @@ export function LayoutSurface({
     const isEnded = dot?.tone === 'muted'
     const caption = dot ? name.trim().split(/[。！？\n]|[.!?](?=\s|$)/, 1)[0] || name : name
     const allMenuItems = menuItems?.(active) ?? []
+    const singleAction = allMenuItems.length === 1 ? allMenuItems[0] : undefined
 
     return (
       <div key={group.id} className="hb-dock-bar" data-focused="true">
@@ -77,7 +78,12 @@ export function LayoutSurface({
         <div className="hb-dock-bar__right">
           {actions?.(active)}
           <div className="hb-dock-bar__slot" ref={setSlot} />
-          {allMenuItems.length > 0 && (
+          {singleAction ? (
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
+              disabled={singleAction.disabled} onClick={singleAction.onSelect}>
+              {singleAction.label}
+            </v-button>
+          ) : allMenuItems.length > 1 && (
             <DropdownMenu
               trigger={
                 <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={t('layout.tabActions')} title={t('layout.tabActions')}>

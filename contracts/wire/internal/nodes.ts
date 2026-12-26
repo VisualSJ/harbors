@@ -127,6 +127,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
       afterSeq: z.number().int().nonnegative().safe().optional(),
       title: z.string().max(160).optional(),
       prompt: z.string().trim().min(1).max(16000).optional(),
+      automated: z.boolean().optional(),
       safetyMode: TaskRecurrenceSafetySchema.optional(),
       nativeLaunchMode: NativeLaunchModeSchema.optional(),
       origin: z

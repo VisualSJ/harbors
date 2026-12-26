@@ -4,48 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
-import { AllSessions } from '../../../../frontend/feature-task/internal/AllSessions.js'
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
-
-it('resets dependent session filters on host change and only opens an offline archived row', async () => {
-  const el = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(el)
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  onTestFinished(() => {
-    act(() => root.unmount())
-    el.remove()
-    vi.unstubAllGlobals()
-  })
-  const open = vi.fn()
-  const sessions = ['home', 'away', 'history'].map((id, index) => ({
-    id, host: index ? 'peer' : '', title: id, scopeName: 'Scope', kind: 'project' as const,
-    project: { id: 'p-' + id, name: id }, bot: { id: 'b-' + id, name: id },
-    mirror: { state: 'idle' as const }, updatedAtMs: 1, archived: id === 'history'
-  }))
-  await act(async () => root.render(
-    <AllSessions sessions={sessions} open={open} hostName={host => host || 'Home'} offline={host => host === 'peer'} />
-  ))
-  const filters = el.querySelectorAll('v-select')
-  expect(filters).toHaveLength(5)
-  const select = (index: number, value: string) => act(async () => {
-    filters[index]!.dispatchEvent(new CustomEvent('change', { detail: { value } }))
-  })
-  await select(1, 'b-home')
-  await select(2, 'p-home')
-  expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(1)
-  await select(0, 'peer')
-  expect([...filters].map(field => field.value)).toEqual(['peer', '*', '*', '*', '*'])
-  const [active, archived] = el.querySelectorAll<HTMLElementTagNameMap['v-button']>('.task-session-list__row')
-  expect(active!.disabled).toBe(true)
-  expect(archived!.disabled).toBe(false)
-  await act(async () => active!.click())
-  expect(open).not.toHaveBeenCalled()
-  await select(3, 'idle')
-  await select(4, 'archived')
-  expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(1)
-  await act(async () => archived!.click())
-  expect(open).toHaveBeenCalledExactlyOnceWith('history')
-})
 
 it('groups open tasks into In Progress, Scheduled, and To Do with collapsible headers and bottom Completed fold with pagination', async () => {
   const now = Date.now()
@@ -118,15 +77,23 @@ it('groups open tasks into In Progress, Scheduled, and To Do with collapsible he
   // Urgent overdue task shows urgent flag icon
   expect(el.querySelector('[data-group="in_progress"] .task-icon--urgent')).not.toBeNull()
 
-  // Clicking top group header collapses/expands the section
+  // The toggle keeps its accessible relationship while the list is unmounted.
+  const upcomingToggle = el.querySelector('[data-group="upcoming"] .task-tree__group-toggle')!
+  const panel = el.querySelector('[data-group="upcoming"] .hb-disclosure__panel')!
+  expect(upcomingToggle.getAttribute('aria-controls')).toBe(panel.id)
   await click('[data-group="upcoming"] .task-tree__group-toggle')
+  expect(upcomingToggle.getAttribute('aria-expanded')).toBe('false')
+  expect(panel.hasAttribute('inert')).toBe(true)
   expect(el.querySelectorAll('[data-group="upcoming"] .task-tree__node')).toHaveLength(0)
   await click('[data-group="upcoming"] .task-tree__group-toggle')
+  expect(upcomingToggle.getAttribute('aria-expanded')).toBe('true')
+  expect(panel.hasAttribute('inert')).toBe(false)
   expect(el.querySelectorAll('[data-group="upcoming"] .task-tree__node')).toHaveLength(1)
 
   // Bottom fixed entry bar replaces legacy inline folds; opens full-width All tasks view
   expect(el.querySelector('.task-tree__folds')).toBeNull()
-  expect(el.querySelector('[data-archive-entry="true"] .task-tree__archive-count')?.textContent).toBe('28')
+  expect(el.querySelector('.task-tree [data-archive-entry]')).toBeNull()
+  expect(el.querySelector('.hb-sidebar-footer [data-archive-entry="true"]')?.textContent).toMatch(/^(全部任务|All tasks)$/)
   expect(el.querySelector('[data-archive-quick="true"]')).toBeNull()
 
   await click('[data-archive-entry="true"]')
@@ -360,21 +327,9 @@ it('shows tasks and multi-host sessions directly in the left tree, isolates chec
   ])
   expect(el.querySelector('.task-editor .task-inline-card__title')).toBeTruthy()
 
-  await click('[data-sessions-entry]')
-  expect(el.querySelector('[data-sessions-entry]')?.getAttribute('data-active')).toBe('true')
-  expect(el.querySelector('[data-sessions-entry]')?.getAttribute('aria-current')).toBe('page')
-  expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(3)
-  const search = el.querySelector<HTMLElementTagNameMap['v-input']>('.task-session-list v-input')!
-    .shadowRoot!.querySelector('input')!
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Archived chat')
-    search.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  expect(el.querySelectorAll('.task-session-list__row')).toHaveLength(1)
-  await click('.task-session-list__row')
-  expect(open).toHaveBeenCalledExactlyOnceWith('archive')
+  expect(el.querySelector('[data-sessions-entry]')).toBeNull()
   await click('[data-archive-entry]')
-  expect(el.querySelector('.task-session-list')).toBeNull()
+  expect(el.querySelector('.task-topbar-actions')).toBeNull()
 
   // Clicking a session in the left tree opens that session directly
   await act(async () => treeSessions[1]!.click())
@@ -497,24 +452,27 @@ it('retains failed edits across task switches and supports Logbook completed/arc
   await click('.task-tree [data-task-id=":b"]')
   expect(el.querySelector<HTMLTextAreaElement>('.task-editor .task-inline-card__title')?.value).toBe('Retry later')
 
-  // Left sidebar shows compact bottom All tasks entry (2 total: 1 unarchived + 1 archived)
+  // Left sidebar shows the All tasks entry without a count
   expect(el.querySelector('.task-tree__folds')).toBeNull()
-  expect(el.querySelector('[data-archive-entry="true"] .task-tree__archive-count')?.textContent).toBe('4')
+  expect(el.querySelector('[data-archive-entry="true"]')?.textContent).toMatch(/^(全部任务|All tasks)$/)
   await click('[data-archive-entry="true"]')
   expect(el.querySelector('[data-segment="all"][data-active="true"]')).not.toBeNull()
   await click('[data-archive-task-id=":done-1"]')
   expect(el.querySelector<HTMLTextAreaElement>('.task-editor .task-inline-card__title')?.value).toBe('Finished item')
 
-  // Topbar `··· -> Archived tasks…` opens the full-width archive view directly on the Archived segment
-  const menuTrigger = el.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="视图与搜索"], :is(button, v-button)[aria-label="View & search"]')!
+  // Navigation belongs to the task explorer, not the selected task.
+  const menuTrigger = el.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="任务操作"], :is(button, v-button)[aria-label="Task actions"]')!
   await act(async () => {
     menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
     menuTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   })
-  const archMenuItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) =>
-    /已归档任务|Archived tasks/.test(m.textContent || '')
-  )!
-  await act(async () => archMenuItem.click())
+  const labels = Array.from(document.querySelectorAll('[role="menuitem"]'), item => item.textContent).join(' ')
+  expect(labels).toMatch(/复制当前任务|Duplicate task/)
+  expect(labels).not.toMatch(/已归档任务|Archived tasks|看板|Kanban|同步|Sync|搜索|Search|详情视图|Tasks & detail/)
+  await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  await click('[data-archive-entry]')
+  expect(el.querySelector('.task-archive__header')?.textContent).toMatch(/同步与合并记录|Sync & merge log/)
+  await click('[data-segment="archived"]')
   expect(el.querySelector('[data-segment="archived"][data-active="true"]')).not.toBeNull()
   await click('[data-archive-task-id=":arch-1"]')
   expect(el.querySelector<HTMLTextAreaElement>('.task-editor .task-inline-card__title')?.value).toBe('Archived item')

@@ -51,6 +51,7 @@ import {
   extractSentPromptHistory,
   filterBotContextMentions,
   filterComposerCommands,
+  isModeOption,
   isImeComposing,
   stepPromptHistory,
   toFileMentionItems,
@@ -69,7 +70,7 @@ function resolveConfigCategory(
   if (key === 'thought_level' || key === 'thinking' || key === 'reasoning_effort') {
     return 'thought_level'
   }
-  if (key === 'mode' || key === 'permission_mode' || key === 'approval_policy') return 'mode'
+  if (isModeOption(option)) return 'mode'
   return 'other'
 }
 
@@ -110,12 +111,14 @@ function localizeConfigChoiceDesc(
 
 function ComposerConfigBar({
   options,
+  permissionReason,
   loadingModels = false,
   disabled,
   updating,
   onChange,
   onSelectOpenChange
 }: {
+  readonly permissionReason?: string
   readonly options: readonly AgentConfigOption[]
   readonly loadingModels?: boolean
   readonly disabled: boolean
@@ -124,6 +127,7 @@ function ComposerConfigBar({
   readonly onSelectOpenChange?: (configId: string, open: boolean) => void
 }) {
   const t = useT()
+  const [permissionOpen, setPermissionOpen] = useState(false)
   const showLoadingModelPill =
     loadingModels && !options.some((option) => resolveConfigCategory(option) === 'model')
   if (options.length === 0 && !showLoadingModelPill) return null
@@ -164,6 +168,20 @@ function ComposerConfigBar({
         <SlidersIcon size={12} strokeWidth={1.75} />
       )
 
+    if (cat === 'mode' && permissionReason) {
+      const label = activeLabel || option.currentValue
+      return <ActionSurface key={option.id} side="top" align="end" open={permissionOpen}
+        onOpenChange={open => {
+          setPermissionOpen(open)
+          onSelectOpenChange?.(option.id, open)
+        }}
+        trigger={<v-button type="button" className="hb-chat__permission-info" title={permissionReason}
+          data-warning={isBypassSafety || undefined} aria-label={categoryLabel + ' · ' + label + ' · ' + permissionReason}>
+          {leadingIcon}<span>{label}</span>
+        </v-button>}>
+        <div className="hb-chat__permission-detail">{permissionReason}</div>
+      </ActionSurface>
+    }
     return (
       <v-select className={`hb-select hb-select--pill ${
           cat === 'model' ? 'hb-chat__config-select--model' : 'hb-chat__config-select--compact'
@@ -271,6 +289,7 @@ export interface ComposerDockProps {
   readonly busy: boolean
   readonly canSend: boolean
   readonly canInterrupt: boolean
+  readonly permissionReason?: string
   readonly canConfigure: boolean
   readonly canApprove: boolean
   readonly isExited: boolean
@@ -349,6 +368,7 @@ export function ComposerDock({
   canSend,
   canInterrupt,
   canConfigure,
+  permissionReason,
   canApprove,
   isExited,
   updatingConfig,
@@ -799,7 +819,7 @@ export function ComposerDock({
       !event.metaKey &&
       !event.altKey
     ) {
-      if (canConfigure && !updatingConfig) {
+      if (canConfigure && !updatingConfig && !permissionReason) {
         const cycled = cycleNextPermissionMode(configOptions)
         if (cycled) {
           event.preventDefault()
@@ -1244,7 +1264,8 @@ export function ComposerDock({
                     type="button"
                     className="hb-chat__compact-mode"
                     disabled={isExited}
-                    aria-label={t('chat.configCategoryMode')}
+                    title={permissionReason}
+                    aria-label={permissionReason ? compactModeLabel + ' · ' + permissionReason : t('chat.configCategoryMode')}
                     onClick={() => {
                       setComposerFocused(true)
                       textareaRef.current?.focus()
@@ -1293,6 +1314,7 @@ export function ComposerDock({
               {inlineConfig && (configOptions.length > 0 || loadingModels) ? (
                 <ComposerConfigBar
                   options={configOptions}
+                  permissionReason={permissionReason}
                   loadingModels={loadingModels}
                   disabled={!canConfigure}
                   updating={updatingConfig}
@@ -1314,7 +1336,7 @@ export function ComposerDock({
                         aria-label={t('chat.configToolbarAria')}
                         aria-expanded={String(configOpen)}
                         title={t('chat.configToolbarAria')}
-                        disabled={hasInteractiveConfig ? !canConfigure || updatingConfig : false}
+                        disabled={hasInteractiveConfig && updatingConfig}
                       >
                         <SlidersIcon size={14} aria-hidden />
                       </v-button>
@@ -1332,6 +1354,7 @@ export function ComposerDock({
                       {configOptions.length > 0 || loadingModels ? (
                         <ComposerConfigBar
                           options={configOptions}
+                          permissionReason={permissionReason}
                           loadingModels={loadingModels}
                           disabled={!canConfigure}
                           updating={updatingConfig}

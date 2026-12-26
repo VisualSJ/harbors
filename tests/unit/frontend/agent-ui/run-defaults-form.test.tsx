@@ -167,8 +167,9 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
         t('prefs.followPluginDefault', { plugin: 'Codex CLI', value: 'gpt-5-codex' })
       )
       const triggers = [...container.querySelectorAll<HTMLButtonElement>('.hb-select')]
-      // [0] = Agent, [1] = Model, [2] = Effort, [3] = Safety
-      expect(triggers).toHaveLength(4)
+      // [0] Agent, [1] Model, [2] Effort, [3] Safety, [4] Codex sandbox network
+      expect(triggers).toHaveLength(5)
+      expect(triggers[4]?.value).toBe('@inherit')
 
       // Override ONLY effort to 'xhigh' while Model remains on '@inherit'
       await act(async () => {

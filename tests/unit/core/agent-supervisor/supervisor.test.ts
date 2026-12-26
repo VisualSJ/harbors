@@ -548,6 +548,29 @@ describe('structured runtime ownership and session coordination', () => {
     sessionService.dispose()
   })
 
+  it('changes the next launch tier after switching back without waking or reusing the old permission', async () => {
+    const { supervisor, sessionService, start, spawns } = createRuntimeFixture({ switching: true, supportsMode: true })
+    try {
+      const id = await start()
+      expect((await supervisor.setConfigOption(id, 'mode', 'default')).ok).toBe(true)
+      expect((await supervisor.setConfigOption(id, 'switchAgent', 'second')).ok).toBe(true)
+      expect((await supervisor.setConfigOption(id, 'mode', 'plan')).ok).toBe(true)
+      expect((await supervisor.setConfigOption(id, 'switchAgent', 'fixture')).ok).toBe(true)
+      expect(sessionService.getSession(id)?.launch?.safetyMode).toBe('plan')
+      expect((await supervisor.setConfigOption(id, 'mode', 'bypass')).ok).toBe(false)
+      expect(sessionService.getSession(id)?.launch?.safetyMode).toBe('plan')
+      expect((await supervisor.setConfigOption(id, 'mode', 'default')).ok).toBe(true)
+      expect(sessionService.getSession(id)?.launch?.safetyMode).toBe('default')
+      expect(spawns).toHaveLength(1)
+      expect((await supervisor.sendTurn(id, 'resume')).ok).toBe(true)
+      expect(spawns.at(-1)).toEqual(['fixture', 'native-fixture'])
+      expect(supervisor.readAgentHistory(id, { limit: 1 }, true).configOptions?.find(o => o.id === 'mode')?.currentValue).toBe('default')
+    } finally {
+      await supervisor.dispose()
+      sessionService.dispose()
+    }
+  })
+
   it('allows returning to the previous thread when the new provider failed before binding', async () => {
     const { supervisor, sessionService, callbacks, start } = createRuntimeFixture({ switching: true, supportsMode: true })
     const id = await start()

@@ -94,6 +94,7 @@ export interface CreateStructuredAgentInput {
   readonly createdBySessionId?: SessionId | null
   readonly createdByBotId?: BotId | null
   readonly sideOfSessionId?: SessionId | null
+  readonly automated?: boolean
   readonly delegatedFrom?: SessionDelegationOrigin
   readonly managedWorktree?: import('@harbor/contracts').ManagedWorkerWorktree
   readonly defaultSafetyMode?: string

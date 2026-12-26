@@ -48,7 +48,8 @@ import {
   SparkIcon
 } from './chat-helpers.js'
 import { ComposerDock } from './ComposerDock.js'
-import { isImeComposing } from './composer-ux.js'
+import { sessionPermissions } from './session-permissions.js'
+import { isModeOption, isImeComposing } from './composer-ux.js'
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
 import { SideChatDrawer } from './SideChatDrawer.js'
 import { OptimisticTurnView, TurnView, type MessageQuotePayload } from './TurnView.js'
@@ -255,7 +256,9 @@ function SessionChat({
       hasStartingOptimisticTurn ||
       (!!queue.queue?.items.length && !queue.queue.paused && status !== 'waiting_input'))
   const isExited = status === 'exited'
-  const firstTurn = status === 'dormant' && !record?.externalSessionId && !record?.resumable
+  const firstTurn = (status === 'dormant' || status === 'error') && !record?.externalSessionId && !record?.resumable
+  const syncingConfig = isStructured && !firstTurn && !isExited && !hostOffline &&
+    (history?.configReady !== true || Boolean(record?.agentKind && agentSession?.agentKind && record.agentKind !== agentSession.agentKind))
   const unavailable =
     !firstTurn && status === 'dormant' &&
     !!record?.agentKind && !resourceHost(sessionId) &&
@@ -263,7 +266,7 @@ function SessionChat({
     !effectiveCatalog.some((entry) => entry.kind === record.agentKind && entry.installed)
   const canSend = !hostOffline && !unavailable && (capabilities?.includes('send') ?? (!isRunning && !isExited))
   const canInterrupt = !hostOffline && (capabilities?.includes('interrupt') ?? isRunning)
-  const canConfigure = !hostOffline && !unavailable && (capabilities?.includes('configure') ?? !isExited)
+  const canConfigure = !syncingConfig && !hostOffline && !unavailable && (capabilities?.includes('configure') ?? !isExited)
   const canApprove = !hostOffline && (capabilities?.includes('approve') ?? !isExited)
   const rawActiveSubtasks =
     record?.botId && record.management !== 'archived'
@@ -605,7 +608,14 @@ function SessionChat({
   }
 
   // Runtime choices can be narrower than the launch catalog (e.g. Turbo).
-  const liveConfigOptions = agentSession?.configOptions ?? []
+  const liveConfigOptions = syncingConfig ? [] : agentSession?.configOptions ?? []
+  const handoff = record?.launch?.switchedAtSeq && (record.launch.lastActiveSeq ?? 0) < record.launch.switchedAtSeq
+  const { mode: permission, reason: permissionReason } = sessionPermissions({
+    record, kind: activeKind, offline: hostOffline, running: isRunning, unavailable,
+    configurable: canConfigure, firstTurn, syncing: syncingConfig, failed: Boolean(history?.error),
+    launchMode: handoff ? { ...synthesizedModeOption, options: supportedSafetyModes ? baseTierChoices : [] } : synthesizedModeOption,
+    runtime: liveConfigOptions, t
+  })
 
   const preLaunchOptions: AgentConfigOption[] = []
   if (firstTurn) {
@@ -670,11 +680,9 @@ function SessionChat({
         ]
       })
     }
-    if (isStructured) {
-      preLaunchOptions.push(synthesizedModeOption)
-    }
   }
-  const effectiveConfigOptions = firstTurn ? preLaunchOptions : liveConfigOptions
+  const options = firstTurn ? preLaunchOptions : liveConfigOptions
+  const effectiveConfigOptions = !isStructured ? options : [...options.filter(o => !isModeOption(o)), permission]
 
   return (
     <UnifiedPreviewProvider active={visible}>
@@ -981,6 +989,7 @@ function SessionChat({
               isExited={isExited}
               updatingConfig={updatingConfig}
               configOptions={effectiveConfigOptions}
+              permissionReason={isStructured ? permissionReason : undefined}
               loadingModels={Boolean(firstTurn && launchCatalog.loading)}
               modelsFailed={Boolean(firstTurn && launchCatalog.failed)}
               onReloadModels={launchCatalog.reload}
@@ -1014,7 +1023,11 @@ function SessionChat({
                   if (level?.options.some(c => c.value === value)) await setConfigOption(sessionId, level.id, value)
                 } : undefined}
               onConfigChange={(configId, value) => {
-                if (!visible || !canConfigure) return
+                if (!visible || !canConfigure || updatingConfig) return
+                const current = useAgentsStore.getState()
+                if (!firstTurn && current.historyBySession[sessionId]?.configReady !== true) return
+                if (configId === permission.id && (permissionReason ||
+                  !permission.options.some(option => option.value === value && !option.disabled))) return
                 void setConfigOption(sessionId, configId, value)
               }}
               onDismissError={() => clearSessionError(sessionId)}

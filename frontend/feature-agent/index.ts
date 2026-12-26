@@ -4,12 +4,9 @@ export { AgentLauncher, type AgentLauncherProps } from './internal/AgentLauncher
 export {
   QUOTA_RING_CIRCUMFERENCE,
   QUOTA_RING_RADIUS,
-  QuotaMenu,
   computeQuotaAlertTone,
   computeQuotaRingMetrics,
   formatQuotaPercent,
   formatRelativeDuration,
-  groupQuotaWindows,
-  type QuotaHostOption,
-  type QuotaMenuProps
+  groupQuotaWindows
 } from './internal/QuotaMenu.js'

@@ -20,6 +20,7 @@ export interface ShellHostOption {
 }
 
 export interface ShellWidgetContext {
+  readonly settingsActive?: boolean
   readonly compact: boolean
   readonly connected: boolean
   readonly connectionKey: string
@@ -84,6 +85,7 @@ export interface SessionFeature {
 }
 
 export interface ShellOverlayContext {
+  readonly creationPane?: HTMLElement | null
   readonly connectionKey: string
   readonly connected: boolean
   readonly remote: boolean

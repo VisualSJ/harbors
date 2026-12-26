@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { hasActiveUnloadProtection } from '../../../../frontend/design-system/index.js'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -177,7 +178,7 @@ it('sorts Scheduled section (missed/error first -> active asc -> paused last), k
   expect(actions.at(-1)).toMatchObject({ action: 'reopen', id: 't-personal-active' })
 })
 
-it('exposes launch safety selector when creating a recurring Bot task and omits fixed deadline', async () => {
+it('omits permissions and fixed deadline for recurring Bot tasks', async () => {
   const createOpenedSettings: string[] = []
   const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
   vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
@@ -252,8 +253,8 @@ it('exposes launch safety selector when creating a recurring Bot task and omits 
     el.querySelector('.task-inline-card--create :is(button, v-button)[aria-label*="截止日期"], .task-inline-card--create :is(button, v-button)[aria-label*="Deadline"]')
   ).toBeNull()
 
-  // Select Bot on the recurring task -> Launch permission chip appears cleanly!
   const botChip = el.querySelector<HTMLButtonElement>('.task-inline-card--create :is(button, v-button)[aria-label*="指派 Bot"], .task-inline-card--create :is(button, v-button)[aria-label*="Assign Bot"]')
+  expect(hasActiveUnloadProtection()).toBe(true)
   expect(botChip).not.toBeNull()
   await act(async () => {
     botChip!.click()
@@ -266,5 +267,5 @@ it('exposes launch safety selector when creating a recurring Bot task and omits 
   await act(async () => rdBotOption!.click())
   expect(
     el.querySelector('.task-inline-card--create :is(button, v-button)[aria-label*="权限"], .task-inline-card--create :is(button, v-button)[aria-label*="permission" i]')
-  ).not.toBeNull()
+  ).toBeNull()
 })

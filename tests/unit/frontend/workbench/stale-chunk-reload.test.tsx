@@ -9,6 +9,7 @@ import {
   PluginBoundary,
   resetChunkReloadStateForTest,
   setChunkReloadHandlerForTest,
+  tryAutoReloadForStaleChunk,
   setLocale
 } from '../../../../frontend/design-system/index.js'
 import {
@@ -85,6 +86,14 @@ describe('stale dynamic chunk recovery & refresh fallback', () => {
         new TypeError('Failed to fetch dynamically imported module: /assets/x.js')
       )
     ).toBe(false)
+  })
+
+  it('requires persistent cooldown storage before reloading', () => {
+    const reload = vi.fn()
+    setChunkReloadHandlerForTest(reload)
+    vi.stubGlobal('sessionStorage', undefined)
+    expect(tryAutoReloadForStaleChunk()).toBe(false)
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it('auto-reloads at most once within cooldown when unprotected, then shows explicit refresh empty state', async () => {

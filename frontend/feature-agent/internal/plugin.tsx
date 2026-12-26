@@ -3,7 +3,6 @@ import { useEffect } from 'react'
 import { BoxIcon } from '../../design-system/index.js'
 import type {
   SettingSection,
-  ShellChromeWidget,
   ShellOverlay,
   ShellOverlayContext
 } from '../../plugin-api/index.js'
@@ -11,7 +10,7 @@ import { useAgentsStore } from '../../state-agents/index.js'
 import { useDefaults } from '../../state-settings/index.js'
 import { AgentAdaptersPage } from './AgentAdaptersPage.js'
 import { AgentLauncher } from './AgentLauncher.js'
-import { QuotaMenu } from './QuotaMenu.js'
+import { AgentsEntry, AgentsPage } from './AgentsPage.js'
 import './agent.css'
 
 const agentGroup = { label: 'prefs.agentGroup', order: 15 } as const
@@ -96,15 +95,5 @@ export const usagePlugin = {
   id: 'harbor.usage',
   label: 'quota.buttonAria',
   panels: [],
-  chromeWidgets: [
-    {
-      id: 'agent.quota',
-      order: 10,
-      purpose: 'global',
-      render: (ctx) =>
-        ctx.connectionKey ? (
-          <QuotaMenu hosts={ctx.hosts} defaultHost={ctx.activeHost} compact={ctx.compact} />
-        ) : null
-    }
-  ] satisfies ShellChromeWidget[]
+  page: { placement: 'footer', Entry: AgentsEntry, View: AgentsPage }
 } as const

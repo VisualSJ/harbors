@@ -42,29 +42,3 @@ export function TaskEntry({
     </v-button>
   )
 }
-
-export function TaskSearch({ hosts, query, page }: {
-  hosts?: readonly PeerHost[]
-  query: string
-  page: string
-}) {
-  const t = useT()
-  const { rows } = useTaskList(true, undefined, '', hosts)
-  const term = query.trim().toLowerCase()
-  return (
-    <>
-      {rows
-        .filter((row) => ('#' + row.id + ' ' + (row.legacyLocalId ?? '') + ' ' + row.title).toLowerCase().includes(term))
-        .map(row => (
-          <div
-            key={row.id}
-            data-page={page} data-id={row.id} data-host=""
-            data-value={page + ':' + row.id}
-          >
-            <span>#{String(row.id).slice(0, 12)} {row.title}</span>
-            <small>{t('nav.tasks')}</small>
-          </div>
-        ))}
-    </>
-  )
-}

@@ -1,31 +1,15 @@
 import type { AgentQuotaSnapshot, AgentQuotaStatus, AgentQuotaWindow } from '@harbor/contracts'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import {
   Badge,
-  GaugeIcon,
-  ActionSurface,
   RefreshIcon,
-  StatusIcon,
   t as translate,
-  useI18n,
   type HarborLocale,
   type StatusDotTone,
   type TranslatorFn
 } from '../../design-system/index.js'
-import { useAgentsStore, type HostQuotaState } from '../../state-agents/index.js'
+import type { HostQuotaState } from '../../state-agents/index.js'
 import './quota-menu.css'
-
-export interface QuotaHostOption {
-  readonly id: string
-  readonly name: string
-  readonly offline?: boolean
-}
-
-export interface QuotaMenuProps {
-  readonly hosts: readonly QuotaHostOption[]
-  readonly defaultHost?: string
-  readonly compact?: boolean
-}
 
 export const QUOTA_RING_RADIUS = 15
 export const QUOTA_RING_CIRCUMFERENCE = Number((2 * Math.PI * QUOTA_RING_RADIUS).toFixed(2))
@@ -266,7 +250,7 @@ function WindowResetSummaryLine({
   )
 }
 
-function QuotaCard({
+export function QuotaCard({
   snapshot,
   nowMs,
   refreshing,
@@ -321,7 +305,7 @@ function QuotaCard({
   const titleBadges = (
     <>
       <strong className="hb-quota__name" title={displayName}>
-        {displayName}
+        {t('quota.title')}
       </strong>
       {snapshot.planLabel ? <Badge variant="neutral">{snapshot.planLabel}</Badge> : null}
       {snapshot.stale ? <Badge variant="warning">{t('quota.stale')}</Badge> : null}
@@ -448,155 +432,5 @@ function QuotaCard({
         </div>
       ) : null}
     </section>
-  )
-}
-
-export function QuotaMenu({ hosts, defaultHost = '', compact = false }: QuotaMenuProps) {
-  const { locale, t } = useI18n()
-  const [open, setOpen] = useState(false)
-  const [selectedHost, setSelectedHost] = useState(defaultHost)
-  const [nowMs, setNowMs] = useState(() => Date.now())
-
-  const quotasByHost = useAgentsStore((s) => s.quotasByHost)
-  const loadQuotas = useAgentsStore((s) => s.loadQuotas)
-
-  const resolvedDefault = hosts.some((h) => h.id === defaultHost) ? defaultHost : (hosts[0]?.id ?? '')
-  const activeHost = hosts.some((h) => h.id === selectedHost) ? selectedHost : resolvedDefault
-  const activeHostOption = hosts.find((h) => h.id === activeHost)
-  const isOffline = activeHostOption?.offline === true
-
-  const hostState = quotasByHost[activeHost]
-  const items = hostState?.items ?? []
-  const loading = hostState?.loading === true
-  const refreshingKind = hostState?.refreshingKind ?? null
-  const error = hostState?.error ?? null
-  const hasAnyActiveRefresh = items.some((item) => item.supportsActiveRefresh)
-
-  const alertTone = useMemo(
-    () => computeQuotaAlertTone(quotasByHost, resolvedDefault),
-    [quotasByHost, resolvedDefault]
-  )
-
-  useEffect(() => {
-    if (!open) return
-    setNowMs(Date.now())
-  }, [open, hostState?.fetchedAtMs, items])
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    setOpen(nextOpen)
-    if (nextOpen) {
-      setSelectedHost(resolvedDefault)
-      const target = hosts.find((h) => h.id === resolvedDefault)
-      if (!target?.offline) {
-        void loadQuotas(resolvedDefault)
-      }
-    }
-  }
-
-  const handleHostChange = (value: string) => {
-    const nextHost = value === '__local__' ? '' : value
-    setSelectedHost(nextHost)
-    const target = hosts.find((h) => h.id === nextHost)
-    if (!target?.offline) {
-      void loadQuotas(nextHost)
-    }
-  }
-
-  const icon = alertTone ? (
-    <StatusIcon tone={alertTone} title={t('quota.buttonAria')}>
-      <GaugeIcon size={compact ? 17 : 16} strokeWidth={compact ? 1.75 : undefined} aria-hidden />
-    </StatusIcon>
-  ) : (
-    <GaugeIcon size={compact ? 17 : 16} strokeWidth={compact ? 1.75 : undefined} aria-hidden />
-  )
-
-  return (
-    <ActionSurface
-      open={open}
-      onOpenChange={handleOpenChange}
-      side={compact ? 'right' : 'top'}
-      align="start"
-      className="hb-quota-popover"
-      trigger={
-        compact ? (
-          <v-button
-            type="button"
-            className="hb-rail-btn hb-quota-trigger"
-            aria-label={t('quota.buttonAria')}
-            title={t('quota.buttonAria')}
-          >
-            {icon}
-          </v-button>
-        ) : (
-          <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-quota-trigger"
-            size="sm"
-            aria-label={t('quota.buttonAria')}
-            title={t('quota.buttonAria')}
-          >
-            {icon}
-          </v-button>
-        )
-      }
-    >
-      <div className="hb-quota">
-        <header className="hb-quota__header">
-          <strong className="hb-quota__title">{t('quota.title')}</strong>
-          <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-quota__icon-btn"
-            size="sm"
-            disabled={isOffline || loading || (items.length > 0 && !hasAnyActiveRefresh)}
-            aria-label={t('quota.refreshAll')}
-            title={t('quota.refreshAll')}
-            onClick={() => void loadQuotas(activeHost, { refresh: true })}
-          >
-            <RefreshIcon size={14} className={loading ? 'hb-quota__spin' : undefined} aria-hidden />
-          </v-button>
-        </header>
-
-        {hosts.length > 1 ? (
-          <div className="hb-quota__host-row">
-            <v-select className="hb-select hb-select--default"
-              aria-label={t('quota.hostLabel')}
-              value={activeHost || '__local__'}
-              options={hosts.map((h) => ({
-                value: h.id || '__local__',
-                label: h.offline ? `${h.name} (${t('nodes.offline')})` : h.name
-              }))}
-              onchange={event => handleHostChange(event.detail.value)}
-            />
-          </div>
-        ) : null}
-
-        <div className="hb-quota__body">
-          {isOffline ? (
-            <p className="hb-quota__status-msg">{t('quota.hostOffline')}</p>
-          ) : loading && items.length === 0 ? (
-            <p className="hb-quota__status-msg" role="status">
-              {t('quota.loading')}
-            </p>
-          ) : error && items.length === 0 ? (
-            <p className="hb-quota__status-msg hb-quota__status-msg--error" role="alert">
-              {error}
-            </p>
-          ) : items.length === 0 ? (
-            <p className="hb-quota__status-msg">{t('quota.empty')}</p>
-          ) : (
-            items.map((snapshot) => (
-              <QuotaCard
-                key={snapshot.agentKind}
-                snapshot={snapshot}
-                nowMs={nowMs}
-                refreshing={loading || refreshingKind === snapshot.agentKind}
-                disabled={isOffline}
-                locale={locale}
-                t={t}
-                onRefresh={() =>
-                  void loadQuotas(activeHost, { refresh: true, agentKind: snapshot.agentKind })
-                }
-              />
-            ))
-          )}
-        </div>
-      </div>
-    </ActionSurface>
   )
 }

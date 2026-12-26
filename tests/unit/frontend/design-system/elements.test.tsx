@@ -2,7 +2,7 @@
 import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { DropdownMenu, Field, Modal, SegmentedControl } from '../../../../frontend/design-system/index.js'
+import { DropdownMenu, Field, ListItem, Modal, SegmentedControl } from '../../../../frontend/design-system/index.js'
 
 function mount() {
   const container = document.body.appendChild(document.createElement('div'))
@@ -164,4 +164,30 @@ it('preserves a negative button tab index across disabled and loading resets', a
   expect(button.tabIndex).toBe(-1)
   await show(false, false, 0)
   expect(button.tabIndex).toBe(0)
+})
+
+it('keeps list actions separate and available when navigation is disabled', async () => {
+  const { root, container } = mount()
+  const open = vi.fn()
+  const remove = vi.fn()
+  const summary = 'Long session summary '.repeat(20)
+  const render = (disabled: boolean) => act(async () => root.render(
+    <ul>
+      <ListItem title="Build" status="Idle" summary={summary} onOpen={open} disabled={disabled}
+        actions={<v-button type="button" onClick={remove}>Remove</v-button>} />
+      <ListItem title="Pending" />
+    </ul>
+  ))
+  await render(false)
+  const main = container.querySelector<HTMLElement>('.hb-list-item__main')!
+  const action = container.querySelector<HTMLElement>('.hb-list-item__actions v-button')!
+  expect(main.contains(action)).toBe(false)
+  expect(main.querySelector('.hb-list-item__summary')?.getAttribute('title')).toBe(summary)
+  expect(container.querySelector('li:last-child v-button')).toBeNull()
+  await act(async () => main.click())
+  expect(open).toHaveBeenCalledTimes(1)
+  await render(true)
+  await act(async () => { main.click(); action.click() })
+  expect(open).toHaveBeenCalledTimes(1)
+  expect(remove).toHaveBeenCalledTimes(1)
 })

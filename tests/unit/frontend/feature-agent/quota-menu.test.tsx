@@ -9,7 +9,6 @@ import { ScopeRail } from '../../../../frontend/app-shell/internal/ScopeRail.js'
 import { setLocale } from '../../../../frontend/design-system/index.js'
 import {
   QUOTA_RING_CIRCUMFERENCE,
-  QuotaMenu,
   usagePlugin,
   computeQuotaAlertTone,
   computeQuotaRingMetrics
@@ -34,7 +33,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent footer slot', () => {
+describe('Agents page, quota windows and rail entry', () => {
   it('computes accurate SVG stroke-dashoffset metrics with 0..100 clamping', () => {
     expect(QUOTA_RING_CIRCUMFERENCE).toBeCloseTo(94.25, 2)
     expect(computeQuotaRingMetrics(100)).toEqual({
@@ -56,7 +55,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
     expect(computeQuotaRingMetrics(135).clampedPercent).toBe(100)
   })
 
-  it('loads quotas on popover open (zero polling before open), renders single-group & multi-group compact ring rows, and degrades percentage-less windows cleanly', async () => {
+  it('loads quotas on page activation (zero polling before open), renders single-group & multi-group compact ring rows, and degrades percentage-less windows cleanly', async () => {
     const now = Date.now()
     const snapshots: AgentQuotaSnapshot[] = [
       {
@@ -137,25 +136,17 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
       .spyOn(sharedProtocolClient, 'call')
       .mockResolvedValue(ok({ quotas: snapshots }))
 
-    act(() => {
-      root.render(
-        <>
-          <QuotaMenu hosts={[{ id: '', name: '本机' }]} />
-        </>
-      )
-    })
-
+    vi.spyOn(useAgentsStore.getState(), 'loadPlugins').mockResolvedValue(undefined)
+    const View = usagePlugin.page.View
+    await act(async () => root.render(<View active={false} />))
     expect(callSpy).not.toHaveBeenCalled()
-
-    const trigger = document.querySelector<HTMLButtonElement>('.hb-quota-trigger')!
-    expect(trigger).not.toBeNull()
-    expect(trigger.querySelector('.hb-status-dot')).toBeNull()
-
-    await act(async () => {
-      trigger.click()
-      await Promise.resolve()
-    })
-
+    await act(async () => root.render(<View active />))
+    const select = async (name: string) => {
+      const row = Array.from(document.querySelectorAll<HTMLElement>('.hb-navigation-tree .hb-tree-row'))
+        .find(el => el.textContent?.includes(name))!
+      await act(async () => row.click())
+    }
+    expect(document.querySelector('.hb-navigation-tree')?.textContent).toContain('62%')
     expect(callSpy).toHaveBeenCalledWith(RPC_METHOD.AGENT_QUOTA, {})
 
     const codexCard = document.querySelector<HTMLElement>(
@@ -163,7 +154,7 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
     )!
     expect(codexCard.classList.contains('hb-quota__card--single')).toBe(true)
     expect(codexCard.querySelectorAll('.hb-quota__row')).toHaveLength(1)
-    expect(codexCard.textContent).toContain('Codex')
+    expect(document.querySelector('.hb-agent-preview h2')?.textContent).toContain('Codex')
     expect(codexCard.textContent).toContain('Pro')
     expect(codexCard.textContent).toContain('5h:')
     expect(codexCard.textContent).toContain('7d:')
@@ -181,6 +172,8 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
     ).toBeCloseTo(computeQuotaRingMetrics(84).dashOffset, 2)
     expect(codexRings[1]?.querySelector('.hb-quota__ring-value')?.textContent).toBe('62%')
 
+    await select('Acme Agent')
+    expect(document.querySelectorAll('.hb-quota__card')).toHaveLength(1)
     const acmeCard = document.querySelector<HTMLElement>(
       '.hb-quota__card[data-agent-kind="custom-acme"]'
     )!
@@ -199,18 +192,20 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
     expect(acmeRings[2]?.querySelector('.hb-quota__ring-value')?.textContent).toBe('!')
     expect(acmeRings[2]?.getAttribute('aria-label')).toContain('余量偏低')
 
+    await select('Passive CLI')
     const passiveCard = document.querySelector<HTMLElement>(
       '.hb-quota__card[data-agent-kind="passive-cli"]'
     )!
     expect(passiveCard.classList.contains('hb-quota__card--empty')).toBe(true)
-    expect(passiveCard.textContent).toContain('Passive CLI')
+    expect(document.querySelector('.hb-agent-preview h2')?.textContent).toContain('Passive CLI')
     expect(passiveCard.textContent).toContain('发送一次对话后自动获取')
 
     expect(computeQuotaAlertTone(useAgentsStore.getState().quotasByHost, '')).toBe('warning')
 
-    expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="刷新 Acme Agent"]')).not.toBeNull()
+
     expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="刷新 Passive CLI"]')).toBeNull()
 
+    await select('Acme Agent')
     await act(async () => {
       document.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="刷新 Acme Agent"]')!.click()
       await Promise.resolve()
@@ -221,7 +216,31 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
     })
   })
 
-  it('mounts QuotaMenu via usagePlugin.chromeWidgets (footer) in ScopeRail and hides before authentication', async () => {
+  it('shows catalog entries without quota and avoids local data on an offline peer', async () => {
+    const load = vi.spyOn(useAgentsStore.getState(), 'loadQuotas').mockResolvedValue(undefined)
+    vi.spyOn(useAgentsStore.getState(), 'loadPlugins').mockResolvedValue(undefined)
+    vi.spyOn(sharedProtocolClient, 'call').mockResolvedValue(ok({ rows: [] }))
+    useAgentsStore.setState({ catalog: [{
+      kind: 'local-cli', displayName: 'Local CLI', description: 'On this host', defaultCommand: 'local',
+      source: 'builtin', installed: true, supportsStructured: true, supportsPty: false, resolvedBinaryPath: null
+    }] })
+    const View = usagePlugin.page.View
+    const settings = vi.fn()
+    await act(async () => root.render(<View active onOpenSettings={settings}
+      hosts={[{ id: 'peer', name: 'Peer', offline: true }]} />))
+    expect(document.querySelector('.hb-agent-preview h2')?.textContent).toBe('Local CLI')
+    expect(document.querySelector('.hb-agent-preview')?.textContent).toContain('该 Agent 未提供余量信息')
+    await act(async () => document.querySelector<HTMLElement>('.hb-agent-preview__defaults v-button')!.click())
+    expect(settings).toHaveBeenCalledWith('adapters', '')
+    await act(async () => {
+      document.querySelectorAll<HTMLElement>('.hb-navigation-tree [aria-expanded]')[1]!.click()
+    })
+    expect(document.querySelector('.hb-agent-preview')?.textContent).toContain('当前主机离线')
+    expect(document.body.textContent).not.toContain('Local CLI')
+    expect(load).toHaveBeenCalledExactlyOnceWith('')
+  })
+
+  it('keeps quota alerts and opens Agents from the rail footer', async () => {
     const callHostSpy = vi.spyOn(sharedProtocolClient, 'callHost').mockResolvedValue(
       ok({
         quotas: [
@@ -261,67 +280,31 @@ describe('QuotaMenu compact dual-ring layout, SVG ring metrics & harbor.agent fo
       useAgentsStore.getState().quotasByHost['node-remote-1']?.items.map((i) => i.agentKind)
     ).toEqual(['remote-agent', 'claude'])
 
-    const footerWidget = usagePlugin.chromeWidgets[0]!
-    expect(footerWidget.purpose).toBe('global')
-    expect(
-      footerWidget.render({
-        compact: true,
-        connected: false,
-        connectionKey: '',
-        remote: false,
-        localName: '本机',
-        activeHost: '',
-        hosts: [{ id: '', name: '本机' }],
-        openSettings: () => {}
-      })
-    ).toBeNull()
-
-    act(() => {
-      root.render(
-        <>
-          <ScopeRail
-            entries={[]}
-            extraFooterActions={footerWidget.render({
-              compact: true,
-              connected: true,
-              connectionKey: 'boot-1',
-              remote: false,
-              localName: '本机',
-              activeHost: '',
-              hosts: [{ id: '', name: '本机' }],
-              openSettings: () => {}
-            })}
-          />
-        </>
-      )
-    })
-
-    const footer = document.querySelector('.hb-rail-footer')!
-    expect(footer.querySelector('.hb-quota-trigger')).not.toBeNull()
+    expect(usagePlugin.page.placement).toBe('footer')
+    const Entry = usagePlugin.page.Entry
+    const open = vi.fn()
+    act(() => root.render(
+      <ScopeRail entries={[]} extraFooterActions={<Entry active={false} onSelect={open} />} />
+    ))
+    const button = document.querySelector<HTMLElement>('.hb-rail-footer .hb-quota-trigger')!
+    expect(button.getAttribute('aria-label')).toBe('Agents')
+    await act(async () => button.click())
+    expect(open).toHaveBeenCalledOnce()
   })
 
-  it('uses viewport-bounded popover flex scrolling (preventing bottom clipping) and zero hardcoded color literals', () => {
-    const primitivesCss = readFileSync(
-      resolve(process.cwd(), 'frontend/design-system/internal/primitives.css'),
-      'utf8'
-    )
-    const popoverBlock =
-      primitivesCss.match(/\.hb-popover__content\s*\{\s*padding:\s*10px;[^}]*\}/)?.[0] ?? ''
-    expect(popoverBlock).toContain('min(75dvh, 480px)')
-
+  it('uses scrollable page content and design tokens', () => {
+    const pageCss = readFileSync(resolve(process.cwd(), 'frontend/feature-agent/internal/agents-page.css'), 'utf8')
+    expect(pageCss).toContain('overscroll-behavior-y: contain;')
     const quotaCss = readFileSync(
       resolve(process.cwd(), 'frontend/feature-agent/internal/quota-menu.css'),
       'utf8'
     )
-    expect(quotaCss).toContain('72dvh')
-    expect(quotaCss).toContain('overscroll-behavior-y: contain;')
-    expect(quotaCss).toContain('flex: 1 1 auto;')
-
     const quotaTsx = readFileSync(
       resolve(process.cwd(), 'frontend/feature-agent/internal/QuotaMenu.tsx'),
       'utf8'
     )
     const colorLiteralPattern = /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(/
+    expect(pageCss).not.toMatch(colorLiteralPattern)
     expect(quotaCss).not.toMatch(colorLiteralPattern)
     expect(quotaTsx).not.toMatch(colorLiteralPattern)
   })

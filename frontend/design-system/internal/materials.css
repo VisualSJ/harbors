@@ -168,9 +168,6 @@ v-select::part(option) {
   .hb-modal:not(.hb-modal--security) .hb-modal__header {
     padding: 10px 14px;
   }
-  .hb-modal.hb-prefs:not(.hb-tasks) {
-    border-radius: 0;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .hb-shell *,

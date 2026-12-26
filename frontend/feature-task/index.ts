@@ -1,12 +1,11 @@
 import { lazy } from 'react'
-import { TaskEntry, TaskSearch } from './internal/TaskEntry.js'
+import { TaskEntry } from './internal/TaskEntry.js'
 
 const feature = {
   kind: 'custom',
   root: 'task',
   order: 0,
   children: ['task', 'structured', 'pty'],
-  search: TaskSearch,
   Entry: TaskEntry,
   View: lazy(async () => ({ default: (await import('./internal/TaskCenter.js')).TaskCenter }))
 } as const

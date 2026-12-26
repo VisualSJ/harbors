@@ -65,13 +65,14 @@ it('never starts the same reserved remote session twice and rejects another orig
   expect(createStructuredAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reservedSessionId }))
 })
 
-it('forwards explicit safetyMode on remote delegate.start to agentSupervisor.createStructuredAgent', async () => {
+it('applies target Bot defaults on remote task start', async () => {
   const reservedSessionId = 'sess_task_remote_1'
   const origin = { sessionId: reservedSessionId, botId: 'harbor-task' }
   const session = { sessionId: reservedSessionId, botId: 'B', title: 'Audit', delegatedFrom: { ...origin, hostId: 'host' } }
   const createStructuredAgent = vi.fn().mockResolvedValue({ ok: true, value: session })
   const run = nodeResources({
     botService: { get: () => ({ botId: 'B', agentKind: 'codex', homePath: '/tmp/b' }) },
+    defaults: { list: () => [{ scope: 'bot', id: 'B', version: 1, values: { safetyMode: 'plan' } }] },
     sessionService: { getSession: () => undefined },
     agentSupervisor: { createStructuredAgent }
   } as unknown as Parameters<typeof nodeResources>[0])
@@ -85,7 +86,6 @@ it('forwards explicit safetyMode on remote delegate.start to agentSupervisor.cre
       botId: 'B',
       title: 'Audit',
       prompt: 'Check repo',
-      safetyMode: 'plan'
     },
     { nodeId: 'host' }
   )
@@ -112,7 +112,7 @@ it('uses the target Bot default for ordinary cross-host delegation', async () =>
   expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'bypass' }))
 })
 
-it('blocks nativeLaunchMode injection from non-task delegation while honoring task launch modes for paired harbor-task callers', async () => {
+it('rejects native overrides and only accepts automation metadata for tasks', async () => {
   const createStructuredAgent = vi.fn().mockResolvedValue({
     ok: true, value: { sessionId: 'child', botId: 'B', title: 'test' }
   })
@@ -133,7 +133,7 @@ it('blocks nativeLaunchMode injection from non-task delegation while honoring ta
       },
       { nodeId: 'host' }
     )
-  ).rejects.toThrow('仅任务委派支持指定原厂启动模式')
+  ).rejects.toThrow(/继承目标 Bot/)
   expect(createStructuredAgent).not.toHaveBeenCalled()
 
   await run(
@@ -142,25 +142,27 @@ it('blocks nativeLaunchMode injection from non-task delegation while honoring ta
       action: 'start',
       botId: 'B',
       prompt: 'test',
-      safetyMode: 'auto',
+      automated: true,
       origin: { sessionId: 'task', botId: 'harbor-task' }
     },
     { nodeId: 'host' }
   )
-  expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'auto' }))
+  expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ automated: true }))
+  await expect(run({ op: 'delegate', action: 'start', botId: 'B', prompt: 'test', automated: true,
+    origin: { sessionId: 'parent', botId: 'A' } }, { nodeId: 'host' })).rejects.toThrow(/自动化标记/)
 })
 
 
-it('allows an explicitly authorized personal task to use its selected engine mode on a trusted peer', async () => {
+it('rejects task permission overrides even on trusted peers', async () => {
   const createStructuredAgent = vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'child', botId: 'B', title: 'test' } })
   const run = nodeResources({
     botService: { get: () => ({ botId: 'B', agentKind: 'codex', safetyMode: 'plan', homePath: '/tmp/b' }) },
     sessionService: { getSession: () => undefined },
     agentSupervisor: { createStructuredAgent }
   } as unknown as Parameters<typeof nodeResources>[0])
-  await run({ op: 'delegate', action: 'start', botId: 'B', prompt: 'test', safetyMode: 'bypass',
-    origin: { sessionId: 'task', botId: 'harbor-task' } }, { nodeId: 'host', trusted: true })
-  expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'bypass' }))
+  await expect(run({ op: 'delegate', action: 'start', botId: 'B', prompt: 'test', safetyMode: 'bypass',
+    origin: { sessionId: 'task', botId: 'harbor-task' } }, { nodeId: 'host', trusted: true })).rejects.toThrow(/继承目标 Bot/)
+  expect(createStructuredAgent).not.toHaveBeenCalled()
 })
 
 it('reports fatal states on delegate status probes and never masks approval, input or failure before a new turn', async () => {

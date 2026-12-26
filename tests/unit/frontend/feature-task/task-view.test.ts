@@ -12,7 +12,6 @@ import {
   parseChecklist,
   serializeChecklist,
   taskMarkdown,
-  taskLaunchSafetyOptions,
   taskView
 } from '../../../../frontend/feature-task/internal/task-view.js'
 
@@ -81,14 +80,7 @@ it('retains unscheduled todo tasks with preset dependencies or assignee bot in i
   expect(views.inbox.map((t) => t.id)).toEqual(['1', '2', '3'])
 })
 
-it('offers only modes supported by the selected engine', () => {
-  expect(taskLaunchSafetyOptions({ agentKind: 'codex', supportedSafetyModes: ['plan', 'auto'] }).map(option => option.value)).toEqual(['inherit', 'plan', 'auto'])
-  expect(taskLaunchSafetyOptions({ agentKind: 'unknown-adapter' }).map(option => option.value)).toEqual(['inherit'])
-  expect(taskLaunchSafetyOptions({ agentKind: 'unknown-adapter', nativeLaunchModes: [{ value: 'special', name: 'Special' }, { value: 'disabled', name: 'Unavailable', disabled: true }] }).map(option => option.value)).toEqual(['inherit', '@native:special'])
-  expect(taskLaunchSafetyOptions({ agentKind: 'antigravity', supportedSafetyModes: ['bypass'] }).at(-1)?.en).toBe('Turbo')
-})
-
-it('duplicates native mode without copying schedule, runs, or execution state and classifies upcoming vs active personal cycles', () => {
+it('omits legacy permissions from copies and schedule changes', () => {
   const nativeLaunchMode = { agent: 'custom', value: 'fast' }
   const fields = duplicateTaskFields(makeTask('a', {
     status: 'done',
@@ -100,7 +92,9 @@ it('duplicates native mode without copying schedule, runs, or execution state an
     launchError: 'boom',
     runs: [{ runId: 'slot-1', triggeredAtMs: 100, status: 'done' }]
   }))
-  expect(fields).toMatchObject({ assigneeBotId: 'bot', nativeLaunchMode })
+  expect(fields.assigneeBotId).toBe('bot')
+  expect(fields).not.toHaveProperty('nativeLaunchMode')
+  expect(fields).not.toHaveProperty('launchSafetyMode')
   expect(fields).not.toHaveProperty('sessionIds')
   expect(fields).not.toHaveProperty('status')
   expect(fields).not.toHaveProperty('schedule')
@@ -113,8 +107,8 @@ it('duplicates native mode without copying schedule, runs, or execution state an
     expect(rule.launchSafetyMode).toBeUndefined()
     expect(rule.nativeLaunchMode).toBeUndefined()
     const change = (previous: typeof rule) => defaultRecurrenceForPreset(preset, true, '10:00', '2026-12-21', previous)
-    expect(change({ ...rule, nativeLaunchMode })?.nativeLaunchMode).toEqual(nativeLaunchMode)
-    expect(change({ ...rule, launchSafetyMode: 'plan' })?.launchSafetyMode).toBe('plan')
+    expect(change({ ...rule, nativeLaunchMode })?.nativeLaunchMode).toBeUndefined()
+    expect(change({ ...rule, launchSafetyMode: 'plan' })?.launchSafetyMode).toBeUndefined()
   }
 
   // Unified classification: waiting scheduled tasks -> upcoming; active personal recurring cycle -> todo

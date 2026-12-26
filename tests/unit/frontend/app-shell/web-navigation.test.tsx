@@ -134,7 +134,7 @@ it('closes stacked overlays in LIFO order on popstate, guards dirty overlays, un
   // Next popstate falls through to route history!
   expect(consumeOverlayPopstate()).toBe(false)
 
-  // Claiming overlay frame on navigation (e.g. Cmd+K selecting a session) prevents history.back() race.
+  // Claiming overlay frame on navigation (e.g. selecting a session) prevents history.back() race.
   backSpy.mockClear()
   act(() => root.unmount())
   root = mount()
@@ -155,16 +155,7 @@ it('closes stacked overlays in LIFO order on popstate, guards dirty overlays, un
   void closeB
 })
 
-it('steps back from narrow Settings subpage to category list first, guards unsaved dirty edits, and reports dirty state for beforeunload', () => {
-  vi.spyOn(window, 'matchMedia').mockImplementation(
-    (query: string) =>
-      ({
-        matches: query.includes('720px'),
-        media: query,
-        addEventListener: () => {},
-        removeEventListener: () => {}
-      }) as unknown as MediaQueryList
-  )
+it('guards Settings drafts on Back and reports dirty state for beforeunload', () => {
   const onClose = vi.fn()
   const onDirtyChange = vi.fn()
   let makeDirty: (dirty: boolean) => void = () => {}
@@ -197,21 +188,10 @@ it('steps back from narrow Settings subpage to category list first, guards unsav
     )
   )
 
-  const layout = () => document.querySelector('.hb-pref-layout')
-  expect(layout()?.getAttribute('data-list')).toBe('false')
-
   // Mark dirty -> reported to parent for beforeunload protection.
   act(() => makeDirty(true))
   expect(onDirtyChange).toHaveBeenLastCalledWith(true)
 
-  // 1st Back on narrow viewport returns from subpage to category list (does not close Settings).
-  act(() => {
-    expect(consumeOverlayPopstate()).toBe(true)
-  })
-  expect(layout()?.getAttribute('data-list')).toBe('true')
-  expect(onClose).not.toHaveBeenCalled()
-
-  // 2nd Back tries to close Settings while dirty -> triggers discard confirmation instead of closing.
   act(() => {
     expect(consumeOverlayPopstate()).toBe(true)
   })

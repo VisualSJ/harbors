@@ -41,7 +41,7 @@ export function WorkspaceSidebar({
         <strong title={name}>{name}</strong>
         {headerSlotRef && <div className="hb-workspace-sidebar__slot" ref={headerSlotRef} />}
         {actions}
-        {overlay && <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={t('common.close')} title={t('common.close')} onClick={toggle}>
+        {overlay && <v-button data-drawer-close className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={t('common.close')} title={t('common.close')} onClick={toggle}>
           <CloseIcon size={16} aria-hidden />
         </v-button>}
       </header>

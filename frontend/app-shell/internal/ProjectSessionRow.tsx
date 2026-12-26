@@ -5,8 +5,7 @@ import {
   FileTextIcon,
   MoreIcon,
   PinIcon,
-  SessionKindIcon,
-  StatusIcon,
+  SessionTreeRow,
   useI18n,
   type DropdownMenuItemSpec,
   type SessionKind
@@ -128,12 +127,12 @@ export function ProjectSessionRow({
 
   return (
     <div
-      className={`hb-sidebar__row${active ? ' hb-sidebar__row--active' : ''}${
+      className={`hb-sidebar__row hb-tree-row${active ? ' hb-sidebar__row--active' : ''}${
         isExited ? ' hb-sidebar__row--exited' : ''
       }`}
     >
-      <v-button
-        type="button"
+      <SessionTreeRow
+        kind={sessionIconKind} tone={dot.tone} pulse={dot.pulse} statusTitle={statusTitle}
         className="hb-sidebar__item"
         aria-current={active ? 'true' : undefined}
         title={[sessionTitle, activeWorkerSummary?.text ?? context ?? subtitle, source]
@@ -142,33 +141,28 @@ export function ProjectSessionRow({
         disabled={!archived && !available}
         onClick={() => archived ? onInspect(session.sessionId) : onSelect(session.sessionId)}
       >
-        <div className="hb-sidebar__item-main">
-          <StatusIcon {...dot} title={statusTitle}>
-            <SessionKindIcon kind={sessionIconKind} size={16} />
-          </StatusIcon>
-          <div className="hb-sidebar__item-text">
-            <div className="hb-sidebar__item-title-row">
-              <span className="hb-sidebar__item-title">
-                {pinned && <PinIcon size={11} aria-hidden />} {sessionTitle}
-              </span>
-              {pendingCount > 0 && (
-                <Badge variant="warning" title={t('sidebar.attention', { count: pendingCount })}>{pendingCount}</Badge>
-              )}
-              <span className="hb-sidebar__item-time hb-tabular">{relativeTime}</span>
-            </div>
-            {activeWorkerSummary && (
-              <span
-                className={`hb-sidebar__item-sub hb-sidebar__item-sub--${activeWorkerSummary.tone}`}
-              >
-                {activeWorkerSummary.text}
-              </span>
+        <div className="hb-sidebar__item-text">
+          <div className="hb-sidebar__item-title-row">
+            <span className="hb-sidebar__item-title">
+              {pinned && <PinIcon size={11} aria-hidden />} {sessionTitle}
+            </span>
+            {pendingCount > 0 && (
+              <Badge variant="warning" title={t('sidebar.attention', { count: pendingCount })}>{pendingCount}</Badge>
             )}
-            {context && <span className="hb-sidebar__item-sub">{context}</span>}
-            {terminalHint && <span className="hb-sidebar__item-sub">{terminalHint}</span>}
-            {source && <span className="hb-sidebar__item-sub">{source}</span>}
+            <span className="hb-sidebar__item-time hb-tabular">{relativeTime}</span>
           </div>
+          {activeWorkerSummary && (
+            <span
+              className={`hb-sidebar__item-sub hb-sidebar__item-sub--${activeWorkerSummary.tone}`}
+            >
+              {activeWorkerSummary.text}
+            </span>
+          )}
+          {context && <span className="hb-sidebar__item-sub">{context}</span>}
+          {terminalHint && <span className="hb-sidebar__item-sub">{terminalHint}</span>}
+          {source && <span className="hb-sidebar__item-sub">{source}</span>}
         </div>
-      </v-button>
+      </SessionTreeRow>
       {menuItems.length > 1 ? (
         <DropdownMenu
           align="end"
