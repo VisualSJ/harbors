@@ -103,11 +103,11 @@ importers:
         specifier: workspace:*
         version: link:../contracts
       '@itharbors/ui-core':
-        specifier: file:vendor/itharbors-ui-core-1.2.1.tgz
-        version: file:frontend/vendor/itharbors-ui-core-1.2.1.tgz
+        specifier: file:vendor/itharbors-ui-core-1.2.2.tgz
+        version: file:frontend/vendor/itharbors-ui-core-1.2.2.tgz
       '@itharbors/ui-primitives':
-        specifier: file:vendor/itharbors-ui-primitives-0.3.0.tgz
-        version: file:frontend/vendor/itharbors-ui-primitives-0.3.0.tgz
+        specifier: file:vendor/itharbors-ui-primitives-0.3.1.tgz
+        version: file:frontend/vendor/itharbors-ui-primitives-0.3.1.tgz
       '@xterm/addon-fit':
         specifier: ^0.10.0
         version: 0.10.0(@xterm/xterm@5.5.0)
@@ -445,12 +445,12 @@ packages:
     resolution: {integrity: sha512-+Sg6GCR/wy1oSmQDFq4LQDAhm3ETKnorxN+y5nbLULOR3P0c14f2Wurzj3/xqPXtasLFfHd5iRFQ7AJt4KH2cw==}
     engines: {node: '>=8'}
 
-  '@itharbors/ui-core@file:frontend/vendor/itharbors-ui-core-1.2.1.tgz':
-    resolution: {integrity: sha512-snYqiXo4U1HzwZSQVaizXsHDfGZrxxsM7dBTzFEHc1LvcdUhnBfQD0zwKEqxThutFp45ElkLSWsFcwbkEorx7w==, tarball: file:frontend/vendor/itharbors-ui-core-1.2.1.tgz}
+  '@itharbors/ui-core@file:frontend/vendor/itharbors-ui-core-1.2.2.tgz':
+    resolution: {integrity: sha512-CsAXFqCGPbygL25T8QaT46AuFZi1IO2oiITLpJZbusQywgJwGCoU8Ang2UEeTFZvPQAqYGf24fInuvkPQkmA4g==, tarball: file:frontend/vendor/itharbors-ui-core-1.2.2.tgz}
     version: 1.2.1
 
-  '@itharbors/ui-primitives@file:frontend/vendor/itharbors-ui-primitives-0.3.0.tgz':
-    resolution: {integrity: sha512-n7memI3Z2RJ4cd0O17Uha325n2O3hdqhI03kiJpdMgtjHSvMYuF74Znd4z/+gr+6oxL+vrtmwHV7KVp2FLhISw==, tarball: file:frontend/vendor/itharbors-ui-primitives-0.3.0.tgz}
+  '@itharbors/ui-primitives@file:frontend/vendor/itharbors-ui-primitives-0.3.1.tgz':
+    resolution: {integrity: sha512-K0f7BGImYf0LS44cSyTNU8eCCsUnqNyC2aHUZ6xaOMXgJc0lCKa69BocHa0BuQMSTaVGg4zxtYdGYvaxMdb7lw==, tarball: file:frontend/vendor/itharbors-ui-primitives-0.3.1.tgz}
     version: 0.3.0
 
   '@jridgewell/gen-mapping@0.3.13':
@@ -1613,11 +1613,11 @@ snapshots:
 
   '@istanbuljs/schema@0.1.6': {}
 
-  '@itharbors/ui-core@file:frontend/vendor/itharbors-ui-core-1.2.1.tgz': {}
+  '@itharbors/ui-core@file:frontend/vendor/itharbors-ui-core-1.2.2.tgz': {}
 
-  '@itharbors/ui-primitives@file:frontend/vendor/itharbors-ui-primitives-0.3.0.tgz':
+  '@itharbors/ui-primitives@file:frontend/vendor/itharbors-ui-primitives-0.3.1.tgz':
     dependencies:
-      '@itharbors/ui-core': file:frontend/vendor/itharbors-ui-core-1.2.1.tgz
+      '@itharbors/ui-core': file:frontend/vendor/itharbors-ui-core-1.2.2.tgz
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

@@ -11,8 +11,8 @@
   },
   "dependencies": {
     "@harbor/contracts": "workspace:*",
-    "@itharbors/ui-core": "file:vendor/itharbors-ui-core-1.2.1.tgz",
-    "@itharbors/ui-primitives": "file:vendor/itharbors-ui-primitives-0.3.0.tgz",
+    "@itharbors/ui-core": "file:vendor/itharbors-ui-core-1.2.2.tgz",
+    "@itharbors/ui-primitives": "file:vendor/itharbors-ui-primitives-0.3.1.tgz",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
     "lucide-react": "^1.90.0",
