@@ -1,3 +1,4 @@
+import { debuglog } from 'node:util'
 import {
   createHarborError,
   err,
@@ -61,6 +62,7 @@ import {
   type PendingCodexQuestion
 } from './protocol.js'
 
+const debugStderr = debuglog('harbors-codex')
 const MAX_STARTUP_STDERR_BYTES = 4096
 const INITIALIZE_TIMEOUT_MS = 6000
 const MODEL_LIST_TIMEOUT_MS = 2500
@@ -411,16 +413,8 @@ function buildAppServerController(
       startupStderr.push(chunk.data)
       return
     }
-    const text = Buffer.from(chunk.data).toString('utf8').trim()
-    if (text.length > 0) {
-      emitEvent({
-        type: 'message.delta',
-        turnId: state.turnId,
-        messageId: `codex-stderr-${Date.now()}`,
-        role: 'system',
-        delta: text
-      })
-    }
+    // Runtime failures arrive via JSON-RPC or handleExit. stderr may contain local paths.
+    if (debugStderr.enabled) debugStderr('%s', Buffer.from(chunk.data).toString('utf8').trimEnd())
   })
 
   proc.onClose((code) => {

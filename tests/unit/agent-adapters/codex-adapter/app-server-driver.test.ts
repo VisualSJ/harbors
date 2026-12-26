@@ -161,6 +161,7 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.method === 'turn/start') {
+    process.stderr.write('{"timestamp":"2026-12-26","path":"plugin/marketplace.json"}\n');
     turnSeq += 1;
     const cTurnId = 'cturn-' + turnSeq;
     const promptText = msg.params.input?.[0]?.text || '';
@@ -449,6 +450,7 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
       .map((e) => e.delta)
       .join('')
     expect(assistantText).toBe('Hello from app-server!')
+    expect(events.some((e) => e.type === 'message.delta' && e.delta.includes('marketplace.json'))).toBe(false)
 
     const thinkingText = events
       .filter((e): e is Extract<AgentEvent, { type: 'message.delta' }> => e.type === 'message.delta' && e.role === 'thinking')

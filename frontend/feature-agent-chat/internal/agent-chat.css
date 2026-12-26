@@ -38,6 +38,7 @@
 }
 
 .hb-chat__feed-inner {
+  overflow-wrap: anywhere;
   width: 100%;
   max-width: var(--chat-content-max-width);
   margin: 0 auto;
