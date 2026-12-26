@@ -19,7 +19,7 @@
 │   └── hook.sock                      # 专供外部 CLI Agent Hooks 上报状态的轻量入口 (0o600)
 │
 ├── data/                              # [持久态] 权限 0o700，跨重启保留
-│   ├── state.db                       # SQLite (WAL 模式，0o600): Workspaces, Sessions, AgentEvents, Tasks
+│   ├── state.db                       # SQLite (WAL 模式，0o600): Workspaces, Sessions, AgentEvents, Tasks, Usage
 │   ├── state.db-wal / state.db-shm    # SQLite WAL/SHM 附属文件 (0o600)
 │   ├── devices.db                     # 已授权浏览设备的公钥指纹、配对来源 Hub 与可选到期时间 (0o600，零明文凭据)
 │   ├── nodes/                         # 节点与多 Hub 互联私有目录 (0o700)，身份与授权留在本机
@@ -87,6 +87,10 @@
 ## Agent 工作历史
 
 agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务内追加事件和受影响的会话投影、外部绑定。agent_event_types 与 agent_event_suffix 为可重建的类型索引和已索引后缀，旧库首次按类型查询时从尾部按 128 条一批补建，不在启动时加载全文。物理尾号独立于 JSON 完整性，重启不会复用损坏记录的序号。永久删除同步清理本会话的索引。见 [ADR-0010](../adr/ADR-0010-agent-history.md)。
+
+每台主机在自己的 `state.db` 保存使用统计。创建会话时按会话 ID 登记到 `usage_sessions`，保留创建时间、工作区 ID、Bot ID、会话类型与回填进度。归档、恢复和重命名不增加会话数。每条有效的 `turn.finished` 按会话 ID 和事件序号写入 `usage_turns`，包含结束时间、结果、可确定的 Agent 和模型，以及适配器上报的输入、输出和缓存读取 Token。未上报的数值为 NULL，缓存读取单列，不能直接加到输入量。用量以适配器事件为准，不作账单依据。活跃天数按有回合结束的 UTC 日期去重。统计表不保存正文、标题、工作区路径或附件。
+
+启动时补登记现有会话（包括已归档），按索引检查各会话是否有未处理事件。后台每批最多 128 条，统计与进度同事务提交；中断后从已提交的序号继续。损坏或超出历史读取上限的记录跳过。回填期间追加的事件一起按序处理，其余会话实时写入。永久删除前在删除事务内补齐该会话的待处理记录，保留统计。首次登记前已经删除的历史无法补回。
 
 ### 会话的原生引擎绑定
 

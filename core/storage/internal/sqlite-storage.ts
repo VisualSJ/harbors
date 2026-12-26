@@ -3,6 +3,7 @@ import { createChatAttachments, type ChatAttachmentStore } from './chat-attachme
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { createUsage } from './usage.js'
 import { createEventIndex } from './event-index.js'
 import { createHistoryReader } from './history-page.js'
 import { normalizePermissionTier } from '@harbor/contracts'
@@ -411,7 +412,7 @@ function enforcePrivateDbPermissions(dbPath: string): void {
   }
 }
 
-export function createSqliteStorage(dbPath: string): ISessionStorage & { defaults: DefaultsStore; attachments: ChatAttachmentStore; queues: ReturnType<typeof createMessageQueues> } {
+export function createSqliteStorage(dbPath: string): ISessionStorage & { usageSummary: ReturnType<typeof createUsage>['summary']; defaults: DefaultsStore; attachments: ChatAttachmentStore; queues: ReturnType<typeof createMessageQueues> } {
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
   }
@@ -640,6 +641,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   `)
 
   const history = createHistoryReader(db)
+  const usage = createUsage(db, write => transaction(db, write))
   const index = createEventIndex(db, write => transaction(db, write))
 
   let closed = false
@@ -693,12 +695,14 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         return // Legacy append ignores a late event for a removed or archived session.
       }
       index.append(envelope)
+      usage.append(envelope)
       if (session) upsertSession(session)
     })
   }
 
   return {
     defaults,
+    usageSummary: usage.summary,
     attachments, queues,
     upsertWorkspace(workspace: WorkspaceInfo): void {
       upsertWorkspaceStmt.run(
@@ -729,7 +733,12 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       })
     },
 
-    upsertSession,
+    upsertSession(session) {
+      transaction(db, () => {
+        upsertSession(session)
+        usage.created(session.sessionId)
+      })
+    },
 
     getSession(sessionId: SessionId): SessionRecord | undefined {
       const row = getSessionStmt.get(sessionId) as SqlRow | undefined
@@ -751,6 +760,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         }
         db.prepare('DELETE FROM session_queues WHERE session_id=?').run(sessionId)
         db.prepare('DELETE FROM chat_attachments WHERE session_id=?').run(sessionId)
+        usage.beforeDelete(sessionId)
         index.remove(sessionId)
         deleteSessionEventsStmt.run(sessionId)
         deleteSessionStmt.run(sessionId)
@@ -823,6 +833,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     close(): void {
       if (closed) return
       closed = true
+      usage.close()
       db.close()
     }
   }
