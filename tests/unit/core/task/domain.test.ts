@@ -374,6 +374,14 @@ it('rejects permission overrides on insert but reads legacy native modes', () =>
   expect(restored.launchSafetyMode).toBeUndefined()
 })
 
+it('preserves a stored legacy permission tier without assigning one to tasks that inherit', () => {
+  const task = add([], '1', { title: 'Legacy task' }, 'user')
+  const restored = taskDocument({ ...task, launchSafetyMode: 'plan' })
+  expect(restored.launchSafetyMode).toBe('plan')
+  expect(restored.nativeLaunchMode).toBeUndefined()
+  expect(taskDocument({ ...task, launchSafetyMode: null })).not.toHaveProperty('launchSafetyMode')
+})
+
 it('discards malformed native launch settings when reading a task', () => {
   const task = add([], '1', { title: 'Review' }, 'user')
   for (const nativeLaunchMode of ['plan', { value: 'plan' }, { agent: 'claude', value: 1 }]) {
