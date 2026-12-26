@@ -6,13 +6,13 @@ export function rememberProjectLaunch(session: SessionRecord) {
   if (!session.agentKind || session.botId || session.createdByBotId || session.delegatedFrom || session.sideOfSessionId) return
   try {
     localStorage.setItem(key(session.workspaceId), JSON.stringify({
-      agent: session.agentKind, model: session.launch?.model, effort: session.launch?.effort
+      agent: session.agentKind, model: session.launch?.model, effort: session.launch?.effort, speed: session.launch?.speed
     }))
   } catch { /* Browser storage is optional. */ }
 }
 
 export function lastProjectLaunch(workspace: string, catalog: readonly AgentCatalogEntry[]): {
-  agent: string; model?: string; effort?: string
+  agent: string; model?: string; effort?: string; speed?: string
 } | undefined {
   try {
     const item = JSON.parse(localStorage.getItem(key(workspace)) ?? 'null')
@@ -21,6 +21,7 @@ export function lastProjectLaunch(workspace: string, catalog: readonly AgentCata
     return {
       agent: item.agent,
       ...(valid(item.model) ? { model: item.model } : {}),
+      ...(valid(item.speed) ? { speed: item.speed } : {}),
       ...(valid(item.effort) ? { effort: item.effort } : {})
     }
   } catch { return undefined }

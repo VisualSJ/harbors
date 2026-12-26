@@ -643,6 +643,7 @@ export function wrapCustomPluginAdapter(
       ? rawAdapter.supportsStructured
       : manifest.supportsStructured
 
+  const rawSpeedLevels = rawAdapter.speedLevels ?? manifest.speedLevels
   const rawEffortLevels = Array.isArray(rawAdapter.effortLevels)
     ? rawAdapter.effortLevels
     : manifest.effortLevels
@@ -685,6 +686,11 @@ export function wrapCustomPluginAdapter(
     kind: finalManifest.kind,
     supportsStructured,
     manifest: finalManifest,
+    ...(Array.isArray(rawSpeedLevels) ? {
+      speedLevels: rawSpeedLevels.slice(0, 16).filter(
+        (v): v is string => typeof v === 'string' && /^[a-z_]{1,32}$/.test(v)
+      )
+    } : {}),
     ...(effortLevels?.length ? { effortLevels } : {}),
     ...(safetyCapabilities ? { safetyCapabilities } : {}),
     ...(modelsOnDemand !== undefined ? { modelsOnDemand } : {}),

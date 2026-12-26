@@ -1139,6 +1139,7 @@ export async function startHarborDaemon(
           return {
             agentKind: resolved.agent ?? bot.agentKind,
             ...(resolved.model ? { model: resolved.model } : {}),
+            ...(resolved.speed ? { speed: resolved.speed } : {}),
             ...(resolved.effort ? { effort: resolved.effort } : {})
           }
         },

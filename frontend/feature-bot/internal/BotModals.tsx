@@ -5,7 +5,7 @@ import {
   enginePermissionChoices,
   isEffortCompatibleWithModel,
   isPermissionTier,
-  resolveAvailableEffortLevels,
+  availableSpeeds, resolveAvailableEffortLevels,
   resolveDefaults,
   type AgentModelOptions,
   type AgentCatalogEntry,
@@ -58,6 +58,7 @@ export function CreateBotModal({
   const { t } = useI18n()
   const [customizing, setCustomizing] = useState(false)
   const [model, setModel] = useState('')
+  const [speed, setSpeed] = useState('')
   const [effort, setEffort] = useState('')
   const [safetySelection, setSafetySelection] = useState('@inherit')
   const [botNameInput, setBotNameInput] = useState('')
@@ -75,6 +76,7 @@ export function CreateBotModal({
       setCustomizing(false)
       setModel('')
       setEffort('')
+      setSpeed('')
       setSafetySelection('@inherit')
       setBotIcon(null)
       setPickedBotAgent(undefined)
@@ -133,9 +135,10 @@ export function CreateBotModal({
     : (safetyChoices.find((c) => c.value === (pluginDefaults.safetyMode ?? 'default'))?.label ??
         pluginDefaults.safetyMode ??
         t('prefs.factory'))
-  const inheritSummaryText = `${pluginDefaults.model ?? t('prefs.cliDefault')} · ${pluginDefaults.effort ?? t('prefs.cliDefault')} · ${pluginSafetyLabel}`
+  const inheritSummaryText = `${pluginDefaults.model ?? t('prefs.cliDefault')} · ${pluginDefaults.effort ?? t('prefs.cliDefault')}${pluginDefaults.speed ? ' · ' + pluginDefaults.speed : ''} · ${pluginSafetyLabel}`
 
   const effectiveModel = model.trim() || pluginDefaults.model
+  const speeds = availableSpeeds(options, effectiveModel)
   const availableEffortLevels = resolveAvailableEffortLevels(
     options,
     effectiveModel,
@@ -179,6 +182,7 @@ export function CreateBotModal({
       icon: botIcon,
       agentKind: botAgentKindInput,
       ...(customModel ? { model: customModel } : {}),
+      ...(customizing && speeds.includes(speed) ? { speed } : {}),
       ...(customEffort ? { effort: customEffort } : {}),
       ...(customSafety ? { safetyMode: customSafety } : {}),
       ...(selectedNative
@@ -192,6 +196,7 @@ export function CreateBotModal({
       setCustomizing(false)
       setModel('')
       setEffort('')
+      setSpeed('')
       setSafetySelection('@inherit')
       createdRef.current(created)
     }
@@ -256,6 +261,7 @@ export function CreateBotModal({
             setPickedBotAgent(entry.kind)
             setModel('')
             setEffort('')
+            setSpeed('')
             setSafetySelection('@inherit')
           }}
         />
@@ -281,6 +287,7 @@ export function CreateBotModal({
               setCustomizing(false)
               setModel('')
               setEffort('')
+              setSpeed('')
               setSafetySelection('@inherit')
             }}
           >
@@ -347,6 +354,17 @@ export function CreateBotModal({
             </Field>
           )}
 
+          {speeds.length > 0 && (
+            <Field label={t('chat.configCategorySpeed')}>
+              <v-select className="hb-select hb-select--default"
+                value={speeds.includes(speed) ? speed : '__default'}
+                onchange={({ detail: { value } }) => setSpeed(value === '__default' ? '' : value)}
+                options={[
+                  { value: '__default', label: t('prefs.followPluginDefault', { plugin: pluginDisplayName, value: pluginDefaults.speed ?? t('prefs.cliDefault') }) },
+                  ...speeds.map(value => ({ value, label: value }))
+                ]} />
+            </Field>
+          )}
           {availableEffortLevels.length > 0 && (
             <Field label={t('botModal.effortLabel')}>
               <v-select className="hb-select hb-select--default"

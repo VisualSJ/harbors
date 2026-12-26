@@ -20,6 +20,7 @@ export interface StructuredAgentSpawnOptions {
   readonly cwd: string
   readonly model?: string
   readonly effort?: string
+  readonly speed?: string
   readonly codexNetwork?: import('../../events/index.js').CodexNetwork
   readonly safetyMode?: PermissionTier
   /** An adapter-declared native mode to apply before the first turn. */
@@ -118,12 +119,13 @@ export interface IAgentAdapter {
   readonly supportsStructured: boolean
   readonly manifest: AgentAdapterManifest
   readonly safetyCapabilities?: AdapterSafetyCapabilities
+  readonly speedLevels?: readonly string[]
   readonly effortLevels?: readonly string[]
   /** Native modes the adapter guarantees it can apply before the first turn. */
   readonly nativeLaunchModes?: readonly import('../../events/index.js').AgentConfigChoice[]
   readonly modelsOnDemand?: boolean
   /** Network-backed discovery requires an explicit request. Otherwise return local or cached data. */
-  listModels?(discover?: boolean): Promise<readonly { name: string; levels: readonly string[] }[]>
+  listModels?(discover?: boolean): Promise<readonly { name: string; levels: readonly string[]; speeds?: readonly string[] }[]>
   resolveBinary?(env?: Readonly<Record<string, string | undefined>>): Promise<string | null>
   getQuota?(options?: AgentQuotaQueryOptions): Promise<Result<AgentQuotaSnapshot>>
   spawnStructured(options: StructuredAgentSpawnOptions): Promise<Result<IStructuredAgentSession>>

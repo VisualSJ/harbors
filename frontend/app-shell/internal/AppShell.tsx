@@ -1791,7 +1791,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     sideOfSessionId: sessionId,
                     ...(input.agentKind ? { agentKind: input.agentKind } : {}),
                     ...(input.model ? { model: input.model } : {}),
-                    ...(input.effort ? { effort: input.effort } : {})
+                    ...(input.speed ? { speed: input.speed } : {}),
+                  ...(input.effort ? { effort: input.effort } : {})
                   }
                 )
               } else {
@@ -1801,6 +1802,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                   agentKind: input.agentKind ?? session.agentKind ?? 'codex',
                   mode: 'structured',
                   ...(input.model ? { model: input.model } : {}),
+                  ...(input.speed ? { speed: input.speed } : {}),
                   ...(input.effort ? { effort: input.effort } : {}),
                   defaultSafetyMode: 'plan',
                   lazy: true,

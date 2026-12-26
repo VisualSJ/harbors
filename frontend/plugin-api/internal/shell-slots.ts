@@ -190,6 +190,7 @@ export interface CreateSideChatInput {
   readonly agentKind?: AgentKind
   readonly model?: string
   readonly effort?: string
+  readonly speed?: string
 }
 
 export interface ChatSessionPresentation {

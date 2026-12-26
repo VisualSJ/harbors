@@ -363,13 +363,13 @@ export async function runAgentCommand(
         input.flags.agent !== undefined ||
         input.flags.kind !== undefined ||
         input.flags.model !== undefined ||
-        input.flags.effort !== undefined
+        input.flags.speed !== undefined || input.flags.effort !== undefined
       ) {
         return {
           exitCode: 2,
           error: createHarborError(
             'INVALID_ARGUMENT',
-            'Delegating to another Bot uses that Bot\'s own configuration; do not pass --agent, --model, or --effort'
+            'Delegating to another Bot uses that Bot\'s own configuration; do not pass --agent, --model, --effort, or --speed'
           )
         }
       }
@@ -533,6 +533,7 @@ export async function runAgentCommand(
           ...(title ? { title } : {}),
           ...(initialPrompt ? { initialPrompt } : {}),
           ...(model ? { model } : {}),
+          speed: stringFlag(input.flags, 'speed'),
           ...(effort ? { effort } : {}),
           ...(createdBySessionId ? { createdBySessionId } : {}),
           ...(createdByBotId ? { createdByBotId } : {})

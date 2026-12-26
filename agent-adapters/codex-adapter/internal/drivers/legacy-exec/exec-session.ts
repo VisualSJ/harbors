@@ -158,7 +158,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
   let count = init.initialCount ?? 0
   let explicitSafetyMode: PermissionTier | undefined = init.initialSafetyMode
   const buildOptions = (): readonly AgentConfigOption[] => [
-    ...(init.config?.options() ?? []),
+    ...(init.config?.options().filter(option => option.id !== 'speed') ?? []),
     codexModeOption(explicitSafetyMode)
   ]
   const unavailable = (reason: string) => err(createHarborError('UNAVAILABLE', reason))
@@ -425,7 +425,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
             events.emit({ type: 'config.updated', options: updated })
             return ok(updated)
           }
-          if (!init.config || !init.config.update(id, value)) {
+          if (id === 'speed' || !init.config || !init.config.update(id, value)) {
             return err(createHarborError('INVALID_ARGUMENT', 'Unsupported Codex option'))
           }
           const updated = buildOptions()
@@ -475,6 +475,7 @@ export async function createExecSession(
   options: StructuredAgentSpawnOptions
 ): Promise<Result<IStructuredAgentSession>> {
   const env = { ...process.env, ...options.env }
+  if (options.speed) return err(createHarborError('UNAVAILABLE', 'Speed selection requires Codex app-server'))
   if (!options.replyOnly && options.codexNetwork && (options.safetyMode === 'auto' || options.safetyMode === 'accept-edits')) {
     return err(createHarborError('UNAVAILABLE', 'Codex 沙箱网络设置需要 app-server，无法降级至 legacy-exec'))
   }

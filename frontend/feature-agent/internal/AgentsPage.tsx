@@ -153,6 +153,7 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '', onO
             {defaults.error && !offline && <Banner variant="danger">{defaults.error}</Banner>}
             {config && <dl>
               <dt>{l('模型', 'Model')}</dt><dd>{config.model ?? t('prefs.cliDefault')}</dd>
+              {config.speed && <><dt>{l('速度', 'Speed')}</dt><dd>{config.speed}</dd></>}
               <dt>{l('推理强度', 'Reasoning effort')}</dt><dd>{config.effort ?? t('prefs.cliDefault')}</dd>
               <dt>{l('执行权限', 'Permissions')}</dt><dd>{permission}</dd>
               {agent?.kind === 'codex' && <>

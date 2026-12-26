@@ -46,7 +46,6 @@ export function normalizePermissionTier(
     case 'danger-full-access':
     case 'danger_full_access':
     case 'full-access':
-    case 'dontask':
       return 'bypass'
     case 'compat':
       return agentKind === 'antigravity' ? 'auto' : 'default'
@@ -98,6 +97,7 @@ export interface RunDefaults {
   agent?: string
   model?: string
   effort?: string
+  speed?: string
   safetyMode?: PermissionTier
   nativeLaunchMode?: { agent: string; value: string }
 }
@@ -112,8 +112,9 @@ export interface DefaultsModelOptionShape {
   readonly kind: string
   readonly input: 'text' | 'catalog'
   readonly onDemand?: boolean
+  readonly speedLevels?: readonly string[]
   readonly effortLevels?: readonly string[]
-  readonly models: readonly { readonly name: string; readonly levels: readonly string[] }[]
+  readonly models: readonly { readonly name: string; readonly levels: readonly string[]; speeds?: readonly string[] }[]
 }
 export interface DefaultsContext {
   botId?: string | null
@@ -312,6 +313,7 @@ export function resolveDefaults(
     effort,
     modelSource,
     effortSource,
+    speed: (botAppliesToAgent && botRow?.values.speed) || agentRow?.values.speed,
     safetyMode,
     nativeLaunchMode,
     safetySource
@@ -333,6 +335,7 @@ export function resolveBotDelegation(
     kind,
     model: defaults.model,
     effort: defaults.effort,
+    speed: defaults.speed,
     tier,
     explicitTier: Boolean(defaults.safetyMode),
     nativeLaunchMode: defaults.nativeLaunchMode

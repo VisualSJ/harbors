@@ -1,6 +1,6 @@
 import {
   defaultAttachmentCapabilities,
-  normalizePermissionTier,
+  normalizePermissionTier, readRunConfig, transferModelSettings,
   resolveDefaults
 } from '@harbor/contracts'
 import { randomUUID } from 'node:crypto'
@@ -429,14 +429,21 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       if (!registry.supportsResume(target) || (next?.externalSessionId && !next.resumable)) {
         return conflict('目标 Agent 无法恢复原生会话')
       }
+      const targetDefaults = resolveDefaults(options.defaults?.list() ?? [], { selected: target })
+      const models = next ? [] : await adapter.listModels?.(false).catch(() => undefined)
+      const settings = next ?? transferModelSettings(readRunConfig(from, launch), target, targetDefaults, {
+        models: models ?? [], effortLevels: adapter.effortLevels, speedLevels: adapter.speedLevels
+      })
+      if (sessionService.getSession(id)?.agentKind !== from || handle?.sending || handle?.turn ||
+          handle?.approvals.size || handle?.stopping || options.hasQueuedWork?.(id) || isDisposed()) {
+        return conflict('会话状态已变化，请重试')
+      }
       const native = launch.runtimeNativeMode ?? launch.nativeLaunchMode
-      const permission = native ? normalizePermissionTier(native, from) : undefined
-      if (native && !permission) return conflict('原生权限模式无法跨引擎转换，请先选择通用权限档位')
       const savedMode = history.config(id).find(o => o.id === 'mode')?.currentValue
       const observed = normalizePermissionTier(savedMode, from)
-      if (savedMode && !observed && !permission && !launch.safetyMode) return conflict('当前引擎的权限无法安全转换')
-      const requested = permission ?? launch.safetyMode ?? managedMode(current)
-      const mode = current.sideOfSessionId || observed === 'plan' ? 'plan' :
+      if (!native && savedMode && !observed && !launch.safetyMode) return conflict('当前引擎的权限无法安全转换')
+      const requested = launch.safetyMode ?? managedMode(current)
+      const mode = current.sideOfSessionId || native || observed === 'plan' ? 'plan' :
         requested ?? observed ?? 'default'
       if (!adapter.safetyCapabilities?.enforce) return conflict('目标 Agent 无法保证原权限')
       const compatible = checkAdapterSafetyCapabilities(adapter.safetyCapabilities, mode, target)
@@ -480,14 +487,15 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           resumable: next?.resumable ?? false,
           attachmentCapabilities: defaultAttachmentCapabilities(target, adapter.manifest.attachmentCapabilities),
           launch: {
-            ...launch, model: next?.model, effort: next?.effort, safetyMode: mode,
+            ...launch, model: settings.model, effort: settings.effort, speed: settings.speed,
+            safetyMode: mode,
             nativeLaunchMode: undefined, runtimeNativeMode: undefined,
             switchedAtSeq: storage.lastAgentSeq(id) + 1,
             previousParticipant: lastActiveSeq > (launch.switchedAtSeq ?? 0) ? from : launch.previousParticipant ?? from,
             lastActiveSeq: next?.lastActiveSeq ?? 0, configSeq: next?.configSeq,
             agentThreads: [...threads.filter(thread => thread.kind !== target), {
               kind: from, externalSessionId: current.externalSessionId, resumable: current.resumable,
-              model: launch.model, effort: launch.effort, lastActiveSeq, configSeq
+              model: launch.model, effort: launch.effort, speed: launch.speed, lastActiveSeq, configSeq
             }]
           }
         }
@@ -809,6 +817,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         : input.preResolvedModelConfig
           ? input.model
           : (input.model ?? defaults.model)
+      const effectiveSpeed = suppressDefaults ? undefined : input.speed ?? (input.preResolvedModelConfig ? undefined : defaults.speed)
+      if (effectiveSpeed && !adapter.speedLevels?.includes(effectiveSpeed)) {
+        const models = await adapter.listModels?.(false).catch(() => undefined)
+        if (!models?.some(m => (!effectiveModel || m.name === effectiveModel) && m.speeds?.includes(effectiveSpeed))) {
+          return err(createHarborError('INVALID_ARGUMENT', 'Unsupported speed for the selected model'))
+        }
+      }
       const effectiveEffort = suppressDefaults
         ? undefined
         : input.preResolvedModelConfig
@@ -846,9 +861,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             createdBySessionId: null,
             createdByBotId: null,
             sideOfSessionId: input.sideOfSessionId ?? null,
-            ...((effectiveModel || effectiveEffort || input.automated || codexNetwork || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.managedWorktree) && {
+            ...((effectiveModel || effectiveEffort || effectiveSpeed || input.automated || codexNetwork || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.managedWorktree) && {
               launch: {
                 ...(effectiveModel ? { model: effectiveModel } : {}),
+                ...(effectiveSpeed ? { speed: effectiveSpeed } : {}),
                 ...(effectiveEffort ? { effort: effectiveEffort } : {}),
                 ...(input.automated ? { automated: true } : {}),
                 ...(codexNetwork ? { codexNetwork } : {}),
@@ -895,6 +911,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           cwd: input.cwd,
           model: effectiveModel,
           effort: effectiveEffort,
+          speed: effectiveSpeed,
           ...(codexNetwork ? { codexNetwork } : {}),
           ...(effectiveLaunchSafety ? { safetyMode: effectiveLaunchSafety } : {}),
           ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
@@ -940,9 +957,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           status: hasPrompt ? 'running' : 'idle',
           botId: input.botId ?? null,
           createdBySessionId: input.createdBySessionId,
-          ...((effectiveModel || effectiveEffort || input.automated || codexNetwork || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.delegatedFrom || input.managedWorktree) && {
+          ...((effectiveModel || effectiveEffort || effectiveSpeed || input.automated || codexNetwork || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.delegatedFrom || input.managedWorktree) && {
             launch: {
               ...(effectiveModel ? { model: effectiveModel } : {}),
+              ...(effectiveSpeed ? { speed: effectiveSpeed } : {}),
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
               ...(input.automated && { automated: true }),
               ...(codexNetwork && { codexNetwork }),
@@ -1145,9 +1163,9 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         const preEditAdapter =
           before?.agentKind ? agentRegistry.getAdapter(before.agentKind) : undefined
         const needsModelCompatibilityCheck =
-          configId === 'model' &&
+          (configId === 'model' || configId === 'speed') &&
           (before?.status === 'dormant' || before?.status === 'error') &&
-          Boolean(before.launch?.effort) &&
+          (configId === 'speed' || Boolean(before.launch?.effort || before.launch?.speed)) &&
           Boolean(before.agentKind) &&
           !before.externalSessionId
         let available = needsModelCompatibilityCheck
@@ -1204,7 +1222,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             isFreshBlank &&
             (configId === 'agent' ||
               configId === 'model' ||
-              configId === 'thought_level' ||
+              configId === 'speed' || configId === 'thought_level' ||
               configId === 'mode')
           ) {
             if (configId === 'agent') {
@@ -1252,6 +1270,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                   ...current.launch,
                   model: targetDefaults.model,
                   effort: targetDefaults.effort,
+                  speed: targetDefaults.speed,
                   codexNetwork: current.sideOfSessionId ? undefined : targetDefaults.codexNetwork,
                   safetyMode: nextSafetyMode,
                   nativeLaunchMode: nextNativeMode,
@@ -1291,6 +1310,15 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
               })
               return updated.ok ? ok([]) : updated
             }
+            if (configId === 'speed') {
+              const speed = value === 'cli-default' ? undefined : value
+              if (speed && !preEditAdapter?.speedLevels?.includes(speed) &&
+                  !available?.some(m => (!current.launch?.model || m.name === current.launch.model) && m.speeds?.includes(speed))) {
+                return err(createHarborError('INVALID_ARGUMENT', 'Unsupported speed for the selected model'))
+              }
+              const updated = sessionService.updateAgentState(sessionId, { launch: { ...current.launch, speed } })
+              return updated.ok ? ok([]) : updated
+            }
             if (configId === 'model') {
               const model = value === 'cli-default' || !value.trim() ? undefined : value.trim()
               const previous = current.launch?.effort
@@ -1309,7 +1337,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                   : Boolean(declaredEffort?.includes(previous!)))
               const effort = model && (model === current.launch?.model || compatible) ? previous : undefined
               const updated = sessionService.updateAgentState(sessionId, {
-                launch: { ...current.launch, model, effort }
+                launch: { ...current.launch, model, effort,
+                  speed: currentAdapter?.speedLevels?.includes(current.launch?.speed ?? '') ||
+                    available?.some(m => m.name === model && m.speeds?.includes(current.launch?.speed ?? ''))
+                    ? current.launch?.speed : undefined }
               })
               return updated.ok ? ok([]) : updated
             }
@@ -1368,8 +1399,11 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                   ? undefined
                   : latest.launch?.effort
             sessionService.updateAgentState(sessionId, {
-              launch: { ...latest.launch, model: nextModel, effort: nextEffort }
+              launch: { ...latest.launch, model: nextModel, effort: nextEffort,
+                speed: res.value.find(o => o.id === 'speed' && o.currentValue !== 'cli-default')?.currentValue }
             })
+          } else if (latest && configId === 'speed') {
+            sessionService.updateAgentState(sessionId, { launch: { ...latest.launch, speed: value === 'cli-default' ? undefined : value } })
           } else if (latest && (configId === 'thought_level' || configId === 'effort')) {
             const nextEffort = value === 'cli-default' || !value.trim() ? undefined : value.trim()
             sessionService.updateAgentState(sessionId, {

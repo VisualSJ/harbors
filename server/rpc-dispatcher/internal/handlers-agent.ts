@@ -9,7 +9,7 @@ import {
   HARBOR_VERSION,
   hostKey,
   isPermissionTier,
-  normalizePermissionTier,
+  normalizePermissionTier, matchesSelection, readRunConfig, transferModelSettings,
   resolveDefaults,
   resourceHost,
   createHarborError,
@@ -439,6 +439,7 @@ export function createAgentHandlers(
       const title = asOptionalString(params.title)
       const model = asNonEmptyString(params.model)
       const effort = asNonEmptyString(params.effort)
+      let speed = asNonEmptyString(params.speed)
       const initialPrompt = asOptionalString(params.initialPrompt)
       const createdBySessionId = asNonEmptyString(params.createdBySessionId)
       const sideOfSessionId = asNonEmptyString(params.sideOfSessionId)
@@ -565,11 +566,16 @@ export function createAgentHandlers(
         const base = sameEngine ? parentConfig : targetPluginDefaults!
         const selection = resolveWorkerModel(base, { model, effort }, resolvedKind, specList)
         effectiveModel = selection.model
-        effectiveEffort = selection.effort
+        const spec = specList?.find(item => item.kind === resolvedKind)
+        const transferred = sameEngine ? undefined : transferModelSettings(
+          readRunConfig(parentConfig.agentKind!, parentConfig), resolvedKind,
+          { ...selection, speed: base.speed }, spec
+        )
+        effectiveEffort = effort ?? transferred?.effort ?? selection.effort
+        speed ??= sameEngine ? parentConfig.speed : transferred?.speed
         preResolvedModelConfig = true
 
         if ((model !== undefined || effort !== undefined) && specList) {
-          const spec = specList.find((item) => item.kind === resolvedKind)
           if (spec?.input === 'catalog' && spec.models.length > 0) {
             if (model !== undefined && !spec.models.some((m) => m.name === model)) {
               return rpcErr(
@@ -623,7 +629,10 @@ export function createAgentHandlers(
             (resolvedKind === 'codex' || resolvedKind === 'claude'
               ? ['plan', 'default', 'accept-edits', 'auto', 'bypass']
               : [])
-          if (parentConfig.nativeMode || !targetModes.includes(effectiveWorkerSafety!)) {
+          if (parentConfig.nativeMode) {
+            if (!targetModes.includes('plan')) return rpcErr(id, createHarborError('CONFLICT', 'Target cannot enforce Plan'))
+            effectiveWorkerSafety = 'plan'
+          } else if (!targetModes.includes(effectiveWorkerSafety!)) {
             crossEngineFallbackNotice = true
             if (
               targetPluginDefaults?.nativeLaunchMode &&
@@ -752,6 +761,7 @@ export function createAgentHandlers(
           title,
           model: effectiveModel,
           effort: effectiveEffort,
+          speed,
           ...(preResolvedModelConfig ? { preResolvedModelConfig: true } : {}),
           initialPrompt,
           lazy: asOptionalBoolean(params.lazy),
@@ -857,6 +867,10 @@ export function createAgentHandlers(
       const rejected = configId === 'switchAgent' ? undefined : denied(id, sessionId, 'configure')
       if (rejected) return rejected
       const session = sessionService.getSession(sessionId)
+      if (params.selection !== undefined && (!session?.agentKind ||
+          !matchesSelection(session.agentKind, configId, value, params.selection))) {
+        return rpcErr(id, createHarborError('CONFLICT', 'Configuration does not match the current adapter'))
+      }
       if (session?.sideOfSessionId && configId === 'mode') {
         const tier = normalizePermissionTier(value, session.agentKind)
         if (tier !== 'plan') {

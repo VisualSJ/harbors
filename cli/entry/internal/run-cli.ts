@@ -53,7 +53,7 @@ const HELP_TEXT = [
   '  ws rm <id> [--destroy [--delete-branch [--force]]]          Unregister by default, preserve files',
   '  ws       list | create | rm                                  Manage Git worktree projects (alias: project)',
   '  term     new | ls | send | kill                              Manage headless PTY terminal sessions',
-  '  worker   bots | list [--scope session|bot | --all] | get | start --workspace NAME [--title T --worktree [--branch B] --cwd DIR --agent KIND --model MODEL --effort LEVEL] --prompt TEXT | start --bot BOT [--host HOST --title T] --prompt TEXT',
+  '  worker   bots | list [--scope session|bot | --all] | get | start --workspace NAME [--title T --worktree [--branch B] --cwd DIR --agent KIND --model MODEL --effort LEVEL --speed SPEED] --prompt TEXT | start --bot BOT [--host HOST --title T] --prompt TEXT',
   '  worker   send --id ID --prompt TEXT [--request-id ID] | stop <--id ID | --all> | dispatches --id ID | read --dispatch ID [--offset N --limit N] | wait <--dispatch ID[,ID2] | --all> [--timeout-ms N]',
   '  session  start | send | read | hibernate | stop              Manage sessions (alias: agent)',
   '  session  list [--include-archived] | get | capabilities',

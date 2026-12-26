@@ -20,6 +20,7 @@ const EFFORT_TOKEN_RE = /^[a-z_]{1,32}$/
 
 export interface CodexCatalogModelEntry {
   readonly name: string
+  readonly speeds?: readonly string[]
   readonly levels: readonly string[]
 }
 
@@ -27,6 +28,7 @@ export interface CodexConfigController {
   readonly catalog: readonly CodexCatalogModelEntry[]
   options(): AgentConfigOption[]
   currentModel(): string | undefined
+  currentSpeed(): string | undefined
   currentEffort(): string | undefined
   update(id: string, value: string): boolean
   mergeModels(entries: readonly CodexCatalogModelEntry[]): void
@@ -65,9 +67,16 @@ export function parseCodexPermissionChoice(value: string): PermissionTier | unde
   return normalizePermissionTier(value, 'codex')
 }
 
+function speedsFor(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const ids = raw.map(v => typeof v === 'string' ? v : asString(asRecord(v)?.id))
+  return [...new Set(ids.filter((id): id is string => !!id && EFFORT_TOKEN_RE.test(id) && id !== 'default'))]
+}
+
 export function parseAppServerModelListResult(rawResult: unknown): readonly CodexCatalogModelEntry[] {
   const rec = asRecord(rawResult)
   const rawData = Array.isArray(rec?.data) ? rec!.data : Array.isArray(rawResult) ? rawResult : []
+  const speeds = new Map<string, string[]>()
   const models = new Map<string, string[]>()
   for (const rawItem of rawData) {
     const item = asRecord(rawItem)
@@ -87,16 +96,18 @@ export function parseAppServerModelListResult(rawResult: unknown): readonly Code
         levels.add(eff)
       }
     }
+    speeds.set(slug, speedsFor(item.serviceTiers ?? item.additionalSpeedTiers))
     models.set(slug, [...levels])
     if (models.size >= 128) break
   }
-  return [...models.entries()].map(([name, levels]) => ({ name, levels }))
+  return [...models.entries()].map(([name, levels]) => ({ name, levels, ...(speeds.get(name)?.length ? { speeds: ['standard', ...speeds.get(name)!] } : {}) }))
 }
 
 export async function readLocalCodexModelsCache(
   home?: string
 ): Promise<readonly CodexCatalogModelEntry[]> {
   const file = join(home || join(homedir(), '.codex'), 'models_cache.json')
+  const speeds = new Map<string, string[]>()
   const models = new Map<string, string[]>()
   try {
     if ((await stat(file)).size > 16 * 1024 * 1024) return []
@@ -120,13 +131,14 @@ export async function readLocalCodexModelsCache(
           if (typeof effort === 'string' && EFFORT_TOKEN_RE.test(effort)) levels.add(effort)
         }
       }
+      speeds.set(slug, speedsFor(entry.service_tiers ?? entry.additional_speed_tiers))
       models.set(slug, [...levels])
       if (models.size >= 128) break
     }
   } catch {
     return []
   }
-  return [...models.entries()].map(([name, levels]) => ({ name, levels }))
+  return [...models.entries()].map(([name, levels]) => ({ name, levels, ...(speeds.get(name)?.length ? { speeds: ['standard', ...speeds.get(name)!] } : {}) }))
 }
 
 export function createCodexConfigFromEntries(
@@ -134,8 +146,10 @@ export function createCodexConfigFromEntries(
   initialModel?: string,
   initialEffort?: string
 ): CodexConfigController | undefined {
+  const speeds = new Map<string, string[]>()
   const models = new Map<string, string[]>()
   for (const item of entries) {
+    speeds.set(item.name, [...(item.speeds ?? [])])
     if (!MODEL_SLUG_RE.test(item.name) || item.name === fallback) continue
     models.set(
       item.name,
@@ -157,6 +171,8 @@ export function createCodexConfigFromEntries(
       ? initialEffort
       : fallback
 
+  let speed = fallback
+  const availableSpeeds = () => model === fallback ? [...new Set([...speeds.values()].flat())] : speeds.get(model) ?? []
   const options = (): AgentConfigOption[] => {
     const allLevels =
       model !== fallback
@@ -177,15 +193,17 @@ export function createCodexConfigFromEntries(
     })
     const result = [select('model', 'Model', model, [...models.keys()])]
     if (allLevels.length) result.push(select('thought_level', 'Reasoning', effort, allLevels))
+    if (availableSpeeds().length) result.push(select('speed', 'Speed', speed, availableSpeeds()))
     return result
   }
 
   return {
     get catalog() {
-      return [...models.entries()].map(([name, levels]) => ({ name, levels }))
+      return [...models.entries()].map(([name, levels]) => ({ name, levels, ...(speeds.get(name)?.length ? { speeds: speeds.get(name) } : {}) }))
     },
     options,
     currentModel: () => (model === fallback ? undefined : model),
+    currentSpeed: () => speed === fallback ? undefined : speed,
     currentEffort: () => (effort === fallback ? undefined : effort),
     update(id: string, value: string) {
       if (!options().find((opt) => opt.id === id)?.options.some((choice) => choice.value === value)) {
@@ -193,10 +211,13 @@ export function createCodexConfigFromEntries(
       }
       if (id === 'model') {
         model = value
+        if (!availableSpeeds().includes(speed)) speed = fallback
         const allowedLevels = model === fallback ? [...new Set([...models.values()].flat())] : (models.get(model) ?? [])
         if (effort !== fallback && !allowedLevels.includes(effort)) {
           effort = fallback
         }
+      } else if (id === 'speed') {
+        speed = value
       } else if (id === 'thought_level') {
         effort = value
       } else {
@@ -206,6 +227,7 @@ export function createCodexConfigFromEntries(
     },
     mergeModels(nextEntries: readonly CodexCatalogModelEntry[]) {
       for (const item of nextEntries) {
+        if (item.speeds) speeds.set(item.name, [...item.speeds])
         if (!MODEL_SLUG_RE.test(item.name) || item.name === fallback) continue
         models.set(
           item.name,

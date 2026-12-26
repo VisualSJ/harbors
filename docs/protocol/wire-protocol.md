@@ -93,10 +93,10 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'installPackage' | 'checkUpdates' | 'installOnline' | 'installCli' | 'uninstall', targetPath?, pluginId?, confirmCli?, expectedPackage? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）由本人从任一可信工作台或人工 CLI 操作，路径按目标主机解释。禁止受管进程管理插件。
 - `agent.commands`：`{ sessionId?, workspaceId?, agentKind? }` → 返回 `{ commands: AgentComposerCommand[] }`，聚合目标主机已缓存的引擎协议可用命令（如 ACP/Antigravity `available_commands_update`、Claude `init` 的 `slash_commands / skills`）与当前工作区/用户目录扫描到的自定义命令、技能（`SKILL.md`）及 Codex 提示词模板（`~/.codex/prompts/*.md`），并统一过滤 `/exit`、`/quit`、`/logout`、`/keybindings`、`/statusline`、`/resume`、`/config`、`/vim` 等纯 TUI 控制命令，供空白懒启动会话与已运行会话零等待呼出 `/`（及 Codex `$`）自动补全菜单。运行期子进程上报命令变更时透出 `commands.updated` 事件；`turn.finished` 可选携带 `suggestedPrompt` 供输入框零成本幽灵建议优先展示。
 - `workspace.files`：`{ workspaceId?, sessionId?, query?, limit? }` → 受控检索目标主机上已登记项目工作区（或会话 `cwd`）下的相对文件与目录列表 `{ entries: WorkspaceMentionEntry[] }`（优先走 `git ls-files -co --exclude-standard`，非 Git 目录回退有界遍历，自动剔除 `.git`、`node_modules`、`dist`、`coverage`、`.worktrees` 等目录并防越界路径穿越），驱动项目会话与项目 Worker 会话的 `@` 上下文引用补全。
-- `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的单流附属旁路只读问答，校验父会话活跃且非嵌套附属会话，强制以 `plan` 只读档位锁定初始化；附属旁路会话不出现在左侧常规主列表与全部会话列表中）
+- `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, speed?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的单流附属旁路只读问答，校验父会话活跃且非嵌套附属会话，强制以 `plan` 只读档位锁定初始化；附属旁路会话不出现在左侧常规主列表与全部会话列表中）
 - `agent.sendTurn`：`{ sessionId, content, interrupt?, enqueue?, clientMessageId?, attachments?: readonly { id: string }[] }`（工作台消息发送携带 `enqueue: true` 与 `clientMessageId`，服务端完成轻量校验、`clientMessageId` 幂等去重与附件元数据校验后立即持久化写入 `session_queues` 并毫秒级返回最新队列快照 + 广播 `kind: 'queue'` 实时事件，由后台单会话互斥协程事件驱动唤醒 `dormant` / 可恢复无进程 `error` 会话并串行投递；未传 `enqueue: true` 的 CLI / 直调 RPC 保持同步投递语义；当目标会话存在在途 Worker 派发单时，带非空 `content` 的 `interrupt` 或待发队列消息延续同一在途派发单待最终轮次完成后回传父会话，纯停止 `interrupt: true, content: ""` 则将该在途派发单结单为 `interrupted` 并向父 Bot 会话投递人工中断通知）。
 - `agent.approve`：`{ sessionId, requestId, decision: 'allow' | 'deny', reason? }`（仅限真实人工工作台或人工终端调用；所有受管 Agent 子进程调用一律返回 `UNAUTHORIZED`）。
-- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式及目标引擎支持的原厂执行权限模式（例如 `plan | default | accept-edits | auto | bypass`；客户端需获授权且当前会话具有 `configure` 能力。执行中或只有启动级选项时不可在线切换。未调 `session.promoteSideChat` 升格的 `sideOfSessionId` 附属旁路会话锁定 `plan` 只读，拒绝切换至其他权限档位；受管 Agent 子进程无权自调此接口）。
+- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、推理强度、速度及目标引擎支持的原厂执行权限模式（例如 `plan | default | accept-edits | auto | bypass`；客户端需获授权且当前会话具有 `configure` 能力。执行中或只有启动级选项时不可在线切换。未调 `session.promoteSideChat` 升格的 `sideOfSessionId` 附属旁路会话锁定 `plan` 只读，拒绝切换至其他权限档位；受管 Agent 子进程无权自调此接口）。
 - `agent.hibernate`：`{ sessionId }` → 主动释放空闲结构化会话的后台子进程并转入 `dormant` 休眠可续聊态。
 - `agent.readSummary`：`{ sessionId }` → 读取会话最新一轮回复摘要、工具调用计数与状态（供 Bot 与 `harbor session read` 使用）。
 - `agent.waitTurn`：`{ sessionId, afterSeq?, timeoutMs? }` → 等待目标会话当前轮次收束（`turn.finished` / `waiting_approval` / `error`）并返回结构化摘要（供 `harbor session start|send --wait` 使用）。
@@ -112,15 +112,15 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
 - `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `icon?`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
-- `bot.create`：`{ name, purpose?, icon?, agentKind, model?, effort?, safetyMode?, nativeLaunchMode? }`（两种权限字段互斥） → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置与可选专属线框图标标识，不创建会话或启动引擎。
+- `bot.create`：`{ name, purpose?, icon?, agentKind, model?, effort?, speed?, safetyMode?, nativeLaunchMode? }`（两种权限字段互斥） → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置与可选专属线框图标标识，不创建会话或启动引擎。
 - `bot.update` 接受 `{ botId, name, purpose, icon?, safetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空，`icon` 为受控图标注册表键名（或 `null` 回退按名称确定性默认图标）。通过 settings.save 修改新会话的默认引擎、模型与权限档位，用户编写的角色和记忆文件保持原样。本机桌面、已配对手机及已配对的跨机工作台均可直接调用。
 - `settings.save` 的 `values.codexNetwork?` 仅可用于 Codex 的 `agent` 和 `bot` 默认项，取值 `restricted`、`localhost` 或 `enabled`。省略时继承上级，旧数据保持兼容。会话在 `launch.codexNetwork` 保存创建时的解析结果，唤醒沿用该值。仅本机模式要求 app-server 支持并启用代理，校验失败不降级为全网访问。
 - `bot.update` 的 `safetyMode` 可设为权限档位或 `inherit`，后者清除 Bot 的档位覆盖。权限配置存放在 `run_defaults` 中，[BotRecord](../../contracts/events/internal/domain-events.ts) 仅记录绑定的 `agentKind` 等角色信息。通过 `settings.save` 设置权限时使用 `agent` 或 `bot` 作用域，`safetyMode` 与 `nativeLaunchMode` 互斥。`global` 行只保存主机首选 Agent。见[设置校验](../../server/rpc-dispatcher/internal/handlers-settings.ts)与[配置解析](../../contracts/events/internal/defaults.ts)。
 - `agent.setConfig` 只更新当前对话，唤醒时沿用。可在线修改的字段由引擎决定。见[配置来源](../design/features/settings.md)和[原厂限制](../design/features/agent-chat.md)。
-- `worker.start` 可为同机项目指定 `--agent`、`--model`、`--effort`，不提供 `--safety` 或 `safetyMode` 覆盖。指定目标 Bot 时拒绝传入这三项配置覆盖。`worker.send` 续派不重置子会话。默认值与跨引擎处理见[委派规则](../design/features/worker.md)。
+- `worker.start` 可为同机项目指定 `--agent`、`--model`、`--effort`、`--speed`，不提供 `--safety` 或 `safetyMode` 覆盖。指定目标 Bot 时拒绝传入这四项配置覆盖。`worker.send` 续派不重置子会话。默认值与跨引擎处理见[委派规则](../design/features/worker.md)。
 
 - **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`agent.plugins`（`installLink`/`uninstall`）、`session.promoteSideChat`、`daemon.*`、`hub.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
-- `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
+- `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort?, speed? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
 - Bot 与主会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总本会话、在途 Worker 及名下附属旁路会话（`sideOfSessionId`）的未决审批计数，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`activeWorkerCount?` 只计名下未结束的子派发。全部结束后仍有回报待消费时，计数可以为 0 且 `pendingWork=true`。旧端缺少计数时不能据此判定已完成。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
 - `agent.create` 可带 createdBySessionId 创建项目 Worker。服务器核对活跃的 Bot 对话、所属 Bot 与项目目录，派生 createdByBotId。两者仅为历史来源标识。原有仅带 Bot ID 的调用不推测会话来源。
 - `bot.remove` 要求先归档全部 Bot 对话，移除 Bot 并归档其主目录，项目 Worker 保留。
@@ -243,7 +243,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 会话创建时保存解析后的启动选择。底栏通过 `agent.setConfig` 更新该会话，运行时由 `agent.subscribe` 与 `config.updated` 同步。认证暂不可用返回 `UNAVAILABLE`，恢复时保留原外部会话关联。
 
 
-`settings.read` 返回三层正交运行默认配置 `rows`（包含 `scope: 'global' | 'agent' | 'bot'`，启动迁移时自动无损升级旧库单槽位全局行并清理遗留的 `workspace` / `worker` 行：`global` 行仅存主机首选 `{ agent }`，`agent` 行按插件 `id = agentKind` 各自独立保存 `{ model, effort, safetyMode, nativeLaunchMode }`，`bot` 行按 `id = botId` 保存逐字段覆盖项）、`codex` 与可选的 `modelOptions` 数组。每项 `modelOptions` 包含 `kind`、`input`（`text` 或 `catalog`）、可选引擎级 `effortLevels` 与 `models`（每项含 `name` 和 `levels`）。目录模式校验所选或继承模型的推理强度（未固定具体模型时允许插件支持的档位并集），声明了 `effortLevels` 的文本模式引擎（如 `claude`）无论是否填写模型均可配置推理强度。`settings.save` 接受 `scope: 'global' | 'agent' | 'bot'`（本机桌面、已配对手机与已配对的跨机工作台均可修改，仅受管 Agent 子进程禁止调用；修改 Bot 的 `agent` 时服务端同步更新 `bots.agent_kind`），版本 CAS 检查不变；默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput`、`effortLevels` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
+`settings.read` 返回三层正交运行默认配置 `rows`（包含 `scope: 'global' | 'agent' | 'bot'`，启动迁移时自动无损升级旧库单槽位全局行并清理遗留的 `workspace` / `worker` 行：`global` 行仅存主机首选 `{ agent }`，`agent` 行按插件 `id = agentKind` 各自独立保存 `{ model, effort, speed, safetyMode, nativeLaunchMode }`，`bot` 行按 `id = botId` 保存逐字段覆盖项）、`codex` 与可选的 `modelOptions` 数组。每项 `modelOptions` 包含 `kind`、`input`（`text` 或 `catalog`）、可选引擎级 `effortLevels` 与 `models`（每项含 `name` 和 `levels`）。目录模式校验所选或继承模型的推理强度（未固定具体模型时允许插件支持的档位并集），声明了 `effortLevels` 的文本模式引擎（如 `claude`）无论是否填写模型均可配置推理强度。`settings.save` 接受 `scope: 'global' | 'agent' | 'bot'`（本机桌面、已配对手机与已配对的跨机工作台均可修改，仅受管 Agent 子进程禁止调用；修改 Bot 的 `agent` 时服务端同步更新 `bots.agent_kind`），版本 CAS 检查不变；默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput`、`effortLevels` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
 
 ## daemon.plugins
 
@@ -368,3 +368,16 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 - `add` 追加正文、本会话附件引用与可选 `clientMessageId`。`edit`、`delete`、`move` 用消息 `id` 定位，移动目标 `to` 从零开始。
 - `insert` 携带 `turn`，将新消息或指定队列项移至队首并请求中断。确认当前轮次结束后再发送，入队成功只表示消息已保存。
 - `pause` 暂停后续发送，`resume` 恢复队列发送（对崩溃遗留未闭合轮次记录 `acceptedUnknownSeq` 放行消费，不抑制后续新失败轮次的自动暂停）。投递失败时保留队首消息并置 `paused: 'failed'`，绝不静默丢弃。
+
+## Agent 运行配置
+
+结构化会话的 RPC 视图提供可选的 `runConfig`。读取历史记录时从 `launch` 解析，无需重写会话或原厂线程。旧客户端仍可读取原字段。新客户端调用 `agent.setConfig` 时可在原有 `configId`、`value` 之外发送 `selection`。服务端核对选项与当前会话引擎，一旦不匹配就拒绝更新。
+
+| 字段 | 通用值 | 跨适配器的扩展值回退 |
+| --- | --- | --- |
+| permission | plan、default、accept-edits、auto、bypass | plan，目标不能保证时停止切换 |
+| model | default | 目标模型默认值 |
+| effort | low、medium、high、xhigh、max | low |
+| speed | standard、fast | standard |
+
+扩展值格式为 `{ "type": "custom", "adapter": "codex", "value": "ultra" }`。同一适配器可保留扩展值，模型切换后仍需检查目录。强度与速度的 null 表示跟随 CLI。适配器可在模型上声明 speeds 或在引擎级声明 speedLevels。未声明时隐藏速度控件。原有字符串字段保留为兼容表示。旧客户端省略速度不会强制开启加速。

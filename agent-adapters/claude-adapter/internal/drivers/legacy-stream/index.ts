@@ -580,6 +580,9 @@ export async function spawnLegacyClaudeSession(
   }
 ): Promise<Result<IStructuredAgentSession>> {
   const command = driverOpts.resolvedCommand
+  if (options.speed || options.nativeLaunchMode) {
+    return err(createHarborError('UNAVAILABLE', 'Speed and custom permissions require the modern Claude driver'))
+  }
   const args = buildLegacyClaudeArgs(options)
   const env = options.env ? { ...process.env, ...options.env } : process.env
   const spawned = await spawnPipeProcess({

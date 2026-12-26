@@ -1142,7 +1142,7 @@ export function AgentAdaptersPage({
                             {t('prefs.adaptersSummaryLabel')}
                           </span>
                           <span className="hb-adapter-card__defaults-summary">
-                            {modelSummary} · {effortSummary} · {safetySummary}
+                            {modelSummary} · {effortSummary}{pluginResolved.speed && ' · ' + pluginResolved.speed} · {safetySummary}
                           </span>
                         </div>
                         <v-button className={`hb-btn hb-btn--${isExpanded ? 'secondary' : 'ghost'} hb-btn--sm`}

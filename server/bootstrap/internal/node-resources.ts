@@ -262,6 +262,7 @@ export function nodeResources({
             title: input.title,
             model: config.model,
             effort: config.effort,
+            speed: config.speed,
             initialPrompt: input.prompt,
             botId: targetBot.botId,
             createdByBotId: null,

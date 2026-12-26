@@ -231,6 +231,9 @@ describe('Composite RPC sub-action resolution and non-RPC coverage', () => {
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'model', value: 'gpt-5' })?.subAction).toBe('option')
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'mode', value: 'plan' })?.subAction).toBe('mode')
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'mode', value: 'bypass' })?.subAction).toBe('bypass')
+    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, {
+      configId: 'mode', value: 'local', selection: { type: 'custom', adapter: 'plugin', value: 'local' }
+    })?.subAction).toBe('bypass')
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'mode', value: 'invalid' })).toBeNull()
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'shell_escape', value: '1' })).toBeNull()
 

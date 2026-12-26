@@ -1,3 +1,4 @@
+import { configSelection } from '@harbor/contracts'
 import {
   acknowledgeSentDraft,
   appendSessionDraftText,
@@ -47,6 +48,7 @@ export interface CreateAgentParams {
   readonly mode?: 'structured' | 'pty'
   readonly initialPrompt?: string
   readonly model?: string
+  readonly speed?: string
   readonly effort?: string
   readonly useDefaultAgent?: boolean
   readonly defaultSafetyMode?: PermissionTier
@@ -654,6 +656,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       mode: input.mode ?? 'structured',
       initialPrompt: input.initialPrompt,
       model: input.model,
+      ...(input.speed ? { speed: input.speed } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
       ...(input.defaultSafetyMode ? { defaultSafetyMode: input.defaultSafetyMode } : {}),
       lazy: input.lazy,
@@ -1064,6 +1067,8 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     const current = generation
     if (get().updatingConfigBySession[sessionId]) return false
     const previousOptions = get().bySession[sessionId]?.configOptions
+    const adapter = get().bySession[sessionId]?.agentKind
+    const selection = adapter ? configSelection(adapter, configId, value) : undefined
     set((state) => ({
       updatingConfigBySession: { ...state.updatingConfigBySession, [sessionId]: true },
       ...operationStatus(state, sessionId),
@@ -1075,6 +1080,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     }>(RPC_METHOD.AGENT_SET_CONFIG, {
       sessionId,
       configId,
+      ...(selection !== undefined ? { selection } : {}),
       value
     })
     if (generation !== current || removed.has(sessionId)) return false

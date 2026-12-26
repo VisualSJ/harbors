@@ -4,7 +4,7 @@ import {
   isEffortCompatibleWithModel,
   isPermissionTier,
   normalizePermissionTier,
-  resolveAvailableEffortLevels,
+  availableSpeeds, readRunConfig, transferModelSettings, resolveAvailableEffortLevels,
   resolveDefaults,
   type AgentCatalogEntry,
   type AgentModelOptions,
@@ -257,6 +257,7 @@ export function RunDefaultsForm({
     effectiveModelForEffort,
     selectedAdapter?.effortLevels
   )
+  const speeds = availableSpeeds(option, effectiveModelForEffort)
   const effortChoices =
     values.effort && !availableEffortLevels.includes(values.effort)
       ? [values.effort, ...availableEffortLevels]
@@ -336,6 +337,7 @@ export function RunDefaultsForm({
       ...(scope !== 'agent' && nextAgent ? { agent: nextAgent } : {}),
       ...(scope !== 'global' && nextValues.codexNetwork ? { codexNetwork: nextValues.codexNetwork } : {}),
       ...(scope !== 'global' && nextModel ? { model: nextModel } : {}),
+      ...(scope !== 'global' && nextValues.speed ? { speed: nextValues.speed } : {}),
       ...(scope !== 'global' && nextEffort ? { effort: nextEffort } : {}),
       ...(scope !== 'global' && nextSafetyMode ? { safetyMode: nextSafetyMode } : {}),
       ...(scope !== 'global' && nextNativeMode ? { nativeLaunchMode: nextNativeMode } : {})
@@ -395,12 +397,17 @@ export function RunDefaultsForm({
               }
               if (scope === 'bot') {
                 const targetKind = v === INHERIT_VALUE ? botContext?.botAgent : v
-                const preservedSafety = normalizePermissionTier(values.safetyMode, targetKind)
+                const preservedSafety = values.nativeLaunchMode ? 'plan' : normalizePermissionTier(values.safetyMode, targetKind)
+                const moved = agent && targetKind && agent !== targetKind
+                  ? transferModelSettings(readRunConfig(agent, { ...values, nativeLaunchMode: values.nativeLaunchMode?.value }), targetKind, {},
+                      data?.modelOptions?.find(item => item.kind === targetKind))
+                  : undefined
                 const nextAgentVal =
                   v === INHERIT_VALUE || (v === botContext?.botAgent && !stored?.values.agent)
                     ? undefined
                     : v
                 update({
+                  ...moved,
                   agent: nextAgentVal,
                   safetyMode: preservedSafety
                 })
@@ -465,6 +472,7 @@ export function RunDefaultsForm({
                     update({
                       ...values,
                       model: nextModel,
+                      speed: availableSpeeds(option, nextModel).includes(values.speed ?? '') ? values.speed : undefined,
                       effort: keepEffort,
                       safetyMode: values.safetyMode,
                       nativeLaunchMode: values.nativeLaunchMode
@@ -482,6 +490,7 @@ export function RunDefaultsForm({
                     update({
                       ...values,
                       model: nextModel,
+                      speed: availableSpeeds(option, nextModel).includes(values.speed ?? '') ? values.speed : undefined,
                       effort: values.effort,
                       safetyMode: values.safetyMode,
                       nativeLaunchMode: values.nativeLaunchMode
@@ -504,6 +513,20 @@ export function RunDefaultsForm({
             !option.models.length &&
             !catalogState.loading &&
             !catalogState.failed && <p>{t('prefs.never')}</p>}
+          {speeds.length > 0 && (
+            <Field label={t('chat.configCategorySpeed')}>
+              <v-select className="hb-select hb-select--default"
+                value={values.speed ?? INHERIT_VALUE}
+                disabled={busy}
+                options={[
+                  { label: scope === 'bot' ? t('prefs.followPluginDefault', { plugin: pluginDisplayName, value: pluginDefaults?.speed ?? t('prefs.cliDefault') }) : t('prefs.cliDefault'), value: INHERIT_VALUE },
+                  ...speeds.map(value => ({ label: value, value }))
+                ]}
+                onchange={({ detail: { value } }) =>
+                  update({ ...values, speed: value === INHERIT_VALUE ? undefined : value })}
+              />
+            </Field>
+          )}
           {effortChoices.length > 0 && (
             <Field
               label={t('prefs.effort')}

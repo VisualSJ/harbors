@@ -182,6 +182,7 @@ const KNOWN_CONFIG_OPTION_IDS: ReadonlySet<string> = new Set([
   'model',
   'effort',
   'thought_level',
+  'speed',
   'reasoning',
   'reasoning_effort',
   'thinking',
@@ -335,8 +336,16 @@ export function resolveCompositeSubAction(
       if (!configId) return null
       if (configId === 'mode' || configId === 'safetyMode') {
         const value = typeof params.value === 'string' ? params.value.trim() : ''
-        if (!value || !VALID_SAFETY_MODES.has(value)) return null
-        if (value === 'bypass') {
+        if (!value) return null
+        const selection = params.selection
+        // Extensions must pass the stricter authorization rule. The dispatcher
+        // checks ownership against the session before the adapter sees the value.
+        const custom = selection && typeof selection === 'object' &&
+          'type' in selection && selection.type === 'custom' &&
+          'adapter' in selection && typeof selection.adapter === 'string' &&
+          'value' in selection && selection.value === value
+        if (!custom && !VALID_SAFETY_MODES.has(value)) return null
+        if (custom || value === 'bypass') {
           return { subAction: 'bypass', rule: table.bypass! }
         }
         return { subAction: 'mode', rule: table.mode! }

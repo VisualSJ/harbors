@@ -154,6 +154,7 @@ function migrateRunDefaultsAndBots(db: DatabaseSync): void {
       : normalizePermissionTier(asCleanString(raw.safetyMode), kind)
     const clean: RunDefaults = {
       ...(model ? { model } : {}),
+      ...(asCleanString(raw.speed) ? { speed: asCleanString(raw.speed) } : {}),
       ...(effort ? { effort } : {}),
       ...(validNative ? { nativeLaunchMode: validNative } : safety ? { safetyMode: safety } : {})
     }
@@ -283,6 +284,7 @@ function migrateRunDefaultsAndBots(db: DatabaseSync): void {
     const cleanBotValues: RunDefaults = {
       ...(!botMeta && rawAgent ? { agent: rawAgent } : {}),
       ...(keptModel ? { model: keptModel } : {}),
+      ...(asCleanString(raw.speed) ? { speed: asCleanString(raw.speed) } : {}),
       ...(keptEffort ? { effort: keptEffort } : {}),
       ...(keptNative
         ? { nativeLaunchMode: keptNative }

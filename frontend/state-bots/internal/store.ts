@@ -21,6 +21,7 @@ export interface CreateBotParams {
   readonly agentKind: AgentKind
   readonly model?: string
   readonly effort?: string
+  readonly speed?: string
   readonly safetyMode?: import('@harbor/contracts').PermissionTier
   readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
 }
@@ -80,6 +81,7 @@ export interface BotsState {
       readonly agentKind?: AgentKind
       readonly model?: string
       readonly effort?: string
+      readonly speed?: string
       readonly safetyMode?: import('@harbor/contracts').PermissionTier
       readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
     }
@@ -357,6 +359,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
         ...(options?.sideOfSessionId ? { sideOfSessionId: options.sideOfSessionId } : {}),
         ...(options?.agentKind ? { agentKind: options.agentKind } : {}),
         ...(options?.model ? { model: options.model } : {}),
+        ...(options?.speed ? { speed: options.speed } : {}),
         ...(options?.effort ? { effort: options.effort } : {}),
         ...(options?.safetyMode ? { safetyMode: options.safetyMode } : {}),
         ...(options?.nativeLaunchMode ? { nativeLaunchMode: options.nativeLaunchMode } : {})
@@ -380,6 +383,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
         purpose: input.purpose,
         agentKind: input.agentKind,
         model: input.model,
+        ...(input.speed ? { speed: input.speed } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
         ...(input.safetyMode ? { safetyMode: input.safetyMode } : {}),
         ...(input.nativeLaunchMode ? { nativeLaunchMode: input.nativeLaunchMode } : {}),

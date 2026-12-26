@@ -110,6 +110,7 @@ export interface SessionRecord {
   readonly agentKind: AgentKind | null
   readonly status: AgentStatus
   readonly externalSessionId?: string | null
+  readonly runConfig?: import('./run-config.js').AgentRunConfig
   readonly launch?: {
     /** Inactive native threads. Active fields remain at their v1 locations. */
     agentThreads?: readonly {
@@ -120,6 +121,7 @@ export interface SessionRecord {
       configSeq?: number
       model?: string
       effort?: string
+      speed?: string
     }[]
     switchedAtSeq?: number
     previousParticipant?: AgentKind
@@ -127,6 +129,7 @@ export interface SessionRecord {
     configSeq?: number
     model?: string
     effort?: string
+    speed?: string
     codexNetwork?: import('./defaults.js').CodexNetwork
     safetyMode?: PermissionTier
     nativeLaunchMode?: string
