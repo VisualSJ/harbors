@@ -1,5 +1,5 @@
 import type { AgentEvent, TurnId } from '@harbor/contracts'
-import { asNumber, asRecord, asString, summarizeOutput } from '../../event-normalizer/index.js'
+import { asNumber, asRecord, asString, summarizeOutput } from '../../../../event-normalizer/index.js'
 
 export interface CodexParserState {
   turnId: TurnId
@@ -86,7 +86,10 @@ function parseCompletedItem(
         turnId: state.turnId,
         toolCallId: itemId,
         toolName,
-        input: item.arguments ?? item.input ?? (item.command !== undefined ? { command: item.command } : {})
+        input:
+          item.arguments ??
+          item.input ??
+          (item.command !== undefined ? { command: item.command } : {})
       })
     }
 

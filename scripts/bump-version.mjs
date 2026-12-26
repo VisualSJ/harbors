@@ -41,8 +41,7 @@ export function readAllVersions(rootDir = process.cwd()) {
 
   for (const rel of [
     'package.json',
-    ...WORKSPACE_PACKAGES.map(pkg => `${pkg}/package.json`),
-    ...BUILTIN_ADAPTER_MANIFESTS
+    ...WORKSPACE_PACKAGES.map(pkg => `${pkg}/package.json`)
   ]) {
     const abs = join(root, rel)
     const pkg = JSON.parse(readFileSync(abs, 'utf8'))
@@ -60,8 +59,20 @@ export function readAllVersions(rootDir = process.cwd()) {
   return entries
 }
 
+export function readBuiltinAdapterVersions(rootDir = process.cwd()) {
+  const root = resolve(rootDir)
+  const entries = []
+  for (const rel of BUILTIN_ADAPTER_MANIFESTS) {
+    const abs = join(root, rel)
+    const manifest = JSON.parse(readFileSync(abs, 'utf8'))
+    entries.push({ file: rel, version: manifest.version })
+  }
+  return entries
+}
+
 export function checkVersionsAligned(rootDir = process.cwd(), expectedVersion) {
   const entries = readAllVersions(rootDir)
+  const adapterEntries = readBuiltinAdapterVersions(rootDir)
   const errors = []
   const target = expectedVersion ? expectedVersion.trim() : entries[0]?.version
 
@@ -77,7 +88,17 @@ export function checkVersionsAligned(rootDir = process.cwd(), expectedVersion) {
     }
   }
 
-  return { ok: errors.length === 0, version: target, entries, errors }
+  // Built-in agent adapters carry independent SemVer versions in adapter.json
+  // so individual plugins can ship hot-update patches (e.g. 0.1.1) independently of host bumps.
+  for (const adapterEntry of adapterEntries) {
+    if (!adapterEntry.version) {
+      errors.push(`Missing version field in ${adapterEntry.file}`)
+    } else if (!isValidSemver(adapterEntry.version)) {
+      errors.push(`Invalid semver version in ${adapterEntry.file}: found "${adapterEntry.version}"`)
+    }
+  }
+
+  return { ok: errors.length === 0, version: target, entries, adapterEntries, errors }
 }
 
 export function bumpVersion(newVersion, rootDir = process.cwd()) {
@@ -91,8 +112,7 @@ export function bumpVersion(newVersion, rootDir = process.cwd()) {
 
   for (const rel of [
     'package.json',
-    ...WORKSPACE_PACKAGES.map(pkg => `${pkg}/package.json`),
-    ...BUILTIN_ADAPTER_MANIFESTS
+    ...WORKSPACE_PACKAGES.map(pkg => `${pkg}/package.json`)
   ]) {
     const abs = join(root, rel)
     const raw = readFileSync(abs, 'utf8')

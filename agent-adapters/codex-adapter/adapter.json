@@ -22,6 +22,25 @@
     "images": true,
     "files": true
   },
+  "cliCompatibility": {
+    "recommended": ">=0.110.0",
+    "profiles": [
+      {
+        "id": "app-server",
+        "range": ">=0.110.0",
+        "label": "App Server JSON-RPC (persistent session, approvals & live config)",
+        "labelZh": "App Server 常驻协议（多轮保活、原生审批与动态配置）"
+      },
+      {
+        "id": "legacy-exec",
+        "range": "<0.110.0",
+        "label": "Legacy Exec JSONL (per-turn codex exec)",
+        "labelZh": "旧版 Exec 单轮模式（按轮 codex exec 兼容）",
+        "legacy": true
+      }
+    ]
+  },
   "icon": "code",
-  "installHint": "npm install -g @openai/codex"
+  "installHint": "npm install -g @openai/codex",
+  "upgradeHint": "npm install -g @openai/codex@latest"
 }

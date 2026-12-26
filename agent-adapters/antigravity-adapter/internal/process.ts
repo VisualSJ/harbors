@@ -1,3 +1,5 @@
+import { homedir } from 'node:os'
+import path from 'node:path'
 import type {
   HostedProcessMetadata,
   IHostedProcess,
@@ -10,17 +12,21 @@ import {
   wrapHostedPipeProcess,
   type ManagedPipeProcess
 } from '../../event-normalizer/index.js'
-import { homedir } from 'node:os'
-import path from 'node:path'
 
 export type ManagedAntigravityProcess = ManagedPipeProcess
 
 export function buildEnhancedEnv(
-  overrideEnv?: Readonly<Record<string, string>>
+  overrideEnv?: Readonly<Record<string, string | undefined>>
 ): NodeJS.ProcessEnv {
   const merged: NodeJS.ProcessEnv = overrideEnv
     ? { ...process.env, ...overrideEnv }
     : { ...process.env }
+
+  // Prevent background or long-running managed `agy` sessions from disconnecting mid-turn due to CLI self-update,
+  // while respecting any explicit value provided by the caller or user environment.
+  if (merged.AGY_CLI_DISABLE_AUTO_UPDATE === undefined) {
+    merged.AGY_CLI_DISABLE_AUTO_UPDATE = 'true'
+  }
 
   const existing = (merged.PATH ?? '')
     .split(path.delimiter)
@@ -66,6 +72,9 @@ export async function spawnAntigravityProcess(options: {
   })
 }
 
-export function attachAntigravityProcess(hosted: IHostedProcess, host: IProcessHostClient): ManagedAntigravityProcess {
+export function attachAntigravityProcess(
+  hosted: IHostedProcess,
+  host: IProcessHostClient
+): ManagedAntigravityProcess {
   return wrapHostedPipeProcess(hosted, host)
 }

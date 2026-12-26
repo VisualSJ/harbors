@@ -601,4 +601,115 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       act(() => root.unmount())
     }
   })
+
+  it('renders detected CLI version badges, matched generational compatibility profiles, gentle legacy upgrade hints, and expandable compatibility tables', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const compatSnapshot: AgentPluginsResult = {
+      ...SAMPLE_SNAPSHOT,
+      catalog: [
+        {
+          ...SAMPLE_SNAPSHOT.catalog[0]!,
+          detectedCliVersion: '0.180.0',
+          matchedCliProfileId: 'app-server',
+          upgradeHint: 'npm install -g @openai/codex@latest',
+          cliCompatibility: {
+            recommended: '>=0.110.0',
+            profiles: [
+              {
+                id: 'app-server',
+                range: '>=0.110.0',
+                label: 'Persistent app-server JSON-RPC',
+                labelZh: '常驻 app-server 双向 JSON-RPC'
+              },
+              {
+                id: 'legacy-exec',
+                range: '<0.110.0',
+                label: 'Legacy per-turn exec --json',
+                labelZh: '旧版单轮 exec --json 兼容模式',
+                legacy: true
+              }
+            ]
+          }
+        },
+        {
+          ...SAMPLE_SNAPSHOT.catalog[1]!,
+          detectedCliVersion: '0.2.90',
+          matchedCliProfileId: 'legacy-stream',
+          upgradeHint: 'claude update',
+          cliCompatibility: {
+            recommended: '>=1.0.0',
+            profiles: [
+              {
+                id: 'modern-stream',
+                range: '>=1.0.0',
+                label: 'Modern stream-json (--effort)',
+                labelZh: '现代 stream-json 协议'
+              },
+              {
+                id: 'legacy-stream',
+                range: '<1.0.0',
+                label: 'Legacy stream-json fallback',
+                labelZh: '早期 stream-json 兼容模式',
+                legacy: true
+              }
+            ]
+          }
+        }
+      ]
+    }
+
+    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({
+      ok: true,
+      value: compatSnapshot
+    })
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
+      })
+
+      const cards = [...document.querySelectorAll<HTMLElement>('.hb-adapter-card')]
+      const codexCard = cards.find((c) => c.textContent?.includes('Codex CLI'))!
+      const claudeCard = cards.find((c) => c.textContent?.includes('Claude Code'))!
+
+      // Modern Codex shows CLI v0.180.0 + app-server (>=0.110.0) without legacy upgrade banner
+      expect(codexCard.textContent).toContain(
+        t('prefs.adaptersCliVersionBadge', { version: '0.180.0' })
+      )
+      expect(codexCard.textContent).toContain('app-server (>=0.110.0)')
+      expect(codexCard.querySelector('.hb-adapter-card__compat-legacy')).toBeNull()
+
+      // Legacy Claude (<1.0.0) shows CLI v0.2.90 + legacy-stream (<1.0.0) + gentle upgrade suggestion + upgrade command
+      expect(claudeCard.textContent).toContain(
+        t('prefs.adaptersCliVersionBadge', { version: '0.2.90' })
+      )
+      expect(claudeCard.textContent).toContain('legacy-stream (<1.0.0)')
+      const legacyNotice = claudeCard.querySelector('.hb-adapter-card__compat-legacy')!
+      expect(legacyNotice).not.toBeNull()
+      expect(legacyNotice.textContent).toContain('>=1.0.0')
+      expect(legacyNotice.textContent).toContain('claude update')
+
+      // Expand Codex CLI compatibility matrix table -> highlights active app-server row
+      const toggleBtn = [...codexCard.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersCompatTableToggle'))
+      )!
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false')
+      await act(async () => {
+        toggleBtn.click()
+      })
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true')
+      const compatTable = codexCard.querySelector('.hb-adapter-card__compat-table')!
+      expect(compatTable).not.toBeNull()
+      expect(compatTable.textContent).toContain(
+        t('prefs.adaptersCompatRecommended', { range: '>=0.110.0' })
+      )
+      const activeRow = compatTable.querySelector('.hb-adapter-card__compat-row--active')!
+      expect(activeRow).not.toBeNull()
+      expect(activeRow.textContent).toContain('>=0.110.0')
+      expect(activeRow.textContent).toContain(t('prefs.adaptersCompatActiveBadge'))
+    } finally {
+      act(() => root.unmount())
+    }
+  })
 })

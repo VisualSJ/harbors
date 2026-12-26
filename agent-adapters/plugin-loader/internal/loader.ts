@@ -19,6 +19,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   ADAPTER_API_VERSION,
+  AgentCliCompatibilitySchema,
   AgentPluginManifestJsonSchema,
   createHarborError,
   err,
@@ -649,6 +650,17 @@ export function validateAgentPlugin(
       createHarborError(
         'INVALID_ARGUMENT',
         `Invalid agent plugin (${sourcePath}): manifest.quotaMode must be 'active', 'passive', or 'both' when provided`
+      )
+    )
+  }
+  if (
+    m.cliCompatibility !== undefined &&
+    !AgentCliCompatibilitySchema.safeParse(m.cliCompatibility).success
+  ) {
+    return err(
+      createHarborError(
+        'INVALID_ARGUMENT',
+        `Invalid agent plugin (${sourcePath}): manifest.cliCompatibility is invalid`
       )
     )
   }

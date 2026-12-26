@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import type { ExternalAgentSessionSummary } from '@harbor/contracts'
 import { asRecord, asString } from '../../event-normalizer/index.js'
-import { isCodexThreadId } from './exec-session.js'
+import { isCodexThreadId } from './thread-id.js'
 
 export interface CodexDiscoveryLimits {
   readonly maxDepth?: number

@@ -1,151 +1,159 @@
 import {
   ADAPTER_API_VERSION,
-  createHarborError,
-  err,
-  HARBOR_VERSION,
+  matchCliCompatibilityProfile,
   type AdapterHostContext,
   type AgentAdapterManifest,
+  type ExternalAgentSessionSummary,
   type IAgentAdapter,
   type IStructuredAgentSession,
   type Result,
   type StructuredAgentAttachOptions,
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
+import { asRecord, probeCliVersion } from '../../event-normalizer/index.js'
+import rawAntigravityManifest from '../adapter.json' with { type: 'json' }
+import { resolveAntigravityBinary } from './binary.js'
+import {
+  attachLegacyAntigravitySession,
+  listLegacyAntigravityExternalSessions,
+  spawnLegacyAntigravitySession
+} from './drivers/acp-legacy/index.js'
+import {
+  ANTIGRAVITY_EFFORT_LEVELS,
+  attachModernAntigravitySession,
+  listModernAntigravityExternalSessions,
+  spawnModernAntigravitySession
+} from './drivers/acp-modern/index.js'
 import { createAgyModelReader } from './models.js'
-import { createAcpRpcTransport, performAcpHandshake } from './acp-client.js'
-import { listAntigravityExternalSessions } from './external-discovery.js'
-import { attachAntigravityProcess, spawnAntigravityProcess } from './process.js'
+import { buildEnhancedEnv } from './process.js'
 import { queryAntigravityQuota } from './quota.js'
-import { createAntigravitySession } from './session.js'
+
+export type AntigravityDriverProfileId = 'auto' | 'acp-modern' | 'acp-legacy'
+
+export interface AntigravityAdapterOptions {
+  readonly driverProfile?: AntigravityDriverProfileId
+  readonly commandOverride?: string
+}
 
 const ANTIGRAVITY_MANIFEST: AgentAdapterManifest = {
   kind: 'antigravity',
-  displayName: 'Antigravity (agy)',
-  version: HARBOR_VERSION,
-  adapterApiVersion: ADAPTER_API_VERSION,
+  displayName: rawAntigravityManifest.displayName,
+  version: rawAntigravityManifest.version,
+  adapterApiVersion: rawAntigravityManifest.adapterApiVersion ?? ADAPTER_API_VERSION,
+  ...(rawAntigravityManifest.minHarborVersion
+    ? { minHarborVersion: rawAntigravityManifest.minHarborVersion }
+    : {}),
   driver: 'custom',
-  descriptionZh: 'Google 编程助手，支持多轮对话和工具审批',
-  description: 'Interactive coding agent by Google with tool approvals and multi-turn chat',
-  defaultCommand: 'agy',
+  descriptionZh: rawAntigravityManifest.descriptionZh,
+  description: rawAntigravityManifest.description,
+  defaultCommand: rawAntigravityManifest.defaultCommand,
   modelInput: 'catalog',
-  supportsStructured: true,
-  supportsPty: true,
-  supportsConfig: true,
-  supportsInterrupt: true,
-  supportsResume: true,
-  supportsExternalDiscovery: true,
-  supportsQuota: true,
+  effortLevels: ANTIGRAVITY_EFFORT_LEVELS,
+  supportsStructured: rawAntigravityManifest.supportsStructured,
+  supportsPty: rawAntigravityManifest.supportsPty,
+  supportsConfig: rawAntigravityManifest.supportsConfig,
+  supportsInterrupt: rawAntigravityManifest.supportsInterrupt,
+  supportsResume: rawAntigravityManifest.supportsResume,
+  supportsExternalDiscovery: rawAntigravityManifest.supportsExternalDiscovery,
+  supportsQuota: rawAntigravityManifest.supportsQuota,
   quotaMode: 'active',
-  attachmentCapabilities: { images: true, files: true },
-  icon: 'sparkles',
-  installHint: 'Install Antigravity CLI (agy) and ensure ~/.local/bin is on PATH',
+  attachmentCapabilities: rawAntigravityManifest.attachmentCapabilities,
+  cliCompatibility: rawAntigravityManifest.cliCompatibility,
+  icon: rawAntigravityManifest.icon,
+  installHint: rawAntigravityManifest.installHint,
+  upgradeHint: rawAntigravityManifest.upgradeHint,
   source: 'builtin'
 }
 
-function buildAntigravityArgs(options: StructuredAgentSpawnOptions): readonly string[] {
-  if (options.argsOverride !== undefined) {
-    return options.argsOverride
-  }
-  const args = ['acp']
-  if (options.replyOnly) {
-    return args
-  }
-  if (options.safetyMode === 'bypass') {
-    args.push('--dangerously-skip-permissions')
-  }
-  if (options.attachmentDir) {
-    args.push('--add-dir', options.attachmentDir)
-  }
-  return args
-}
+export function createAntigravityAdapter(
+  adapterOptions: AntigravityAdapterOptions = {}
+): IAgentAdapter {
+  const forcedProfile = adapterOptions.driverProfile ?? 'auto'
 
-export function createAntigravityAdapter(): IAgentAdapter {
+  async function selectProfile(
+    commandOverride: string | undefined,
+    env: Readonly<Record<string, string | undefined>> | undefined,
+    skipVersionSubprocess: boolean
+  ): Promise<{ readonly profile: 'acp-modern' | 'acp-legacy'; readonly resolvedBinary: string | null }> {
+    const enhancedEnv = buildEnhancedEnv(env)
+    const resolvedBinary = await resolveAntigravityBinary({
+      commandOverride: commandOverride ?? adapterOptions.commandOverride,
+      env: enhancedEnv
+    })
+    if (forcedProfile === 'acp-legacy') {
+      return { profile: 'acp-legacy', resolvedBinary }
+    }
+    if (forcedProfile === 'acp-modern' || skipVersionSubprocess || !resolvedBinary) {
+      return { profile: 'acp-modern', resolvedBinary }
+    }
+    const detectedVersion = await probeCliVersion(resolvedBinary, { env: enhancedEnv })
+    const matched = matchCliCompatibilityProfile(
+      ANTIGRAVITY_MANIFEST.cliCompatibility,
+      detectedVersion
+    )
+    return {
+      profile: matched?.id === 'acp-legacy' ? 'acp-legacy' : 'acp-modern',
+      resolvedBinary
+    }
+  }
+
   return {
     kind: 'antigravity',
     supportsStructured: true,
-    safetyCapabilities: { enforce: true, supportedModes: ['plan', 'default', 'accept-edits', 'auto', 'bypass'] },
+    effortLevels: ANTIGRAVITY_EFFORT_LEVELS,
+    safetyCapabilities: {
+      enforce: true,
+      supportedModes: ['plan', 'default', 'accept-edits', 'auto', 'bypass']
+    },
     manifest: ANTIGRAVITY_MANIFEST,
     modelsOnDemand: true,
-    listModels: createAgyModelReader(),
+    listModels: createAgyModelReader({ commandOverride: adapterOptions.commandOverride }),
+    resolveBinary: (env) =>
+      resolveAntigravityBinary({ commandOverride: adapterOptions.commandOverride, env }),
 
     async spawnStructured(
       options: StructuredAgentSpawnOptions
     ): Promise<Result<IStructuredAgentSession>> {
-      const command = options.commandOverride ?? 'agy'
-      const args = buildAntigravityArgs(options)
-      const spawned = await spawnAntigravityProcess({
-        sessionId: options.sessionId,
-        command,
-        args,
-        cwd: options.cwd,
-        env: options.env,
-        processHost: options.processHost,
-        meta: {
-          kind: 'pipe',
-          agentKind: 'antigravity',
-          workspaceId: options.workspaceId,
-          cwd: options.cwd,
-          command,
-          args
-        },
-        missingCommandHint: `Executable "${command}" was not found on PATH. Install Antigravity CLI (agy) or specify a command override.`,
-        launchErrorPrefix: 'Failed to launch Antigravity CLI: '
-      })
-      if (!spawned.ok) {
-        return spawned
+      const skipVersionProbe =
+        Boolean(options.argsOverride) ||
+        (Boolean(options.commandOverride) && !options.effort)
+      const { profile, resolvedBinary } = await selectProfile(
+        options.commandOverride,
+        options.env,
+        skipVersionProbe
+      )
+      if (profile === 'acp-legacy') {
+        return spawnLegacyAntigravitySession(options, resolvedBinary)
       }
-
-      const proc = spawned.value
-      const transport = createAcpRpcTransport(proc)
-      const spawnReady = await proc.waitForSpawn()
-      if (!spawnReady.ok) {
-        return spawnReady
-      }
-      const handshake = await performAcpHandshake(proc, transport, options)
-      if (!handshake.ok) {
-        return handshake
-      }
-
-      return createAntigravitySession(proc, transport, handshake.value, options, args)
+      return spawnModernAntigravitySession(options, resolvedBinary)
     },
 
     async attachStructured(
       options: StructuredAgentAttachOptions
     ): Promise<Result<IStructuredAgentSession>> {
-      const acpSessionId = options.hostedProcess.meta.externalSessionId
-      if (!acpSessionId) {
-        return err(
-          createHarborError(
-            'INVALID_ARGUMENT',
-            `Cannot reattach Antigravity session "${options.hostedProcess.sessionId}": missing externalSessionId metadata`
-          )
-        )
+      const custom = asRecord(options.hostedProcess.meta.custom)
+      if (custom?.driver === 'acp-legacy') {
+        return attachLegacyAntigravitySession(options)
       }
-
-      const attached = await options.processHost.attach(
-        options.hostedProcess.sessionId,
-        options.hostedProcess.meta.ackSeq ?? 0
-      )
-      if (!attached.ok) {
-        return attached
-      }
-
-      const proc = attachAntigravityProcess(attached.value, options.processHost)
-      const transport = createAcpRpcTransport(proc, { startInRuntimePhase: true })
-      return createAntigravitySession(
-        proc,
-        transport,
-        { acpSessionId, sessionNewResult: null },
-        {
-          sessionId: options.hostedProcess.sessionId,
-          acpSessionId,
-          sessionNewResult: null,
-          reattachFrom: attached.value.info
-        }
-      )
+      return attachModernAntigravitySession(options)
     },
 
-    listExternalSessions: listAntigravityExternalSessions,
+    async listExternalSessions(listOpts: {
+      readonly cwd: string
+      readonly env?: Readonly<Record<string, string>>
+      readonly commandOverride?: string
+    }): Promise<Result<readonly ExternalAgentSessionSummary[]>> {
+      const { profile } = await selectProfile(
+        listOpts.commandOverride,
+        listOpts.env,
+        Boolean(listOpts.commandOverride)
+      )
+      if (profile === 'acp-legacy') {
+        return listLegacyAntigravityExternalSessions(listOpts)
+      }
+      return listModernAntigravityExternalSessions(listOpts)
+    },
+
     getQuota: queryAntigravityQuota
   }
 }

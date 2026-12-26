@@ -8,16 +8,18 @@ Harbors 提供同构的动态 Agent 适配器架构，允许官方维护团队�
 
 守护进程启动时注册以下 5 个编译期内置基线适配器（`builtinBaselines`）：
 
-| 顺序 | `kind` (`id`) | 展示名称 | 默认可执行文件 | 结构化模式 (`Structured`) | 终端模式 (`PTY`) |
-| :--- | :--- | :--- | :--- | :---: | :---: |
-| 1 | `antigravity` | Antigravity (agy) | `agy` | 支持 (ACP / `stream-json`) | 支持 |
-| 2 | `codex` | Codex CLI | `codex` | 支持 (`codex exec --json`) | 支持 |
-| 3 | `claude` | Claude Code | `claude` | 支持 (`stream-json`) | 支持 |
+| 顺序 | `kind` (`id`) | 展示名称 | 默认可执行文件 | 结构化分代驱动 (`drivers/<profile>/`) | 终端模式 (`PTY`) |
+| :--- | :--- | :--- | :--- | :--- | :---: |
+| 1 | `antigravity` | Antigravity (agy) | `agy` | `acp-modern` (`>=1.6.0`) / `acp-legacy` (`<1.6.0`) | 支持 |
+| 2 | `codex` | Codex CLI | `codex` | `app-server` (`>=0.110.0`) / `legacy-exec` (`<0.110.0`) | 支持 |
+| 3 | `claude` | Claude Code | `claude` | `modern-stream` (`>=1.0.0`) / `legacy-stream` (`<1.0.0`) | 支持 |
 | 4 | `acp` | ACP Agent | `acp` | 支持 (ACP JSON-RPC) | 支持 |
 | 5 | `generic` | Generic CLI (PTY) | `sh` | 不支持 | 支持 |
 
-### 同构覆盖与一键恢复内置基线
-- 5 个内置引擎与外部插件完全同构（各自具备 `adapter.json`、`version: HARBOR_VERSION` 与 `createAdapter(ctx)` 导出），允许通过 `$HARBOR_HOME/config/agents/<builtin-id>/` 安装线上签名热更包或本地 `.harbor-agent` 包覆盖内置基线（`AgentCatalogEntry` 暴露 `version`、`builtinVersion` 与 `hasOverride: true`）。
+### 同构覆盖、独立版本号与底层 CLI 分代兼容路由
+- 5 个内置引擎与外部插件完全同构（各自具备独立的 `adapter.json` SemVer `version` 与 `createAdapter(ctx)` 导出，与宿主 `HARBOR_VERSION` 解耦），允许通过 `$HARBOR_HOME/config/agents/<builtin-id>/` 安装线上签名热更包或本地 `.harbor-agent` 包覆盖内置基线（`AgentCatalogEntry` 暴露 `version`、`builtinVersion` 与 `hasOverride: true`）。
+- **底层 CLI 分代兼容（`cliCompatibility`）**：主力插件在 `adapter.json` 中声明 `cliCompatibility`（推荐版本区间 `recommended` 与按从新到旧排序的 `profiles` 档位表），并将最新协议与旧版兼容协议物理隔离在 `internal/drivers/<profile>/` 独立子目录中。运行时通过带 `mtime` 校验与短 TTL 缓存的 `probeCliVersion` 探测本机 CLI 版本（自动剥离 `-alpha.*` 等预发布后缀）匹配对应驱动，未来更高版本默认命中顶层最新驱动，握手/参数不支持时安全降级；`AgentCatalogEntry` 同步返回 `detectedCliVersion` 与 `matchedCliProfileId` 供设置中心可视化展示。
+- **原厂结构化交互提问（`waiting_input`）**：当底层引擎通过原厂交互提问协议（Codex `item/tool/requestUserInput`、Claude `AskUserQuestion` `control_request`、ACP `elicitation/create` / `stopReason: "waiting_input"`）在回合中挂起等待用户回答时，适配器渲染问题与选项并发出 `session.status: "waiting_input"`（不提前结束在途派发），用户通过标准聊天输入框回复后将答案回传底层引擎继续当前回合。
 - 对已热更覆盖的内置引擎执行 `harbor agent uninstall <builtin-id>`（或在「设置 → Agent → Agent 适配器」点击 `[恢复内置版本]`），会移除覆盖目录并**立即恢复至编译期内置基线 Adapter**；未处于覆盖态的内置基线不可卸载。
 
 ### 四道真实安全防线（对齐 [ADR-0022](../../adr/ADR-0022-local-ipc.md) 与 [ADR-0023](../../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)）
@@ -117,6 +119,6 @@ Harbors 提供同构的动态 Agent 适配器架构，允许官方维护团队�
 - `harbor agent validate <dir> [--exec-probe] [--json]`：默认纯静态零代码校验（加 `--exec-probe` 动态探测 `createAdapter(ctx)`）；
 - `harbor agent pack [dir] [-o <out>] [--sign <private-key.pem>] [--json]`：将插件目录（`custom` 模式经 `esbuild` 单文件打包，无 `esbuild` 环境支持封装零外部相对导入的单文件 `.mjs`）打包为 `<id>-<version>.harbor-agent`；
 - `harbor agent install <dir | file.harbor-agent> [--link] [--json]`：安装 `.harbor-agent` 单文件包或本地目录（`--link` 挂载开发目录），守护进程在线时即时零重启热切换；
-- `harbor agent update [id] [--check] [--registry <url>] [--json]`：拉取并校验官方 Ed25519 签名的 `agents-index.json`，比对版本与宿主兼容性并一键在线免重启热更；
+- `harbor agent update [id] [--check] [--registry <url>] [--json]`：拉取并校验官方 Ed25519 签名的 `agents-index.json`（未指定 `--registry` 时默认支持 `https://itharbors.github.io/plugins/agents-index.json` 与 `https://github.com/itharbors/harbors/releases/download/agent-plugins/agents-index.json` 双源自动回退），比对版本与宿主兼容性并一键在线免重启热更；
 - `harbor agent uninstall <id> [--purge] [--json]`：卸载外部插件或恢复被热更覆盖的内置引擎基线（默认保留 `data/plugins/<id>`，传 `--purge` 一并清理）；
 - `harbor agent plugins [--reload] [--json]`：查看当前已加载适配器（含内置覆盖版本对比）与被拒载诊断列表。

@@ -7,6 +7,6 @@
   "references": [
     { "path": "../contracts" }
   ],
-  "include": ["./**/*.ts"],
+  "include": ["./**/*.ts", "./*/adapter.json"],
   "exclude": ["./dist", "./node_modules"]
 }

@@ -2,7 +2,6 @@ import {
   ADAPTER_API_VERSION,
   createHarborError,
   err,
-  HARBOR_VERSION,
   normalizePermissionTier,
   ok,
   type AdapterHostContext,
@@ -34,17 +33,20 @@ import {
   normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
   normalizeStatusTransition,
+  resolveAcpElicitationResult,
   spawnPipeProcess,
   wrapHostedPipeProcess,
   type ManagedPipeProcess
 } from '../../event-normalizer/index.js'
+import rawAcpManifest from '../adapter.json' with { type: 'json' }
 import {
   createAcpProtocolState,
   encodeJsonRpcNotification,
   encodeJsonRpcRequest,
   encodeJsonRpcResponse,
   parseAcpJsonRpcMessage,
-  type JsonRpcId
+  type JsonRpcId,
+  type PendingAcpQuestionRequest
 } from './protocol.js'
 
 const MAX_STARTUP_STDERR_BYTES = 4096
@@ -53,21 +55,22 @@ const SESSION_START_TIMEOUT_MS = 60_000
 
 const ACP_MANIFEST: AgentAdapterManifest = {
   kind: 'acp',
-  displayName: 'ACP Agent',
-  version: HARBOR_VERSION,
-  adapterApiVersion: ADAPTER_API_VERSION,
+  displayName: rawAcpManifest.displayName,
+  version: rawAcpManifest.version,
+  adapterApiVersion: rawAcpManifest.adapterApiVersion ?? ADAPTER_API_VERSION,
+  ...(rawAcpManifest.minHarborVersion ? { minHarborVersion: rawAcpManifest.minHarborVersion } : {}),
   driver: 'custom',
-  descriptionZh: '连接兼容 ACP 的本地编程助手',
-  description: 'Connect any ACP-compatible local coding agent',
-  defaultCommand: 'acp',
-  supportsStructured: true,
-  supportsPty: true,
-  supportsConfig: true,
-  supportsInterrupt: true,
-  supportsResume: false,
-  attachmentCapabilities: { images: false, files: true },
-  icon: 'workflow',
-  installHint: 'Provide an ACP-compatible CLI binary via Command Override (e.g. agy acp)',
+  descriptionZh: rawAcpManifest.descriptionZh,
+  description: rawAcpManifest.description,
+  defaultCommand: rawAcpManifest.defaultCommand,
+  supportsStructured: rawAcpManifest.supportsStructured,
+  supportsPty: rawAcpManifest.supportsPty,
+  supportsConfig: rawAcpManifest.supportsConfig,
+  supportsInterrupt: rawAcpManifest.supportsInterrupt,
+  supportsResume: rawAcpManifest.supportsResume,
+  attachmentCapabilities: rawAcpManifest.attachmentCapabilities,
+  icon: rawAcpManifest.icon,
+  installHint: rawAcpManifest.installHint,
   source: 'builtin'
 }
 
@@ -142,6 +145,22 @@ function buildAcpSession(
       }
     }
   }
+  const savedQuestion = asRecord(custom?.pendingQuestion)
+  if (
+    savedQuestion &&
+    (typeof savedQuestion.rpcId === 'string' || typeof savedQuestion.rpcId === 'number') &&
+    typeof savedQuestion.turnId === 'string' &&
+    Array.isArray(savedQuestion.questions)
+  ) {
+    state.pendingQuestion = {
+      rpcId: savedQuestion.rpcId,
+      turnId: savedQuestion.turnId,
+      questions: savedQuestion.questions as PendingAcpQuestionRequest['questions']
+    }
+  }
+  if (typeof custom?.pendingChatQuestionTurnId === 'string') {
+    state.pendingChatQuestionTurnId = custom.pendingChatQuestionTurnId
+  }
 
   const syncMeta = (ackSeq?: number): void => {
     proc.updateMeta(
@@ -157,7 +176,11 @@ function buildAcpSession(
           promptCapabilities,
           turnCounter,
           status: currentStatus,
-          pendingPromptTurns: Array.from(state.pendingPromptTurns.entries())
+          pendingPromptTurns: Array.from(state.pendingPromptTurns.entries()),
+          ...(state.pendingQuestion ? { pendingQuestion: state.pendingQuestion } : {}),
+          ...(state.pendingChatQuestionTurnId
+            ? { pendingChatQuestionTurnId: state.pendingChatQuestionTurnId }
+            : {})
         }
       },
       ackSeq
@@ -266,17 +289,28 @@ function buildAcpSession(
           return
         }
       }
-      if (replyOnly && method === 'session/request_permission' && rpcId !== undefined) {
+      if (
+        replyOnly &&
+        (method === 'session/request_permission' ||
+          method === 'elicitation/create' ||
+          method === 'session/questions' ||
+          method === 'session/request_input' ||
+          method === 'session/ask_question') &&
+        rpcId !== undefined
+      ) {
         void proc.write(
-          encodeJsonRpcResponse(rpcId, {
-            outcome: { outcome: 'cancelled' }
-          })
+          encodeJsonRpcResponse(
+            rpcId,
+            method === 'session/request_permission'
+              ? { outcome: { outcome: 'cancelled' } }
+              : { action: 'cancel' }
+          )
         )
         emitEvent({
           type: 'turn.finished',
           turnId: state.turnId,
           outcome: 'failed',
-          errorMessage: 'Permission request is forbidden in replyOnly mode'
+          errorMessage: 'Permission or user-input request is forbidden in replyOnly mode'
         })
         void proc.terminate(true)
         return
@@ -367,6 +401,12 @@ function buildAcpSession(
       }
       const attachments = turnOptions?.attachments ?? []
       if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
+        if (state.pendingQuestion) {
+          const cancelled = state.pendingQuestion
+          state.pendingQuestion = null
+          syncMeta()
+          await proc.write(encodeJsonRpcResponse(cancelled.rpcId, { action: 'cancel' }))
+        }
         return proc.write(
           encodeJsonRpcNotification('session/cancel', { sessionId: acpSessionId })
         )
@@ -376,6 +416,39 @@ function buildAcpSession(
       }
       sendingTurn = true
       try {
+        if (state.pendingQuestion && !turnOptions?.interrupt) {
+          const pendingQ = state.pendingQuestion
+          state.pendingQuestion = null
+          const answerResult = resolveAcpElicitationResult(pendingQ.questions, content)
+          turnCounter += 1
+          const nextTurnId = `acp-turn-${turnCounter}`
+          state.turnId = nextTurnId
+          for (const [promptReqId, mappedTurnId] of state.pendingPromptTurns.entries()) {
+            if (mappedTurnId === pendingQ.turnId) {
+              state.pendingPromptTurns.set(promptReqId, nextTurnId)
+            }
+          }
+          syncMeta()
+
+          emitEvent({
+            type: 'turn.started',
+            turnId: nextTurnId,
+            ...publicTurn(content, attachments, turnOptions?.clientMessageId)
+          })
+          emitEvent({
+            type: 'turn.finished',
+            turnId: pendingQ.turnId,
+            outcome: 'completed'
+          })
+          emitEvent({ type: 'session.status', status: 'running' })
+
+          return await writeTurn(
+            () => proc.write(encodeJsonRpcResponse(pendingQ.rpcId, answerResult)),
+            emitEvent,
+            nextTurnId
+          )
+        }
+
         const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
         if (!prompt.ok) return prompt
 
@@ -387,6 +460,9 @@ function buildAcpSession(
             return cancelRes
           }
         }
+
+        const priorChatQuestionTurnId = state.pendingChatQuestionTurnId
+        state.pendingChatQuestionTurnId = null
 
         turnCounter += 1
         const turnId = `acp-turn-${turnCounter}`
@@ -401,6 +477,13 @@ function buildAcpSession(
           turnId,
           ...publicTurn(content, attachments, turnOptions?.clientMessageId)
         })
+        if (priorChatQuestionTurnId) {
+          emitEvent({
+            type: 'turn.finished',
+            turnId: priorChatQuestionTurnId,
+            outcome: 'completed'
+          })
+        }
         emitEvent({ type: 'session.status', status: 'running' })
 
         const frame = encodeJsonRpcRequest(reqId, 'session/prompt', {

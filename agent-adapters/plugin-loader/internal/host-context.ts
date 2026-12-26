@@ -661,6 +661,14 @@ export function wrapCustomPluginAdapter(
   const safetyCapabilities = normalizeSafetyCapabilities(rawAdapter.safetyCapabilities)
   const modelsOnDemand =
     typeof rawAdapter.modelsOnDemand === 'boolean' ? rawAdapter.modelsOnDemand : undefined
+  const supportsSystemContext =
+    typeof rawAdapter.supportsSystemContext === 'boolean'
+      ? rawAdapter.supportsSystemContext
+      : undefined
+  const resumeWithLaunchConfig =
+    typeof rawAdapter.resumeWithLaunchConfig === 'boolean'
+      ? rawAdapter.resumeWithLaunchConfig
+      : undefined
   const nativeLaunchModes = supportsStructured && Array.isArray(rawAdapter.nativeLaunchModes)
     ? rawAdapter.nativeLaunchModes.slice(0, 64).flatMap((item: unknown) => {
         if (!isRecord(item) || typeof item.value !== 'string' ||
@@ -680,6 +688,8 @@ export function wrapCustomPluginAdapter(
     ...(effortLevels?.length ? { effortLevels } : {}),
     ...(safetyCapabilities ? { safetyCapabilities } : {}),
     ...(modelsOnDemand !== undefined ? { modelsOnDemand } : {}),
+    ...(supportsSystemContext !== undefined ? { supportsSystemContext } : {}),
+    ...(resumeWithLaunchConfig !== undefined ? { resumeWithLaunchConfig } : {}),
     ...(nativeLaunchModes.length ? { nativeLaunchModes } : {}),
     listModels:
       typeof rawAdapter.listModels === 'function'

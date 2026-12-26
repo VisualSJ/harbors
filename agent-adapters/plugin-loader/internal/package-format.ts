@@ -20,8 +20,11 @@ import {
   buildUnsignedAgentsIndexPayload,
   canonicalizeAgentJson,
   createHarborError,
+  DEFAULT_ONLINE_AGENTS_INDEX_URL,
+  DEFAULT_ONLINE_AGENTS_INDEX_URLS,
   err,
   evaluateOnlineAgentUpdates,
+  FALLBACK_ONLINE_AGENTS_INDEX_URL,
   HARBOR_AGENT_PACKAGE_FORMAT,
   HARBOR_VERSION,
   HarborAgentPackageV1Schema,
@@ -44,10 +47,12 @@ import {
 } from '@harbor/contracts'
 import { validateAgentPluginFolder } from './loader.js'
 
-export { evaluateOnlineAgentUpdates }
-
-export const DEFAULT_ONLINE_AGENTS_INDEX_URL =
-  'https://itharbors.github.io/plugins/agents-index.json'
+export {
+  DEFAULT_ONLINE_AGENTS_INDEX_URL,
+  DEFAULT_ONLINE_AGENTS_INDEX_URLS,
+  evaluateOnlineAgentUpdates,
+  FALLBACK_ONLINE_AGENTS_INDEX_URL
+}
 
 export function computeBufferSha256(bytes: Buffer | Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex')
@@ -662,6 +667,17 @@ export function resolveOnlineRegistryUrl(overrideUrl?: string): string {
   return trimmed || DEFAULT_ONLINE_AGENTS_INDEX_URL
 }
 
+export function resolveOnlineRegistryCandidateUrls(overrideUrl?: string): {
+  readonly urls: readonly string[]
+  readonly isExplicit: boolean
+} {
+  const trimmed = overrideUrl?.trim() || process.env.HARBOR_AGENT_PLUGIN_REGISTRY_URL?.trim()
+  if (trimmed) {
+    return { urls: [trimmed], isExplicit: true }
+  }
+  return { urls: DEFAULT_ONLINE_AGENTS_INDEX_URLS, isExplicit: false }
+}
+
 export async function fetchVerifiedAgentsIndex(options?: {
   readonly registryUrl?: string
   readonly trustedPublicKeyPems?: readonly string[]
@@ -674,22 +690,45 @@ export async function fetchVerifiedAgentsIndex(options?: {
     readonly allowLoopback: boolean
   }>
 > {
-  const registryUrl = resolveOnlineRegistryUrl(options?.registryUrl)
-  const initialCheck = validateSafeOnlinePluginUrl(registryUrl)
-  if (!initialCheck.ok) {
-    return err(createHarborError('INVALID_ARGUMENT', initialCheck.message))
-  }
-  const allowLoopback = initialCheck.isLoopback
+  const { urls, isExplicit } = resolveOnlineRegistryCandidateUrls(options?.registryUrl)
+  let registryUrl = urls[0]!
+  let allowLoopback = false
+  let fetchedBytes: Buffer | undefined
 
-  const fetched = await fetchBoundedBytes(registryUrl, MAX_AGENTS_INDEX_BYTES, options?.timeoutMs, {
-    allowLoopback,
-    fetchImpl: options?.fetchImpl
-  })
-  if (!fetched.ok) return fetched
+  for (let idx = 0; idx < urls.length; idx += 1) {
+    const candidateUrl = urls[idx]!
+    const initialCheck = validateSafeOnlinePluginUrl(candidateUrl)
+    if (!initialCheck.ok) {
+      return err(createHarborError('INVALID_ARGUMENT', initialCheck.message))
+    }
+    const fetched = await fetchBoundedBytes(
+      candidateUrl,
+      MAX_AGENTS_INDEX_BYTES,
+      options?.timeoutMs,
+      {
+        allowLoopback: initialCheck.isLoopback,
+        fetchImpl: options?.fetchImpl
+      }
+    )
+    if (fetched.ok) {
+      registryUrl = candidateUrl
+      allowLoopback = initialCheck.isLoopback
+      fetchedBytes = fetched.value
+      break
+    }
+    const hasMoreFallbacks = !isExplicit && idx < urls.length - 1
+    if (!hasMoreFallbacks || fetched.error.code !== 'UNAVAILABLE') {
+      return fetched
+    }
+  }
+
+  if (!fetchedBytes) {
+    return err(createHarborError('UNAVAILABLE', `请求线上插件源失败（${registryUrl}）`))
+  }
 
   let rawJson: unknown
   try {
-    rawJson = JSON.parse(fetched.value.toString('utf8'))
+    rawJson = JSON.parse(fetchedBytes.toString('utf8'))
   } catch (cause) {
     return err(
       createHarborError(

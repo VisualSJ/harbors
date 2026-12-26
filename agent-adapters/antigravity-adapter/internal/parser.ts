@@ -4,9 +4,13 @@ import {
   asRecord,
   asString,
   extractSuggestedPrompt,
+  formatUserQuestionsMarkdown,
   normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
-  summarizeOutput
+  parseAcpElicitationQuestions,
+  summarizeOutput,
+  summarizeUserQuestionsReason,
+  type NormalizedUserQuestionItem
 } from '../../event-normalizer/index.js'
 
 export type JsonRpcId = string | number
@@ -14,6 +18,12 @@ export type JsonRpcId = string | number
 export interface PendingPermissionRequest {
   readonly rpcId: JsonRpcId
   readonly allowOptionId: string
+}
+
+export interface PendingAntigravityQuestionRequest {
+  readonly rpcId: JsonRpcId
+  readonly turnId: TurnId
+  readonly questions: readonly NormalizedUserQuestionItem[]
 }
 
 export interface AntigravityAcpState {
@@ -24,6 +34,8 @@ export interface AntigravityAcpState {
   activeLoadedTurnId: TurnId | null
   activeAssistantMessageId: string | null
   activeThoughtMessageId: string | null
+  pendingQuestion: PendingAntigravityQuestionRequest | null
+  pendingChatQuestionTurnId: TurnId | null
   readonly pendingPromptTurns: Map<JsonRpcId, TurnId>
   readonly pendingPermissions: Map<RequestId, PendingPermissionRequest>
   readonly toolStartTimes: Map<string, number>
@@ -41,6 +53,8 @@ export function createAntigravityAcpState(
     activeLoadedTurnId: null,
     activeAssistantMessageId: null,
     activeThoughtMessageId: null,
+    pendingQuestion: null,
+    pendingChatQuestionTurnId: null,
     pendingPromptTurns: new Map<JsonRpcId, TurnId>(),
     pendingPermissions: new Map<RequestId, PendingPermissionRequest>(),
     toolStartTimes: new Map<string, number>()
@@ -486,6 +500,45 @@ export function parseAntigravityAcpMessage(
     ]
   }
 
+  if (
+    method === 'elicitation/create' ||
+    method === 'session/questions' ||
+    method === 'session/request_input' ||
+    method === 'session/ask_question'
+  ) {
+    resetActiveMessageStreams(state)
+    const params = asRecord(msg.params) ?? {}
+    const questions = parseAcpElicitationQuestions(params)
+    const reason = summarizeUserQuestionsReason(
+      questions,
+      'Antigravity is waiting for user input'
+    )
+    if (rpcId !== undefined) {
+      state.pendingQuestion = {
+        rpcId,
+        turnId: state.turnId,
+        questions
+      }
+    }
+    const markdown = formatUserQuestionsMarkdown(questions)
+    const events: AgentEvent[] = []
+    if (markdown) {
+      events.push({
+        type: 'message.delta',
+        turnId: state.turnId,
+        messageId: nextMessageId(state, 'agy-question'),
+        role: 'assistant',
+        delta: markdown
+      })
+    }
+    events.push({
+      type: 'session.status',
+      status: 'waiting_input',
+      reason
+    })
+    return events
+  }
+
   // Response to a previously sent session/prompt request
   if (method === undefined && rpcId !== undefined && state.pendingPromptTurns.has(rpcId)) {
     const turnId = state.pendingPromptTurns.get(rpcId) ?? state.turnId
@@ -508,6 +561,25 @@ export function parseAntigravityAcpMessage(
 
     const resultRec = asRecord(msg.result)
     const stopReason = asString(resultRec?.stopReason) ?? asString(resultRec?.stop_reason)
+    if (
+      stopReason === 'waiting_input' ||
+      stopReason === 'user_input' ||
+      stopReason === 'question' ||
+      stopReason === 'elicitation'
+    ) {
+      state.pendingChatQuestionTurnId = turnId
+      const reason =
+        asString(resultRec?.stopMessage) ??
+        asString(resultRec?.stop_message) ??
+        'Antigravity is waiting for user input'
+      return [
+        {
+          type: 'session.status',
+          status: 'waiting_input',
+          reason
+        }
+      ]
+    }
     const outcome: 'completed' | 'interrupted' | 'failed' =
       stopReason === 'cancelled' || stopReason === 'interrupted'
         ? 'interrupted'

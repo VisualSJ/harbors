@@ -24,7 +24,8 @@ import {
   createBufferedEventEmitter,
   normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
-  normalizeStatusTransition
+  normalizeStatusTransition,
+  resolveAcpElicitationResult
 } from '../../event-normalizer/index.js'
 import type { AcpHandshakeResult, AcpRpcTransport } from './acp-client.js'
 import {
@@ -36,6 +37,7 @@ import {
   parseAntigravityAcpMessage,
   resetActiveMessageStreams,
   type JsonRpcId,
+  type PendingAntigravityQuestionRequest,
   type PendingPermissionRequest
 } from './parser.js'
 import type { ManagedAntigravityProcess } from './process.js'
@@ -105,12 +107,18 @@ export interface AntigravitySessionInit {
   readonly reattachFrom?: HostedProcessInfo
 }
 
+export interface AntigravitySessionDriverConfig {
+  readonly driverId?: 'acp-modern' | 'acp-legacy'
+  readonly legacyEffortFallback?: boolean
+}
+
 export async function createAntigravitySession(
   proc: ManagedAntigravityProcess,
   transport: AcpRpcTransport,
   handshake: AcpHandshakeResult,
   options: StructuredAgentSpawnOptions | AntigravitySessionInit,
-  launchArgs?: readonly string[]
+  launchArgs?: readonly string[],
+  driverConfig?: AntigravitySessionDriverConfig
 ): Promise<Result<IStructuredAgentSession>> {
   const { acpSessionId, sessionNewResult } = handshake
   const reattach = 'reattachFrom' in options ? options.reattachFrom : undefined
@@ -179,7 +187,27 @@ export async function createAntigravitySession(
         }
       }
     }
+    const savedQuestion = asRecord(custom?.pendingQuestion)
+    if (
+      savedQuestion &&
+      (typeof savedQuestion.rpcId === 'string' || typeof savedQuestion.rpcId === 'number') &&
+      typeof savedQuestion.turnId === 'string' &&
+      Array.isArray(savedQuestion.questions)
+    ) {
+      state.pendingQuestion = {
+        rpcId: savedQuestion.rpcId,
+        turnId: savedQuestion.turnId,
+        questions: savedQuestion.questions as PendingAntigravityQuestionRequest['questions']
+      }
+    }
+    if (typeof custom?.pendingChatQuestionTurnId === 'string') {
+      state.pendingChatQuestionTurnId = custom.pendingChatQuestionTurnId
+    }
   }
+
+  const driverId =
+    driverConfig?.driverId ??
+    (custom?.driver === 'acp-legacy' ? 'acp-legacy' : 'acp-modern')
 
   const syncMeta = (ackSeq?: number): void => {
     proc.updateMeta(
@@ -192,10 +220,15 @@ export async function createAntigravitySession(
         pendingApprovals: Object.fromEntries(state.pendingPermissions.entries()),
         configOptions: latestConfigOptions,
         custom: {
+          driver: driverId,
           promptCapabilities,
           turnCounter,
           status: currentStatus,
-          pendingPromptTurns: serializePendingTurns(state.pendingPromptTurns)
+          pendingPromptTurns: serializePendingTurns(state.pendingPromptTurns),
+          ...(state.pendingQuestion ? { pendingQuestion: state.pendingQuestion } : {}),
+          ...(state.pendingChatQuestionTurnId
+            ? { pendingChatQuestionTurnId: state.pendingChatQuestionTurnId }
+            : {})
         }
       },
       ackSeq
@@ -303,19 +336,32 @@ export async function createAntigravitySession(
   transport.activateRuntime({
     onMessage: (parsed) => {
       const rec = asRecord(parsed)
+      const method = rec ? asString(rec.method) : undefined
       const rpcId =
         rec && (typeof rec.id === 'string' || typeof rec.id === 'number') ? rec.id : undefined
-      if (replyOnly && rec && asString(rec.method) === 'session/request_permission' && rpcId !== undefined) {
+      if (
+        replyOnly &&
+        rec &&
+        (method === 'session/request_permission' ||
+          method === 'elicitation/create' ||
+          method === 'session/questions' ||
+          method === 'session/request_input' ||
+          method === 'session/ask_question') &&
+        rpcId !== undefined
+      ) {
         void proc.write(
-          encodeAntigravityJsonRpcResponse(rpcId, {
-            outcome: { outcome: 'cancelled' }
-          })
+          encodeAntigravityJsonRpcResponse(
+            rpcId,
+            method === 'session/request_permission'
+              ? { outcome: { outcome: 'cancelled' } }
+              : { action: 'cancel' }
+          )
         )
         emitEvent({
           type: 'turn.finished',
           turnId: state.turnId,
           outcome: 'failed',
-          errorMessage: 'Permission request is forbidden in replyOnly mode'
+          errorMessage: 'Permission or user-input request is forbidden in replyOnly mode'
         })
         void proc.terminate(true)
         return
@@ -385,6 +431,14 @@ export async function createAntigravitySession(
 
       const attachments = turnOptions?.attachments ?? []
       if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
+        if (state.pendingQuestion) {
+          const cancelled = state.pendingQuestion
+          state.pendingQuestion = null
+          syncMeta()
+          await proc.write(
+            encodeAntigravityJsonRpcResponse(cancelled.rpcId, { action: 'cancel' })
+          )
+        }
         return proc.write(
           encodeAntigravityJsonRpcNotification('session/cancel', {
             sessionId: acpSessionId
@@ -397,6 +451,40 @@ export async function createAntigravitySession(
       }
       sendingTurn = true
       try {
+        if (state.pendingQuestion && !turnOptions?.interrupt) {
+          const pendingQ = state.pendingQuestion
+          state.pendingQuestion = null
+          const answerResult = resolveAcpElicitationResult(pendingQ.questions, content)
+          turnCounter += 1
+          const nextTurnId = `turn-${turnCounter}`
+          state.turnId = nextTurnId
+          resetActiveMessageStreams(state)
+          for (const [promptReqId, mappedTurnId] of state.pendingPromptTurns.entries()) {
+            if (mappedTurnId === pendingQ.turnId) {
+              state.pendingPromptTurns.set(promptReqId, nextTurnId)
+            }
+          }
+          syncMeta()
+
+          emitEvent({
+            type: 'turn.started',
+            turnId: nextTurnId,
+            ...publicTurn(content, attachments, turnOptions?.clientMessageId)
+          })
+          emitEvent({
+            type: 'turn.finished',
+            turnId: pendingQ.turnId,
+            outcome: 'completed'
+          })
+          emitEvent({ type: 'session.status', status: 'running' })
+
+          return await writeTurn(
+            () => proc.write(encodeAntigravityJsonRpcResponse(pendingQ.rpcId, answerResult)),
+            emitEvent,
+            nextTurnId
+          )
+        }
+
         const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
         if (!prompt.ok) return prompt
 
@@ -410,6 +498,9 @@ export async function createAntigravitySession(
             return cancelRes
           }
         }
+
+        const priorChatQuestionTurnId = state.pendingChatQuestionTurnId
+        state.pendingChatQuestionTurnId = null
 
         turnCounter += 1
         const turnId = `turn-${turnCounter}`
@@ -425,6 +516,13 @@ export async function createAntigravitySession(
           turnId,
           ...publicTurn(content, attachments, turnOptions?.clientMessageId)
         })
+        if (priorChatQuestionTurnId) {
+          emitEvent({
+            type: 'turn.finished',
+            turnId: priorChatQuestionTurnId,
+            outcome: 'completed'
+          })
+        }
         emitEvent({ type: 'session.status', status: 'running' })
 
         const frame = encodeAntigravityJsonRpcRequest(reqId, 'session/prompt', {
@@ -642,18 +740,42 @@ export async function createAntigravitySession(
   if (!reattach) {
     // Model selection can replace the available thinking levels.
     for (const [id, value] of [['model', options.model], ['thought_level', options.effort]] as const) {
-      const desired = value?.trim()
+      let desired = value?.trim()
       if (!desired || desired === 'cli-default') continue
-      const option = latestConfigOptions.find(o => o.id === id)
+      const option = latestConfigOptions.find((o) => o.id === id)
+      if (
+        id === 'thought_level' &&
+        driverConfig?.legacyEffortFallback &&
+        option &&
+        !option.options.some((c) => c.value === desired && !c.disabled)
+      ) {
+        const legacyFallback =
+          desired === 'xhigh' || desired === 'max'
+            ? ['high', 'medium']
+            : desired === 'none'
+              ? ['minimal', 'low']
+              : []
+        const downgraded = legacyFallback.find((cand) =>
+          option.options.some((c) => c.value === cand && !c.disabled)
+        )
+        if (downgraded) {
+          desired = downgraded
+        } else {
+          // Legacy `agy <1.6.0` did not advertise this newer effort tier; skip instead of failing session startup.
+          continue
+        }
+      }
       if (option?.currentValue === desired) continue
-      if (!session.setConfigOption || !option?.options.some(c => c.value === desired && !c.disabled)) {
+      if (!session.setConfigOption || !option?.options.some((c) => c.value === desired && !c.disabled)) {
         await session.stop()
         return err(createHarborError('INVALID_ARGUMENT', `Unsupported Antigravity ${id} "${desired}"`))
       }
       const changed = await session.setConfigOption(id, desired)
-      if (!changed.ok || !changed.value.some(o => o.id === id && o.currentValue === desired)) {
+      if (!changed.ok || !changed.value.some((o) => o.id === id && o.currentValue === desired)) {
         await session.stop()
-        return changed.ok ? err(createHarborError('CONFLICT', `Antigravity did not confirm ${id}`)) : changed
+        return changed.ok
+          ? err(createHarborError('CONFLICT', `Antigravity did not confirm ${id}`))
+          : changed
       }
     }
   }
