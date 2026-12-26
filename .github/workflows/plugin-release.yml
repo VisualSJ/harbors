@@ -2,10 +2,16 @@ name: Agent Plugin Release
 
 on:
   push:
+    branches: [main]
+    paths: ['scripts/plugin-registry-seed.json']
     tags:
       - 'plugin-*'
   workflow_dispatch:
     inputs:
+      sync_tag:
+        description: 'Only sync an existing stable plugin tag, or bootstrap the registry (main only). Empty = rehearsal'
+        type: string
+        default: ''
       plugin:
         description: 'Built-in Agent plugin to pack and release'
         required: true
@@ -29,7 +35,7 @@ on:
         type: string
         default: ''
       existing_index_url:
-        description: 'Existing online agents-index.json URL for single-plugin merge (defaults to rolling Release tag agent-plugins)'
+        description: 'Existing online agents-index.json URL for single-plugin merge (defaults to plugin-registry branch)'
         required: false
         type: string
         default: ''
@@ -41,10 +47,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: agent-plugins-rolling-index
-  cancel-in-progress: false
 
 jobs:
   verify:
@@ -72,6 +74,9 @@ jobs:
         run: pnpm check
 
   pack-and-release:
+    if: startsWith(github.ref, 'refs/tags/') && github.event_name == 'push' || github.event_name == 'workflow_dispatch' && !inputs.sync_tag
+    outputs:
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     name: Pack & Publish Agent Plugins
     needs: verify
     runs-on: ubuntu-latest
@@ -157,10 +162,8 @@ jobs:
 
           if [ -n "$INPUT_BASE_URL" ]; then
             BASE_URL="$INPUT_BASE_URL"
-          elif [ "$EVENT_NAME" = "push" ]; then
-            BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
           else
-            BASE_URL="https://github.com/${REPO}/releases/download/agent-plugins"
+            BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
           fi
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -183,11 +186,9 @@ jobs:
           DEST_FILE="${DEST_DIR}/agents-index.json"
           if [ -n "$EXISTING_INDEX_URL" ]; then
             curl -fsSL "$EXISTING_INDEX_URL" -o "$DEST_FILE"
-          elif gh release download agent-plugins --pattern 'agents-index.json' --dir "$DEST_DIR" --clobber 2>/dev/null; then
-            echo "Downloaded existing agents-index.json from rolling GitHub Release tag 'agent-plugins'"
           else
-            echo "::error::Cannot merge plugin without the current agents-index.json"
-            exit 1
+            git fetch --no-tags origin refs/heads/plugin-registry
+            git show FETCH_HEAD:agents-index.json > "$DEST_FILE"
           fi
           echo "path=$DEST_FILE" >> "$GITHUB_OUTPUT"
 
@@ -221,10 +222,7 @@ jobs:
           path: dist-plugins/*
           if-no-files-found: error
 
-      # Publishes the immutable versioned Release tag (`plugin-*`) AND syncs the
-      # merged `agents-index.json` + `.harbor-agent` bundle(s) onto the
-      # rolling Release tag `agent-plugins` (for non-prerelease tags).
-      - name: Publish GitHub Release & sync rolling agent-plugins index
+      - name: Publish immutable plugin release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -235,14 +233,35 @@ jobs:
           if [ "$PRERELEASE" = "true" ]; then
             FLAGS+=(--prerelease)
           fi
-          gh release create "$TAG" dist-plugins/* "${FLAGS[@]}"
+          gh release create "$TAG" dist-plugins/* --verify-tag "${FLAGS[@]}"
 
-          if [ "$PRERELEASE" != "true" ]; then
-            if gh release view agent-plugins >/dev/null 2>&1; then
-              gh release upload agent-plugins dist-plugins/* --clobber
-            else
-              gh release create agent-plugins dist-plugins/* \
-                --title "Harbors Agent Plugins (Rolling Index)" \
-                --notes "Rolling agents-index.json and .harbor-agent hot-update bundles (latest sync from ${TAG})."
-            fi
-          fi
+  sync-registry:
+    needs: [verify, pack-and-release]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sync_tag != '') ||
+       (github.event_name == 'push' && needs.pack-and-release.result == 'success' && needs.pack-and-release.outputs.prerelease == 'false'))
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @harbor/contracts build
+      - name: Verify published assets and merge registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_TAG: ${{ inputs.sync_tag || (github.ref == 'refs/heads/main' && 'bootstrap') || github.ref_name }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          node scripts/sync-plugin-registry.mjs "$SYNC_TAG"

@@ -116,6 +116,6 @@ Harbors 提供同构的动态 Agent 适配器架构，允许官方维护团队�
 - `harbor agent validate <dir> [--exec-probe] [--json]`：默认纯静态零代码校验（加 `--exec-probe` 动态探测 `createAdapter(ctx)`）；
 - `harbor agent pack [dir] [-o <out>] [--json]`：将插件目录（`custom` 模式经 `esbuild` 单文件打包，无 `esbuild` 环境支持封装零外部相对导入的单文件 `.mjs`）打包为 `<id>-<version>.harbor-agent`；
 - `harbor agent install <dir | file.harbor-agent> [--link] [--json]`：安装 `.harbor-agent` 单文件包或本地目录（`--link` 挂载开发目录），守护进程在线时即时零重启热切换；
-- `harbor agent update [id] [--check] [--registry <url>] [--json]`。默认读取 GitHub Releases 的 `agent-plugins/agents-index.json`。仅检查时使用 `--check`，安装或更新指定插件时提供 ID。网络中断、超时、HTTP 408、429 或 5xx 时等待 400 毫秒，按原地址重试一次。请只使用可信来源，文件摘要不验证发布者身份。
+- `harbor agent update [id] [--check] [--registry <url>] [--json]`。默认读取 官方仓库 `plugin-registry` 分支的 `agents-index.json`，安装包从版本化 GitHub Release 下载。仅检查时使用 `--check`，安装或更新指定插件时提供 ID。网络中断、超时、HTTP 408、429 或 5xx 时等待 400 毫秒，按原地址重试一次。请只使用可信来源，文件摘要不验证发布者身份。
 - `harbor agent uninstall <id> [--purge] [--json]`：卸载插件（默认保留 `data/plugins/<id>`，传 `--purge` 一并清理）；
 - `harbor agent plugins [--reload] [--json]`：查看当前已加载适配器与被拒载诊断列表。

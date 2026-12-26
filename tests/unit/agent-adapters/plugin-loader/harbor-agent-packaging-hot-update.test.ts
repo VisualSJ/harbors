@@ -18,6 +18,7 @@ import {
 } from '@harbor/contracts'
 import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
 import { BUILTIN_ADAPTER_DIRS, packOnlineAgents } from '../../../../scripts/pack-online-agents.mjs'
+import { selectPublished, mergePublished } from '../../../../scripts/sync-plugin-registry.mjs'
 import { nativeEsmImport } from './native-esm-import.js'
 
 const tempDirs: string[] = []
@@ -39,6 +40,27 @@ afterEach(async () => {
 })
 
 describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update, dataDir persistence & dynamic ACP delegation', () => {
+  it('merges concurrent stable releases without replaying stale entries and retries idempotently', async () => {
+    const seed = JSON.parse(await readFile('scripts/plugin-registry-seed.json', 'utf8'))
+    const publish = (id: string) => {
+      const snapshot = structuredClone(seed)
+      const tag = `plugin-${id}-v0.1.2`
+      const entry = snapshot.plugins.find((p: { id: string }) => p.id === id)
+      entry.version = '0.1.2'
+      entry.downloadUrl = `https://github.com/itharbors/harbors/releases/download/${tag}/${id}-0.1.2.harbor-agent`
+      return selectPublished(snapshot, tag, 'itharbors/harbors')
+    }
+    const a = publish('codex')
+    const b = publish('claude')
+    const latest = mergePublished(mergePublished(seed, a), b)!
+    expect(latest.plugins.filter(p => p.version === '0.1.2').map(p => p.id).sort()).toEqual(['claude', 'codex'])
+    expect(mergePublished(latest, a)).toBeNull()
+    expect(() => mergePublished(latest, seed.plugins)).toThrow(/downgrade/)
+    expect(() => mergePublished(latest, [{ ...a[0]!, sha256: '0'.repeat(64) }])).toThrow(/Different content/)
+    expect(() => selectPublished(seed, 'plugin-codex-v0.1.1-rc.1', 'itharbors/harbors')).toThrow(/stable/)
+    expect(() => selectPublished(seed, 'plugin-codex-v0.1.1', 'other/repo')).toThrow(/URL/)
+  })
+
   it('checks tagged releases against independent manifests and the stable index', async () => {
     const root = await makeTempDir('harbor-release-')
     for (const [id, dir] of Object.entries(BUILTIN_ADAPTER_DIRS)) {
@@ -59,6 +81,9 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
     const baseline = await packOnlineAgents({ rootDir: root, plugin: 'all', version: '0.1.0', outDir: path.join(root, 'baseline') })
     const single = await packOnlineAgents({ ...codex, existingIndexPath: baseline.indexPath })
     expect(single.index.plugins.find(p => p.id === 'codex')?.version).toBe('0.1.1')
+    const conflicting = path.join(root, 'conflicting.json')
+    await writeFile(conflicting, JSON.stringify(single.index).replace(single.packages[0]!.sha256, '0'.repeat(64)))
+    await expect(packOnlineAgents({ ...codex, existingIndexPath: conflicting })).rejects.toThrow(/Different content/)
     const mixed = await packOnlineAgents({ ...batch, existingIndexPath: single.indexPath })
     expect(Object.fromEntries(mixed.packages.map(p => [p.id, p.version]))).toEqual({
       antigravity: '0.1.1', codex: '0.1.1', claude: '0.1.1', acp: '0.1.0', generic: '0.1.0'
@@ -118,7 +143,7 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
       }
     })
     const result = await manager.checkUpdates(true)
-    expect(urls).toEqual(Array(2).fill('https://github.com/itharbors/harbors/releases/download/agent-plugins/agents-index.json'))
+    expect(urls).toEqual(Array(2).fill('https://raw.githubusercontent.com/itharbors/harbors/plugin-registry/agents-index.json'))
     expect(!result.ok && result.error.message).toMatch(/ECONNRESET.*HTTP 502/)
   })
 

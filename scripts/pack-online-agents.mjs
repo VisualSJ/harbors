@@ -242,6 +242,10 @@ export async function packOnlineAgents(options = {}) {
     if (stableRelease && previous && contracts.compareSemver(packed.version, previous.version) === -1) {
       throw new Error(`Refusing to downgrade ${packed.id} from ${previous.version} to ${packed.version}`)
     }
+    if (stableRelease && previous && contracts.compareSemver(packed.version, previous.version) === 0 &&
+        packed.fileSha256 !== previous.sha256) {
+      throw new Error(`Different content for ${packed.id} v${packed.version}, bump the plugin version`)
+    }
     const outPath = join(outDir, packed.fileName)
     writeFileSync(outPath, packed.bytes)
     existingEntriesById.set(packed.id, packed.indexEntry)
