@@ -14,7 +14,7 @@ export const MIN_SUPPORTED_ADAPTER_API_MAJOR = 1 as const
 export const HARBOR_VERSION = '0.1.0' as const
 
 export const DEFAULT_ONLINE_AGENTS_INDEX_URL =
-  'https://github.com/itharbors/harbors/releases/download/agent-plugins/agents-index.json' as const
+  'https://raw.githubusercontent.com/itharbors/harbors/plugin-registry/agents-index.json' as const
 export const ONLINE_PLUGIN_RPC_TIMEOUT_MS = 75_000
 
 export interface PluginTransfer {

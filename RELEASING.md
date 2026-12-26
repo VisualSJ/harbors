@@ -117,6 +117,8 @@ node scripts/verify-release-integrity.mjs \
 当上游 CLI（如 Codex、Claude Code、Antigravity）协议变更需要紧急热修适配器，而无需发布完整宿主双包时：
 
 1. **本地打包**。运行 `pnpm pack:agents --plugin all --out-dir dist-plugins` 生成各插件的压缩包和 `agents-index.json`。索引按版本记录下载地址、文件大小和 SHA-256。可通过 `--plugin codex --existing-index <path>` 单独更新一个条目，合并前检查索引格式。只从可信来源获取旧索引。
-2. **发布与演练**。单插件标签 `plugin-<id>-vX.Y.Z` 必须与对应 `adapter.json` 的 ID 和版本一致。全量标签 `plugin-vX.Y.Z` 只标识批次，各包沿用自己的清单版本。稳定版发布前必须读取 GitHub Releases 中 `agent-plugins` 的现有索引，任一待发布插件版本低于索引记录时中止整个发布。索引缺失或无效时先恢复索引。预发布版只发布对应标签，不修改稳定索引。手动触发 Agent Plugin Release 仅生成演练产物。
-3. **兼容性**。新插件包与索引不签名。要求 Ed25519 签名的旧宿主无法在线安装新包，应先升级宿主，再发布首份无签名的 SHA-256 索引。宿主发布清单的签名流程保持不变。
-4. **验证**。在 Agents 中选择目标主机，打开「安装 Agent」并在线查找，或执行 `harbor agent update --check`。确认版本和下载地址符合预期，再安装并验证热加载。
+2. **初始化索引**。首次合入 `scripts/plugin-registry-seed.json` 时，Agent Plugin Release 在 `main` 上通过全量检查和 release 环境审批后，核对 0.1.1 快照摘要及五个已发布安装包，创建只含 `agents-index.json` 的独立 `plugin-registry` 分支。分支存在时跳过。首次初始化失败可在 main 手动指定 `sync_tag=bootstrap`。后续若分支被删除，先从最后一次可信提交恢复，避免回退至初始化版本。
+3. **发布与演练**。单插件标签 `plugin-<id>-vX.Y.Z` 必须匹配清单。全量标签 `plugin-vX.Y.Z` 只标识批次，各包沿用独立版本。稳定版发布前从 Git 读取当前索引，拒绝降级及同版本不同内容。预发布不写稳定索引。手动运行留空 `sync_tag` 仅生成演练产物。
+4. **同步与恢复**。发布后从版本化 Release 重新下载本次插件包，验证 URL、大小及 SHA-256。只合并本次条目，用普通快进推送写入索引，冲突时重新读取并合并，最多尝试四次。若 Release 已成功而同步失败，在 main 手动填写 `sync_tag=plugin-codex-v0.1.1`（替换为实际稳定标签），无需重发包。相同版本和摘要重复同步不会产生提交。不要覆写旧 Release 附件。
+5. **兼容性**。旧 `agent-plugins` Release 保持不变。支持 SHA-256 的旧宿主可在分支就绪后指定 `harbor agent update --check --registry https://raw.githubusercontent.com/itharbors/harbors/plugin-registry/agents-index.json`。要求 Ed25519 签名的宿主需要升级。宿主发布清单的签名流程保持不变。
+6. **验证**。等待缓存刷新后，在 Agents 的「安装 Agent」中在线查找，或执行 `harbor agent update --check`。确认版本和下载地址符合预期，再安装并验证热加载。

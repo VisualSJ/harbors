@@ -1,0 +1,76 @@
+{
+  "format": "harbor-agents-index-v1",
+  "generatedAt": "2026-12-26T18:11:51.915Z",
+  "plugins": [
+    {
+      "id": "antigravity",
+      "displayName": "Antigravity (agy)",
+      "description": "Interactive coding agent by Google with tool approvals and multi-turn chat",
+      "descriptionZh": "Google 编程助手，支持多轮对话和工具审批",
+      "version": "0.1.1",
+      "adapterApiVersion": "1.0",
+      "minHarborVersion": "0.1.0",
+      "driver": "custom",
+      "icon": "sparkles",
+      "downloadUrl": "https://github.com/itharbors/harbors/releases/download/plugin-antigravity-v0.1.1/antigravity-0.1.1.harbor-agent",
+      "sha256": "2c6be5e7e4b217ef9e196710b1419237e3642c96f9435fb77c71bc71baaad7e4",
+      "size": 52516
+    },
+    {
+      "id": "codex",
+      "displayName": "Codex CLI",
+      "description": "OpenAI coding agent for autonomous code edits and shell commands",
+      "descriptionZh": "OpenAI 编程助手，可编辑代码并执行终端命令",
+      "version": "0.1.1",
+      "adapterApiVersion": "1.0",
+      "minHarborVersion": "0.1.0",
+      "driver": "custom",
+      "icon": "code",
+      "downloadUrl": "https://github.com/itharbors/harbors/releases/download/plugin-codex-v0.1.1/codex-0.1.1.harbor-agent",
+      "sha256": "7696f4602f0e139d83f837c0b309a01595411ff45971c73217ebb30cdb3d9958",
+      "size": 56236
+    },
+    {
+      "id": "claude",
+      "displayName": "Claude Code",
+      "description": "Anthropic coding agent for deep codebase reasoning and edits",
+      "descriptionZh": "Anthropic 编程助手，用于分析和修改代码",
+      "version": "0.1.1",
+      "adapterApiVersion": "1.0",
+      "minHarborVersion": "0.1.0",
+      "driver": "custom",
+      "icon": "brain",
+      "downloadUrl": "https://github.com/itharbors/harbors/releases/download/plugin-claude-v0.1.1/claude-0.1.1.harbor-agent",
+      "sha256": "0e9bddbd921f654a36254088f522b29cd50f109597b271f52dde2b59cc3b3a24",
+      "size": 49323
+    },
+    {
+      "id": "acp",
+      "displayName": "ACP Agent",
+      "description": "Connect any ACP-compatible local coding agent",
+      "descriptionZh": "连接兼容 ACP 的本地编程助手",
+      "version": "0.1.0",
+      "adapterApiVersion": "1.0",
+      "minHarborVersion": "0.1.0",
+      "driver": "custom",
+      "icon": "workflow",
+      "downloadUrl": "https://github.com/itharbors/harbors/releases/download/plugin-v0.1.0/acp-0.1.0.harbor-agent",
+      "sha256": "e00a31cbc6a281a55aacfae193176f522f877e62f708cdc2b1e24482766cb9ee",
+      "size": 38983
+    },
+    {
+      "id": "generic",
+      "displayName": "Generic Terminal CLI",
+      "description": "Run any command-line coding tool in an interactive terminal",
+      "descriptionZh": "在交互式终端中运行命令行编程工具",
+      "version": "0.1.0",
+      "adapterApiVersion": "1.0",
+      "minHarborVersion": "0.1.0",
+      "driver": "pty",
+      "icon": "terminal",
+      "downloadUrl": "https://github.com/itharbors/harbors/releases/download/plugin-v0.1.0/generic-0.1.0.harbor-agent",
+      "sha256": "7be973617b3486d837ca1c50767dc09c6b9ba92cd38ab29117db47b8e41b295d",
+      "size": 579
+    }
+  ]
+}
