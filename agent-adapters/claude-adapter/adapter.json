@@ -16,12 +16,32 @@
   "supportsConfig": true,
   "supportsInterrupt": true,
   "supportsResume": true,
+  "supportsExternalDiscovery": true,
   "supportsQuota": true,
   "quotaMode": "passive",
   "attachmentCapabilities": {
     "images": true,
     "files": true
   },
+  "cliCompatibility": {
+    "recommended": ">=1.0.0",
+    "profiles": [
+      {
+        "id": "modern-stream",
+        "range": ">=1.0.0",
+        "label": "Modern Stream JSON (--effort, live model/effort switch & session discovery)",
+        "labelZh": "现代 Stream JSON 协议（支持推理强度、在线切换与历史会话发现）"
+      },
+      {
+        "id": "legacy-stream",
+        "range": "<1.0.0",
+        "label": "Legacy Stream JSON (pre-1.0 compatibility without --effort)",
+        "labelZh": "旧版 Stream JSON 兼容模式（兼容不支持 --effort 的早期 CLI）",
+        "legacy": true
+      }
+    ]
+  },
   "icon": "brain",
-  "installHint": "npm install -g @anthropic-ai/claude-code"
+  "installHint": "npm install -g @anthropic-ai/claude-code",
+  "upgradeHint": "npm install -g @anthropic-ai/claude-code@latest"
 }

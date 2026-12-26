@@ -28,17 +28,19 @@ import {
   spawnPipeProcess,
   wrapHostedPipeProcess,
   type ManagedPipeProcess
-} from '../../event-normalizer/index.js'
-import { resolveCodexBinary } from './binary.js'
+} from '../../../../event-normalizer/index.js'
+import { resolveCodexBinary } from '../../binary.js'
 import {
   codexConfig,
   codexModeOption,
   codexPermissionArgs,
-  parseCodexPermissionChoice
-} from './config.js'
+  parseCodexPermissionChoice,
+  type CodexConfigController
+} from '../../config.js'
+import { isCodexThreadId } from '../../thread-id.js'
 import { createCodexParserState, parseCodexJsonLine } from './parser.js'
 
-type CodexConfigController = Awaited<ReturnType<typeof codexConfig>>
+export { isCodexThreadId }
 
 type Finished = Extract<AgentEvent, { type: 'turn.finished' }>
 
@@ -55,12 +57,6 @@ interface Execution {
   readonly begin: (prompt: CodexPrompt) => Promise<Result<void>>
   started: boolean
   interrupted: boolean
-}
-
-// exec resume also accepts names and may start a fresh thread for an unknown name.
-// Discovery and resume must both bind a specific CLI thread.
-export function isCodexThreadId(id: string): boolean {
-  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)
 }
 
 function execArgs(
@@ -105,7 +101,7 @@ function execArgs(
   }
   if (readOnly) args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"')
   else if (safetyMode) args.push(...codexPermissionArgs(safetyMode))
-  for (const path of images) args.push('-i', path)
+  for (const imgPath of images) args.push('-i', imgPath)
   // End the variadic image list before positional arguments, including stdin's "-".
   if (thread || images.length) args.push('--')
   if (thread) args.push(thread)
@@ -193,7 +189,12 @@ function createCodexSessionHandle(init: CodexControllerInit) {
           externalSessionId: thread ?? null,
           turnId,
           configOptions: buildOptions(),
-          custom: { count, status: run.started ? 'running' : 'idle', pendingFinish: finish }
+          custom: {
+            driver: 'legacy-exec',
+            count,
+            status: run.started ? 'running' : 'idle',
+            pendingFinish: finish
+          }
         },
         ackSeq
       )
@@ -284,10 +285,18 @@ function createCodexSessionHandle(init: CodexControllerInit) {
       if (!stopped && !detached && !proc.isDetached() && run.started) {
         const message =
           failure || diagnostic.trim() || 'Codex exited without a result (' + (signal ?? code) + ')'
-        const failed: Finished = { type: 'turn.finished', turnId, outcome: 'failed', errorMessage: message }
+        const failed: Finished = {
+          type: 'turn.finished',
+          turnId,
+          outcome: 'failed',
+          errorMessage: message
+        }
         let result = failed
-        if (!failure && run.interrupted) result = { type: 'turn.finished', turnId, outcome: 'interrupted' }
-        else if (!failure && finish && (code === 0 || finish.outcome === 'failed')) result = finish
+        if (!failure && run.interrupted) {
+          result = { type: 'turn.finished', turnId, outcome: 'interrupted' }
+        } else if (!failure && finish && (code === 0 || finish.outcome === 'failed')) {
+          result = finish
+        }
         events.emit(result)
         events.emit(
           result.outcome === 'failed'
@@ -304,7 +313,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
 
     return {
       run,
-      getDiagnostic: () => (failure || diagnostic.trim())
+      getDiagnostic: () => failure || diagnostic.trim()
     }
   }
 
@@ -321,7 +330,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
       if (content !== undefined) {
         const parts = [content.trim() ? content : attachmentPrompt]
         if (attachments.length) {
-          const files = await readAttachments(attachments.filter(a => a.kind === 'file'))
+          const files = await readAttachments(attachments.filter((a) => a.kind === 'file'))
           if (!files.ok) return files
           if (stopped) return conflict('Codex session has stopped')
           for (const file of files.value) {
@@ -329,7 +338,11 @@ function createCodexSessionHandle(init: CodexControllerInit) {
           }
           for (const attachment of attachments) {
             if (attachment.kind !== 'image') continue
-            if (init.argsOverride) return err(createHarborError('INVALID_ARGUMENT', 'Custom Codex arguments cannot attach images'))
+            if (init.argsOverride) {
+              return err(
+                createHarborError('INVALID_ARGUMENT', 'Custom Codex arguments cannot attach images')
+              )
+            }
             images.push(attachment.path)
           }
         }
@@ -363,7 +376,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
           args,
           externalSessionId: thread ?? null,
           turnId,
-          custom: { count }
+          custom: { driver: 'legacy-exec', count }
         },
         missingCommandHint: 'Executable "' + init.command + '" was not found on PATH.',
         launchErrorPrefix: 'Failed to launch Codex: '
@@ -427,9 +440,13 @@ function createCodexSessionHandle(init: CodexControllerInit) {
         await terminateExecution(active)
         return ok(undefined)
       }
-      if (!content.trim() && !request?.attachments?.length) return err(createHarborError('INVALID_ARGUMENT', 'A prompt is required'))
+      if (!content.trim() && !request?.attachments?.length) {
+        return err(createHarborError('INVALID_ARGUMENT', 'A prompt is required'))
+      }
       if (launching || active?.started) return conflict('Codex is already running a turn')
-      if (request?.readOnly && init.argsOverride) return conflict('Custom Codex arguments cannot enforce read-only mode')
+      if (request?.readOnly && init.argsOverride) {
+        return conflict('Custom Codex arguments cannot enforce read-only mode')
+      }
       return launch(content, request?.attachments, request?.readOnly, request?.clientMessageId)
     },
     async resolveApproval() {
@@ -458,9 +475,7 @@ export async function createExecSession(
   options: StructuredAgentSpawnOptions
 ): Promise<Result<IStructuredAgentSession>> {
   const env = { ...process.env, ...options.env }
-  const resolvedDefault = options.commandOverride
-    ? null
-    : await resolveCodexBinary({ env })
+  const resolvedDefault = options.commandOverride ? null : await resolveCodexBinary({ env })
   const command = options.commandOverride ?? resolvedDefault ?? 'codex'
   const thread = options.resumeExternalSessionId?.trim()
   if (thread && !options.commandOverride && !options.argsOverride && !isCodexThreadId(thread)) {
@@ -516,7 +531,9 @@ export async function createExecSession(
     return err(
       createHarborError(
         'UNAVAILABLE',
-        'Executable "' + command + '" was not found on PATH. Install it or specify a command override.'
+        'Executable "' +
+          command +
+          '" was not found on PATH. Install it or specify a command override.'
       )
     )
   }
@@ -560,7 +577,8 @@ export async function attachExecSession(
     meta.turnId ?? 'codex-turn-1',
     true,
     (custom?.pendingFinish as Finished | undefined)?.turnId === meta.turnId
-      ? custom?.pendingFinish as Finished | undefined : undefined
+      ? (custom?.pendingFinish as Finished | undefined)
+      : undefined
   )
   return ok(controller.session)
 }

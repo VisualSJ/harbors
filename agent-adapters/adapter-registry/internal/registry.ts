@@ -12,6 +12,7 @@ import {
   HARBOR_VERSION,
   isBuiltinAgentKind,
   isValidAdapterId,
+  matchCliCompatibilityProfile,
   MAX_HARBOR_AGENT_PACKAGE_BASE64_CHARS,
   MIN_SUPPORTED_ADAPTER_API_MAJOR,
   ok,
@@ -38,6 +39,7 @@ import { createAntigravityAdapter } from '../../antigravity-adapter/index.js'
 import { createClaudeAdapter } from '../../claude-adapter/index.js'
 import { createCodexAdapter } from '../../codex-adapter/index.js'
 import { createGenericPtyAdapter } from '../../generic-pty-adapter/index.js'
+import { probeCliVersion } from '../../event-normalizer/index.js'
 import { createHookBridge } from '../../hook-bridge/index.js'
 import {
   computeAgentPluginsFingerprint,
@@ -264,6 +266,15 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
           const resolvedBinaryPath = adapter.resolveBinary
             ? await adapter.resolveBinary(probeEnv)
             : await probeExecutableOnPath(adapter.manifest.defaultCommand, probeEnv)
+          const cliCompat = adapter.manifest.cliCompatibility
+          const detectedCliVersion =
+            resolvedBinaryPath !== null && cliCompat
+              ? await probeCliVersion(resolvedBinaryPath, { env: probeEnv })
+              : undefined
+          const matchedProfile =
+            cliCompat && detectedCliVersion
+              ? matchCliCompatibilityProfile(cliCompat, detectedCliVersion)
+              : null
           const effortLevels = (adapter.effortLevels ?? adapter.manifest.effortLevels)?.filter(
             (lvl): lvl is string => typeof lvl === 'string' && /^[a-z_]{1,32}$/.test(lvl)
           )
@@ -282,6 +293,12 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
               : {}),
             ...(adapter.nativeLaunchModes?.length
               ? { nativeLaunchModes: adapter.nativeLaunchModes }
+              : {}),
+            ...(cliCompat !== undefined
+              ? {
+                  detectedCliVersion: detectedCliVersion ?? null,
+                  matchedCliProfileId: matchedProfile?.id ?? null
+                }
               : {}),
             installed: resolvedBinaryPath !== null,
             resolvedBinaryPath

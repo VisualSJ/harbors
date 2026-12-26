@@ -23,6 +23,19 @@ export interface AgentPluginDiagnostic {
   readonly upgradeHint?: string
 }
 
+export interface AgentCliCompatibilityProfile {
+  readonly id: string
+  readonly range: string
+  readonly label: string
+  readonly labelZh?: string
+  readonly legacy?: boolean
+}
+
+export interface AgentCliCompatibility {
+  readonly recommended?: string
+  readonly profiles: readonly AgentCliCompatibilityProfile[]
+}
+
 export interface AgentAdapterManifest {
   readonly kind: AgentKind
   readonly displayName: string
@@ -45,6 +58,7 @@ export interface AgentAdapterManifest {
   readonly supportsQuota?: boolean
   readonly quotaMode?: AgentQuotaMode
   readonly attachmentCapabilities?: import('../../primitives/index.js').SessionAttachmentCapabilities
+  readonly cliCompatibility?: AgentCliCompatibility
   readonly icon?: string
   readonly installHint?: string
   readonly upgradeHint?: string
@@ -57,6 +71,8 @@ export interface AgentAdapterManifest {
 export interface AgentCatalogEntry extends AgentAdapterManifest {
   readonly installed: boolean
   readonly resolvedBinaryPath: string | null
+  readonly detectedCliVersion?: string | null
+  readonly matchedCliProfileId?: string | null
   readonly builtinVersion?: string
   readonly hasOverride?: boolean
   readonly supportedSafetyModes?: readonly import('./defaults.js').PermissionTier[]

@@ -73,6 +73,8 @@ export type {
   AgentPluginSource,
   AgentPluginRejectReason,
   AgentPluginDiagnostic,
+  AgentCliCompatibilityProfile,
+  AgentCliCompatibility,
   AgentAdapterManifest,
   AgentCatalogEntry
 } from './internal/agent-plugin-types.js'

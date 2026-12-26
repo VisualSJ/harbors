@@ -18,6 +18,7 @@ async function fixture(initialPrompt?: string, models?: unknown[], isBotHome = f
   if (models) writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models }))
   const command = join(dir, 'codex')
   writeFileSync(command, '#!' + process.execPath + '\n' + `
+if (process.argv.includes('--version')) { console.log('codex-cli 0.109.0'); process.exit(0) }
 const fs = require('fs')
 fs.appendFileSync('started', JSON.stringify(process.argv.slice(2))+'\\n')
 const prompt = fs.readFileSync(0, 'utf8')

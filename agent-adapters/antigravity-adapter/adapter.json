@@ -10,6 +10,7 @@
   "entry": "./index.ts",
   "defaultCommand": "agy",
   "modelInput": "catalog",
+  "effortLevels": ["none", "low", "medium", "high", "xhigh", "max"],
   "supportsStructured": true,
   "supportsPty": true,
   "supportsConfig": true,
@@ -22,6 +23,25 @@
     "images": true,
     "files": true
   },
+  "cliCompatibility": {
+    "recommended": ">=1.6.0",
+    "profiles": [
+      {
+        "id": "acp-modern",
+        "range": ">=1.6.0",
+        "label": "ACP Modern (agy >=1.6.0, full effort levels & fast session index)",
+        "labelZh": "ACP 现代协议（agy >=1.6.0，完整推理档位与快速会话索引）"
+      },
+      {
+        "id": "acp-legacy",
+        "range": "<1.6.0",
+        "label": "ACP Legacy (agy <1.6.0 compatibility)",
+        "labelZh": "ACP 旧版兼容协议（agy <1.6.0 兼容回退）",
+        "legacy": true
+      }
+    ]
+  },
   "icon": "sparkles",
-  "installHint": "Install Antigravity CLI (agy) and ensure ~/.local/bin is on PATH"
+  "installHint": "Install Antigravity CLI (agy) and ensure ~/.local/bin is on PATH",
+  "upgradeHint": "agy update"
 }

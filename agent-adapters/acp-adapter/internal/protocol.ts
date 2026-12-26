@@ -3,16 +3,28 @@ import {
   asRecord,
   asString,
   extractSuggestedPrompt,
+  formatUserQuestionsMarkdown,
   normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
-  summarizeOutput
+  parseAcpElicitationQuestions,
+  summarizeOutput,
+  summarizeUserQuestionsReason,
+  type NormalizedUserQuestionItem
 } from '../../event-normalizer/index.js'
 
 export type JsonRpcId = string | number
 
+export interface PendingAcpQuestionRequest {
+  readonly rpcId: JsonRpcId
+  readonly turnId: TurnId
+  readonly questions: readonly NormalizedUserQuestionItem[]
+}
+
 export interface AcpProtocolState {
   turnId: TurnId
   messageCounter: number
+  pendingQuestion: PendingAcpQuestionRequest | null
+  pendingChatQuestionTurnId: TurnId | null
   readonly pendingPromptTurns: Map<JsonRpcId, TurnId>
   readonly pendingPermissions: Map<RequestId, JsonRpcId>
   readonly toolStartTimes: Map<string, number>
@@ -22,6 +34,8 @@ export function createAcpProtocolState(initialTurnId: TurnId = 'acp-turn-1'): Ac
   return {
     turnId: initialTurnId,
     messageCounter: 0,
+    pendingQuestion: null,
+    pendingChatQuestionTurnId: null,
     pendingPromptTurns: new Map<JsonRpcId, TurnId>(),
     pendingPermissions: new Map<RequestId, JsonRpcId>(),
     toolStartTimes: new Map<string, number>()
@@ -228,6 +242,41 @@ export function parseAcpJsonRpcMessage(
     ]
   }
 
+  if (
+    method === 'elicitation/create' ||
+    method === 'session/questions' ||
+    method === 'session/request_input' ||
+    method === 'session/ask_question'
+  ) {
+    const params = asRecord(msg.params) ?? {}
+    const questions = parseAcpElicitationQuestions(params)
+    const reason = summarizeUserQuestionsReason(questions, 'ACP agent is waiting for user input')
+    if (rpcId !== undefined) {
+      state.pendingQuestion = {
+        rpcId,
+        turnId: state.turnId,
+        questions
+      }
+    }
+    const markdown = formatUserQuestionsMarkdown(questions)
+    const events: AgentEvent[] = []
+    if (markdown) {
+      events.push({
+        type: 'message.delta',
+        turnId: state.turnId,
+        messageId: nextMessageId(state, 'assistant'),
+        role: 'assistant',
+        delta: markdown
+      })
+    }
+    events.push({
+      type: 'session.status',
+      status: 'waiting_input',
+      reason
+    })
+    return events
+  }
+
   // Response to a previously sent session/prompt request
   if (method === undefined && rpcId !== undefined && state.pendingPromptTurns.has(rpcId)) {
     const turnId = state.pendingPromptTurns.get(rpcId) ?? state.turnId
@@ -249,6 +298,20 @@ export function parseAcpJsonRpcMessage(
 
     const resultRec = asRecord(msg.result)
     const stopReason = asString(resultRec?.stopReason)
+    if (
+      stopReason === 'waiting_input' ||
+      stopReason === 'input_required' ||
+      stopReason === 'awaiting_input'
+    ) {
+      state.pendingChatQuestionTurnId = turnId
+      return [
+        {
+          type: 'session.status',
+          status: 'waiting_input',
+          reason: asString(resultRec?.reason)?.trim() || 'ACP agent is waiting for user input'
+        }
+      ]
+    }
     const suggestedPrompt = extractSuggestedPrompt(resultRec)
     const outcome: 'completed' | 'interrupted' =
       stopReason === 'cancelled' ? 'interrupted' : 'completed'

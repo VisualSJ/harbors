@@ -56,19 +56,13 @@
 3. **唤醒后的标识隔离与限流退避重试**。部分 CLI 会在新进程中重新从 1 计数。Supervisor 给续聊进程的轮次和审批标识加入本次执行的唯一前缀。客户端按原样回传事件中的 `requestId`，由当前句柄映射回适配器的局部标识，避免旧审批作用于新请求。结构化会话遇到瞬态 `429` / 速率限流 / 服务过载（且非账单硬限额或 `> 3 min` 长周期耗尽）导致 `turn.finished(failed)` 时，Supervisor 拦截中间失败事件并在原轮次内按官方重置时间（`+ 1.5s` 余量）或递增抖动阶梯最多自动退避重试 4 次，通过 `session.status`（`status: 'running'`，附带可选 `retry` 倒计时信息）通知工作台，等待期随时响应中断取消；重试在无实质进展时重发原始输入，已有工具调用或助手输出时发送续跑指令并将事件归并回原 `turnId`，不生成重复用户气泡。当轮次最终以 `failed` 落定时，会话进入 `status: 'error'`（侧栏亮红点提示待处理，同时保留在线或可恢复会话的 `send` / `configure` / `archive` 能力，发下一轮时自动唤醒恢复）。
 
 
-### Codex 非交互对话
+### Codex 分代对话驱动（`app-server` 常驻双向协议与 `legacy-exec` 向下兼容）
 
-Bot 会话的专属目录由 Harbors 创建，通常没有 Git 仓库。常规交互路径仅在此类会话首次执行和续聊时附加 `--skip-git-repo-check`。普通项目会话（包括 Bot 调度的项目会话）保留 CLI 目录检查。此选项不改变沙箱和审批设置。
-
-[后台记忆抽取](../../server/bootstrap/internal/evolution-runner.ts)走独立的 `replyOnly` 路径。[Codex 启动参数](../../agent-adapters/codex-adapter/internal/exec-session.ts)也跳过 Git 目录检查，使用临时只读执行，关闭 shell 工具、插件和记忆，不续接用户对话。
-
-结构化会话从本机 Codex 的 `models_cache.json` 读取可见模型，通过 `config.updated` 提供模型和所选模型支持的推理档位。缓存不可用或指定自定义参数时，不提供动态菜单。空闲时通过 `agent.setConfig` 选择，下一次执行或续聊时传入 `--model` 和 `--effort`。选择「CLI 默认」会省略对应参数，切换模型时清除不兼容的档位。清单来自本地缓存，实际可用性由 CLI 和账号决定。
-
-结构化 Codex 创建空会话时检查可执行文件，不预先启动等待输入的进程。首次发送使用 `codex exec --json -`，把原始提示词通过标准输入发送一次并结束输入。后续按 `thread.started` 绑定的线程通过 `codex exec resume --json -- <threadId> -` 继续。外部续聊需要本机 CLI 保留相应线程记录。详见 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive/)。
+Codex 适配器按本机 CLI 版本将协议驱动物理拆分为两套独立实现：
+- **现代主力驱动（`>=0.110.0`，[`drivers/app-server/session.ts`](../../agent-adapters/codex-adapter/internal/drivers/app-server/session.ts)）**：启动常驻 `codex app-server --listen stdio://` 双向 JSON-RPC 连接，不再拼接已弃用的 `-c` 命令行覆盖参数。握手后通过 `model/list` 动态拉取模型与推理档位（合并本地 `models_cache.json` 兜底），通过 `thread/start` 或 `thread/resume` 绑定线程，按轮调用 `turn/start` 并在运行期支持 `setConfigOption` 动态调整 `model / thought_level / mode`、`turn/interrupt` 精确中断当前轮次、原厂交互式权限审批（`item/commandExecution/requestApproval`、`item/fileChange/requestApproval`、`item/permissions/requestApproval`）及原厂交互提问（`item/tool/requestUserInput` → `waiting_input`）。[后台记忆抽取](../../server/bootstrap/internal/evolution-runner.ts)的 `replyOnly` 路径使用 `ephemeral: true` 与只读 `readOnly` 沙箱策略，禁止任何工具与审批调用。
+- **旧版兼容驱动（`<0.110.0` 或 `app-server` 子命令不可用时自动降级，[`drivers/legacy-exec/exec-session.ts`](../../agent-adapters/codex-adapter/internal/drivers/legacy-exec/exec-session.ts)）**：保留按轮 `codex exec --json -` 与 `codex exec resume --json -- <threadId> -` 单轮子进程模式。Bot 专属无 Git 目录仅在首次执行和续聊时附加 `--skip-git-repo-check`，`replyOnly` 路径同样采用临时只读执行并关闭 shell 工具、插件和记忆。详见 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive/)。
 
 工作台只在用户选择导入历史时请求外部会话列表。Codex 适配器按修改时间选择最近 40 个候选文件，每个文件最多读取前 30 行且不超过 256 KiB。只展示能核对项目目录和线程 UUID 的条目。边界处不完整的行会被忽略。缺失标题时展示线程 UUID 前八位。此限制仅影响本机 CLI 历史发现，已存入 Harbors 的消息仍按会话分页读取。
-
-一次调用对应一个 Turn。适配器保留用户原文，为每轮分配独立 ID，过滤启动提示并合并重复的开始事件。进程关闭后发送一次结束事件，缺失完成标记的异常退出按失败处理。执行中可中断当前轮，不能并发再发一轮。等待输入的系统提示本身不启动 Turn。单轮子进程结束后逻辑会话仍可继续，只有停止或休眠才释放会话句柄。该模式不处理交互式命令行审批，需要交互时使用终端。
 
 
 ## 本地查阅与实时待办

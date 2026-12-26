@@ -13,9 +13,10 @@ import {
   clampPercent,
   createBoundedOutputCollector,
   deriveQuotaWindowState,
-  normalizeUnixTimestampMs,
-  probeExecutablePath
+  normalizeUnixTimestampMs
 } from '../../event-normalizer/index.js'
+import { resolveAntigravityBinary } from './binary.js'
+import { buildEnhancedEnv } from './process.js'
 
 const DEFAULT_TIMEOUT_MS = 8000
 const MAX_OUTPUT_BYTES = 512 * 1024
@@ -186,9 +187,12 @@ export async function queryAntigravityQuota(
   options: AgentQuotaQueryOptions = {}
 ): Promise<Result<AgentQuotaSnapshot>> {
   const nowMs = Date.now()
-  const env = options.env ? { ...process.env, ...options.env } : process.env
+  const env = buildEnhancedEnv(options.env)
   const command = options.commandOverride?.trim() || 'agy'
-  const resolved = await probeExecutablePath(command, env)
+  const resolved = await resolveAntigravityBinary({
+    commandOverride: options.commandOverride,
+    env
+  })
   if (!resolved) {
     return ok({
       agentKind: 'antigravity',

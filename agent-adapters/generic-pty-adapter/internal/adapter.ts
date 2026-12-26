@@ -2,7 +2,6 @@ import {
   ADAPTER_API_VERSION,
   createHarborError,
   err,
-  HARBOR_VERSION,
   type AdapterHostContext,
   type AgentAdapterManifest,
   type AgentKind,
@@ -11,6 +10,7 @@ import {
   type Result,
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
+import rawGenericManifest from '../adapter.json' with { type: 'json' }
 
 export function createGenericPtyAdapter(
   kindOrManifest: AgentKind | AgentAdapterManifest = 'generic'
@@ -20,17 +20,23 @@ export function createGenericPtyAdapter(
       ? {
           kind: kindOrManifest,
           displayName:
-            kindOrManifest === 'generic' ? 'Generic Terminal CLI' : `${kindOrManifest} (Terminal)`,
-          version: HARBOR_VERSION,
-          adapterApiVersion: ADAPTER_API_VERSION,
+            kindOrManifest === 'generic'
+              ? rawGenericManifest.displayName
+              : `${kindOrManifest} (Terminal)`,
+          version: rawGenericManifest.version,
+          adapterApiVersion: rawGenericManifest.adapterApiVersion ?? ADAPTER_API_VERSION,
+          ...(rawGenericManifest.minHarborVersion
+            ? { minHarborVersion: rawGenericManifest.minHarborVersion }
+            : {}),
           driver: 'pty',
-          descriptionZh: '在交互式终端中运行命令行编程工具',
-          description: 'Run any command-line coding tool in an interactive terminal',
-          defaultCommand: kindOrManifest === 'generic' ? 'sh' : kindOrManifest,
+          descriptionZh: rawGenericManifest.descriptionZh,
+          description: rawGenericManifest.description,
+          defaultCommand:
+            kindOrManifest === 'generic' ? rawGenericManifest.defaultCommand : kindOrManifest,
           supportsStructured: false,
           supportsPty: true,
-          attachmentCapabilities: { images: false, files: false },
-          icon: 'terminal',
+          attachmentCapabilities: rawGenericManifest.attachmentCapabilities,
+          icon: rawGenericManifest.icon,
           source: 'builtin'
         }
       : {

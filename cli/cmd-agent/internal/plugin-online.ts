@@ -1,25 +1,35 @@
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   AgentPluginManifestJsonSchema,
   AgentsIndexV1Schema,
   buildUnsignedAgentsIndexPayload,
   BUILTIN_AGENT_KINDS,
   createHarborError,
+  DEFAULT_ONLINE_AGENTS_INDEX_URLS,
   HARBOR_VERSION,
   MAX_AGENTS_INDEX_BYTES,
   MAX_HARBOR_AGENT_PACKAGE_BYTES,
   MAX_ONLINE_PLUGIN_REDIRECT_HOPS,
+  parseSemverTriplet,
   validateSafeOnlinePluginUrl,
   type AgentPluginOnlineUpdateEntry,
   type AgentsIndexV1,
+  type BuiltinAgentKind,
   type HarborAgentPackageV1,
   type HarborError
 } from '@harbor/contracts'
 import { decodePackageBytes, sha256Hex, verifyPayloadEd25519 } from './plugin-crypto.js'
 import { readLinksFile } from './plugin-validate.js'
 
-const DEFAULT_ONLINE_AGENTS_INDEX_URL = 'https://itharbors.github.io/plugins/agents-index.json'
+const BUILTIN_ADAPTER_REL_DIRS: Readonly<Record<BuiltinAgentKind, string>> = {
+  antigravity: 'antigravity-adapter',
+  codex: 'codex-adapter',
+  claude: 'claude-adapter',
+  acp: 'acp-adapter',
+  generic: 'generic-pty-adapter'
+}
 
 export async function fetchBoundedOnlineBytes(
   rawUrl: string,
@@ -161,25 +171,49 @@ export async function fetchAndVerifyOnlineIndexLocal(
     }
   | { readonly ok: false; readonly error: HarborError }
 > {
-  const registryUrl =
-    overrideUrl?.trim() ||
-    process.env.HARBOR_AGENT_PLUGIN_REGISTRY_URL?.trim() ||
-    DEFAULT_ONLINE_AGENTS_INDEX_URL
-  const initialCheck = validateSafeOnlinePluginUrl(registryUrl)
-  if (!initialCheck.ok) {
-    return { ok: false, error: createHarborError('INVALID_ARGUMENT', initialCheck.message) }
-  }
-  const allowLoopback = initialCheck.isLoopback
+  const explicitUrl =
+    overrideUrl?.trim() || process.env.HARBOR_AGENT_PLUGIN_REGISTRY_URL?.trim() || ''
+  const candidateUrls: readonly string[] = explicitUrl
+    ? [explicitUrl]
+    : DEFAULT_ONLINE_AGENTS_INDEX_URLS
+  const isExplicit = Boolean(explicitUrl)
 
-  const fetched = await fetchBoundedOnlineBytes(registryUrl, MAX_AGENTS_INDEX_BYTES, {
-    allowLoopback,
-    fetchImpl
-  })
-  if (!fetched.ok) return fetched
+  let registryUrl = candidateUrls[0]!
+  let allowLoopback = false
+  let fetchedBytes: Buffer | undefined
+
+  for (let idx = 0; idx < candidateUrls.length; idx += 1) {
+    const candidateUrl = candidateUrls[idx]!
+    const initialCheck = validateSafeOnlinePluginUrl(candidateUrl)
+    if (!initialCheck.ok) {
+      return { ok: false, error: createHarborError('INVALID_ARGUMENT', initialCheck.message) }
+    }
+    const fetched = await fetchBoundedOnlineBytes(candidateUrl, MAX_AGENTS_INDEX_BYTES, {
+      allowLoopback: initialCheck.isLoopback,
+      fetchImpl
+    })
+    if (fetched.ok) {
+      registryUrl = candidateUrl
+      allowLoopback = initialCheck.isLoopback
+      fetchedBytes = fetched.bytes
+      break
+    }
+    const hasMoreFallbacks = !isExplicit && idx < candidateUrls.length - 1
+    if (!hasMoreFallbacks || fetched.error.code !== 'UNAVAILABLE') {
+      return fetched
+    }
+  }
+
+  if (!fetchedBytes) {
+    return {
+      ok: false,
+      error: createHarborError('UNAVAILABLE', `请求线上插件源失败（${registryUrl}）`)
+    }
+  }
 
   let rawJson: unknown
   try {
-    rawJson = JSON.parse(fetched.bytes.toString('utf8'))
+    rawJson = JSON.parse(fetchedBytes.toString('utf8'))
   } catch (cause) {
     return {
       ok: false,
@@ -274,13 +308,51 @@ export async function downloadAndVerifyOnlinePackageLocal(
   return decoded
 }
 
+async function readBundledBuiltinVersions(): Promise<ReadonlyMap<BuiltinAgentKind, string>> {
+  const out = new Map<BuiltinAgentKind, string>()
+  const selfDir = path.dirname(fileURLToPath(import.meta.url))
+  const searchRoots: string[] = []
+  let cursor = selfDir
+  for (let depth = 0; depth < 6; depth += 1) {
+    const parent = path.dirname(cursor)
+    if (parent === cursor) break
+    searchRoots.push(parent)
+    cursor = parent
+  }
+
+  for (const builtinId of BUILTIN_AGENT_KINDS) {
+    const subDir = BUILTIN_ADAPTER_REL_DIRS[builtinId]
+    let resolvedVersion: string | undefined
+    for (const rootCandidate of searchRoots) {
+      for (const candidatePath of [
+        path.join(rootCandidate, 'agent-adapters', 'dist', subDir, 'adapter.json'),
+        path.join(rootCandidate, 'agent-adapters', subDir, 'adapter.json')
+      ]) {
+        try {
+          const raw = JSON.parse(await readFile(candidatePath, 'utf8')) as { version?: unknown }
+          if (typeof raw?.version === 'string' && parseSemverTriplet(raw.version) !== null) {
+            resolvedVersion = raw.version.trim()
+            break
+          }
+        } catch {
+          // continue searching candidate roots
+        }
+      }
+      if (resolvedVersion) break
+    }
+    out.set(builtinId, resolvedVersion ?? HARBOR_VERSION)
+  }
+  return out
+}
+
 export async function readOfflineLocalVersions(
   agentsDir: string,
   linksFilePath: string
 ): Promise<ReadonlyMap<string, string>> {
   const versions = new Map<string, string>()
+  const builtinVersions = await readBundledBuiltinVersions()
   for (const builtinId of BUILTIN_AGENT_KINDS) {
-    versions.set(builtinId, HARBOR_VERSION)
+    versions.set(builtinId, builtinVersions.get(builtinId) ?? HARBOR_VERSION)
   }
   try {
     const entries = await readdir(agentsDir, { withFileTypes: true })

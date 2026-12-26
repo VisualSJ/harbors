@@ -1,3 +1,4 @@
+import path from 'node:path'
 import {
   createHarborError,
   err,
@@ -6,6 +7,7 @@ import {
   type Result
 } from '@harbor/contracts'
 import { asRecord, asString, createLineParser } from '../../event-normalizer/index.js'
+import { resolveAntigravityBinary } from './binary.js'
 import { encodeAntigravityJsonRpcRequest, type JsonRpcId } from './parser.js'
 import { spawnAntigravityProcess } from './process.js'
 
@@ -13,19 +15,38 @@ export interface ListAntigravitySessionsOptions {
   readonly cwd: string
   readonly env?: Readonly<Record<string, string>>
   readonly commandOverride?: string
+  readonly ttlMs?: number
 }
 
-export async function listAntigravityExternalSessions(
+interface CachedDiscoveryEntry {
+  readonly summaries: readonly ExternalAgentSessionSummary[]
+  readonly expiresAtMs: number
+}
+
+const DEFAULT_DISCOVERY_CACHE_TTL_MS = 10_000
+const discoveryCache = new Map<string, CachedDiscoveryEntry>()
+const inFlightDiscovery = new Map<string, Promise<Result<readonly ExternalAgentSessionSummary[]>>>()
+
+export function clearAntigravitySessionDiscoveryCache(): void {
+  discoveryCache.clear()
+  inFlightDiscovery.clear()
+}
+
+export async function listAntigravitySessionsViaAcp(
   listOpts: ListAntigravitySessionsOptions
 ): Promise<Result<readonly ExternalAgentSessionSummary[]>> {
-  const command = listOpts.commandOverride ?? 'agy'
+  const resolved = await resolveAntigravityBinary({
+    commandOverride: listOpts.commandOverride,
+    env: listOpts.env
+  })
+  const command = resolved ?? listOpts.commandOverride ?? 'agy'
   const spawned = await spawnAntigravityProcess({
     sessionId: `ext-list-${Date.now()}`,
     command,
     args: ['acp'],
     cwd: listOpts.cwd,
     env: listOpts.env,
-    missingCommandHint: `Executable "${command}" was not found on PATH.`,
+    missingCommandHint: `Executable "${listOpts.commandOverride ?? 'agy'}" was not found on PATH.`,
     launchErrorPrefix: ''
   })
   if (!spawned.ok) {
@@ -134,4 +155,46 @@ export async function listAntigravityExternalSessions(
   } finally {
     await proc.terminate()
   }
+}
+
+export async function listCachedAntigravitySessions(
+  listOpts: ListAntigravitySessionsOptions,
+  loader: (opts: ListAntigravitySessionsOptions) => Promise<Result<readonly ExternalAgentSessionSummary[]>> = listAntigravitySessionsViaAcp
+): Promise<Result<readonly ExternalAgentSessionSummary[]>> {
+  const ttlMs = Math.max(0, listOpts.ttlMs ?? DEFAULT_DISCOVERY_CACHE_TTL_MS)
+  const key = `${listOpts.commandOverride?.trim() || 'agy'}::${path.resolve(listOpts.cwd)}`
+  const now = Date.now()
+
+  if (ttlMs > 0) {
+    const cached = discoveryCache.get(key)
+    if (cached && now < cached.expiresAtMs) {
+      return ok(cached.summaries)
+    }
+  }
+
+  const pending = inFlightDiscovery.get(key)
+  if (pending) return pending
+
+  const run = loader(listOpts)
+    .then((res) => {
+      if (res.ok && ttlMs > 0) {
+        discoveryCache.set(key, {
+          summaries: res.value,
+          expiresAtMs: Date.now() + ttlMs
+        })
+      }
+      return res
+    })
+    .finally(() => {
+      inFlightDiscovery.delete(key)
+    })
+
+  inFlightDiscovery.set(key, run)
+  return run
+}
+
+export async function listAntigravityExternalSessions(
+  listOpts: ListAntigravitySessionsOptions
+): Promise<Result<readonly ExternalAgentSessionSummary[]>> {
+  return listCachedAntigravitySessions(listOpts, listAntigravitySessionsViaAcp)
 }

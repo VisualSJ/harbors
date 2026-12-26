@@ -27,3 +27,20 @@ export {
   isExecutableFile,
   probeExecutablePath
 } from './internal/quota.js'
+export {
+  probeCliVersion,
+  clearCliVersionCache,
+  type ProbeCliVersionOptions
+} from './internal/cli-version.js'
+export {
+  parseCodexUserInputQuestions,
+  parseClaudeAskUserQuestions,
+  parseAcpElicitationQuestions,
+  summarizeUserQuestionsReason,
+  formatUserQuestionsMarkdown,
+  resolveCodexUserInputAnswers,
+  resolveClaudeAskUserAnswers,
+  resolveAcpElicitationResult,
+  type NormalizedQuestionOption,
+  type NormalizedUserQuestionItem
+} from './internal/user-input-question.js'

@@ -2,6 +2,8 @@ import { z } from 'zod'
 import type {
   AgentAdapterManifest,
   AgentCatalogEntry,
+  AgentCliCompatibility,
+  AgentCliCompatibilityProfile,
   AgentPluginDiagnostic,
   AgentPluginDriver,
   AgentPluginSource
@@ -10,6 +12,15 @@ import type {
 export const ADAPTER_API_VERSION = '1.0' as const
 export const MIN_SUPPORTED_ADAPTER_API_MAJOR = 1 as const
 export const HARBOR_VERSION = '0.1.0' as const
+
+export const DEFAULT_ONLINE_AGENTS_INDEX_URL =
+  'https://itharbors.github.io/plugins/agents-index.json' as const
+export const FALLBACK_ONLINE_AGENTS_INDEX_URL =
+  'https://github.com/itharbors/harbors/releases/download/agent-plugins/agents-index.json' as const
+export const DEFAULT_ONLINE_AGENTS_INDEX_URLS = Object.freeze([
+  DEFAULT_ONLINE_AGENTS_INDEX_URL,
+  FALLBACK_ONLINE_AGENTS_INDEX_URL
+] as const)
 
 export const HARBOR_AGENT_PACKAGE_FORMAT = 'harbor-agent-v1' as const
 export const HARBOR_AGENTS_INDEX_FORMAT = 'harbor-agents-index-v1' as const
@@ -112,6 +123,175 @@ export function compareSemver(a: string, b: string): number | null {
   return 0
 }
 
+const CLI_VERSION_TOKEN_RE =
+  /(?:^|[^0-9A-Za-z._-])v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?(?=$|[^0-9A-Za-z._-])/
+
+/**
+ * Normalizes a SemVer string (stripping leading `v` and any `-prerelease` / `+build` suffix),
+ * e.g. `"v0.180.0-alpha.5.1"` -> `"0.180.0"`.
+ */
+export function normalizeCliSemver(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^v/i, '')
+  const triplet = parseSemverTriplet(cleaned)
+  if (!triplet) return null
+  return `${triplet.major}.${triplet.minor}.${triplet.patch}`
+}
+
+/**
+ * Extracts and normalizes a CLI SemVer triplet (`<major>.<minor>.<patch>`) from `--version`
+ * stdout/stderr output (e.g. `"codex-cli 0.180.0-alpha.5.1"` -> `"0.180.0"`, `"1.6.4"` -> `"1.6.4"`).
+ * Ignores JSON payload lines starting with `{` or `[` so non-version JSONL streams never false-match.
+ */
+export function extractCliSemver(rawOutput: string): string | null {
+  if (typeof rawOutput !== 'string' || !rawOutput.trim()) return null
+  const lines = rawOutput.split(/\r?\n/)
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('{') || line.startsWith('[')) continue
+    const direct = normalizeCliSemver(line)
+    if (direct) return direct
+    const match = CLI_VERSION_TOKEN_RE.exec(line)
+    if (match) {
+      return `${Number.parseInt(match[1]!, 10)}.${Number.parseInt(match[2]!, 10)}.${Number.parseInt(match[3]!, 10)}`
+    }
+  }
+  return null
+}
+
+function compareTriplets(
+  a: { readonly major: number; readonly minor: number; readonly patch: number },
+  b: { readonly major: number; readonly minor: number; readonly patch: number }
+): number {
+  if (a.major !== b.major) return a.major > b.major ? 1 : -1
+  if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1
+  if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1
+  return 0
+}
+
+function evaluateSingleComparator(
+  ver: { readonly major: number; readonly minor: number; readonly patch: number },
+  token: string
+): boolean {
+  const trimmed = token.trim()
+  if (!trimmed || trimmed === '*' || trimmed.toLowerCase() === 'x') return true
+
+  if (trimmed.startsWith('^')) {
+    const base = parseSemverTriplet(trimmed.slice(1).replace(/^v/i, ''))
+    if (!base) return false
+    if (compareTriplets(ver, base) < 0) return false
+    if (base.major > 0) return ver.major === base.major
+    if (base.minor > 0) return ver.major === 0 && ver.minor === base.minor
+    return ver.major === 0 && ver.minor === 0 && ver.patch === base.patch
+  }
+
+  if (trimmed.startsWith('~')) {
+    const base = parseSemverTriplet(trimmed.slice(1).replace(/^v/i, ''))
+    if (!base) return false
+    return compareTriplets(ver, base) >= 0 && ver.major === base.major && ver.minor === base.minor
+  }
+
+  const wildcardMatch = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[xX*]))?(?:\.([xX*]))?$/.exec(trimmed)
+  if (wildcardMatch && (trimmed.includes('x') || trimmed.includes('X') || trimmed.includes('*'))) {
+    const maj = Number.parseInt(wildcardMatch[1]!, 10)
+    const minRaw = wildcardMatch[2]
+    if (!minRaw || /^[xX*]$/.test(minRaw)) {
+      return ver.major === maj
+    }
+    const min = Number.parseInt(minRaw, 10)
+    return ver.major === maj && ver.minor === min
+  }
+
+  const opMatch = /^(>=|<=|>|<|=)?\s*v?(.+)$/.exec(trimmed)
+  if (!opMatch) return false
+  const op = opMatch[1] ?? '='
+  const target = parseSemverTriplet(opMatch[2]!)
+  if (!target) return false
+  const cmp = compareTriplets(ver, target)
+  switch (op) {
+    case '>=':
+      return cmp >= 0
+    case '<=':
+      return cmp <= 0
+    case '>':
+      return cmp > 0
+    case '<':
+      return cmp < 0
+    case '=':
+      return cmp === 0
+    default:
+      return false
+  }
+}
+
+/**
+ * Checks whether a CLI version string (including pre-release suffixes like `"0.180.0-alpha.5.1"`)
+ * satisfies a SemVer range expression (`">=0.110.0"`, `"<0.110.0"`, `">=1.0.0 <2.0.0"`, `"^1.6.0"`, `"a || b"`).
+ */
+export function satisfiesCliSemverRange(versionRaw: string, rangeRaw: string): boolean {
+  const normalized = normalizeCliSemver(versionRaw) ?? extractCliSemver(versionRaw)
+  if (!normalized) return false
+  const ver = parseSemverTriplet(normalized)
+  if (!ver) return false
+
+  const trimmedRange = rangeRaw.trim()
+  if (!trimmedRange || trimmedRange === '*') return true
+
+  const orBranches = trimmedRange.split('||').map((s) => s.trim()).filter(Boolean)
+  if (orBranches.length === 0) return false
+
+  return orBranches.some((branch) => {
+    const normalizedBranch = branch.replace(/([<>]=?|=|\^|~)\s+/g, '$1')
+    const tokens = normalizedBranch.split(/\s+/).filter(Boolean)
+    return tokens.length > 0 && tokens.every((tok) => evaluateSingleComparator(ver, tok))
+  })
+}
+
+/**
+ * Matches a detected CLI version against `cliCompatibility.profiles` (ordered newest-to-oldest).
+ * If a future higher CLI version exceeds all declared profile ranges, defaults to `profiles[0]`
+ * (the newest generation profile).
+ */
+export function matchCliCompatibilityProfile(
+  compat: AgentCliCompatibility | undefined,
+  detectedVersion: string | null | undefined
+): AgentCliCompatibilityProfile | null {
+  if (!compat || compat.profiles.length === 0 || !detectedVersion) {
+    return null
+  }
+  const normalized = normalizeCliSemver(detectedVersion) ?? extractCliSemver(detectedVersion)
+  if (!normalized) return null
+
+  for (const profile of compat.profiles) {
+    if (satisfiesCliSemverRange(normalized, profile.range)) {
+      return profile
+    }
+  }
+
+  // Higher future versions above all bounded ranges route to the top-most (newest) driver profile.
+  const ver = parseSemverTriplet(normalized)
+  if (ver) {
+    let highestReferenced: { major: number; minor: number; patch: number } | null = null
+    for (const profile of compat.profiles) {
+      const matches = profile.range.matchAll(/(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)/g)
+      for (const m of matches) {
+        const candidate = {
+          major: Number.parseInt(m[1]!, 10),
+          minor: Number.parseInt(m[2]!, 10),
+          patch: Number.parseInt(m[3]!, 10)
+        }
+        if (!highestReferenced || compareTriplets(candidate, highestReferenced) > 0) {
+          highestReferenced = candidate
+        }
+      }
+    }
+    if (highestReferenced && compareTriplets(ver, highestReferenced) >= 0) {
+      return compat.profiles[0] ?? null
+    }
+  }
+
+  return null
+}
+
 export type AdapterCompatibilityEvaluation =
   | { readonly compatible: true }
   | {
@@ -182,6 +362,23 @@ export function evaluateAdapterCompatibility(input: {
   return { compatible: true }
 }
 
+export const AgentCliCompatibilityProfileSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64),
+    range: z.string().trim().min(1).max(64),
+    label: z.string().trim().min(1).max(160),
+    labelZh: z.string().trim().min(1).max(160).optional(),
+    legacy: z.boolean().optional()
+  })
+  .strict()
+
+export const AgentCliCompatibilitySchema = z
+  .object({
+    recommended: z.string().trim().min(1).max(64).optional(),
+    profiles: z.array(AgentCliCompatibilityProfileSchema).min(1).max(16)
+  })
+  .strict()
+
 const AGENT_PLUGIN_MANIFEST_SHAPE = {
   id: z.string().trim().min(1).max(64),
   displayName: z.string().trim().min(1).max(120),
@@ -214,6 +411,7 @@ const AGENT_PLUGIN_MANIFEST_SHAPE = {
     })
     .strict()
     .optional(),
+  cliCompatibility: AgentCliCompatibilitySchema.optional(),
   modelInput: z.enum(['text', 'catalog']).optional(),
   effortLevels: z.array(z.string().regex(/^[a-z_]{1,32}$/)).max(16).optional(),
   icon: z.string().trim().min(1).max(64).optional(),
@@ -306,6 +504,7 @@ export function normalizePluginManifestJson(
     ...(m.supportsQuota !== undefined ? { supportsQuota: m.supportsQuota } : {}),
     ...(m.quotaMode ? { quotaMode: m.quotaMode } : {}),
     ...(m.attachmentCapabilities ? { attachmentCapabilities: m.attachmentCapabilities } : {}),
+    ...(m.cliCompatibility ? { cliCompatibility: m.cliCompatibility } : {}),
     ...(m.modelInput ? { modelInput: m.modelInput } : {}),
     ...(m.effortLevels?.length ? { effortLevels: m.effortLevels } : {}),
     ...(m.icon ? { icon: m.icon } : {}),

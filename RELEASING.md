@@ -88,7 +88,7 @@ node -e "
 
 ## 4. 版本与兼容规则速查
 
-- **产品版本（`version`）**：根包、8 个子包、`HARBOR_VERSION`、`CLI_VERSION` 必须通过 `pnpm bump <X.Y.Z>` 同步一致（`pnpm check:compat` 自动校验防漂移）。
+- **产品版本（`version`）**：根包、8 个子包、`HARBOR_VERSION`、`CLI_VERSION` 必须通过 `pnpm bump <X.Y.Z>` 同步一致（`pnpm check:compat` 自动校验防漂移）。5 个内置 Agent 插件（`agent-adapters/*/adapter.json`）各自维护独立的 SemVer 版本号，不随宿主 `pnpm bump` 强绑锁定，支持单插件按需独立发版热更。
 - **构建标识（`buildId`）**：发版打包自动写入 `<version>@<shortSha>` 至 `release-meta.json`，仅用于同源部署检测页面刷新或 CLI/Daemon 偏差，跨部署 `A ↔ B` / `B ↔ B` 不比较 `buildId`。
 - **协议代号（`protocolVersion`）**：普通功能发版无需升代；一旦升代，必须在 `contracts/compat/` 补充相邻 `CompatStep` 并在 `tests/fixtures/compat/` 归档新代样本，`pnpm check:compat` 会强制校验 `1..N` 连续性。
 
@@ -132,5 +132,5 @@ node scripts/verify-release-integrity.mjs \
      - 自动跑通 `pnpm check` 门禁；
      - 当 `PLUGIN != 'all'` 时自动从固定滚动 Release tag `agent-plugins`（或现网静态站 `https://itharbors.github.io/plugins/agents-index.json`）拉取旧 `agents-index.json` 并经 `--existing-index` 验签合并，杜绝单引擎发布覆盖丢失其余引擎条目；
      - 发布不可变版本 Release `$TAG`，同时（非预发布版本）将合并后的 `agents-index.json` 与 `.harbor-agent` 自动同步至滚动 Release tag `agent-plugins`（若使用 `itharbors.github.io/plugins` 静态站托管默认源，将 `agent-plugins` 资产同步至静态站目录即可）。
-   - **手动演练（`workflow_dispatch`）**：在 Actions 选择 `Agent Plugin Release`，指定 `plugin`（`all` 或单个引擎 ID）、`version`、`base_url` 及可选 `existing_index_url` 生成签名 Artifact。
-3. **客户端按需零重启升级**：用户在「设置 → Agent → Agent 适配器」点击 `[检查线上更新]` → `[热更至 vX.Y.Z]`，或执行 `harbor agent update [id]`，即可免重启平滑升级（空闲会话即刻休眠切新版，运行中会话答完当前轮次后自动排空切换；随时可一键恢复编译期内置基线）。
+   - **手动演练（`workflow_dispatch`）**：在 Actions 选择 `Agent Plugin Release`，指定 `plugin`（`all` 或单个引擎 ID）、可选 `version`（留空且指定单插件时自动读取该插件 `adapter.json` 的 `version`；`all` 留空时各自读取对应 `adapter.json` 版本）、`base_url` 及可选 `existing_index_url` 生成签名 Artifact。
+3. **双源索引自动回退与客户端按需零重启升级**：客户端默认优先请求 `https://itharbors.github.io/plugins/agents-index.json`，不可用时自动回退至同仓滚动 Release 资产 `https://github.com/itharbors/harbors/releases/download/agent-plugins/agents-index.json`（无需跨仓 PAT 即可开箱上线，双源统一强制校验官方 Ed25519 公钥环签名）。用户在「设置 → Agent → Agent 适配器」点击 `[检查线上更新]` → `[热更至 vX.Y.Z]`，或执行 `harbor agent update [id]`，即可免重启平滑升级（空闲会话即刻休眠切新版，运行中会话答完当前轮次后自动排空切换；随时可一键恢复编译期内置基线）。

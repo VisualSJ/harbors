@@ -126,6 +126,7 @@ jobs:
                 ;;
             esac
             VERSION="${RAW_VER#v}"
+            EXPLICIT_VERSION="$VERSION"
             if echo "$VERSION" | grep -q '-'; then
               PRERELEASE="true"
             else
@@ -134,6 +135,21 @@ jobs:
           else
             PLUGIN="${INPUT_PLUGIN:-all}"
             RAW_VER="${INPUT_VERSION#v}"
+            EXPLICIT_VERSION="$RAW_VER"
+            if [ -z "$RAW_VER" ] && [ "$PLUGIN" != "all" ]; then
+              case "$PLUGIN" in
+                antigravity) ADAPTER_JSON="agent-adapters/antigravity-adapter/adapter.json" ;;
+                codex)       ADAPTER_JSON="agent-adapters/codex-adapter/adapter.json" ;;
+                claude)      ADAPTER_JSON="agent-adapters/claude-adapter/adapter.json" ;;
+                acp)         ADAPTER_JSON="agent-adapters/acp-adapter/adapter.json" ;;
+                generic)     ADAPTER_JSON="agent-adapters/generic-pty-adapter/adapter.json" ;;
+                *)           ADAPTER_JSON="" ;;
+              esac
+              if [ -n "$ADAPTER_JSON" ] && [ -f "$ADAPTER_JSON" ]; then
+                RAW_VER="$(node -p "require('./${ADAPTER_JSON}').version")"
+                EXPLICIT_VERSION="$RAW_VER"
+              fi
+            fi
             VERSION="${RAW_VER:-$PKG_VER}"
             TAG="plugin-${PLUGIN}-v${VERSION}"
             PRERELEASE="${INPUT_PRERELEASE:-false}"
@@ -150,6 +166,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "plugin=$PLUGIN" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "explicit_version=$EXPLICIT_VERSION" >> "$GITHUB_OUTPUT"
           echo "base_url=$BASE_URL" >> "$GITHUB_OUTPUT"
           echo "existing_index_url=$INPUT_EXISTING_INDEX_URL" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
@@ -204,18 +221,20 @@ jobs:
       - name: Pack & sign .harbor-agent bundles and agents-index.json
         env:
           PLUGIN: ${{ steps.meta.outputs.plugin }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          EXPLICIT_VERSION: ${{ steps.meta.outputs.explicit_version }}
           BASE_URL: ${{ steps.meta.outputs.base_url }}
           KEY_FILE: ${{ steps.key.outputs.path }}
           EXISTING_INDEX_PATH: ${{ steps.existing_index.outputs.path }}
         run: |
           ARGS=(
             --plugin "$PLUGIN"
-            --version "$VERSION"
             --base-url "$BASE_URL"
             --private-key "$KEY_FILE"
             --out-dir dist-plugins
           )
+          if [ -n "$EXPLICIT_VERSION" ]; then
+            ARGS+=(--version "$EXPLICIT_VERSION")
+          fi
           if [ -n "$EXISTING_INDEX_PATH" ]; then
             ARGS+=(--existing-index "$EXISTING_INDEX_PATH")
           fi

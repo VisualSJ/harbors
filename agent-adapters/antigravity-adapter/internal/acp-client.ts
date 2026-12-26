@@ -97,7 +97,11 @@ export function createAcpRpcTransport(
       if (
         method !== undefined &&
         rpcId !== undefined &&
-        method !== 'session/request_permission'
+        method !== 'session/request_permission' &&
+        method !== 'elicitation/create' &&
+        method !== 'session/questions' &&
+        method !== 'session/request_input' &&
+        method !== 'session/ask_question'
       ) {
         void proc.write(
           encodeAntigravityJsonRpcError(

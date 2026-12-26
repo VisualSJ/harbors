@@ -10,6 +10,7 @@ import {
 } from 'react'
 import {
   HARBOR_VERSION,
+  matchCliCompatibilityProfile,
   MAX_HARBOR_AGENT_PACKAGE_BYTES,
   enginePermissionChoices,
   resolveDefaults,
@@ -162,6 +163,7 @@ export function AgentAdaptersPage({
   const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null)
   const [settingDefaultAgent, setSettingDefaultAgent] = useState<string | null>(null)
   const [expandedPlugins, setExpandedPlugins] = useState<ReadonlySet<string>>(() => new Set())
+  const [expandedCompatKinds, setExpandedCompatKinds] = useState<ReadonlySet<string>>(() => new Set())
   const [formStatuses, setFormStatuses] = useState<
     Readonly<Record<string, { readonly dirty: boolean; readonly busy: boolean }>>
   >({})
@@ -203,6 +205,7 @@ export function AgentAdaptersPage({
     setUpdatingPluginId(null)
     setSettingDefaultAgent(null)
     setExpandedPlugins(new Set())
+    setExpandedCompatKinds(new Set())
     setFormStatuses({})
     setCheckedOnlineOnce(false)
     setActionError('')
@@ -308,6 +311,15 @@ export function AgentAdaptersPage({
 
   const toggleExpanded = (kind: string) => {
     setExpandedPlugins((prev) => {
+      const next = new Set(prev)
+      if (next.has(kind)) next.delete(kind)
+      else next.add(kind)
+      return next
+    })
+  }
+
+  const toggleCompatExpanded = (kind: string) => {
+    setExpandedCompatKinds((prev) => {
       const next = new Set(prev)
       if (next.has(kind)) next.delete(kind)
       else next.add(kind)
@@ -921,25 +933,179 @@ export function AgentAdaptersPage({
                   <code className="hb-adapter-card__path">{entry.pluginDir}</code>
                 ) : null}
 
-                {entry.installed && entry.resolvedBinaryPath ? (
-                  <div className="hb-adapter-card__cli hb-adapter-card__cli--ok">
-                    <span>{t('prefs.adaptersCliFound')}</span>
-                    <code>{entry.resolvedBinaryPath}</code>
-                  </div>
-                ) : (
-                  <div className="hb-adapter-card__cli">
-                    <span>{t('prefs.adaptersCliMissing', { cmd: entry.defaultCommand })}</span>
-                    {entry.installHint ? (
-                      <div className="hb-adapter-card__cmd">
-                        <span className="hb-adapter-card__cmd-label">
-                          {t('prefs.adaptersInstallCmd')}
-                        </span>
-                        <code>{entry.installHint}</code>
-                        <CopyButton size="sm" variant="ghost" text={entry.installHint} />
-                      </div>
-                    ) : null}
-                  </div>
-                )}
+                {(() => {
+                  const cliCompat = entry.cliCompatibility
+                  const matchedProfile = cliCompat
+                    ? (cliCompat.profiles.find((p) => p.id === entry.matchedCliProfileId) ??
+                        (entry.detectedCliVersion
+                          ? matchCliCompatibilityProfile(cliCompat, entry.detectedCliVersion)
+                          : null))
+                    : null
+                  const profileLabel = matchedProfile
+                    ? (locale === 'zh'
+                        ? (matchedProfile.labelZh ?? matchedProfile.label)
+                        : matchedProfile.label)
+                    : null
+                  const isCompatExpanded = expandedCompatKinds.has(entry.kind)
+                  const compatTooltip = cliCompat
+                    ? [
+                        cliCompat.recommended
+                          ? t('prefs.adaptersCompatRecommended', { range: cliCompat.recommended })
+                          : null,
+                        ...cliCompat.profiles.map((p) => {
+                          const lbl = locale === 'zh' ? (p.labelZh ?? p.label) : p.label
+                          return `${p.range}: ${lbl}`
+                        })
+                      ]
+                        .filter(Boolean)
+                        .join(' | ')
+                    : undefined
+                  const legacyUpgradeCmd = entry.upgradeHint ?? entry.installHint
+
+                  return (
+                    <div className="hb-adapter-card__compat">
+                      {entry.installed && entry.resolvedBinaryPath ? (
+                        <div className="hb-adapter-card__cli hb-adapter-card__cli--ok">
+                          <span>{t('prefs.adaptersCliFound')}</span>
+                          <code>{entry.resolvedBinaryPath}</code>
+                          {entry.detectedCliVersion ? (
+                            <Badge variant="neutral">
+                              {t('prefs.adaptersCliVersionBadge', {
+                                version: entry.detectedCliVersion
+                              })}
+                            </Badge>
+                          ) : null}
+                          {matchedProfile && profileLabel ? (
+                            <Badge
+                              variant={matchedProfile.legacy ? 'warning' : 'success'}
+                              title={compatTooltip}
+                            >
+                              {t('prefs.adaptersCliProfileBadge', {
+                                profile: `${matchedProfile.id} (${matchedProfile.range})`
+                              })}
+                            </Badge>
+                          ) : null}
+                          {cliCompat ? (
+                            <span className="hb-adapter-card__compat-toggle" title={compatTooltip}>
+                              <Button
+                                size="sm"
+                                variant={isCompatExpanded ? 'secondary' : 'ghost'}
+                                aria-expanded={isCompatExpanded}
+                                onClick={() => toggleCompatExpanded(entry.kind)}
+                              >
+                                {t('prefs.adaptersCompatTableToggle')}
+                              </Button>
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="hb-adapter-card__cli">
+                          <div className="hb-adapter-card__cli hb-adapter-card__cli--ok">
+                            <span>
+                              {t('prefs.adaptersCliMissing', { cmd: entry.defaultCommand })}
+                            </span>
+                            {cliCompat ? (
+                              <span
+                                className="hb-adapter-card__compat-toggle"
+                                title={compatTooltip}
+                              >
+                                <Button
+                                  size="sm"
+                                  variant={isCompatExpanded ? 'secondary' : 'ghost'}
+                                  aria-expanded={isCompatExpanded}
+                                  onClick={() => toggleCompatExpanded(entry.kind)}
+                                >
+                                  {t('prefs.adaptersCompatTableToggle')}
+                                </Button>
+                              </span>
+                            ) : null}
+                          </div>
+                          {entry.installHint ? (
+                            <div className="hb-adapter-card__cmd">
+                              <span className="hb-adapter-card__cmd-label">
+                                {t('prefs.adaptersInstallCmd')}
+                              </span>
+                              <code>{entry.installHint}</code>
+                              <CopyButton size="sm" variant="ghost" text={entry.installHint} />
+                            </div>
+                          ) : null}
+                        </div>
+                      )}
+
+                      {entry.installed && matchedProfile?.legacy ? (
+                        <div className="hb-adapter-card__compat-legacy" role="status">
+                          <div className="hb-adapter-card__compat-legacy-row">
+                            <CircleAlertIcon size={13} aria-hidden />
+                            <span>
+                              {t('prefs.adaptersCliLegacyHint', {
+                                profile: profileLabel ?? matchedProfile.id,
+                                recommended:
+                                  cliCompat?.recommended ??
+                                  cliCompat?.profiles[0]?.range ??
+                                  'latest'
+                              })}
+                            </span>
+                          </div>
+                          {legacyUpgradeCmd ? (
+                            <div className="hb-adapter-card__cmd">
+                              <span className="hb-adapter-card__cmd-label">
+                                {t('prefs.adaptersUpgradeCmd')}
+                              </span>
+                              <code>{legacyUpgradeCmd}</code>
+                              <CopyButton size="sm" variant="ghost" text={legacyUpgradeCmd} />
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {cliCompat && isCompatExpanded ? (
+                        <div className="hb-adapter-card__compat-table">
+                          {cliCompat.recommended ? (
+                            <div className="hb-adapter-card__compat-rec">
+                              {t('prefs.adaptersCompatRecommended', {
+                                range: cliCompat.recommended
+                              })}
+                            </div>
+                          ) : null}
+                          {cliCompat.profiles.map((prof) => {
+                            const isActive = matchedProfile?.id === prof.id
+                            const profText =
+                              locale === 'zh' ? (prof.labelZh ?? prof.label) : prof.label
+                            return (
+                              <div
+                                key={prof.id}
+                                className={
+                                  isActive
+                                    ? 'hb-adapter-card__compat-row hb-adapter-card__compat-row--active'
+                                    : 'hb-adapter-card__compat-row'
+                                }
+                              >
+                                <div className="hb-adapter-card__compat-row-main">
+                                  <code className="hb-adapter-card__compat-range">
+                                    {prof.range}
+                                  </code>
+                                  <span>{profText}</span>
+                                </div>
+                                <div className="hb-adapter-card__compat-row-main">
+                                  {prof.legacy ? (
+                                    <Badge variant="warning">
+                                      {t('prefs.adaptersCompatLegacyBadge')}
+                                    </Badge>
+                                  ) : null}
+                                  {isActive ? (
+                                    <Badge variant="success">
+                                      {t('prefs.adaptersCompatActiveBadge')}
+                                    </Badge>
+                                  ) : null}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })()}
 
                 {entry.supportsStructured ? (() => {
                   const pluginDraftKey = `agent:${host ? `@${host}/${entry.kind}` : entry.kind}`
