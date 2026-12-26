@@ -301,7 +301,7 @@ export interface ComposerDockProps {
   readonly onStop: () => void
   readonly onApprove: (requestId: string, decision: 'allow' | 'deny') => void
   readonly onResetConfig?: () => Promise<void>
-  readonly onConfigChange: (configId: string, value: string, confirmDangerousBypass?: boolean) => void
+  readonly onConfigChange: (configId: string, value: string) => void
   readonly onDismissError: () => void
   readonly newBotChat?: boolean
   readonly autoFocus?: boolean

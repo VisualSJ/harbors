@@ -87,68 +87,24 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await a.send(A, create('A'))
     await b.send(B, create('B'))
     const remote = (method: string, params = {}) => b.send(A, { op: 'workbench', method, params })
-    await expect(b.list(A)).rejects.toThrow()
-    await expect(a.list(B)).rejects.toThrow()
-    await expect(b.send(A, create('denied'))).rejects.toThrow()
-    await expect(remote('session.list')).rejects.toThrow()
-    await expect(remote('device.rename', { name: 'Denied' })).rejects.toThrow()
+    // Removed legacy node.manage actions fail closed
     await expect(a.manage('grant', { nodeId: B, grant: 'write' })).rejects.toThrow()
     await expect(a.manage('shareWorkspaces', { nodeId: B, enabled: true })).rejects.toThrow()
     await expect(a.manage('workbench', { nodeId: B, enabled: true })).rejects.toThrow()
-    await a.manage('authorize', {
-      nodeId: B,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: true,
-        terminalRead: true,
-        terminalControl: true,
-        adminSettings: true,
-        multiHost: false
-      }
-    })
-    await a.manage('confirmFullTrust', { nodeId: B })
+    await expect(a.manage('authorize', { nodeId: B, grant: 'write' })).rejects.toThrow()
+    await expect(a.manage('deauthorize', { nodeId: B })).rejects.toThrow()
+    await expect(a.manage('confirmFullTrust', { nodeId: B })).rejects.toThrow()
+    // SAS pairing immediately pairs both hosts as personal hosts (workbench=true)
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
+    await vi.waitFor(async () => expect((await a.status()).peers[0]?.workbench).toBe(true))
     await remote('device.rename', { name: 'Mini' })
     expect((await a.status()).name).toBe('Mini')
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.name).toBe('Mini'))
     expect((await b.manage('defaultHost', { nodeId: A })).defaultHost).toBe(A)
     expect((await b.list(A)).tasks).toMatchObject([{ id: expect.any(String), title: 'A' }])
     await b.send(A, create('from B'))
-    await expect(a.send(B, create('denied'))).rejects.toThrow()
-    await expect(a.list(B)).rejects.toThrow()
     await expect(b.send(A, { op: 'list', nodeId: B })).rejects.toThrow()
     await expect(b.send(A, { op: 'daemon.shutdown' })).rejects.toThrow()
-    await b.manage('authorize', {
-      nodeId: A,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: true,
-        terminalRead: true,
-        terminalControl: true,
-        adminSettings: true,
-        multiHost: false
-      }
-    })
-    await b.manage('confirmFullTrust', { nodeId: A })
-    await vi.waitFor(async () => expect((await a.status()).peers[0]?.workbench).toBe(true))
     expect((await a.list(B)).tasks).toMatchObject([{ title: 'B' }])
     await expect(remote('settings.read')).resolves.toMatchObject({ result: { modelOptions: expect.any(Array) } })
     await expect(remote('agent.models')).rejects.toThrow()
@@ -180,13 +136,13 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect(snapshot.bots[0]).not.toHaveProperty('homePath')
     expect(snapshot.sessions[0]).not.toHaveProperty('cwd')
     await expect(
-      remote('settings.save', { scope: 'global', id: '', values: { safetyMode: 'bypass' }, version: 0, confirmDangerousBypass: true })
+      remote('settings.save', { scope: 'global', id: '', values: { safetyMode: 'bypass' }, version: 0 })
     ).resolves.toMatchObject({ result: { scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } } })
     await expect(
       remote('settings.save', { scope: 'bot', id: bot.botId, values: { safetyMode: 'auto' }, version: 1 })
     ).resolves.toMatchObject({ result: { id: bot.botId, version: 2, values: { safetyMode: 'auto' } } })
     await expect(
-      remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: 'Remote updated', safetyMode: 'bypass', confirmDangerousBypass: true })
+      remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: 'Remote updated', safetyMode: 'bypass' })
     ).resolves.toMatchObject({ result: { botId: bot.botId, safetyMode: 'bypass' } })
     await expect(remote('settings.read')).resolves.toMatchObject({
       result: {
@@ -255,7 +211,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
       lazy: true
     })) as { result: { sessionId: string } }
     await expect(
-      remote('agent.setConfig', { sessionId: configSession.sessionId, configId: 'mode', value: 'bypass', confirmDangerousBypass: true })
+      remote('agent.setConfig', { sessionId: configSession.sessionId, configId: 'mode', value: 'bypass' })
     ).resolves.toMatchObject({ result: { sessionId: configSession.sessionId } })
     await expect(
       remote('agent.commands', { sessionId: configSession.sessionId, workspaceId, agentKind: 'claude' })
@@ -413,18 +369,17 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.send(A, { op: 'progress', sessionId: origin })).resolves.toMatchObject({
       prompt: expect.stringContaining('Why left?')
     })
-    expect((await a.status()).peers[0]?.fullTrust).toBe(true)
+    expect((await a.status()).peers[0]?.allowWorkbench).toBe(true)
     await expect(remote('hub.status')).resolves.toMatchObject({ result: { nodeId: A } })
     await expect(remote('node.status')).resolves.toMatchObject({ result: { nodeId: A } })
     await expect(remote('node.manage', { action: 'rename', name: 'Trusted Remote' })).resolves.toMatchObject({ result: { name: 'Trusted Remote' } })
     await expect(remote('node.call')).rejects.toThrow()
-    await a.manage('deauthorize', { nodeId: B })
-    expect((await a.status()).peers[0]?.fullTrust).toBe(false)
+    await a.manage('pause', { nodeId: B, paused: true })
+    expect((await a.status()).peers[0]?.paused).toBe(true)
     await expect(remote('workspace.list')).rejects.toThrow()
     await expect(b.send(A, create('denied'))).rejects.toThrow()
-    await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(false))
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.online).toBe(false))
     await expect(b.list(A)).rejects.toThrow()
-    expect((await a.list(B)).tasks).toHaveLength(2)
     await a.manage('revoke', { nodeId: B })
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.online).toBe(false))
     await expect(b.manage('pair', { link })).rejects.toThrow()
@@ -499,35 +454,13 @@ it('keeps paired_only stealth by default on shared Hubs and pairs discoverable h
       sasRequestId = hs.pending[0]!.requestId
     })
 
-    // Alpha approves the 6-digit SAS request -> peer binding established, still requires explicit authorize for workbench!
+    // Alpha approves the 6-digit SAS request -> mutual personal host workbench access is active!
     await a.call('hub.manage', {
       action: 'decidePairing',
       requestId: sasRequestId,
       allow: true
     })
     await requestPromise
-    await expect(b.list(A)).rejects.toThrow()
-    await a.manage('authorize', {
-      nodeId: B,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: true,
-        terminalRead: true,
-        terminalControl: true,
-        adminSettings: true,
-        multiHost: false
-      }
-    })
-    await a.manage('confirmFullTrust', { nodeId: B })
     await vi.waitFor(async () => expect((await b.list(A)).tasks).toEqual([]))
   } finally {
     await Promise.all([a.close(), b.close(), sharedHub.close()])
@@ -535,13 +468,13 @@ it('keeps paired_only stealth by default on shared Hubs and pairs discoverable h
   }
 }, 25000)
 
-it('requires explicit approval after legacy sharing and keeps pause separate from revocation', async () => {
+it('keeps pause separate from revocation and purges historical unconfirmed peers on restart without silent promotion', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hb-upgrade-'))
   let a = await boot(join(root, 'a'))
   const b = await boot(join(root, 'b'))
   try {
     const A = (await a.manage('enable')).nodeId
-    const B = (await b.manage('enable')).nodeId
+    await b.manage('enable')
     const link2 = await a.invite()
     const pairPromise2 = b.manage('pair', { link: link2, confirmNewHub: true })
     await vi.waitFor(async () => {
@@ -551,10 +484,25 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
       await a.call('hub.manage', { action: 'decidePairing', requestId: req!.requestId, allow: true })
     })
     await pairPromise2
+    await vi.waitFor(async () => expect((await b.list(A)).bots).toEqual([]))
+
+    // Pause temporarily drops link without revoking pairing, and resume restores workbench
+    await b.manage('pause', { nodeId: A, paused: true })
+    await expect(b.list(A)).rejects.toThrow()
+    await vi.waitFor(async () => expect((await a.status()).peers[0]?.online).toBe(false))
+    await b.manage('pause', { nodeId: A, paused: false })
+    await vi.waitFor(
+      async () => expect((await b.status()).peers[0]).toMatchObject({ online: true, workbench: true }),
+      { timeout: 6000 }
+    )
+    expect((await b.list(A)).bots).toEqual([])
+
+    // Historical state.json record with fullTrust=false MUST be purged on restart, never silently promoted!
     const path = join(a.daemon.paths.dataDir, 'nodes/state.json')
     await a.close()
     const state = JSON.parse(await readFile(path, 'utf8'))
     Object.assign(state.peers[0], {
+      fullTrust: false,
       grant: 'write',
       shareWorkspaces: true,
       allowWorkbench: false,
@@ -562,48 +510,7 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
     })
     await writeFile(path, JSON.stringify(state))
     a = await boot(join(root, 'a'))
-    await vi.waitFor(
-      async () =>
-        expect((await a.status()).peers[0]).toMatchObject({
-          online: true,
-          alias: 'controller',
-          allowWorkbench: false,
-          workbench: false
-        }),
-      { timeout: 8000 }
-    )
-    await expect(b.list(A)).rejects.toThrow()
-    await a.manage('authorize', {
-      nodeId: B,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: true,
-        terminalRead: true,
-        terminalControl: true,
-        adminSettings: true,
-        multiHost: false
-      }
-    })
-    await a.manage('confirmFullTrust', { nodeId: B })
-    await vi.waitFor(async () => expect((await b.list(A)).bots).toEqual([]))
-    await b.manage('pause', { nodeId: A, paused: true })
-    await expect(b.list(A)).rejects.toThrow()
-    await vi.waitFor(async () => expect((await a.status()).peers[0]?.online).toBe(false))
-    await a.manage('deauthorize', { nodeId: B })
-    await b.manage('pause', { nodeId: A, paused: false })
-    await vi.waitFor(
-      async () => expect((await b.status()).peers[0]).toMatchObject({ online: true, workbench: false }),
-      { timeout: 6000 }
-    )
+    expect((await a.status()).peers).toEqual([])
     await expect(b.list(A)).rejects.toThrow()
   } finally {
     await Promise.all([a.close(), b.close()])
@@ -611,7 +518,7 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
   }
 }, 20000)
 
-it('confirms full trust during new pairing and preserves it across restart', async () => {
+it('pairs personal hosts directly during SAS pairing and preserves trust across restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hb-personal-pair-'))
   let a = await boot(join(root, 'a'))
   let b = await boot(join(root, 'b'))
@@ -619,16 +526,16 @@ it('confirms full trust during new pairing and preserves it across restart', asy
     const A = (await a.manage('enable')).nodeId
     const B = (await b.manage('enable')).nodeId
     const link = await a.invite()
-    const pairing = b.manage('pair', { link, confirmNewHub: true, fullTrust: true })
+    const pairing = b.manage('pair', { link, confirmNewHub: true })
     await vi.waitFor(async () => {
       const status = await a.call<{ pending: { requestId: string; kind: string }[] }>('hub.status')
       const request = status.pending.find((p) => p.kind === 'node')
       expect(request).toBeTruthy()
-      await a.call('hub.manage', { action: 'decidePairing', requestId: request!.requestId, allow: true, fullTrust: true })
+      await a.call('hub.manage', { action: 'decidePairing', requestId: request!.requestId, allow: true })
     })
     await pairing
-    expect((await a.status()).peers.find((p) => p.nodeId === B)?.fullTrust).toBe(true)
-    expect((await b.status()).peers.find((p) => p.nodeId === A)?.fullTrust).toBe(true)
+    expect((await a.status()).peers.find((p) => p.nodeId === B)?.allowWorkbench).toBe(true)
+    expect((await b.status()).peers.find((p) => p.nodeId === A)?.allowWorkbench).toBe(true)
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
     await expect(b.send(A, { op: 'workbench', method: 'hub.status', params: {} })).resolves.toMatchObject({ result: { nodeId: A } })
     await expect(b.send(A, { op: 'workbench', method: 'daemon.plugins', params: { action: 'status' } }))
@@ -658,7 +565,7 @@ it('confirms full trust during new pairing and preserves it across restart', asy
     expect((await a.status()).nodeId).toBe(A)
     expect(JSON.parse(await readFile(join(nodeDir, 'identity-id.json'), 'utf8'))).toBe(A)
     expect((await a.status()).peers).toHaveLength(1)
-    expect((await a.status()).peers.find((p) => p.nodeId === B)?.fullTrust).toBe(true)
+    expect((await a.status()).peers.find((p) => p.nodeId === B)?.allowWorkbench).toBe(true)
     await vi.waitFor(async () => expect((await b.status()).peers.find((p) => p.nodeId === A)).toMatchObject({ online: true, workbench: true }), { timeout: 8000 })
     const peerDir = join(b.daemon.paths.dataDir, 'nodes')
     await b.close()

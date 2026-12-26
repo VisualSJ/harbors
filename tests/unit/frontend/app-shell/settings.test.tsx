@@ -120,8 +120,6 @@ it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) an
   publishConnectionRuntime({
     conn: { state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null, serverInfo: null },
     remote: false,
-    canManageLan: true,
-    multiHost: false,
     connectionKey: 'boot-1',
     localName: 'Studio Mac',
     writableHosts: [],

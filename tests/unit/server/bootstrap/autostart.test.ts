@@ -146,41 +146,41 @@ describe('daemon autostart manager (isolated temp dirs only)', () => {
     } as unknown as DispatcherContext)
     const call = handlers[RPC_METHOD.DAEMON_AUTOSTART]!
 
-    // Cross-node remote denied for status and enable
-    const remoteNode = await call({
+    // Untrusted/revoked remote connection and managed agent denied for status and enable
+    const untrustedRemote = await call({
       id: '1',
       method: RPC_METHOD.DAEMON_AUTOSTART,
       params: { action: 'status' },
-      conn: { id: 'c1', transport: 'ws', clientKind: 'remote' },
+      conn: { id: 'c1', transport: 'ws', clientKind: 'remote', deviceId: 'revoked-1', trusted: false },
       state: {},
       remote: true
     } as never)
-    expect(remoteNode.error?.code).toBe('UNAUTHORIZED')
+    expect(untrustedRemote.error?.code).toBe('UNAUTHORIZED')
 
-    // Paired phone allowed read-only status, denied enable/disable
-    const phoneStatus = await call({
+    const managedCall = await call({
       id: '2',
       method: RPC_METHOD.DAEMON_AUTOSTART,
+      params: { action: 'enable' },
+      conn: { id: 'c-managed', transport: 'unix', clientKind: 'cli', managedAgent: true },
+      state: {},
+      remote: false
+    } as never)
+    expect(managedCall.error?.code).toBe('UNAUTHORIZED')
+
+    // Paired personal phone and peer workbench allowed status and enable
+    const phoneStatus = await call({
+      id: '3',
+      method: RPC_METHOD.DAEMON_AUTOSTART,
       params: { action: 'status' },
-      conn: { id: 'c2', transport: 'ws', clientKind: 'frontend', deviceId: 'phone-1' },
+      conn: { id: 'c2', transport: 'ws', clientKind: 'remote', deviceId: 'phone-1', trusted: true },
       state: {},
       remote: true
     } as never)
     expect(phoneStatus.result).toMatchObject({ supported: true, enabled: false })
 
-    const phoneEnable = await call({
-      id: '3',
-      method: RPC_METHOD.DAEMON_AUTOSTART,
-      params: { action: 'enable' },
-      conn: { id: 'c2', transport: 'ws', clientKind: 'frontend', deviceId: 'phone-1' },
-      state: {},
-      remote: true
-    } as never)
-    expect(phoneEnable.error?.code).toBe('UNAUTHORIZED')
-
     const trustedEnable = await call({
       id: 'trusted', method: RPC_METHOD.DAEMON_AUTOSTART, params: { action: 'enable' },
-      conn: { id: 'c2', transport: 'ws', clientKind: 'remote', deviceId: 'phone-1', fullTrust: true },
+      conn: { id: 'c2', transport: 'ws', clientKind: 'remote', deviceId: 'phone-1', trusted: true },
       state: {}, remote: true
     } as never)
     expect(trustedEnable.result).toMatchObject({ enabled: true })

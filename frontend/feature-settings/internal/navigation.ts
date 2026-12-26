@@ -35,7 +35,7 @@ export function resolveSettingsLocation(
 }
 
 export function availableSettings(sections: readonly SettingSection[], context: Context) {
-  return sections.filter(section => !(context.remote && section.localOnly) && (section.visible?.(context) ?? true))
+  return sections.filter(section => (section.visible?.(context) ?? true))
     .sort((a, b) => {
       const left = a.navigation?.group ?? advanced
       const right = b.navigation?.group ?? advanced

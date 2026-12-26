@@ -270,7 +270,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
                 fromId: targetNodeId,
                 toId: clientActorId,
                 channelId,
-                payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false }
+                payload: { kind: 'e2ee.state', state: 'authorized' }
               })
             })
           })
@@ -614,7 +614,7 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
                 fromId: targetNodeId,
                 toId: 'client',
                 channelId: msg.channelId,
-                payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false }
+                payload: { kind: 'e2ee.state', state: 'authorized' }
               })
             })
           })
@@ -1010,7 +1010,7 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
               fromId: targetNodeId,
               toId: this.clientId,
               channelId,
-              payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false }
+              payload: { kind: 'e2ee.state', state: 'authorized' }
             })
           })
         })

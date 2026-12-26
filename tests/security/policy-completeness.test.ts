@@ -121,12 +121,19 @@ describe('security contract baseline: RPC policies and WS close codes', () => {
         permission: 'authenticated',
         readonly: true,
         timeoutMs: 0,
-        authzRule: { access: 'capability', capability: 'workspaceRead', isWrite: false }
+        authzRule: { access: 'personal', isWrite: false }
+      },
+      [RPC_METHOD.DAEMON_STATUS]: {
+        route: 'daemon',
+        permission: 'authenticated',
+        readonly: true,
+        timeoutMs: 5_000,
+        authzRule: { access: 'legacy_capability' as never, isWrite: false }
       }
     }
     const invalidResult = validateRpcPolicyCompleteness(Object.values(RPC_METHOD), withInvalid)
     expect(invalidResult.ok).toBe(false)
-    expect(invalidResult.invalid).toEqual([RPC_METHOD.HELLO])
+    expect(invalidResult.invalid).toEqual([RPC_METHOD.HELLO, RPC_METHOD.DAEMON_STATUS])
   })
 
   it('freezes unique, conflict-free WS_CLOSE_CODES preserving 4000-4004 and defining 4005-4006', () => {

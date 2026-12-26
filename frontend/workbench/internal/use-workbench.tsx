@@ -31,13 +31,12 @@ interface Context {
   readonly storageKey: string | null
   readonly connectionKey: string
   readonly reconnectEpoch?: number
-  readonly trustedLocal: boolean
   readonly diagnostics?: DiagnosticBuffer
 }
 
 export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Context) {
   const t = useT()
-  const { resources, workspaceId, storageKey, connectionKey, reconnectEpoch, trustedLocal, diagnostics } = context
+  const { resources, workspaceId, storageKey, connectionKey, reconnectEpoch, diagnostics } = context
   const [host] = useState(() => new WorkbenchHost())
   const previousKey = useRef<string | null>(null)
   const [disabled, setDisabled] = useState<readonly WorkbenchPlugin[]>([])
@@ -50,19 +49,19 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     const changed = storageKey && previousKey.current && previousKey.current !== storageKey
     if (storageKey) previousKey.current = storageKey
     if (changed || !storageKey) host.sync(null, [])
-    host.configure(trustedLocal, diagnostics)
+    host.configure(diagnostics)
     for (const [plugin, stop] of registrations) {
-      if (changed || !plugins.includes(plugin) || disabled.includes(plugin) || (plugin.localOnly && !trustedLocal)) {
+      if (changed || !plugins.includes(plugin) || disabled.includes(plugin)) {
         stop()
         registrations.delete(plugin)
       }
     }
     for (const plugin of plugins) {
-      if (registrations.has(plugin) || disabled.includes(plugin) || (plugin.localOnly && !trustedLocal)) continue
+      if (registrations.has(plugin) || disabled.includes(plugin)) continue
       const stop = host.start(plugin)
       if (stop) registrations.set(plugin, stop)
     }
-  }, [host, plugins, registrations, disabled, trustedLocal, diagnostics, storageKey])
+  }, [host, plugins, registrations, disabled, diagnostics, storageKey])
 
   useLayoutEffect(() => {
     if (storageKey) host.sync(storageKey, resources)
@@ -74,14 +73,14 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
   }, [host, registrations])
 
   const pluginActions = plugins
-    .filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly))
+    .filter(plugin => !plugin.required)
     .map(plugin => ({
       id: plugin.id,
       label: t(disabled.includes(plugin) ? 'layout.enable' : 'layout.disable', { label: t(plugin.label) }),
       onSelect: () => setDisabled(list => list.includes(plugin) ? list.filter(p => p !== plugin) : [...list, plugin])
     }))
   const workbenchActions = owners.flatMap(owner => owner.plugin.panels
-    .filter(def => def.kind === 'workbench' && (!owner.plugin.localOnly || trustedLocal))
+    .filter(def => def.kind === 'workbench')
     .map(def => ({
       id: def.id, label: def.menu.label,
       open: () => {
@@ -137,7 +136,6 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
         const view = views.get(id)
         if (!view?.resource) return null
         const { item, resource } = view
-        if (item.owner.plugin.localOnly && !trustedLocal) return null
         if (item.phase === 'loading') return <div className="hb-panel-loading" role="status">{t('workbench.loading')}</div>
         const retry = (
           <EmptyState title={t('workbench.failed', { label: t(item.definition.menu.label) })}

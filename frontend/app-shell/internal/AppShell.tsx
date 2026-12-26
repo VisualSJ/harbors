@@ -158,9 +158,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [hasDaemonSession, isConnConnected])
   const connectionKey = daemonIdentity
   const activeServerInfo = conn.serverInfo ?? (daemonIdentity ? sessionServerInfo : null)
-  const multiHost = remote && activeServerInfo?.multiHost === true
-  const canManageLan = activeServerInfo?.canManageLan === true
-  const nodes = useNodes(multiHost || (!remote && canManageLan) ? daemonIdentity : '', reconnectEpoch)
+  const nodes = useNodes(daemonIdentity, reconnectEpoch)
   const hubRemote = isHubClient()
   const currentHubNodeId = hubRemote ? resolveHubEndpointConfig().targetNodeId : null
   useEffect(() => {
@@ -251,7 +249,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const h = resourceHost(id)
     if (!h) return true
     const peer = nodes.status?.peers.find((p) => p.nodeId === h)
-    if (!peer || peer.peerGrant === 'read' || peer.peerGrant === 'none' || peer.workbench === false) return false
+    if (!peer || peer.workbench === false) return false
     return peer.linkState ? peer.linkState === 'connected' && !peer.paused : network.hosts.some((x) => x.id === h)
   }, [conn.state, nodes.status, network.hosts])
   const hasConfiguredPeers = network.peerHosts.length > 0
@@ -542,7 +540,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const remoteDefaults = useDefaults(settingsHost && daemonIdentity, settingsHost, reconnectEpoch)
   const writableHosts = useMemo(() => network.hosts.filter(host => {
     const peer = nodes.status?.peers.find(p => p.nodeId === host.id)
-    return peer && peer.peerGrant !== 'read' && peer.peerGrant !== 'none'
+    return Boolean(peer && peer.workbench !== false && !peer.paused)
   }), [network.hosts, nodes.status])
   const hostField = (
     <Field label={t('botModal.hostLabel')}>
@@ -714,7 +712,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [layoutKey, connectionKey])
   // Layout restoration prunes unknown resources. Wait for the saved peers' first catalog,
   // including publication of their sessions into the combined session store.
-  const waiting = restored !== connectionKey && (multiHost || canManageLan) &&
+  const waiting = restored !== connectionKey &&
     !nodes.error && saved && [...saved.hosts].some(host => !nodes.status ||
       (network.hosts.some(h => h.id === host) && (!network.items[host] ||
         network.items[host]?.catalog?.sessions.some(s => !sessionsById.has(s.sessionId)))))
@@ -764,7 +762,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const tools = useWorkbench(configuredPlugins, {
     hidden: !!activePage && !presenting,
     onOpenView: () => setActivePage(null),
-    trustedLocal: !remote && canManageLan,
     diagnostics: clientDiagnostics,
     resources,
     tabScope: activeBotId ? botScope(activeBotId) : activeWorkspace ? projectScope(activeWorkspace.workspaceId) : undefined,
@@ -2011,8 +2008,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     publishConnectionRuntime({
       conn: effectiveConn,
       remote,
-      canManageLan,
-      multiHost,
       connectionKey,
       localName,
       writableHosts,
@@ -2350,7 +2345,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
         <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
           open={showWsModal}
-          canBrowse={multiHost || (!remote && canManageLan)}
+          canBrowse={conn.state === 'connected'}
           onClose={() => setShowWsModal(false)}
           onCreated={() => {
             const id = useWorkspacesStore.getState().activeWorkspaceId

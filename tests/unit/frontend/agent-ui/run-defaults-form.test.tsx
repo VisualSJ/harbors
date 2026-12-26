@@ -38,7 +38,7 @@ afterEach(() => {
 })
 
 describe('agent-ui RunDefaultsForm shared pure UI form', () => {
-  it('supports both global and bot scopes via props, preserves resourceRoots on global edits, and uses i18n keys', async () => {
+  it('supports both global and bot scopes via props, restores clean defaults, and uses i18n keys', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const onSave = vi.fn(async (row: DefaultsRow) => ok({ ...row, version: row.version + 1 }))
     const onStatusChange = vi.fn()
@@ -49,8 +49,7 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
       scope: 'global',
       version: 3,
       values: {
-        agent: 'custom-no-modes',
-        resourceRoots: ['/Volumes/Shared']
+        agent: 'custom-no-modes'
       }
     }
 
@@ -75,7 +74,7 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
       expect(container.textContent).toContain(t('prefs.undeclaredStartupModes'))
       expect(onStatusChange).toHaveBeenLastCalledWith(false, false)
 
-      // Click Restore defaults -> creates dirty draft while preserving global resourceRoots
+      // Click Restore defaults -> creates dirty draft with empty values
       const restoreBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
         b.textContent?.includes(t('prefs.restore'))
       )!
@@ -94,9 +93,7 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
         id: '',
         scope: 'global',
         version: 3,
-        values: {
-          resourceRoots: ['/Volumes/Shared']
-        }
+        values: {}
       })
       expect(container.querySelector('.hb-pref-actions span[role="status"]')?.textContent).toBe(
         t('common.saved')

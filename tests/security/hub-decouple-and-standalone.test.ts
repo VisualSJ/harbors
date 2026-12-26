@@ -22,7 +22,6 @@ import {
   computeHubAuthHmac,
   computeInviteProof,
   createE2eeChannel,
-  DEFAULT_DEVICE_CAPABILITIES,
   deriveCanonicalHubKey,
   deriveE2eeSessionKeys,
   encodeJsonFrame,
@@ -40,8 +39,6 @@ import {
   signEd25519,
   signHubChallenge,
   verifyE2eeTranscript,
-  type DeviceCapabilities,
-  type DeviceCapability,
   type HubAuthorizedDevice,
   type HubServerMessage,
   type RpcRequest,
@@ -147,19 +144,15 @@ function httpsFetchPinned(
 }
 
 function createInMemoryDeviceStore(): HubDeviceStorePort {
-  const map = new Map<string, HubAuthorizedDevice & { publicKey: string; caps: DeviceCapabilities }>()
+  const NO_EXPIRY_MS = 8_640_000_000_000_000
+  const map = new Map<string, HubAuthorizedDevice & { publicKey: string }>()
   return {
-    listHubDevices: () => [...map.values()].map(({ caps: _caps, publicKey: _pk, ...rec }) => rec),
+    listHubDevices: () => [...map.values()].map(({ publicKey: _pk, ...rec }) => rec),
     allowedDeviceIds: () => [...map.keys()],
     approvePublicKey(input) {
       const deviceId = nodeIdFromPublicKey(input.publicKey)
       const now = Date.now()
-      const caps: DeviceCapabilities = {
-        ...DEFAULT_DEVICE_CAPABILITIES,
-        ...input.capabilities,
-        ...(input.multiHost !== undefined ? { multiHost: input.multiHost } : {})
-      }
-      const rec: HubAuthorizedDevice & { publicKey: string; caps: DeviceCapabilities } = {
+      const rec: HubAuthorizedDevice & { publicKey: string } = {
         deviceId,
         publicKey: input.publicKey,
         name: input.name,
@@ -167,47 +160,36 @@ function createInMemoryDeviceStore(): HubDeviceStorePort {
         ...(input.canonicalHubKey ? { canonicalHubKey: input.canonicalHubKey } : {}),
         hubName: input.hubName,
         approvedAtMs: now,
-        expiresAtMs: now + 30 * 86_400_000,
-        fullTrust: input.fullTrust === true,
-        multiHost: Boolean(caps.multiHost),
-        capabilities: caps,
-        caps
+        lastSeenAtMs: now,
+        expiresAtMs: input.expiresInDays ? now + input.expiresInDays * 86_400_000 : NO_EXPIRY_MS
       }
       map.set(deviceId, rec)
-      const { caps: _c, publicKey: _pk, ...pub } = rec
+      const { publicKey: _pk, ...pub } = rec
       return pub
     },
     authorizePublicKey(publicKey) {
       const deviceId = nodeIdFromPublicKey(publicKey)
       const cur = map.get(deviceId)
-      if (!cur) return undefined
+      if (!cur || cur.expiresAtMs <= Date.now()) return undefined
       return {
         deviceId: cur.deviceId,
         publicKey: cur.publicKey,
         name: cur.name,
         ...(cur.hubId ? { hubId: cur.hubId } : {}),
         hubName: cur.hubName,
-        fullTrust: cur.fullTrust,
-        multiHost: Boolean(cur.caps.multiHost),
-        capabilities: cur.caps
+        expiresAtMs: cur.expiresAtMs
       }
     },
-    capabilities: (id) => map.get(id)?.caps ?? { ...DEFAULT_DEVICE_CAPABILITIES },
-    setDeviceCapabilities(deviceId, patch: Partial<Record<DeviceCapability, boolean>>) {
+    setDeviceExpiry(deviceId, expiresInDays) {
       const cur = map.get(deviceId)
-      if (!cur) return false
-      const next: DeviceCapabilities = { ...cur.caps, ...patch }
-      map.set(deviceId, { ...cur, multiHost: Boolean(next.multiHost), capabilities: next, caps: next })
+      if (!cur || cur.expiresAtMs <= Date.now()) return false
+      map.set(deviceId, {
+        ...cur,
+        expiresAtMs: expiresInDays ? Date.now() + expiresInDays * 86_400_000 : NO_EXPIRY_MS
+      })
       return true
     },
-    multiHost: (id) => Boolean(map.get(id)?.caps.multiHost),
-    setMultiHost(deviceId, enabled) {
-      const cur = map.get(deviceId)
-      if (!cur) return false
-      const next: DeviceCapabilities = { ...cur.caps, multiHost: enabled }
-      map.set(deviceId, { ...cur, multiHost: enabled, capabilities: next, caps: next })
-      return true
-    },
+    touchActiveDevice: (deviceId) => map.has(deviceId),
     revoke: (deviceId) => map.delete(deviceId),
     sweep: () => {}
   }
@@ -700,8 +682,7 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
     const approveRes = await nodes.manageHub({
       action: 'decidePairing',
       requestId: pendingList[0]!.requestId,
-      allow: true,
-      fullTrust: true
+      allow: true
     })
     expect(approveRes.ok).toBe(true)
     pairSession.ws.close()

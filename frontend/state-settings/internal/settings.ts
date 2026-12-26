@@ -91,15 +91,11 @@ export const settings = {
     host
       ? client.callHost<Snapshot>(host, 'settings.read', {}, undefined, signal ? { signal } : undefined)
       : client.request('settings.read', {}, signal ? { signal } : undefined),
-  save: (row: DefaultsRow, explicitHost?: string, options?: { readonly confirmDangerousBypass?: boolean }) => {
+  save: (row: DefaultsRow, explicitHost?: string) => {
     const host = explicitHost || resourceHost(row.id)
-    const payload = {
-      ...row,
-      ...(options?.confirmDangerousBypass === true ? { confirmDangerousBypass: true } : {})
-    }
     return host
-      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...payload, id: row.id ? onHostId(host, row.id) : '' })
-      : client.request('settings.save', payload)
+      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: row.id ? onHostId(host, row.id) : '' })
+      : client.request('settings.save', row)
   },
   onSettingsChanged: (refresh: () => void, host = '') =>
     client.onServerEvent((event) => {

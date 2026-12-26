@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createAgentRegistry } from '../../agent-adapters/index.js'
 import {
-  createTrace, DEFAULT_DEVICE_CAPABILITIES, FULL_DEVICE_CAPABILITIES, ok, RPC_METHOD,
-  type AgentEvent, type DeviceCapabilities, type DiagnosticsSnapshot, type ServerEvent
+  createTrace, ok, RPC_METHOD,
+  type AgentEvent, type DiagnosticsSnapshot, type ServerEvent
 } from '../../contracts/index.js'
 import {
   createAgentSupervisor, createEventBus, createSessionService, createSqliteStorage, createWorkspaceService,
@@ -73,11 +73,11 @@ function fixture(securityAudit?: ReturnType<typeof createSecurityAuditLogger>) {
   })
   const { handler } = dispatcher
   let counter = 0
-  function peer(clientKind: DispatcherClientKind, deviceId?: string, deviceCapabilities?: DeviceCapabilities) {
+  function peer(clientKind: DispatcherClientKind, deviceId?: string, trusted = true) {
     const events: ServerEvent[] = []
     const conn: DispatcherConnection = {
       id: String(++counter), clientKind, deviceId, transport: clientKind === 'cli' ? 'unix' : 'ws',
-      ...(deviceId ? { deviceCapabilities: deviceCapabilities ?? DEFAULT_DEVICE_CAPABILITIES } : {}),
+      ...(deviceId !== undefined || clientKind === 'remote' ? { trusted } : {}),
       capabilities: [], sendFrame: () => true, sendPtyData: () => true,
       sendEvent(event) { events.push(event); return true }, close: vi.fn()
     }
@@ -110,15 +110,18 @@ it('keeps the local cursor stable, enforces identity before validation, and trac
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
   try {
     const desktop = f.peer('frontend')
-    const phone = f.peer('cli', secret) // A paired device cannot promote itself via HELLO.
+    const phone = f.peer('cli', secret) // A paired device cannot promote itself to local_admin via HELLO.
     const cli = f.peer('cli')
     const hook = f.peer('hook')
+    const revokedRemote = f.peer('remote', 'revoked-dev', false)
     const empty = await desktop.read()
-    for (const reader of [phone, hook, f.peer('remote')]) {
+    for (const reader of [hook, revokedRemote]) {
       expect((await reader.call(RPC_METHOD.DIAGNOSTICS_READ, { limit: -1 })).error?.code).toBe('UNAUTHORIZED')
     }
     expect((await cli.call(RPC_METHOD.DIAGNOSTICS_READ, { limit: 501 })).error?.code).toBe('INVALID_ARGUMENT')
     expect((await cli.read()).cursor).toBe(empty.cursor)
+    // Paired device claiming clientKind='cli' is still treated as remote_device (denied local_only shutdown)
+    expect((await phone.call(RPC_METHOD.DAEMON_SHUTDOWN, {})).error?.code).toBe('UNAUTHORIZED')
     expect((await phone.call(RPC_METHOD.AGENT_APPROVE, { sessionId: 1 })).error?.code).toBe('INVALID_ARGUMENT')
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
     await writeFile(join(dir, secret), secret)
@@ -158,7 +161,7 @@ it('claims one approval across desktop, paired phone and CLI, tolerating disconn
     const broken = f.peer('frontend')
     const slow = f.peer('frontend')
     const desktop = f.peer('frontend')
-    const phone = f.peer('remote', secret, FULL_DEVICE_CAPABILITIES)
+    const phone = f.peer('remote', secret)
     const cli = f.peer('cli')
     const subscribe = { sessionId, paged: true }
     for (const peer of [broken, slow, desktop, phone, cli]) await peer.call(RPC_METHOD.AGENT_SUBSCRIBE, subscribe)
@@ -183,7 +186,7 @@ it('claims one approval across desktop, paired phone and CLI, tolerating disconn
     expect((await cli.call(RPC_METHOD.AGENT_APPROVE, { ...submit, decision: 'other' })).error?.code).toBe('INVALID_ARGUMENT')
     const first = phone.call(RPC_METHOD.AGENT_APPROVE, submit, createTrace(request?.trace))
     phone.disconnect()
-    const reconnect = f.peer('remote', secret, FULL_DEVICE_CAPABILITIES)
+    const reconnect = f.peer('remote', secret)
     expect((await reconnect.call(RPC_METHOD.AGENT_SUBSCRIBE, subscribe)).result).toMatchObject({ pendingApprovals: [] })
     expect((await cli.call(RPC_METHOD.SESSION_GET, { sessionId })).result).toMatchObject({ pendingApprovalCount: 0 })
     for (const peer of [desktop, cli, reconnect]) {
@@ -239,7 +242,7 @@ it('SEC-10: delivers each decision once and persists mode changes with an unwrit
   try {
     await writeFile(logsDir, 'not a directory')
     const desk = f.peer('frontend')
-    const phone = f.peer('remote', 'limited', DEFAULT_DEVICE_CAPABILITIES)
+    const untrusted = f.peer('remote', 'revoked', false)
     const created = await f.agentSupervisor.createStructuredAgent({ workspaceId, cwd: '/unused', kind: 'fixture' })
     if (!created.ok) throw new Error(created.error.message)
     const { sessionId } = created.value
@@ -254,8 +257,8 @@ it('SEC-10: delivers each decision once and persists mode changes with an unwrit
     expect(f.resolveApproval.mock.calls.map(([id, decision]) => [id, decision]))
       .toEqual([['req-allow', 'allow'], ['req-deny', 'deny']])
 
-    const row = { scope: 'global', id: '', version: 0, confirmDangerousBypass: true, values: { safetyMode: 'bypass' } }
-    expect((await phone.call(RPC_METHOD.SETTINGS_SAVE, row)).error?.code).toBe('UNAUTHORIZED')
+    const row = { scope: 'global', id: '', version: 0, values: { safetyMode: 'bypass' } }
+    expect((await untrusted.call(RPC_METHOD.SETTINGS_SAVE, row)).error?.code).toBe('UNAUTHORIZED')
     expect((await desk.call(RPC_METHOD.SETTINGS_SAVE, row)).result).toMatchObject({ version: 1 })
     expect(f.storage.defaults.list()[0]?.values.safetyMode).toBe('bypass')
     expect((await desk.call(RPC_METHOD.SETTINGS_SAVE, row)).error?.code).toBe('CONFLICT')
@@ -273,7 +276,8 @@ it('SEC-10: delivers each decision once and persists mode changes with an unwrit
 it('validates scoped settings, publishes after commit and rejects stale device changes', async () => {
   const f = fixture()
   const desk = f.peer('frontend')
-  const phone = f.peer('remote', secret, { ...DEFAULT_DEVICE_CAPABILITIES, adminSettings: true })
+  const phone = f.peer('remote', secret)
+  const revoked = f.peer('remote', 'revoked', false)
   try {
     const row = { scope: 'global', id: '', version: 0, values: { modelAgent: 'codex', model: 'test', effort: 'high' } }
     const observed: number[] = []
@@ -292,12 +296,11 @@ it('validates scoped settings, publishes after commit and rejects stale device c
     expect(phone.events.filter(e => e.kind === 'settings')).toEqual([
       expect.objectContaining({ payload: { type: 'settings.changed' } })
     ])
-    // M2.1: remote devices cannot escalate global defaults to bypass mode.
     expect(
-      (await phone.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).error?.code
+      (await revoked.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).error?.code
     ).toBe('UNAUTHORIZED')
     expect(
-      (await desk.call('settings.save', { ...row, version: 1, confirmDangerousBypass: true, values: { safetyMode: 'bypass' } })).result
+      (await phone.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).result
     ).toMatchObject({ version: 2, values: { safetyMode: 'bypass' } })
     expect(observed).toEqual([1, 2])
   } finally { await f.close() }

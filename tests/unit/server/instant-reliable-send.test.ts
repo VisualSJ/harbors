@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   CLIENT_CAPABILITIES,
-  FULL_DEVICE_CAPABILITIES,
   hostKey,
   ok,
   RPC_METHOD,
@@ -838,13 +837,7 @@ describe('Instant persistent enqueue, serial dormant wakeup, idempotency & proce
       h.dispatcher.handler,
       peerNodeId,
       (ev) => peerEvents.push(ev),
-      h.attachments,
-      false,
-      {
-        fullTrust: true,
-        peerGrant: { grant: 'write', workbench: true },
-        delegatedCapabilities: FULL_DEVICE_CAPABILITIES
-      }
+      h.attachments
     )
     onTestFinished(() => wb.close())
 
@@ -884,21 +877,15 @@ describe('Instant persistent enqueue, serial dormant wakeup, idempotency & proce
       await nodes.manageHub({ action: 'setLan', enabled: true })
       const callbacks = managerSpy.mock.calls[0]![0]
       const peerKey = 'd'.repeat(64)
-      callbacks.onAutoPairWithInvite(peerNodeId, peerKey, 'peer', true)
+      callbacks.onAutoPairWithInvite(peerNodeId, peerKey, 'peer')
       const route: peer.PeerRouteLink = {
         hubId: 'lan',
         channelId: 'ch-1',
         peerNodeId,
         peerPublicKey: peerKey,
-        grant: 'write',
         workbench: true,
         supportsControl: true,
-        pairingVersion: 3,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
         syncTasks: false,
-        delegatedCapCeiling: FULL_DEVICE_CAPABILITIES,
         isReady: () => true,
         sendPermissions: () => true,
         sendStream: () => true,
@@ -914,7 +901,6 @@ describe('Instant persistent enqueue, serial dormant wakeup, idempotency & proce
       const browserConn = {
         id: 'browser-1',
         deviceId: 'dev-1',
-        multiHost: true,
         sendEvent: (ev: ServerEvent) => {
           forwarded.push(ev)
           return true
@@ -987,7 +973,7 @@ describe('Instant persistent enqueue, serial dormant wakeup, idempotency & proce
     }
   })
 
-  it('allows single-host remote E2EE connections (clientKind: "remote", multiHost: undefined) to enqueue turns and manage agent.queue', async () => {
+  it('allows remote E2EE connections (clientKind: "remote") to enqueue turns and manage agent.queue', async () => {
     const h = createHarness({ spawnDelayMs: 60, manualTurnFinish: true })
     const created = await h.supervisor.createStructuredAgent({
       workspaceId: 'ws-1',
@@ -1003,8 +989,7 @@ describe('Instant persistent enqueue, serial dormant wakeup, idempotency & proce
       id: 'mobile-e2ee-1',
       clientKind: 'remote',
       transport: 'ws',
-      fullTrust: true,
-      deviceCapabilities: { ...FULL_DEVICE_CAPABILITIES, multiHost: false },
+      trusted: true,
       capabilities: CLIENT_CAPABILITIES,
       sendFrame: () => true,
       sendEvent: (ev) => {

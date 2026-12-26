@@ -466,7 +466,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
 
     // (Browser 5) Approving consumes the invite so replay is permanently rejected
     expect(queuedApproval).toBeDefined()
-    queuedApproval!.approve(false)
+    queuedApproval!.approve()
     expect(tickets.has(browserTicket.inviteId)).toBe(false)
     const replayBrowser = runBrowserHandshake({
       hubId: 'lan',
@@ -485,7 +485,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         return true
       },
       getKnownPeer: () => undefined,
-      getLocalPermissions: () => ({ name: 'Host', pairingVersion: 2, grant: 'none', workbench: false, syncTasks: false }),
+      getLocalPermissions: () => ({ name: 'Host', workbench: false, syncTasks: false }),
       verifyAndConsumeInvite({ inviteId, hubId, transcriptHash, inviteProof }) {
         const inv = tickets.get(inviteId)
         if (!inv || inv.expiresAtMs <= clock) return false
@@ -660,9 +660,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         publicKey: browserKey.publicKey,
         name: 'Long-Lived Phone',
         hubId: 'lan',
-        hubName: 'LAN',
-        multiHost: false,
-        fullTrust: true
+        hubName: 'LAN'
       })
 
       // Complete handshake & HELLO to open an active session

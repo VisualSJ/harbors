@@ -7,24 +7,3 @@ export interface LanAccess {
   readonly hostOffline?: boolean
   readonly authFailed?: boolean
 }
-
-export interface LanRequest {
-  readonly requestId: string
-  readonly name: string
-  readonly ip: string
-  readonly userAgent: string
-  readonly code: string
-  readonly expiresAtMs: number
-}
-
-export interface LanDevice {
-  readonly multiHost?: boolean
-  readonly capabilities?: Readonly<Record<string, boolean>>
-  readonly deviceId: string
-  readonly name: string
-  readonly ip: string
-  readonly approvedAtMs: number
-  readonly expiresAtMs: number
-  readonly maxExpiresAtMs?: number
-  readonly graceExpiresAtMs?: number
-}

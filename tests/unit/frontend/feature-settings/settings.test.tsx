@@ -74,8 +74,7 @@ it('keeps settingsPlugin 100% pure (zero business sections) while each domain pl
     'terminal',
     'connection',
     'global',
-    'adapters',
-    'resources'
+    'adapters'
   ])
   expect(agentPlugin.settings.every((s) => s.target === 'host')).toBe(true)
   expect(connectionPlugin.settings[0]?.target).toBe('host')

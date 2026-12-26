@@ -6,13 +6,12 @@ export {
 } from './internal/auth.js'
 export {
   authorizeAction,
-  checkDangerousBypassSwitch,
   createDefaultAuthzPort
 } from './internal/authz.js'
 export {
   createDeviceRegistry,
-  DEVICE_MAX_LIFETIME_MS,
-  DEVICE_SLIDING_LIFETIME_MS
+  type AuthorizedPublicKeyDevice,
+  type DeviceRegistry
 } from './internal/devices.js'
 export {
   createNoopSecurityAuditPort,

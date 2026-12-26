@@ -26,13 +26,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath, stat, mkdir, writeFile, link, unlink, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { previewPage } from './preview-page.js'
 
 type Query = RequestParams<'resource.read'>
 type Chunk = RequestResults['resource.read']
 type Sources = {
   dir: string
+  harborHome?: string
   brain?: string
   roots: () => string[]
   blockedPorts?: () => Iterable<number | string>
@@ -95,11 +96,6 @@ export function normalizeResourceRoots(entries: readonly string[], home = homedi
     }
   }
   return result
-}
-
-export function parseEnvResourceRoots(raw: string | undefined, home = homedir()): string[] {
-  if (!raw) return []
-  return normalizeResourceRoots(raw.split(delimiter), home)
 }
 
 export function normalizeResourcePath(src: string): string {
@@ -175,26 +171,66 @@ function promptAndToolLinks(userPrompts: readonly string[], toolPaths: readonly 
   return links
 }
 
+function isSystemTopAlias(candidate: string): boolean {
+  return process.platform === 'darwin' && (candidate === '/var' || candidate === '/tmp' || candidate === '/etc')
+}
+
+async function hasSymlinkAlongPath(absPath: string): Promise<boolean> {
+  const chain: string[] = []
+  let cur = resolve(absPath)
+  while (true) {
+    const parent = dirname(cur)
+    if (parent === cur) break
+    chain.push(cur)
+    cur = parent
+  }
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const segmentPath = chain[i]!
+    if (isSystemTopAlias(segmentPath)) continue
+    const st = await lstat(segmentPath)
+    if (st.isSymbolicLink()) return true
+  }
+  return false
+}
+
 async function read(
   file: string,
-  root: string,
+  root: string | null,
   offset: number,
-  revision?: string,
+  revision: string | undefined,
   max = 128 * 1024 * 1024,
-  metaOnly = false
+  metaOnly = false,
+  checkSensitive?: (candidate: string) => boolean
 ) {
-  let canonicalRoot: string
-  try {
-    canonicalRoot = await realpath(root)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' && root.startsWith('/Volumes/')) {
-      return unavailable('授权目录不可用，请检查来源设备上的磁盘是否已挂载或目录是否已移动', 'VOLUME_UNAVAILABLE')
+  let canonicalRoot: string | null = null
+  if (root !== null) {
+    try {
+      canonicalRoot = await realpath(root)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' && root.startsWith('/Volumes/')) {
+        return unavailable('工作区所在磁盘未挂载或目录不可用，请检查来源设备磁盘挂载状态', 'VOLUME_UNAVAILABLE')
+      }
+      if (code === 'EACCES' || code === 'EPERM') {
+        return unavailable('没有权限访问工作区目录，请检查系统文件权限设置', 'PERMISSION_DENIED')
+      }
+      throw error
     }
-    if (code === 'EACCES' || code === 'EPERM') {
-      return unavailable('没有权限访问授权目录，请检查系统文件权限设置', 'PERMISSION_DENIED')
+  } else {
+    try {
+      if (await hasSymlinkAlongPath(file)) {
+        return unavailable('出于安全限制，工作区外路径不支持通过符号链接读取', 'SYMLINK_ESCAPE')
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EACCES' || code === 'EPERM') {
+        return unavailable('没有权限读取该文件，请检查系统文件权限设置', 'PERMISSION_DENIED')
+      }
+      if (code === 'ELOOP') {
+        return unavailable('符号链接循环或无法解析，已被安全策略拦截', 'SYMLINK_ESCAPE')
+      }
+      throw error
     }
-    throw error
   }
 
   let canonicalFile: string
@@ -211,8 +247,12 @@ async function read(
     throw error
   }
 
-  if (!isInsideRoot(canonicalRoot, canonicalFile)) {
-    return unavailable('符号链接指向授权目录之外，已被安全策略拦截', 'SYMLINK_ESCAPE')
+  if (checkSensitive && (checkSensitive(file) || checkSensitive(canonicalFile))) {
+    return unavailable('敏感文件受安全策略保护，禁止读取', 'SENSITIVE_FILE')
+  }
+
+  if (canonicalRoot !== null && !isInsideRoot(canonicalRoot, canonicalFile)) {
+    return unavailable('符号链接指向工作区目录之外，已被安全策略拦截', 'SYMLINK_ESCAPE')
   }
 
   let fd: Awaited<ReturnType<typeof open>>
@@ -271,6 +311,8 @@ export function createResources(src: Sources) {
   const recent = new Map<string, string>()
   const pending = new Map<string, Promise<{ file: string; root: string }>>()
   const folder = (id: string) => join(src.dir, digest(id))
+  const sensitiveOptions = src.harborHome ? { harborHome: src.harborHome } : undefined
+  const isSensitive = (candidate: string) => isSensitiveResourcePath(candidate, sensitiveOptions)
 
   function isInsideBrainUuid(brainRoot: string, candidate: string): boolean {
     if (!isInsideRoot(brainRoot, candidate)) return false
@@ -278,19 +320,26 @@ export function createResources(src: Sources) {
     return /^[0-9a-f-]{36}\//i.test(rel)
   }
 
-  async function locate(rawPath: string, cwd: string, extraRoots: readonly string[] = []) {
-    const path = normalizeResourcePath(rawPath)
+  async function locate(
+    rawPath: string,
+    cwd: string,
+    extraRoots: readonly string[] = [],
+    options?: { readonly requireSafeRoot?: boolean }
+  ): Promise<{ file: string; root: string | null; ext: string }> {
+    const clean = normalizeResourcePath(rawPath)
     if (
-      (!cwd && !isAbsolute(path)) ||
-      !path ||
-      path.includes('\0') ||
-      path.includes('\\') ||
-      path.startsWith('//')
+      (!cwd && !isAbsolute(clean) && !clean.startsWith('~/')) ||
+      !clean ||
+      clean.includes('\0') ||
+      clean.includes('\\') ||
+      clean.startsWith('//')
     ) {
       return unavailable('文件路径格式无效', 'UNSUPPORTED_TYPE')
     }
-    const file = resolve(cwd, path)
-    if (isSensitiveResourcePath(file)) {
+    const expanded = clean.startsWith('~/') ? join(homedir(), clean.slice(2)) : clean
+    const isRelativeRef = !isAbsolute(expanded)
+    const file = resolve(cwd, expanded)
+    if (isSensitive(file)) {
       return unavailable('敏感文件受安全策略保护，禁止读取', 'SENSITIVE_FILE')
     }
     const ext = extname(file).toLowerCase()
@@ -307,7 +356,23 @@ export function createResources(src: Sources) {
       return unavailable('该文件类型暂不支持读取', 'UNSUPPORTED_TYPE')
     }
 
-    const rawRoots = normalizeResourceRoots([...src.roots(), ...extraRoots])
+    if (isRelativeRef) {
+      const resolvedCwd = cwd ? resolve(cwd) : ''
+      if (!resolvedCwd || (!isInsideRoot(resolvedCwd, file) && compareKey(resolvedCwd) !== compareKey(file))) {
+        return unavailable('相对路径越出当前会话工作目录，已被安全策略拦截', 'SYMLINK_ESCAPE')
+      }
+    }
+
+    const harborSafeRoots = src.harborHome
+      ? [
+          join(src.harborHome, 'bots'),
+          join(src.harborHome, 'worktrees'),
+          join(src.harborHome, 'data', 'chat-inputs'),
+          join(src.harborHome, 'data', 'chat-attachments'),
+          join(src.harborHome, 'data', 'conversation-assets')
+        ]
+      : []
+    const rawRoots = normalizeResourceRoots([...src.roots(), src.dir, ...harborSafeRoots, ...extraRoots])
     const resolvedRoots: Array<{ raw: string; canonical: string; exists: boolean; missingVolume: boolean }> = []
     for (const rawRoot of rawRoots) {
       try {
@@ -344,7 +409,7 @@ export function createResources(src: Sources) {
 
     try {
       const canonicalFile = await realpath(file)
-      if (isSensitiveResourcePath(canonicalFile)) {
+      if (isSensitive(canonicalFile)) {
         return unavailable('敏感文件受安全策略保护，禁止读取', 'SENSITIVE_FILE')
       }
       const matched = resolvedRoots.find((r) => r.exists && isInsideRoot(r.canonical, canonicalFile))
@@ -354,14 +419,19 @@ export function createResources(src: Sources) {
       if (brainExists && isInsideBrainUuid(canonicalBrain, canonicalFile)) {
         return { file: canonicalFile, root: canonicalBrain, ext }
       }
-      if (lexicalMatchedRoot || lexicalInBrain) {
-        return unavailable('符号链接指向授权目录之外，已被安全策略拦截', 'SYMLINK_ESCAPE')
+      if (lexicalMatchedRoot || lexicalInBrain || isRelativeRef) {
+        return unavailable('符号链接指向工作区目录之外，已被安全策略拦截', 'SYMLINK_ESCAPE')
       }
-      return unavailable(
-        '目录未授权，请在来源设备添加对应项目、在设置中配置授权目录或配置 HARBOR_RESOURCE_ROOTS',
-        'UNAUTHORIZED_ROOT',
-        { suggestedRoot: dirname(file) }
-      )
+      if (options?.requireSafeRoot) {
+        return unavailable(
+          '工作区外文件不支持后台快照或自动内联加载，请点击直接预览',
+          'OUTSIDE_WORKSPACE'
+        )
+      }
+      if (await hasSymlinkAlongPath(file)) {
+        return unavailable('出于安全限制，工作区外路径不支持通过符号链接读取', 'SYMLINK_ESCAPE')
+      }
+      return { file, root: null, ext }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'EACCES' || code === 'EPERM') {
@@ -372,26 +442,27 @@ export function createResources(src: Sources) {
       }
       if (code === 'ENOENT') {
         if (lexicalMatchedRoot?.missingVolume) {
-          return unavailable('授权目录不可用，请检查来源设备上的磁盘是否已挂载或目录是否已移动', 'VOLUME_UNAVAILABLE')
+          return unavailable('工作区所在磁盘未挂载或目录不可用，请检查来源设备磁盘挂载状态', 'VOLUME_UNAVAILABLE')
         }
-        let parentCanonical: string | null = null
-        try {
-          parentCanonical = await realpath(dirname(file))
-        } catch {
-          parentCanonical = null
-        }
-        const candidate = parentCanonical ? join(parentCanonical, basename(file)) : file
-        const insideAuthorized =
-          Boolean(lexicalMatchedRoot) ||
-          lexicalInBrain ||
-          resolvedRoots.some((r) => r.exists && isInsideRoot(r.canonical, candidate)) ||
-          (brainExists && isInsideBrainUuid(canonicalBrain, candidate))
-        if (!insideAuthorized) {
-          return unavailable(
-            '目录未授权，请在来源设备添加对应项目、在设置中配置授权目录或配置 HARBOR_RESOURCE_ROOTS',
-            'UNAUTHORIZED_ROOT',
-            { suggestedRoot: dirname(file) }
-          )
+        if (options?.requireSafeRoot) {
+          let parentCanonical: string | null = null
+          try {
+            parentCanonical = await realpath(dirname(file))
+          } catch {
+            parentCanonical = null
+          }
+          const candidate = parentCanonical ? join(parentCanonical, basename(file)) : file
+          const insideSafeRoot =
+            Boolean(lexicalMatchedRoot) ||
+            lexicalInBrain ||
+            resolvedRoots.some((r) => r.exists && isInsideRoot(r.canonical, candidate)) ||
+            (brainExists && isInsideBrainUuid(canonicalBrain, candidate))
+          if (!insideSafeRoot) {
+            return unavailable(
+              '工作区外文件不支持后台快照或自动内联加载，请点击直接预览',
+              'OUTSIDE_WORKSPACE'
+            )
+          }
         }
         throw error
       }
@@ -429,7 +500,7 @@ export function createResources(src: Sources) {
     return scope
   }
 
-  // Publish complete snapshots atomically. A later turn may reuse the same pathname.
+  // Publish complete snapshots atomically. Only inherent safe-root files may be snapshotted.
   function snapshot(q: Query, cwd: string, extraRoots: readonly string[] = []) {
     const cleanPath = normalizeResourcePath(q.path)
     const cleanParent = q.parent ? normalizeResourcePath(q.parent) : undefined
@@ -452,8 +523,8 @@ export function createResources(src: Sources) {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     }
-    const { file, root } = await locate(q.path, cwd, extraRoots)
-    const { buf } = await read(file, root, 0, undefined, 16 * 1024 * 1024)
+    const { file, root } = await locate(q.path, cwd, extraRoots, { requireSafeRoot: true })
+    const { buf } = await read(file, root, 0, undefined, 16 * 1024 * 1024, false, isSensitive)
     await mkdir(dir, { recursive: true, mode: 0o700 })
     const temp = join(dir, randomUUID())
     try {
@@ -485,12 +556,28 @@ export function createResources(src: Sources) {
       if (!/\.(md|markdown)$/i.test(cleanParent)) {
         return unavailable('仅支持从 Markdown 文档中解析相对资源引用', 'UNSUPPORTED_TYPE')
       }
-      const doc = await snapshot({ ...q, path: cleanParent, parent: undefined }, cwd, extraRoots)
-      const raw = await read(doc.file, doc.root, 0, undefined, 2 * 1024 * 1024)
-      if (!resourceLinks(raw.buf.toString()).has(cleanPath)) {
+      let rawBuf: Buffer
+      try {
+        const doc = await snapshot({ ...q, path: cleanParent, parent: undefined }, cwd, extraRoots)
+        rawBuf = (await read(doc.file, doc.root, 0, undefined, 2 * 1024 * 1024, false, isSensitive)).buf
+      } catch (err) {
+        if (
+          q.autoInline === true ||
+          (err as ResourceError).name !== 'ResourceError' ||
+          (err as ResourceError).resourceCode !== 'OUTSIDE_WORKSPACE'
+        ) {
+          throw err
+        }
+        const directDoc = await locate(cleanParent, cwd, extraRoots, { requireSafeRoot: false })
+        rawBuf = (await read(directDoc.file, directDoc.root, 0, undefined, 2 * 1024 * 1024, false, isSensitive)).buf
+      }
+      if (!resourceLinks(rawBuf.toString()).has(cleanPath)) {
         return unavailable('父文档中未找到该资源引用，请检查链接', 'UNREFERENCED')
       }
-      cwd = dirname(resolve(cwd, cleanParent))
+      const expandedParent = cleanParent.startsWith('~/')
+        ? join(homedir(), cleanParent.slice(2))
+        : cleanParent
+      cwd = dirname(resolve(cwd, expandedParent))
     }
     return { cwd, extraRoots, cleanPath, cleanParent }
   }
@@ -500,7 +587,7 @@ export function createResources(src: Sources) {
   async function localFile(q: Query, action: 'open' | 'reveal') {
     const { cwd, cleanPath } = await resolveReference(q)
     if (
-      (!cwd && !isAbsolute(cleanPath)) ||
+      (!cwd && !isAbsolute(cleanPath) && !cleanPath.startsWith('~/')) ||
       !cleanPath ||
       cleanPath.includes('\0') ||
       cleanPath.includes('\\') ||
@@ -508,7 +595,8 @@ export function createResources(src: Sources) {
     ) {
       return unavailable('文件路径格式无效', 'UNSUPPORTED_TYPE')
     }
-    const file = resolve(cwd, cleanPath)
+    const expanded = cleanPath.startsWith('~/') ? join(homedir(), cleanPath.slice(2)) : cleanPath
+    const file = resolve(cwd, expanded)
     let lst: Awaited<ReturnType<typeof lstat>>
     try {
       lst = await lstat(file)
@@ -551,7 +639,7 @@ export function createResources(src: Sources) {
     if (!lst.isFile()) {
       return unavailable('出于安全限制，无法用默认应用直接打开目录或应用包', 'BLOCKED_OPEN')
     }
-    if (isSensitiveResourcePath(file) || isSensitiveResourcePath(canonicalFile)) {
+    if (isSensitive(file) || isSensitive(canonicalFile)) {
       return unavailable('敏感凭证或私密配置文件受安全策略保护，禁止直接打开', 'SENSITIVE_FILE')
     }
     if (isBlockedLocalOpenPath(file) || isBlockedLocalOpenPath(canonicalFile)) {
@@ -564,6 +652,7 @@ export function createResources(src: Sources) {
   }
 
   async function load(q: Query): Promise<Chunk> {
+    const requireSafeRoot = q.autoInline === true
     const { cwd, extraRoots, cleanPath, cleanParent } = await resolveReference(q)
     if (/^https?:\/\//i.test(cleanPath)) {
       return previewPage(
@@ -572,12 +661,17 @@ export function createResources(src: Sources) {
       )
     }
     const ext = extname(cleanPath).toLowerCase()
-    let source
+    let source: { file: string; root: string | null } | undefined
     if (!q.metaOnly && (images[ext] || /^\.(md|markdown)$/.test(ext))) {
       try {
         source = await snapshot({ ...q, path: cleanPath, parent: cleanParent }, cwd, extraRoots)
       } catch (error) {
-        if ((error as ResourceError).name !== 'ResourceError' || (error as ResourceError).resourceCode !== 'FILE_TOO_LARGE') {
+        const resErr = error as ResourceError
+        const canFallbackDirect =
+          resErr.name === 'ResourceError' &&
+          (resErr.resourceCode === 'FILE_TOO_LARGE' ||
+            (!requireSafeRoot && resErr.resourceCode === 'OUTSIDE_WORKSPACE'))
+        if (!canFallbackDirect) {
           throw error
         }
       }
@@ -591,8 +685,17 @@ export function createResources(src: Sources) {
         source = undefined
       }
     }
-    source ??= await locate(cleanPath, cwd, extraRoots)
-    const value = await read(source.file, source.root, q.offset, q.revision, 128 * 1024 * 1024, Boolean(q.metaOnly))
+    source ??= await locate(cleanPath, cwd, extraRoots, { requireSafeRoot })
+    const isSnapshottedAsset = source.root === folder(q.sessionId)
+    const value = await read(
+      source.file,
+      source.root,
+      q.offset,
+      q.revision,
+      128 * 1024 * 1024,
+      Boolean(q.metaOnly),
+      isSnapshottedAsset ? undefined : isSensitive
+    )
     const imageMime = images[ext]
     const videoMime = videos[ext]
     const audioMime = audios[ext]
@@ -681,7 +784,7 @@ export function createResources(src: Sources) {
                     if (!src.session(sessionId)) return
                     await snapshot({ sessionId, turnId, path, offset: 0 }, scope.cwd, extraRoots)
                   } catch {
-                    /* unavailable references are reported when opened */
+                    /* outside-workspace or unavailable references are not auto-snapshotted */
                   }
                 }
               } finally {

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createResources, normalizeResourceRoots, parseEnvResourceRoots } from './resources.js'
+import { createResources, normalizeResourceRoots } from './resources.js'
 import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
@@ -14,7 +14,7 @@ import { createBusinessPlugins, remoteTaskLaunch } from './business-plugins.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -636,7 +636,7 @@ export async function startHarborDaemon(
             botName: 'Tasks',
             sessionId: reservedSessionId
           }
-        }, { personalTask: options?.personalOwner === true }).catch(error => {
+        }).catch(error => {
           if (options?.nativeLaunchMode && error instanceof DelegateStartRejected) {
             throw new DelegateStartRejected(`目标主机未能使用原厂启动模式；旧版本可能不支持，请更新目标主机或重新选择。${error.message}`)
           }
@@ -795,18 +795,16 @@ export async function startHarborDaemon(
       void reconcileRemoteDispatches()
       if (!topic || topic === 'catalog') void refreshRecoveredRemoteDispatches(host)
     },
-    openWorkbench: (nodeId, send, viaPhone, initialAuthz) =>
+    openWorkbench: (nodeId, send, initialAuthz) =>
       openNodeWorkbench(
         dispatcher.handler,
         nodeId,
         send,
         storage.attachments,
-        viaPhone,
         {
           authz,
-          peerGrant: initialAuthz?.peerGrant,
-          fullTrust: initialAuthz?.fullTrust,
-          pairingVersion: initialAuthz?.pairingVersion
+          trusted: initialAuthz?.trusted,
+          syncTasks: initialAuthz?.syncTasks
         }
       ),
     getLocalTaskCount: () => (available('task') ? tasks.list().length : 0)
@@ -1032,20 +1030,27 @@ export async function startHarborDaemon(
     eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'catalog' } })
     notifyNodes()
   }
-  function resolveAllResourceRoots(): string[] {
-    const globalRow = storage.defaults.list().find((r) => r.scope === 'global' && r.id === '')
+  function resolveInherentResourceRoots(): string[] {
     return normalizeResourceRoots([
       ...workspaceService.list().filter((w) => w.workspaceId !== '__harbor_bots__').map((w) => w.path),
+      ...sessionService
+        .listSessions()
+        .filter((s) => s.management !== 'archived' && Boolean(s.cwd))
+        .map((s) => s.cwd),
       ...botService.list().map((b) => b.homePath),
+      paths.botsDir,
+      paths.worktreesDir,
+      join(paths.dataDir, 'chat-inputs'),
       join(paths.dataDir, 'chat-attachments'),
       join(paths.dataDir, 'conversation-assets'),
-      ...(globalRow?.values.resourceRoots ?? []),
-      ...parseEnvResourceRoots(process.env.HARBOR_RESOURCE_ROOTS)
+      tmpdir(),
+      '/tmp'
     ])
   }
   const resources = createResources({
     dir: join(paths.dataDir, 'conversation-assets'),
-    roots: resolveAllResourceRoots,
+    harborHome: paths.harborHome,
+    roots: resolveInherentResourceRoots,
     blockedPorts: () => {
       const ports: Array<number | string> = [4310, 4311, ...nodes.listeningPorts()]
       if (wsServer?.port) ports.push(wsServer.port)
@@ -1405,7 +1410,6 @@ export async function startHarborDaemon(
 
   const getServerInfo = (): Readonly<Record<string, unknown>> => ({
     chatAttachments: true,
-    canManageLan: true,
     pid: metadata.pid,
     bootId: metadata.bootId,
     wsUrl: metadata.wsUrl,
@@ -1427,7 +1431,8 @@ export async function startHarborDaemon(
         const file = await resources.localFile({ ...query, offset: 0 }, action)
         await promisify(execFile)('/usr/bin/open', action === 'reveal' ? ['-R', file] : [file], { timeout: 10000 })
       },
-      getLocalImageRoots: resolveAllResourceRoots,
+      getLocalImageRoots: resolveInherentResourceRoots,
+      harborHome: paths.harborHome,
       host: wsHost,
       port: wsPort,
       allowedOrigins,

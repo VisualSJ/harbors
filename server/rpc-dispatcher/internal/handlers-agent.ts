@@ -5,7 +5,6 @@ import {
   ADAPTER_API_VERSION,
   AgentPluginsParamsSchema,
   CHAT_ATTACHMENT_LIMITS,
-  classifyApprovalRisk,
   HARBOR_VERSION,
   isPermissionTier,
   normalizePermissionTier,
@@ -27,7 +26,6 @@ import {
   auditSubjectForConn,
   fromResult,
   resolveEffectiveSessionConfig,
-  resolveEffectiveSessionTier,
   resolveWorkerModel,
   rpcErr,
   rpcOk,
@@ -116,7 +114,7 @@ export function createAgentHandlers(
     const frontend =
       !conn ||
       (conn.transport === 'ws' &&
-        (conn.clientKind === 'frontend' || conn.clientKind === 'remote' || conn.multiHost === true))
+        (conn.clientKind === 'frontend' || conn.clientKind === 'remote'))
     const sessionId = asNonEmptyString(params.sessionId)
     const content = asOptionalString(params.content)
     if (!sessionId || content === undefined) {
@@ -148,15 +146,6 @@ export function createAgentHandlers(
     if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
     const stopping = interrupt && !content.trim()
     if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
-    if (conn && endpoint(conn) === 'device' && !conn.fullTrust && !stopping && worker) {
-      const effectiveTier = resolveEffectiveSessionTier(worker, ctx.deps).tier
-      if (effectiveTier === 'bypass') {
-        return rpcErr(
-          id,
-          createHarborError('UNAUTHORIZED', 'Remote devices cannot send instructions to bypass sessions')
-        )
-      }
-    }
     if (
       enqueueRequested &&
       !interrupt &&
@@ -293,7 +282,7 @@ export function createAgentHandlers(
   const methods: RpcMethodTable = {
     [RPC_METHOD.AGENT_CATALOG]: async ({ id }) => rpcOk(id, await agentSupervisor.catalog()),
 
-    [RPC_METHOD.AGENT_PLUGINS]: async ({ id, params, conn, remote }) => {
+    [RPC_METHOD.AGENT_PLUGINS]: async ({ id, params, conn }) => {
       const parsed = AgentPluginsParamsSchema.safeParse(params)
       if (!parsed.success) {
         return rpcErr(
@@ -309,10 +298,8 @@ export function createAgentHandlers(
         conn.managedAgent || conn.managedSessionId || asNonEmptyString(params.fromBotSession)
       )
       const canManageLocal =
-        (!remote || conn.fullTrust === true) &&
-        (conn.clientKind !== 'remote' || conn.fullTrust === true) &&
+        conn.trusted !== false &&
         conn.clientKind !== 'hook' &&
-        (!conn.id.startsWith('peer-') || conn.fullTrust === true) &&
         !isManaged
 
       if (isManaged && action !== 'list') {
@@ -513,12 +500,6 @@ export function createAgentHandlers(
           return rpcErr(
             id,
             createHarborError('UNAUTHORIZED', 'Remote devices cannot override sensitive environment variables')
-          )
-        }
-        if (!conn.fullTrust && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
-          return rpcErr(
-            id,
-            createHarborError('UNAUTHORIZED', 'Remote devices cannot create bypass sessions')
           )
         }
       }
@@ -726,40 +707,6 @@ export function createAgentHandlers(
       const reason = asOptionalString(params.reason)
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
-      const buildApproveResource = (): import('@harbor/contracts').AuthzContext['resource'] | undefined => {
-        if (decision !== 'allow' || (endpoint(conn) !== 'device' && !conn.recheckAuthorization)) {
-          return undefined
-        }
-        const sess = sessionService.getSession(sessionId)
-        const pending = agentSupervisor.getPendingApproval?.(sessionId, requestId)
-        const riskLevel =
-          pending?.event.type === 'approval.requested'
-            ? classifyApprovalRisk({
-                action: pending.event.action,
-                title: pending.event.title,
-                detail: pending.event.detail,
-                workspaceRoot: sess?.cwd
-              })
-            : 'unknown'
-        const effectiveTier = sess ? resolveEffectiveSessionTier(sess, ctx.deps).tier : undefined
-        return {
-          kind: 'session',
-          id: sessionId,
-          approvalRisk: riskLevel,
-          ...(effectiveTier ? { safetyMode: effectiveTier } : {})
-        }
-      }
-      const preApproveResource = buildApproveResource()
-      if (preApproveResource) {
-        const preErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
-          authz: ctx.deps.authz,
-          securityAudit: ctx.deps.securityAudit,
-          resource: preApproveResource
-        })
-        if (preErr) {
-          return rpcErr(id, preErr)
-        }
-      }
       if (decision === 'allow' && ctx.deps.securityAudit) {
         await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
@@ -772,12 +719,11 @@ export function createAgentHandlers(
           meta: { requestId, decision }
         })
       }
-      // SEC-02: Re-check live caller privileges and session safety tier after async
-      // audit persistence and right before committing the approval side effect.
+      // SEC-02: Re-check live caller privileges after async audit persistence
+      // and right before committing the approval side effect.
       const commitErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
         authz: ctx.deps.authz,
-        securityAudit: ctx.deps.securityAudit,
-        resource: buildApproveResource()
+        securityAudit: ctx.deps.securityAudit
       })
       if (commitErr) {
         return rpcErr(id, commitErr)
@@ -826,14 +772,6 @@ export function createAgentHandlers(
       const isModeConfig = configId === 'mode' || configId === 'safetyMode'
       const targetTier = isModeConfig ? normalizePermissionTier(value, session?.agentKind) : undefined
       const isEnablingBypass = isModeConfig && (value === 'bypass' || targetTier === 'bypass')
-      if (isEnablingBypass) {
-        if (endpoint(conn) === 'device' && !conn.fullTrust) {
-          return rpcErr(
-            id,
-            createHarborError('UNAUTHORIZED', 'Remote devices cannot switch sessions to bypass mode')
-          )
-        }
-      }
       if (isEnablingBypass && ctx.deps.securityAudit) {
         await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',

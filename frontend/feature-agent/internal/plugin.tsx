@@ -1,6 +1,6 @@
 import { resourceHost } from '@harbor/contracts'
 import { useEffect } from 'react'
-import { BoxIcon, CpuIcon, FolderIcon } from '../../design-system/index.js'
+import { BoxIcon, CpuIcon } from '../../design-system/index.js'
 import type {
   SettingSection,
   ShellChromeWidget,
@@ -13,7 +13,6 @@ import { AgentAdaptersPage } from './AgentAdaptersPage.js'
 import { AgentLauncher } from './AgentLauncher.js'
 import { GlobalRunPage } from './GlobalRunPage.js'
 import { QuotaMenu } from './QuotaMenu.js'
-import { ResourceRootsPage } from './ResourceRootsPage.js'
 import './agent.css'
 
 const agentGroup = { label: 'prefs.agentGroup', order: 15 } as const
@@ -92,16 +91,6 @@ export const agentPlugin = {
       keywords:
         'adapter agent plugin custom cursor opencode aider 适配器 插件 自定义 版本 兼容',
       Page: AgentAdaptersPage
-    },
-    {
-      id: 'resources',
-      group: 'runtime',
-      target: 'host',
-      label: 'prefs.resourceRoots',
-      navigation: { group: agentGroup, order: 30, icon: FolderIcon },
-      keywords:
-        'resource roots folder directory path preview HARBOR_RESOURCE_ROOTS 授权 目录 资源 预览 文件',
-      Page: ResourceRootsPage
     }
   ] satisfies SettingSection[],
   overlays: [

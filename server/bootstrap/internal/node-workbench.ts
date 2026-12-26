@@ -3,21 +3,10 @@ import type { ChatAttachmentStore } from '@harbor/core'
 import {
   CHAT_ATTACHMENT_LIMITS,
   CLIENT_CAPABILITIES,
-  computeEffectiveCapabilities,
   createHarborError,
-  DENY_ALL_DEVICE_CAPABILITIES,
-  FULL_DEVICE_CAPABILITIES,
-  intersectDeviceCapabilities,
-  PEER_SOURCE_FORWARD_POLICY,
-  PEER_TARGET_RESOURCE_POLICY_DIRECT,
-  PEER_TARGET_RESOURCE_POLICY_VIA_PHONE,
-  peerGrantToCapabilities,
   type AuthzContext,
   type AuthzPort,
-  type DeviceCapabilities,
-  type DeviceCapability,
-  type NodeOperation,
-  type PeerEffectiveGrant
+  type NodeOperation
 } from '@harbor/contracts'
 import { authorizeAction } from '../../auth/index.js'
 import type { DispatcherConnection, DispatcherTransportHandler } from '../../rpc-dispatcher/index.js'
@@ -75,53 +64,43 @@ export function transferAttachmentChunk(
 
 export interface NodeWorkbenchAuthzOptions {
   readonly authz?: AuthzPort
-  readonly fullTrust?: boolean
-  readonly peerGrant?: Partial<PeerEffectiveGrant> | null
-  readonly delegatedCapabilities?: Partial<Record<DeviceCapability, boolean>> | null
-  readonly sourceForwardPolicy?: Partial<Record<DeviceCapability, boolean>> | null
-  readonly targetResourcePolicy?: Partial<Record<DeviceCapability, boolean>> | null
-  readonly pairingVersion?: 2 | 3
+  readonly trusted?: boolean
+  readonly syncTasks?: boolean
 }
 
-function computeWorkbenchEffectiveCaps(
-  opts: NodeWorkbenchAuthzOptions | undefined,
-  viaPhone: boolean
-): DeviceCapabilities {
-  if (!opts?.peerGrant) {
-    return DENY_ALL_DEVICE_CAPABILITIES
-  }
-  const targetPeerCaps = peerGrantToCapabilities(opts.peerGrant)
-  if (!opts.delegatedCapabilities) {
-    return DENY_ALL_DEVICE_CAPABILITIES
-  }
-  return computeEffectiveCapabilities({
-    deviceGrant: opts.delegatedCapabilities,
-    sourceForwardPolicy: opts.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY,
-    targetPeerGrant: targetPeerCaps,
-    targetResourcePolicy:
-      opts.targetResourcePolicy ??
-      (viaPhone ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE : PEER_TARGET_RESOURCE_POLICY_DIRECT)
-  })
-}
+const FORWARDED_PEER_EVENT_KINDS: ReadonlySet<string> = new Set([
+  'agent',
+  'agent.historyGap',
+  'terminal',
+  'quota',
+  'session',
+  'queue',
+  'hub',
+  'lan',
+  'node',
+  'settings',
+  'bot',
+  'workspace'
+])
 
-// One dispatcher connection per paired link and originating browser. The node
-// protocol allow-list excludes management, credentials, plugins and node routing.
+// One dispatcher connection per paired peer link and originating browser.
+// Paired peer hosts share full personal workbench access (excluding local-only & multi-hop node.call).
 export function openNodeWorkbench(
   handler: DispatcherTransportHandler,
   nodeId: string,
   send: (data: unknown) => void,
   attachments: ChatAttachmentStore,
-  viaPhone: boolean,
   authzOptions?: NodeWorkbenchAuthzOptions
 ) {
   let liveAuthz: NodeWorkbenchAuthzOptions = { ...authzOptions }
-  let lastRequestDelegatedCaps = authzOptions?.delegatedCapabilities
-  let lastRequestViaPhone = viaPhone
   let closed = false
-  let peerIdentifiedAsDevice = viaPhone || liveAuthz.fullTrust === true
-  const connCapsRef: { current: DeviceCapabilities } = {
-    current: computeWorkbenchEffectiveCaps(liveAuthz, viaPhone)
-  }
+  const isTrusted = () => !closed && liveAuthz.trusted !== false
+  const buildPeerSubject = (): AuthzContext['subject'] => ({
+    kind: 'peer_node',
+    nodeId,
+    trusted: isTrusted(),
+    syncTasks: liveAuthz.syncTasks === true
+  })
   const getAuthorize = () =>
     liveAuthz.authz
       ? (ctx: Parameters<typeof authorizeAction>[0]) => liveAuthz.authz!.authorize(ctx)
@@ -136,13 +115,9 @@ export function openNodeWorkbench(
     id: 'peer-' + nodeId.slice(0, 12) + '-' + randomUUID(),
     transport: 'ws',
     clientKind: 'frontend',
-    get deviceId() { return peerIdentifiedAsDevice ? 'peer-' + nodeId : undefined },
-    multiHost: true,
-    get fullTrust() {
-      return liveAuthz.fullTrust === true && lastRequestDelegatedCaps?.multiHost === true && liveAuthz.peerGrant?.workbench === true
-    },
-    get deviceCapabilities() {
-      return connCapsRef.current
+    deviceId: 'peer-' + nodeId,
+    get trusted() {
+      return isTrusted()
     },
     capabilities: CLIENT_CAPABILITIES,
     recheckAuthorization(action, params, options) {
@@ -152,37 +127,14 @@ export function openNodeWorkbench(
       if (options?.securityAudit?.isPeerRevoked(nodeId)) {
         return createHarborError('UNAUTHORIZED', 'Peer authorization revoked')
       }
-      const effectiveViaPhone = viaPhone || lastRequestViaPhone
-      const effectiveDelegatedCaps =
-        lastRequestDelegatedCaps && liveAuthz.delegatedCapabilities
-          ? intersectDeviceCapabilities(lastRequestDelegatedCaps, liveAuthz.delegatedCapabilities)
-          : (lastRequestDelegatedCaps ?? liveAuthz.delegatedCapabilities)
-      const effectiveSourceForwardPolicy = liveAuthz.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY
-      const effectiveTargetResourcePolicy =
-        liveAuthz.targetResourcePolicy ??
-        (effectiveViaPhone ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE : PEER_TARGET_RESOURCE_POLICY_DIRECT)
-      const confirmDangerousBypass = !effectiveViaPhone && params?.confirmDangerousBypass === true
       const authorize = options?.authz
         ? (ctx: AuthzContext) => options.authz!.authorize(ctx)
         : getAuthorize()
       const decision = authorize({
-        subject: {
-          kind: 'peer_node',
-          fullTrust: conn.fullTrust === true,
-          nodeId,
-          viaPhone: effectiveViaPhone,
-          pairingVersion: liveAuthz.pairingVersion,
-          peerGrant: liveAuthz.peerGrant,
-          delegatedCapabilities: effectiveDelegatedCaps,
-          sourceForwardPolicy: effectiveSourceForwardPolicy,
-          targetResourcePolicy: effectiveTargetResourcePolicy,
-          confirmDangerousBypass
-        },
+        subject: buildPeerSubject(),
         action,
         params,
-        ...(options?.resource ? { resource: options.resource } : {}),
-        viaPhone: effectiveViaPhone,
-        confirmDangerousBypass
+        ...(options?.resource ? { resource: options.resource } : {})
       })
       if (!decision.allowed) {
         return createHarborError(
@@ -194,17 +146,20 @@ export function openNodeWorkbench(
     },
     sendFrame: () => false,
     sendEvent(event) {
-      if (['agent', 'agent.historyGap', 'terminal', 'quota', 'session', 'queue'].includes(event.kind) || (conn.fullTrust && ['hub', 'lan', 'node', 'settings'].includes(event.kind))) send(event)
+      if (isTrusted() && FORWARDED_PEER_EVENT_KINDS.has(event.kind)) {
+        send(event)
+      }
       return true
     },
     sendPtyData(sessionId, seq, fgPgid, data) {
-      send({ kind: 'pty', sessionId, seq, fgPgid, data: Buffer.from(data).toString('base64') })
+      if (isTrusted()) {
+        send({ kind: 'pty', sessionId, seq, fgPgid, data: Buffer.from(data).toString('base64') })
+      }
       return true
     },
     close: () => {
       closed = true
-      liveAuthz = { ...liveAuthz, fullTrust: false, peerGrant: null }
-      connCapsRef.current = DENY_ALL_DEVICE_CAPABILITIES
+      liveAuthz = { ...liveAuthz, trusted: false, syncTasks: false }
       uploads.clear()
       handler.onDisconnect(conn)
     }
@@ -214,117 +169,29 @@ export function openNodeWorkbench(
     close: conn.close,
     updateAuthz(nextAuthz: Partial<NodeWorkbenchAuthzOptions>) {
       liveAuthz = { ...liveAuthz, ...nextAuthz }
-      if (liveAuthz.fullTrust === true) peerIdentifiedAsDevice = true
-      const effectiveDelegated = liveAuthz.delegatedCapabilities ?? lastRequestDelegatedCaps
-      const targetPeerCaps = liveAuthz.peerGrant
-        ? peerGrantToCapabilities(liveAuthz.peerGrant)
-        : DENY_ALL_DEVICE_CAPABILITIES
-      connCapsRef.current =
-        liveAuthz.peerGrant && effectiveDelegated
-          ? computeEffectiveCapabilities({
-              deviceGrant: effectiveDelegated,
-              sourceForwardPolicy: liveAuthz.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY,
-              targetPeerGrant: targetPeerCaps,
-              targetResourcePolicy:
-                liveAuthz.targetResourcePolicy ??
-                (viaPhone ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE : PEER_TARGET_RESOURCE_POLICY_DIRECT)
-            })
-          : DENY_ALL_DEVICE_CAPABILITIES
-      if (!targetPeerCaps.agentChat || !connCapsRef.current.agentChat) {
+      if (!isTrusted()) {
         uploads.clear()
       }
       handler.onPermissionsChanged?.(conn)
     },
     async call({
       method,
-      params = {},
-      viaPhone: reqViaPhone,
-      delegatedCapabilities: reqDelegatedCaps
+      params = {}
     }: Extract<NodeOperation, { op: 'workbench' }>) {
-      const effectiveViaPhone = viaPhone || reqViaPhone === true
-      lastRequestViaPhone = effectiveViaPhone
-      const effectiveDelegatedCaps =
-        reqDelegatedCaps && liveAuthz.delegatedCapabilities
-          ? intersectDeviceCapabilities(reqDelegatedCaps, liveAuthz.delegatedCapabilities)
-          : (reqDelegatedCaps ?? liveAuthz.delegatedCapabilities)
-      if (effectiveDelegatedCaps) {
-        lastRequestDelegatedCaps = effectiveDelegatedCaps
-      }
-      const effectiveSourceForwardPolicy = liveAuthz.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY
-      const effectiveTargetResourcePolicy =
-        liveAuthz.targetResourcePolicy ??
-        (effectiveViaPhone ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE : PEER_TARGET_RESOURCE_POLICY_DIRECT)
-      // Update connection-level effective capabilities for this request before invoking dispatcher.
-      if (liveAuthz.peerGrant && effectiveDelegatedCaps) {
-        connCapsRef.current = computeEffectiveCapabilities({
-          deviceGrant: effectiveDelegatedCaps,
-          sourceForwardPolicy: effectiveSourceForwardPolicy,
-          targetPeerGrant: peerGrantToCapabilities(liveAuthz.peerGrant),
-          targetResourcePolicy: effectiveTargetResourcePolicy
-        })
-      } else {
-        connCapsRef.current = DENY_ALL_DEVICE_CAPABILITIES
-      }
-      if (conn.fullTrust) connCapsRef.current = FULL_DEVICE_CAPABILITIES
-      const confirmDangerousBypass = !effectiveViaPhone && params.confirmDangerousBypass === true
       const decision = getAuthorize()({
-        subject: {
-          kind: 'peer_node',
-          fullTrust: conn.fullTrust === true,
-          nodeId,
-          viaPhone: effectiveViaPhone,
-          pairingVersion: liveAuthz.pairingVersion,
-          peerGrant: liveAuthz.peerGrant,
-          delegatedCapabilities: effectiveDelegatedCaps,
-          sourceForwardPolicy: effectiveSourceForwardPolicy,
-          targetResourcePolicy: effectiveTargetResourcePolicy,
-          confirmDangerousBypass
-        },
+        subject: buildPeerSubject(),
         action: method,
-        params,
-        viaPhone: effectiveViaPhone,
-        confirmDangerousBypass
+        params
       })
       if (!decision.allowed) {
         if (method === 'attachment.upload') {
           uploads.clear()
         }
         return {
-          error: createHarborError(
-            'UNAUTHORIZED',
-            method === 'agent.plugins' &&
-              (params.action === 'installLink' ||
-                params.action === 'installPackage' ||
-                params.action === 'uninstall' ||
-                params.action === 'checkUpdates' ||
-                params.action === 'installOnline')
-              ? '请使用已确认完整信任的个人工作台管理适配器目录'
-              : decision.reason
-          )
+          error: createHarborError('UNAUTHORIZED', decision.reason)
         }
       }
       if (method.startsWith('pty.')) {
-        const liveCheck = getAuthorize()({
-          subject: {
-            kind: 'peer_node',
-            fullTrust: conn.fullTrust === true,
-            nodeId,
-            viaPhone: effectiveViaPhone,
-            pairingVersion: liveAuthz.pairingVersion,
-            peerGrant: liveAuthz.peerGrant,
-            delegatedCapabilities: effectiveDelegatedCaps,
-            sourceForwardPolicy: liveAuthz.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY,
-            targetResourcePolicy: effectiveTargetResourcePolicy,
-            confirmDangerousBypass
-          },
-          action: method,
-          params,
-          viaPhone: effectiveViaPhone,
-          confirmDangerousBypass
-        })
-        if (!liveCheck.allowed) {
-          return { error: createHarborError('UNAUTHORIZED', liveCheck.reason) }
-        }
         const { sessionId, data, action, expectedFgPgid } = params
         if (typeof sessionId !== 'string') throw Error()
         if (method === 'pty.flow' && (action === 'pause' || action === 'resume'))
@@ -341,24 +208,11 @@ export function openNodeWorkbench(
       if (method === 'attachment.upload' || method === 'attachment.read')
         return { result: transfer(method, params) }
       const response = await handler.onRpcRequest(conn, { id: randomUUID(), method, params })
-      // SEC-02: Re-check live peer grant after async RPC completes.
+      // SEC-02: Re-check live peer trust after async RPC completes.
       const postCheck = getAuthorize()({
-        subject: {
-          kind: 'peer_node',
-          fullTrust: conn.fullTrust === true,
-          nodeId,
-          viaPhone: effectiveViaPhone,
-          pairingVersion: liveAuthz.pairingVersion,
-          peerGrant: liveAuthz.peerGrant,
-          delegatedCapabilities: effectiveDelegatedCaps,
-          sourceForwardPolicy: liveAuthz.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY,
-          targetResourcePolicy: effectiveTargetResourcePolicy,
-          confirmDangerousBypass
-        },
+        subject: buildPeerSubject(),
         action: method,
-        params,
-        viaPhone: effectiveViaPhone,
-        confirmDangerousBypass
+        params
       })
       if (!postCheck.allowed) {
         return { error: createHarborError('UNAUTHORIZED', postCheck.reason) }

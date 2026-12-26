@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { DEFAULT_DEVICE_CAPABILITIES, RPC_METHOD } from '@harbor/contracts'
+import { RPC_METHOD } from '@harbor/contracts'
 import { createTaskService } from '@harbor/core'
 import { createBusinessPlugins } from '../../../../server/bootstrap/internal/business-plugins.js'
 import { createWorkerHarness } from '../rpc-dispatcher/worker-harness.js'
@@ -37,8 +37,7 @@ it('executes personal recurring Bot tasks in-place, auto-finishes calendar runs,
   })
   onTestFinished(() => runtime.close())
   const phone = {
-    ...h.ui, id: 'phone', clientKind: 'remote' as const, fullTrust: true, deviceId: 'phone',
-    deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, taskExecute: true }
+    ...h.ui, id: 'phone', clientKind: 'remote' as const, trusted: true, deviceId: 'phone'
   }
   h.dispatcher.handler.onConnect(phone)
   const result = await h.dispatcher.handler.onRpcRequest(phone, {

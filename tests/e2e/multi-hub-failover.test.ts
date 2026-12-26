@@ -143,52 +143,6 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
     const alphaId = (await alpha.nodeStatus()).nodeId
     const betaId = (await beta.nodeStatus()).nodeId
 
-    await alpha.call(RPC_METHOD.NODE_MANAGE, {
-      action: 'authorize',
-      nodeId: betaId,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: false,
-        terminalRead: true,
-        terminalControl: true,
-        adminSettings: true,
-        multiHost: false
-      }
-    })
-    await beta.call(RPC_METHOD.NODE_MANAGE, {
-      action: 'authorize',
-      nodeId: alphaId,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: false,
-        terminalRead: true,
-        terminalControl: true,
-        adminSettings: true,
-        multiHost: false
-      }
-    })
-
-    await alpha.call(RPC_METHOD.NODE_MANAGE, { action: 'confirmFullTrust', nodeId: betaId })
-    await beta.call(RPC_METHOD.NODE_MANAGE, { action: 'confirmFullTrust', nodeId: alphaId })
-
     // Wait for both Hub A and Hub B E2EE candidate routes to establish and deduplicate into ONE peer!
     await vi.waitFor(
       async () => {
@@ -419,50 +373,6 @@ it('keeps official cloud relay disabled by default (zero outbound traffic), enab
       await alpha.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
     })
     await pairOff
-    const alphaId = (await alpha.nodeStatus()).nodeId
-    const betaId = (await beta.nodeStatus()).nodeId
-    await alpha.call(RPC_METHOD.NODE_MANAGE, {
-      action: 'authorize',
-      nodeId: betaId,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: false,
-        terminalRead: true,
-        terminalControl: true,
-        adminSettings: true,
-        multiHost: false
-      }
-    })
-    await beta.call(RPC_METHOD.NODE_MANAGE, {
-      action: 'authorize',
-      nodeId: alphaId,
-      grant: 'write',
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: true,
-      delegatedCapCeiling: {
-        workspaceRead: true,
-        agentChat: true,
-        taskRead: true,
-        taskWrite: true,
-        taskExecute: true,
-        approvalStandard: true,
-        approvalHighRisk: false,
-        terminalRead: true,
-        terminalControl: true,
-        adminSettings: true,
-        multiHost: false
-      }
-    })
 
     await vi.waitFor(async () => {
       const peer = (await beta.nodeStatus()).peers[0]!

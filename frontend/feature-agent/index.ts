@@ -14,4 +14,3 @@ export {
   type QuotaHostOption,
   type QuotaMenuProps
 } from './internal/QuotaMenu.js'
-export { ResourceRootsPage } from './internal/ResourceRootsPage.js'

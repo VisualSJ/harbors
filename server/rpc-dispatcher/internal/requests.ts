@@ -1,7 +1,17 @@
 import {
-  createHarborError, createTrace, DENY_ALL_DEVICE_CAPABILITIES, RPC_METHOD, RPC_POLICIES, validateRpcParams,
-  type AuthzContext, type AuthzPort, type DeviceCapability, type DiagnosticsSnapshot,
-  type HarborError, type RpcMethod, type RpcRequest, type RpcResponse, type SecurityAuditPort
+  createHarborError,
+  createTrace,
+  RPC_METHOD,
+  RPC_POLICIES,
+  validateRpcParams,
+  type AuthzContext,
+  type AuthzPort,
+  type DiagnosticsSnapshot,
+  type HarborError,
+  type RpcMethod,
+  type RpcRequest,
+  type RpcResponse,
+  type SecurityAuditPort
 } from '@harbor/contracts'
 import type { RuntimeDiagnostics } from '@harbor/core'
 import { authorizeAction } from '../../auth/index.js'
@@ -9,9 +19,7 @@ import { authorizeAction } from '../../auth/index.js'
 export interface Peer {
   readonly id?: string
   readonly deviceId?: string
-  readonly fullTrust?: boolean
-  readonly multiHost?: boolean
-  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
+  readonly trusted?: boolean
   readonly clientKind?: string
   readonly recheckAuthorization?: (
     action: string,
@@ -31,7 +39,7 @@ export function endpoint(conn: Peer): 'client' | 'device' | 'cli' {
 
 /**
  * Re-verify the caller's live effective permissions at an async commit point (SEC-02).
- * Prevents TOCTOU privilege execution if a device/peer is downgraded or revoked while
+ * Prevents TOCTOU privilege execution if a device/peer is revoked while
  * an async request is awaiting audit persistence or upstream work.
  */
 export function recheckAuthorization(
@@ -55,12 +63,10 @@ export function recheckAuthorization(
     if (options?.securityAudit?.isDeviceRevoked(deviceId)) {
       return createHarborError('UNAUTHORIZED', 'Device authorization revoked')
     }
-    const caps = conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
     const subject: AuthzContext['subject'] = {
       kind: 'remote_device',
       deviceId,
-      fullTrust: conn.fullTrust === true,
-      capabilities: caps
+      trusted: conn.trusted !== false
     }
     const authorize = options?.authz ? (ctx: AuthzContext) => options.authz!.authorize(ctx) : authorizeAction
     const decision = authorize({
@@ -103,9 +109,11 @@ function identifier(params: unknown, name: string) {
 }
 
 function asParamsRecord(params: unknown): Record<string, unknown> | undefined {
-  return params && typeof params === 'object' && !Array.isArray(params)
-    ? (params as Record<string, unknown>)
-    : undefined
+  return valueIsPlainObject(params) ? params : undefined
+}
+
+function valueIsPlainObject(params: unknown): params is Record<string, unknown> {
+  return Boolean(params && typeof params === 'object' && !Array.isArray(params))
 }
 
 export function guardRequests<C extends Peer>(
@@ -127,8 +135,7 @@ export function guardRequests<C extends Peer>(
         ? {
             kind: 'remote_device',
             deviceId: conn.deviceId ?? conn.id ?? 'remote',
-            fullTrust: conn.fullTrust === true,
-            capabilities: conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
+            trusted: conn.trusted !== false
           }
         : {
             kind: 'local_admin',
@@ -157,8 +164,11 @@ export function guardRequests<C extends Peer>(
 
     const trace = createTrace(request.trace)
     const ids = {
-      name: method, rpcId: id, connectionId: conn.id,
-      workspaceId: identifier(params, 'workspaceId'), sessionId: identifier(params, 'sessionId'),
+      name: method,
+      rpcId: id,
+      connectionId: conn.id,
+      workspaceId: identifier(params, 'workspaceId'),
+      sessionId: identifier(params, 'sessionId'),
       approvalId: method === RPC_METHOD.AGENT_APPROVE ? identifier(params, 'requestId') : undefined
     }
     return diagnostics.run(trace, async () => {
@@ -172,15 +182,22 @@ export function guardRequests<C extends Peer>(
           diagnostics.record({ ...ids, source: 'server', target: 'service', phase: 'dispatched' })
           response = await dispatch(conn, request)
         } catch {
-          response = { id, error: policy.readonly
-            ? createHarborError('INTERNAL', 'Request failed')
-            : createHarborError('OUTCOME_UNKNOWN', 'Request outcome unknown. Check current state before retrying.') }
+          response = {
+            id,
+            error: policy.readonly
+              ? createHarborError('INTERNAL', 'Request failed')
+              : createHarborError('OUTCOME_UNKNOWN', 'Request outcome unknown. Check current state before retrying.')
+          }
         }
       }
       const code = response.error?.code
       diagnostics.record({
-        ...ids, source: 'server', target: source, phase: code ? 'failed' : 'completed',
-        durationMs: performance.now() - started, code,
+        ...ids,
+        source: 'server',
+        target: source,
+        phase: code ? 'failed' : 'completed',
+        durationMs: performance.now() - started,
+        code,
         outcome: code === 'OUTCOME_UNKNOWN' ? 'unknown' : code === 'CANCELLED' ? 'cancelled' : code ? 'error' : 'ok'
       })
       return { ...response, trace }

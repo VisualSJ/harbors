@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FULL_DEVICE_CAPABILITIES } from '@harbor/contracts'
 import { expect, it, vi } from 'vitest'
 import { createNodes } from '../../../../server/nodes/index.js'
 import * as peer from '../../../../server/nodes/internal/peer-e2ee.js'
@@ -21,13 +20,11 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     const callbacks = manager.mock.calls[0]![0]
     const id = '1'.repeat(64)
     const key = '2'.repeat(64)
-    callbacks.onAutoPairWithInvite(id, key, 'peer', true)
+    callbacks.onAutoPairWithInvite(id, key, 'peer')
     function newRoute(channelId: string): peer.PeerRouteLink {
       return {
         hubId: 'lan', channelId, peerNodeId: id, peerPublicKey: key,
-        grant: 'write', workbench: true, supportsControl: true, pairingVersion: 3,
-        taskRead: true, taskWrite: true, taskExecute: true, syncTasks: false,
-        delegatedCapCeiling: FULL_DEVICE_CAPABILITIES,
+        workbench: true, supportsControl: true, syncTasks: false,
         isReady: () => true, sendPermissions: () => true, sendStream: () => true,
         sendRelease: () => true, call: async () => ({ result: channelId }),
         close() { callbacks.onRouteClosed(this) }
@@ -49,7 +46,7 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     expect(close).not.toHaveBeenCalled()
 
     const local = { id: 'local', sendEvent: () => true, sendPtyData: () => true }
-    const browser = { ...local, deviceId: 'phone', multiHost: true }
+    const browser = { ...local, deviceId: 'phone' }
     const sync = { op: 'taskSync', versionVector: {} } as const
     for (const nodeId of [id, nodes.nodeStatus().nodeId]) {
       await expect(nodes.request('node.call', { nodeId, input: sync }, local)).rejects.toThrow('仅限内部')
@@ -57,10 +54,11 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     }
     await expect(nodes.callPeer(id, sync)).rejects.toThrow('未开启')
     const task = { op: 'task', command: { action: 'create', fields: { title: 'Test' } } }
-    await expect(nodes.request('node.call', { nodeId: id, input: task }, browser)).rejects.toThrow('远程工作台')
+    await expect(nodes.request('node.call', { nodeId: id, input: task }, browser)).resolves.toBe(true)
     await expect(nodes.request('node.call', { nodeId: id, input: task }, local)).resolves.toBe(true)
     await expect(nodes.request('node.call', { nodeId: id, input: request }, browser)).resolves.toEqual({ result: 'new' })
-    for (const method of ['device.rename', 'node.call']) {
+    await expect(nodes.request('node.call', { nodeId: id, input: { ...request, method: 'device.rename' } }, browser)).resolves.toEqual({ result: 'new' })
+    for (const method of ['daemon.shutdown', 'node.call']) {
       await expect(nodes.request('node.call', { nodeId: id, input: { ...request, method } }, browser)).rejects.toThrow()
     }
 
@@ -71,5 +69,77 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     await nodes.close()
     manager.mockRestore()
     rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+it('seals peer hello as seq 1 before onRouteEstablished callbacks can emit stream frames', async () => {
+  const { generateEd25519KeyPair, nodeIdFromPublicKey } = await import('../../../../contracts/index.js')
+  const kpA = generateEd25519KeyPair()
+  const kpB = generateEd25519KeyPair()
+  const idA = { nodeId: nodeIdFromPublicKey(kpA.publicKey), publicKey: kpA.publicKey, secretKey: kpA.secretKey }
+  const idB = { nodeId: nodeIdFromPublicKey(kpB.publicKey), publicKey: kpB.publicKey, secretKey: kpB.secretKey }
+
+  const streamReceivedByB: unknown[] = []
+  let mgrB!: ReturnType<typeof peer.createPeerHandshakeManager>
+  const mgrA = peer.createPeerHandshakeManager({
+    identity: idA,
+    sendRelay: (hubId, _toId, channelId, payload) => {
+      mgrB.handleRelay(hubId, idA.nodeId, channelId, payload)
+      return true
+    },
+    getKnownPeer: (nid) => (nid === idB.nodeId ? { nodeId: idB.nodeId, publicKey: idB.publicKey, fullTrust: true } : undefined),
+    getLocalPermissions: () => ({ name: 'Alpha', workbench: true, syncTasks: true }),
+    verifyAndConsumeInvite: () => false,
+    onAutoPairWithInvite() {},
+    onQueueSasApproval() {},
+    onRouteEstablished(route) {
+      // Simulate live workbench channel pushing a node.changed stream event synchronously inside onRouteEstablished!
+      route.sendStream('wb-1', { kind: 'node', payload: { type: 'node.changed' } })
+    },
+    onRouteUpdated() {},
+    onRouteClosed() {},
+    onExecuteRequest: async () => ({}),
+    onStreamPacket() {},
+    onReleaseChannel() {}
+  })
+  let routeOnB: peer.PeerRouteLink | undefined
+  mgrB = peer.createPeerHandshakeManager({
+    identity: idB,
+    sendRelay: (hubId, _toId, channelId, payload) => {
+      mgrA.handleRelay(hubId, idB.nodeId, channelId, payload)
+      return true
+    },
+    getKnownPeer: (nid) => (nid === idA.nodeId ? { nodeId: idA.nodeId, publicKey: idA.publicKey, fullTrust: true } : undefined),
+    getLocalPermissions: () => ({ name: 'Beta', workbench: true, syncTasks: true }),
+    verifyAndConsumeInvite: () => false,
+    onAutoPairWithInvite() {},
+    onQueueSasApproval() {},
+    onRouteEstablished(route) {
+      routeOnB = route
+      route.sendStream('wb-2', { kind: 'node', payload: { type: 'node.changed' } })
+    },
+    onRouteUpdated() {},
+    onRouteClosed() {},
+    onExecuteRequest: async () => ({}),
+    onStreamPacket(_peerId, _channel, data) {
+      streamReceivedByB.push(data)
+    },
+    onReleaseChannel() {}
+  })
+
+  try {
+    const establishedA = await mgrA.initiatePeerChannel({
+      hubId: 'hub_a',
+      targetNodeId: idB.nodeId,
+      localName: 'Alpha'
+    })
+    expect(establishedA.isReady()).toBe(true)
+    expect(establishedA.workbench).toBe(true)
+    expect(routeOnB?.isReady()).toBe(true)
+    expect(routeOnB?.workbench).toBe(true)
+    expect(streamReceivedByB).toHaveLength(1)
+  } finally {
+    mgrA.closeAll()
+    mgrB.closeAll()
   }
 })

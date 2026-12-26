@@ -102,7 +102,7 @@ function makeHubStatus(baseMs: number, overrides: Partial<HubStatus> = {}): HubS
   }
 }
 
-it('warns at actual expiry, uses design-system Input with 1..3650 validation, and requires ConfirmDialog before revoking or upgrading an authorized browser', () => {
+it('warns at actual expiry, uses design-system Input with 1..3650 validation, and requires ConfirmDialog before revoking an authorized browser', () => {
   const { container, root } = mountContainer()
   const runManage = vi.fn().mockResolvedValue(true)
   const now = Date.now()
@@ -111,12 +111,10 @@ it('warns at actual expiry, uses design-system Input with 1..3650 validation, an
     devices: [
       {
         deviceId,
-        name: 'Old Phone',
+        name: 'Personal Phone',
         hubName: 'LAN',
-        fullTrust: false,
         approvedAtMs: now,
-        expiresAtMs: now + 86_400_000,
-        maxExpiresAtMs: now + 90 * 86_400_000
+        expiresAtMs: now + 86_400_000
       }
     ]
   })
@@ -147,33 +145,14 @@ it('warns at actual expiry, uses design-system Input with 1..3650 validation, an
     act(() => setReactInput(expiryInput, '30'))
     expect(container.querySelector('[data-testid="device-expiry-error"]')).toBeNull()
 
-    // Upgrading legacy browser requires ConfirmDialog
-    const trustBtn = container.querySelectorAll('button')[1]!
-    act(() => trustBtn.click())
-    expect(runManage).not.toHaveBeenCalled()
-    const trustDialog = document.querySelector('[role="dialog"]')!
-    expect(trustDialog.textContent).toContain('Old Phone')
-    act(() =>
-      Array.from(trustDialog.querySelectorAll('button'))
-        .find((b) => b.textContent === trustBtn.textContent)!
-        .click()
-    )
-    expect(runManage).toHaveBeenCalledWith({
-      action: 'confirmDeviceTrust',
-      deviceId,
-      approvedAtMs: now,
-      fullTrust: true
-    })
-
-    // Revoking authorized browser also requires ConfirmDialog confirmation
-    runManage.mockClear()
+    // Revoking authorized browser requires ConfirmDialog confirmation
     const revokeBtn = container.querySelector<HTMLButtonElement>(
       `[data-testid="revoke-browser-${deviceId}"]`
     )!
     act(() => revokeBtn.click())
     expect(runManage).not.toHaveBeenCalled()
     const revokeDialog = document.querySelector('[role="dialog"]')!
-    expect(revokeDialog.textContent).toContain('Old Phone')
+    expect(revokeDialog.textContent).toContain('Personal Phone')
     act(() =>
       Array.from(revokeDialog.querySelectorAll('button'))
         .find((b) => b.textContent === revokeBtn.textContent)!
@@ -188,7 +167,7 @@ it('warns at actual expiry, uses design-system Input with 1..3650 validation, an
   }
 })
 
-it('requires an explicit full-trust decision for a browser pairing and validates SAS expiry days with design-system Input', () => {
+it('approves SAS browser pairing directly without legacy capability flags and validates SAS expiry days with design-system Input', () => {
   const { container, root } = mountContainer()
   const runManage = vi.fn().mockResolvedValue(true)
   const now = Date.now()
@@ -243,8 +222,7 @@ it('requires an explicit full-trust decision for a browser pairing and validates
     expect(runManage).toHaveBeenCalledWith({
       action: 'decidePairing',
       requestId: 'req-1',
-      allow: true,
-      fullTrust: true
+      allow: true
     })
   } finally {
     act(() => root.unmount())
@@ -602,7 +580,7 @@ describe('Invite countdown, expiration, and activeInvite handling across AccessS
 
     // --- NodePanel invite countdown, <15s refresh-copy, and expiration ---
     const nodeStatus: NodeStatus = {
-      pairingVersion: 2,
+      pairingVersion: 3,
       enabled: true,
       discovery: false,
       nodeId: 'a'.repeat(64),

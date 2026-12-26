@@ -89,14 +89,9 @@ function formatHubStatus(status: HubStatus): string {
     }
   }
   if (status.devices.length > 0) {
-    const nowMs = status.serverTimeMs ?? Date.now()
     lines.push(`  authorized browsers (${status.devices.length}):`)
     for (const d of status.devices) {
-      const graceNote =
-        d.graceExpiresAtMs !== undefined
-          ? ` [grace · ${Math.max(0, Math.ceil((d.graceExpiresAtMs - nowMs) / 86_400_000))}d left]`
-          : ''
-      lines.push(`    - ${d.deviceId.slice(0, 12)}  ${d.name} (${d.hubName})${d.multiHost ? ' [multi-host]' : ''}${graceNote}`)
+      lines.push(`    - ${d.deviceId.slice(0, 12)}  ${d.name} (${d.hubName})`)
     }
   }
   return lines.join('\n')
@@ -266,20 +261,19 @@ export async function runHubCommand(input: HubCommandInput): Promise<HubCommandR
         const requestId = input.positionals[0]?.trim()
         const allow = input.flags.allow === true
         const deny = input.flags.deny === true
-        if (!requestId || allow === deny || allow !== (input.flags['full-trust'] === true)) {
+        if (!requestId || allow === deny) {
           return {
             exitCode: 2,
             error: createHarborError(
               'INVALID_ARGUMENT',
-              'Usage: harbor hub decide <requestId> <--allow --full-trust|--deny>. Full trust grants control of this computer, commands, settings and new devices. Verify the SAS first.'
+              'Usage: harbor hub decide <requestId> <--allow|--deny>. Allowing grants control of this computer, commands, settings and new devices. Verify the SAS first.'
             )
           }
         }
         const res = await rpc.call<HubStatus>(RPC_METHOD.HUB_MANAGE, {
           action: 'decidePairing',
           requestId,
-          allow,
-          ...(allow ? { fullTrust: true } : {})
+          allow
         })
         if (!res.ok) return { exitCode: 1, error: res.error }
         return { exitCode: 0, data: res.value, text: formatHubStatus(res.value) }

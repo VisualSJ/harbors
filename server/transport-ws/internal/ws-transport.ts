@@ -14,11 +14,11 @@ import {
   createHarborError,
   createProtocolCompatError,
   decodeJsonPayload,
-  DENY_ALL_DEVICE_CAPABILITIES,
   err,
   FRAME_KIND,
   FrameDecoder,
   HelloParamsSchema,
+  isSensitiveResourcePath,
   MAX_FRAME_PAYLOAD_BYTES,
   negotiateProtocol,
   normalizeBuildId,
@@ -31,7 +31,6 @@ import {
   SERVER_CAPABILITIES,
   type CompatSecurityFloor,
   type CompatStep,
-  type DeviceCapability,
   type Result,
   type RpcResponse,
   type SecurityAuditPort,
@@ -52,6 +51,7 @@ export interface WsTransportOptions {
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
   readonly localResourceAction?: (query: {sessionId: string; turnId: string; path: string; parent?: string}, action: 'open' | 'reveal') => Promise<void>
   readonly getLocalImageRoots?: () => readonly string[]
+  readonly harborHome?: string
   readonly host?: string
   readonly port?: number
   readonly allowedOrigins?: readonly string[]
@@ -183,7 +183,8 @@ async function handleLocalMediaHttpRequest(
   res: ServerResponse,
   expectedToken: string,
   getLocalImageRoots?: () => readonly string[],
-  securityAudit?: SecurityAuditPort
+  securityAudit?: SecurityAuditPort,
+  harborHome?: string
 ): Promise<void> {
   const corsHeaders = buildCorsHeaders(req)
   const auditDeny = (denialReason: string, status: number, requestedPath?: string): void => {
@@ -271,6 +272,14 @@ async function handleLocalMediaHttpRequest(
     return
   }
 
+  const sensitiveOpts = harborHome ? { harborHome } : undefined
+  if (isSensitiveResourcePath(filePath, sensitiveOpts)) {
+    auditDeny('Sensitive file is protected by security policy', 403, filePath)
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Sensitive file is protected by security policy')
+    return
+  }
+
   const allowedRoots = await resolveAllowedRoots(getLocalImageRoots)
   if (allowedRoots.length === 0) {
     auditDeny('Image path is outside allowed directories', 403, filePath)
@@ -315,6 +324,13 @@ async function handleLocalMediaHttpRequest(
     auditDeny('Canonical image path is outside allowed directories', 403, canonicalFilePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image path is outside allowed directories')
+    return
+  }
+
+  if (isSensitiveResourcePath(canonicalFilePath, sensitiveOpts)) {
+    auditDeny('Canonical sensitive file is protected by security policy', 403, canonicalFilePath)
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Sensitive file is protected by security policy')
     return
   }
 
@@ -562,7 +578,8 @@ export async function startWsTransport(
       res,
       options.token,
       options.getLocalImageRoots,
-      options.securityAudit
+      options.securityAudit,
+      options.harborHome
     )
   })
   const listenRes = await new Promise<Result<AddressInfo>>((resolveListen) => {
@@ -641,9 +658,6 @@ export function bindWsConnection(
   options: WsTransportOptions,
   device?: {
     readonly id: string
-    readonly multiHost?: boolean
-    readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
-    readonly liveCapabilities?: () => Partial<Record<DeviceCapability, boolean>> | undefined
     authorized(): boolean
   }
 ): void {
@@ -882,29 +896,24 @@ export function bindWsConnection(
       clearTimeout(authTimer)
 
       const baseSender = frameSender(active, bytes => ws.send(bytes))
-      let liveDeviceCapabilities = device?.capabilities
       const conn: WsTransportConnection = {
         id: `ws_${randomUUID()}`,
         transport: 'ws',
         clientKind: device ? 'remote' : parsedHello.data.clientKind,
         deviceId: device?.id,
-        multiHost: device?.multiHost,
-        get deviceCapabilities() {
-          return device ? (device.liveCapabilities?.() ?? liveDeviceCapabilities) : undefined
-        },
         ...(device
           ? {
+              get trusted() {
+                return ws.readyState === WebSocket.OPEN && device.authorized()
+              },
               recheckAuthorization() {
                 if (ws.readyState !== WebSocket.OPEN) {
                   return createHarborError('UNAUTHORIZED', 'Device connection closed')
                 }
                 if (!device.authorized()) {
-                  liveDeviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
                   ws.close(4003, 'Device authorization expired or revoked')
                   return createHarborError('UNAUTHORIZED', 'Device authorization expired or revoked')
                 }
-                const refreshed = device.liveCapabilities?.()
-                if (refreshed) liveDeviceCapabilities = refreshed
                 return undefined
               }
             }

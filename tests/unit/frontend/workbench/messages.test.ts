@@ -18,7 +18,7 @@ const chat = plugin('chat', {
   panels: [panel('chat', 'structured')], requests: ['diff.open'], subscribes: ['diff.opened']
 })
 const developer = plugin('developer', {
-  panels: [panel('developer', 'workbench')], localOnly: true, inspect: true
+  panels: [panel('developer', 'workbench')], inspect: true
 })
 const diff = plugin('diff', {
   panels: [panel('diff', 'workspace')],
@@ -35,7 +35,7 @@ const diff = plugin('diff', {
 function setup(provider = diff, diagnostics = new DiagnosticBuffer()) {
   const observe = vi.fn()
   const host = new WorkbenchHost(observe)
-  host.configure(true, diagnostics)
+  host.configure(diagnostics)
   const stopChat = host.start(chat)!
   const stopDiff = host.start(provider)!
   host.sync('boot-a', resources)
@@ -245,11 +245,9 @@ it('fails closed on load error and never publishes success for failed or closed 
   expect(event).not.toHaveBeenCalled()
 })
 
-it('exposes only local, bounded inspection metadata even without projects, and revokes stale handles', async () => {
+it('exposes bounded inspection metadata only to workbench inspect panels even without projects, and revokes stale handles', async () => {
   const host = new WorkbenchHost(vi.fn())
-  expect(host.start(developer)).toBeUndefined()
-  host.configure(true)
-  expect(host.start({ ...developer, localOnly: false })).toBeUndefined()
+  expect(host.start({ ...developer, panels: [panel('bad-dev', 'structured')] })).toBeUndefined()
   host.start(developer)
   host.start(chat)
   host.sync('boot', [])
@@ -273,9 +271,8 @@ it('exposes only local, bounded inspection metadata even without projects, and r
   unsubscribe()
   expect(inspect().plugins.map(p => p.id)).not.toContain('watcher')
   expect(inspect().panels[1]!.subscriptions).toBe(0)
-  host.configure(false)
+  host.sync(null, [])
   expect(() => inspect()).toThrow('FORBIDDEN')
-  expect(host.getSnapshot().instances.map(i => i.id)).toEqual([chatId])
 })
 
 it('does not let failed diagnostics block requests', async () => {
@@ -358,7 +355,7 @@ it('redacts raw errors in the default observer, including async cleanup failures
     const stop = host.start(plugin('private-plugin', { activate({ onDispose }) {
       onDispose(async () => { throw Error('secret cleanup payload') })
     } }))!
-    host.start(developer)
+    host.start({ ...developer, panels: [panel('bad-dev', 'structured')] })
     stop()
     await Promise.resolve()
     expect(log.mock.calls).toEqual([['Workbench', 'register', 'UNAUTHORIZED'], ['Workbench', 'dispose', 'INTERNAL']])

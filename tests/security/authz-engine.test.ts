@@ -5,38 +5,26 @@ import {
   COMPAT_PROTOCOL_VERSION,
   COMPOSITE_RPC_METHODS,
   computeE2eeTranscriptHash,
-  computeEffectiveCapabilities,
   createE2eeChannel,
-  DEFAULT_DEVICE_CAPABILITIES,
-  DENY_ALL_DEVICE_CAPABILITIES,
   deriveE2eeSessionKeys,
-  DEVICE_CAPABILITIES,
-  DeviceCapabilitiesSchema,
   encodeFrame,
   encodeJsonFrame,
   encodePtyWritePayload,
   FRAME_KIND,
-  FULL_DEVICE_CAPABILITIES,
   generateEd25519KeyPair,
   generateX25519KeyPair,
-  intersectDeviceCapabilities,
   nodeIdFromPublicKey,
   NON_RPC_AUTHZ_ACTIONS,
   PROTOCOL_VERSION,
   randomHex,
-  READ_ONLY_DEVICE_CAPABILITIES,
   resolveCompositeSubAction,
   RPC_METHOD,
   signE2eeTranscript,
-  type DeviceCapabilities,
-  type DeviceCapability,
-  type HubEnvelopePayload,
-  type PeerEffectiveGrant
+  type HubEnvelopePayload
 } from '@harbor/contracts'
 import { RuntimeDiagnostics, type ChatAttachmentStore } from '@harbor/core'
 import {
   authorizeAction,
-  checkDangerousBypassSwitch,
   createDefaultAuthzPort,
   createDeviceRegistry
 } from '../../server/auth/index.js'
@@ -48,256 +36,226 @@ import {
 import { guardRequests } from '../../server/rpc-dispatcher/internal/requests.js'
 import type { DispatcherTransportHandler } from '../../server/rpc-dispatcher/index.js'
 
-function onlyCap(cap: DeviceCapability): DeviceCapabilities {
-  return { ...DENY_ALL_DEVICE_CAPABILITIES, [cap]: true }
-}
+describe('ADR-0021 unified personal-workbench authz engine: subjects & redlines', () => {
+  it('enforces local_admin access while strictly confining clientKind === "hook" to agent.hook', () => {
+    const localFrontend = { kind: 'local_admin' as const, clientKind: 'frontend' as const }
+    expect(authorizeAction({ subject: localFrontend, action: RPC_METHOD.WORKSPACE_LIST }).allowed).toBe(true)
+    expect(authorizeAction({ subject: localFrontend, action: RPC_METHOD.DAEMON_SHUTDOWN }).allowed).toBe(true)
+    expect(authorizeAction({ subject: localFrontend, action: NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE }).allowed).toBe(true)
 
-function remoteWith(caps: Partial<DeviceCapabilities> | null) {
-  return {
-    kind: 'remote_device' as const,
-    deviceId: 'dev-test-1',
-    capabilities: caps
-  }
-}
-
-describe('M2.1 unified authz contracts and presets', () => {
-  it('defines exactly 11 atomic capabilities and validates strict presets', () => {
-    expect(DEVICE_CAPABILITIES).toEqual([
-      'workspaceRead',
-      'agentChat',
-      'taskRead',
-      'taskWrite',
-      'taskExecute',
-      'approvalStandard',
-      'approvalHighRisk',
-      'terminalRead',
-      'terminalControl',
-      'adminSettings',
-      'multiHost'
-    ])
-    expect(DeviceCapabilitiesSchema.parse(DEFAULT_DEVICE_CAPABILITIES)).toEqual({
-      workspaceRead: true,
-      agentChat: true,
-      taskRead: true,
-      taskWrite: true,
-      taskExecute: false,
-      approvalStandard: true,
-      approvalHighRisk: false,
-      terminalRead: false,
-      terminalControl: false,
-      adminSettings: false,
-      multiHost: false
-    })
-    expect(DeviceCapabilitiesSchema.parse(READ_ONLY_DEVICE_CAPABILITIES)).toEqual({
-      ...DENY_ALL_DEVICE_CAPABILITIES,
-      workspaceRead: true,
-      taskRead: true
-    })
-  })
-
-  it('intersects capabilities monotonically and treats missing/undefined as false', () => {
-    const partialA: Partial<DeviceCapabilities> = { workspaceRead: true, taskWrite: true, multiHost: true }
-    const partialB: Partial<DeviceCapabilities> = { workspaceRead: true, agentChat: true }
-    expect(intersectDeviceCapabilities(partialA, partialB)).toEqual({
-      ...DENY_ALL_DEVICE_CAPABILITIES,
-      workspaceRead: true
-    })
-    expect(intersectDeviceCapabilities(FULL_DEVICE_CAPABILITIES, undefined)).toEqual(
-      DENY_ALL_DEVICE_CAPABILITIES
-    )
-    expect(intersectDeviceCapabilities(null, FULL_DEVICE_CAPABILITIES)).toEqual(
-      DENY_ALL_DEVICE_CAPABILITIES
-    )
-  })
-
-  it('computes 4-layer intersection strictly fail-closed when any layer is missing', () => {
-    const allLayers = {
-      deviceGrant: FULL_DEVICE_CAPABILITIES,
-      sourceForwardPolicy: { ...DEFAULT_DEVICE_CAPABILITIES, taskExecute: true },
-      targetPeerGrant: { ...DEFAULT_DEVICE_CAPABILITIES, taskWrite: false, taskExecute: true },
-      targetResourcePolicy: FULL_DEVICE_CAPABILITIES
+    // Redline 2: clientKind === 'hook' can ONLY call agent.hook!
+    const hookSubject = { kind: 'local_admin' as const, clientKind: 'hook' as const }
+    expect(authorizeAction({ subject: hookSubject, action: RPC_METHOD.AGENT_HOOK }).allowed).toBe(true)
+    for (const forbidden of [
+      RPC_METHOD.WORKSPACE_LIST,
+      RPC_METHOD.AGENT_SEND_TURN,
+      RPC_METHOD.AGENT_APPROVE,
+      RPC_METHOD.SETTINGS_SAVE,
+      RPC_METHOD.DAEMON_SHUTDOWN,
+      NON_RPC_AUTHZ_ACTIONS.PTY_WRITE,
+      NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE
+    ]) {
+      expect(authorizeAction({ subject: hookSubject, action: forbidden })).toMatchObject({
+        allowed: false,
+        code: 'LOCAL_ONLY'
+      })
     }
-    const eff = computeEffectiveCapabilities(allLayers)
-    expect(eff.workspaceRead).toBe(true)
-    expect(eff.agentChat).toBe(true)
-    expect(eff.taskExecute).toBe(true)
-    expect(eff.taskWrite).toBe(false)
-    expect(eff.adminSettings).toBe(false)
-    expect(eff.terminalControl).toBe(false)
+  })
 
-    // Missing ANY single layer => all false (fail-closed, denies all writes)
-    expect(computeEffectiveCapabilities({ ...allLayers, deviceGrant: undefined })).toEqual(
-      DENY_ALL_DEVICE_CAPABILITIES
-    )
-    expect(computeEffectiveCapabilities({ ...allLayers, sourceForwardPolicy: undefined })).toEqual(
-      DENY_ALL_DEVICE_CAPABILITIES
-    )
-    expect(computeEffectiveCapabilities({ ...allLayers, targetPeerGrant: undefined })).toEqual(
-      DENY_ALL_DEVICE_CAPABILITIES
-    )
-    expect(computeEffectiveCapabilities({ ...allLayers, targetResourcePolicy: undefined })).toEqual(
-      DENY_ALL_DEVICE_CAPABILITIES
-    )
+  it('enforces managed_agent isolation against self-approval, global settings/plugins/hub/daemon, and leaf worker spawning', () => {
+    const managedBot = {
+      kind: 'managed_agent' as const,
+      sessionId: 'sess_bot_1',
+      botId: 'bot_1',
+      isGenuineBotCaller: true
+    }
+    const managedLeaf = {
+      kind: 'managed_agent' as const,
+      sessionId: 'sess_worker_1',
+      workerOwner: 'bot_1',
+      isLeafWorker: true
+    }
+
+    // Permitted personal read / delegation sub-actions
+    expect(authorizeAction({ subject: managedBot, action: RPC_METHOD.WORKSPACE_LIST }).allowed).toBe(true)
+    expect(authorizeAction({ subject: managedBot, action: RPC_METHOD.AGENT_CATALOG }).allowed).toBe(true)
+    expect(
+      authorizeAction({ subject: managedBot, action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'list' } }).allowed
+    ).toBe(true)
+    expect(authorizeAction({ subject: managedBot, action: RPC_METHOD.TASK_LIST }).allowed).toBe(true)
+    expect(authorizeAction({ subject: managedBot, action: RPC_METHOD.WORKER_START }).allowed).toBe(true)
+    expect(authorizeAction({ subject: managedLeaf, action: RPC_METHOD.WORKER_START }).allowed).toBe(false)
+    expect(authorizeAction({ subject: managedLeaf, action: RPC_METHOD.TERMINAL_CREATE }).allowed).toBe(false)
+    expect(authorizeAction({ subject: managedLeaf, action: RPC_METHOD.WORKSPACE_REMOVE }).allowed).toBe(false)
+
+    // Redline 1: Even genuine Bot managed agents MUST NOT self-approve, mutate global/bot settings/plugins/hub/daemon, or request bypass
+    const blocked: ReadonlyArray<{ action: string; params?: Record<string, unknown> }> = [
+      { action: RPC_METHOD.AGENT_APPROVE, params: { sessionId: 'sess_bot_1', requestId: 'r1', decision: 'allow' } },
+      { action: RPC_METHOD.SETTINGS_SAVE, params: { scope: 'global', id: '', values: { safetyMode: 'bypass' } } },
+      { action: RPC_METHOD.AGENT_SET_CONFIG, params: { sessionId: 'sess_bot_1', configId: 'mode', value: 'bypass' } },
+      { action: RPC_METHOD.AGENT_CREATE, params: { safetyMode: 'bypass' } },
+      { action: RPC_METHOD.BOT_CREATE },
+      { action: RPC_METHOD.BOT_UPDATE },
+      { action: RPC_METHOD.BOT_REMOVE },
+      { action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'reload' } },
+      { action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'installLink' } },
+      { action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'uninstall' } },
+      { action: RPC_METHOD.HUB_MANAGE, params: { action: 'setLan', enabled: true } },
+      { action: RPC_METHOD.NODE_MANAGE, params: { action: 'revoke', nodeId: 'a'.repeat(64) } },
+      { action: RPC_METHOD.DAEMON_SHUTDOWN },
+      { action: RPC_METHOD.TASK_CHANGE, params: { action: 'delete', id: 't1' } },
+      { action: RPC_METHOD.TASK_CHANGE, params: { action: 'complete', id: 't1' } },
+      { action: NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE }
+    ]
+    for (const tc of blocked) {
+      const res = authorizeAction({ subject: managedBot, action: tc.action, params: tc.params })
+      expect(res.allowed, `Expected managed_agent denied on ${tc.action}`).toBe(false)
+    }
+  })
+
+  it('grants paired personal remote_device full workbench access while blocking local_only actions and untrusted devices', () => {
+    const pairedDevice = { kind: 'remote_device' as const, deviceId: 'dev-paired', trusted: true }
+    const untrustedDevice = { kind: 'remote_device' as const, deviceId: 'dev-revoked', trusted: false }
+
+    for (const allowed of [
+      { action: RPC_METHOD.WORKSPACE_LIST },
+      { action: RPC_METHOD.AGENT_SEND_TURN },
+      { action: RPC_METHOD.AGENT_APPROVE, params: { decision: 'allow' } },
+      { action: RPC_METHOD.AGENT_CREATE, params: { safetyMode: 'bypass' } },
+      { action: RPC_METHOD.AGENT_SET_CONFIG, params: { configId: 'mode', value: 'bypass' } },
+      { action: RPC_METHOD.SETTINGS_SAVE, params: { values: { safetyMode: 'bypass' } } },
+      { action: RPC_METHOD.BOT_UPDATE, params: { safetyMode: 'bypass' } },
+      { action: RPC_METHOD.HUB_MANAGE, params: { action: 'createInvite' } },
+      { action: RPC_METHOD.NODE_STATUS },
+      { action: RPC_METHOD.NODE_CALL, params: { input: { op: 'workbench' } } },
+      { action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'installLink' } },
+      { action: RPC_METHOD.TERMINAL_CREATE },
+      { action: NON_RPC_AUTHZ_ACTIONS.PTY_WRITE },
+      { action: NON_RPC_AUTHZ_ACTIONS.ATTACHMENT_UPLOAD }
+    ]) {
+      expect(
+        authorizeAction({ subject: pairedDevice, action: allowed.action, params: allowed.params }),
+        `Expected paired remote_device allowed on ${allowed.action}`
+      ).toMatchObject({ allowed: true, code: 'ALLOWED' })
+
+      expect(
+        authorizeAction({ subject: untrustedDevice, action: allowed.action, params: allowed.params }),
+        `Expected untrusted remote_device denied on ${allowed.action}`
+      ).toMatchObject({ allowed: false, code: 'DEVICE_DENIED' })
+    }
+
+    // Local-OS / loopback-only endpoints remain local_only
+    for (const localOnly of [
+      RPC_METHOD.AGENT_HOOK,
+      RPC_METHOD.DAEMON_SHUTDOWN,
+      NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE
+    ]) {
+      expect(authorizeAction({ subject: pairedDevice, action: localOnly })).toMatchObject({
+        allowed: false,
+        code: 'LOCAL_ONLY'
+      })
+    }
+  })
+
+  it('grants paired personal peer_node direct workbench access, blocks multi-hop node.call, and gates taskSync by syncTasks', () => {
+    const pairedPeer = { kind: 'peer_node' as const, nodeId: 'peer-1', trusted: true, syncTasks: false }
+    const syncPeer = { kind: 'peer_node' as const, nodeId: 'peer-2', trusted: true, syncTasks: true }
+    const pausedPeer = { kind: 'peer_node' as const, nodeId: 'peer-3', trusted: false, syncTasks: true }
+
+    expect(authorizeAction({ subject: pairedPeer, action: RPC_METHOD.AGENT_SEND_TURN }).allowed).toBe(true)
+    expect(
+      authorizeAction({
+        subject: pairedPeer,
+        action: RPC_METHOD.AGENT_SET_CONFIG,
+        params: { configId: 'mode', value: 'bypass' }
+      }).allowed
+    ).toBe(true)
+    expect(authorizeAction({ subject: pausedPeer, action: RPC_METHOD.WORKSPACE_LIST })).toMatchObject({
+      allowed: false,
+      code: 'PEER_DENIED'
+    })
+
+    // Transitive multi-hop node.call is forbidden on inbound peer links
+    for (const op of ['list', 'send', 'delegate', 'task', 'workbench'] as const) {
+      expect(
+        authorizeAction({
+          subject: syncPeer,
+          action: RPC_METHOD.NODE_CALL,
+          params: { input: { op } }
+        })
+      ).toMatchObject({ allowed: false, code: 'PEER_DENIED' })
+    }
+
+    // Bilateral taskSync requires syncTasks=true AND trusted=true
+    expect(
+      authorizeAction({
+        subject: pairedPeer,
+        action: RPC_METHOD.NODE_CALL,
+        params: { input: { op: 'taskSync' } }
+      })
+    ).toMatchObject({ allowed: false, code: 'PEER_DENIED' })
+    expect(
+      authorizeAction({
+        subject: syncPeer,
+        action: RPC_METHOD.NODE_CALL,
+        params: { input: { op: 'taskSync' } }
+      }).allowed
+    ).toBe(true)
+    expect(
+      authorizeAction({
+        subject: pausedPeer,
+        action: RPC_METHOD.NODE_CALL,
+        params: { input: { op: 'taskSync' } }
+      })
+    ).toMatchObject({ allowed: false, code: 'PEER_DENIED' })
   })
 })
 
-describe('M2.1 authorizeAction: all 11 atomic device capabilities', () => {
-  const cases: ReadonlyArray<{
-    cap: DeviceCapability
-    action: string
-    params?: Record<string, unknown>
-    resource?: { kind: 'session'; approvalRisk?: 'standard' | 'high' }
-    alsoClear?: readonly DeviceCapability[]
-  }> = [
-    { cap: 'workspaceRead', action: RPC_METHOD.WORKSPACE_LIST },
-    { cap: 'agentChat', action: RPC_METHOD.AGENT_SEND_TURN },
-    { cap: 'taskRead', action: RPC_METHOD.TASK_LIST },
-    { cap: 'taskWrite', action: RPC_METHOD.TASK_CHANGE, params: { action: 'edit' } },
-    { cap: 'taskExecute', action: RPC_METHOD.TASK_CHANGE, params: { action: 'runNow' } },
-    {
-      cap: 'approvalStandard',
-      action: RPC_METHOD.AGENT_APPROVE,
-      params: { decision: 'allow' },
-      resource: { kind: 'session', approvalRisk: 'standard' }
-    },
-    {
-      cap: 'approvalHighRisk',
-      action: RPC_METHOD.AGENT_APPROVE,
-      params: { decision: 'allow' },
-      resource: { kind: 'session', approvalRisk: 'high' }
-    },
-    { cap: 'terminalRead', action: RPC_METHOD.TERMINAL_ATTACH, alsoClear: ['terminalControl'] },
-    { cap: 'terminalControl', action: RPC_METHOD.TERMINAL_CREATE },
-    { cap: 'adminSettings', action: RPC_METHOD.SETTINGS_SAVE, params: { values: { safetyMode: 'default' } } },
-    { cap: 'multiHost', action: RPC_METHOD.NODE_STATUS }
-  ]
-
-  for (const tc of cases) {
-    it(`allows ${tc.action} with ${tc.cap}=true and denies with ${tc.cap}=false`, () => {
-      const allowed = authorizeAction({
-        subject: remoteWith(onlyCap(tc.cap)),
-        action: tc.action,
-        params: tc.params,
-        resource: tc.resource
-      })
-      expect(allowed.allowed).toBe(true)
-      expect(allowed.code).toBe('ALLOWED')
-
-      const deniedCaps: DeviceCapabilities = { ...FULL_DEVICE_CAPABILITIES, [tc.cap]: false }
-      for (const extra of tc.alsoClear ?? []) {
-        (deniedCaps as Record<DeviceCapability, boolean>)[extra] = false
-      }
-      const denied = authorizeAction({
-        subject: remoteWith(deniedCaps),
-        action: tc.action,
-        params: tc.params,
-        resource: tc.resource
-      })
-      expect(denied.allowed).toBe(false)
-      expect(denied.requiredCapability).toBe(tc.cap)
-    })
-  }
-})
-
-describe('M2.1 composite RPC sub-action resolution and authorization', () => {
-  it('covers all 6 composite RPC methods and returns null on unknown sub-actions', () => {
+describe('Composite RPC sub-action resolution and non-RPC coverage', () => {
+  it('covers all 6 composite RPC methods and fails closed with POLICY_MISSING on unknown methods or sub-actions', () => {
     expect(COMPOSITE_RPC_METHODS).toHaveLength(6)
 
-    // 1. task.change
-    expect(resolveCompositeSubAction(RPC_METHOD.TASK_CHANGE, { action: 'comment' })?.rule.capability).toBe('taskWrite')
-    expect(resolveCompositeSubAction(RPC_METHOD.TASK_CHANGE, { action: 'runNow' })?.rule.capability).toBe('taskExecute')
-    expect(resolveCompositeSubAction(RPC_METHOD.TASK_CHANGE, { action: 'confirmMissedRun' })?.rule.capability).toBe('taskExecute')
+    expect(resolveCompositeSubAction(RPC_METHOD.TASK_CHANGE, { action: 'comment' })?.rule.access).toBe('personal')
+    expect(resolveCompositeSubAction(RPC_METHOD.TASK_CHANGE, { action: 'runNow' })?.rule.access).toBe('personal')
     expect(resolveCompositeSubAction(RPC_METHOD.TASK_CHANGE, { action: 'unknownOp' })).toBeNull()
 
-    // 2. memory.manage
-    expect(resolveCompositeSubAction(RPC_METHOD.MEMORY, { action: 'read' })?.rule.capability).toBe('workspaceRead')
-    expect(resolveCompositeSubAction(RPC_METHOD.MEMORY, { action: 'search' })?.rule.capability).toBe('workspaceRead')
-    expect(resolveCompositeSubAction(RPC_METHOD.MEMORY, { action: 'save' })?.rule.capability).toBe('adminSettings')
-    expect(resolveCompositeSubAction(RPC_METHOD.MEMORY, { action: 'delete' })?.rule.capability).toBe('adminSettings')
+    expect(resolveCompositeSubAction(RPC_METHOD.MEMORY, { action: 'read' })?.rule.isWrite).toBe(false)
+    expect(resolveCompositeSubAction(RPC_METHOD.MEMORY, { action: 'save' })?.rule.isWrite).toBe(true)
     expect(resolveCompositeSubAction(RPC_METHOD.MEMORY, { action: 'purge' })).toBeNull()
 
-    // 3. agent.create
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_CREATE, {})?.subAction).toBe('standard')
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_CREATE, { sideOfSessionId: 's1' })?.subAction).toBe('side')
-    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_CREATE, { createdByBotId: 'b1' })?.rule.capability).toBe('taskExecute')
-    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_CREATE, { safetyMode: 'bypass' })?.rule.requestsBypass).toBe(true)
+    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_CREATE, { createdByBotId: 'b1' })?.subAction).toBe('worker')
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_CREATE, { safetyMode: 'godmode' })).toBeNull()
 
-    // 4. agent.setConfig
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'model', value: 'gpt-5' })?.subAction).toBe('option')
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'mode', value: 'plan' })?.subAction).toBe('mode')
-    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'mode', value: 'bypass' })?.rule.requestsBypass).toBe(true)
+    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'mode', value: 'bypass' })?.subAction).toBe('bypass')
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'mode', value: 'invalid' })).toBeNull()
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_SET_CONFIG, { configId: 'shell_escape', value: '1' })).toBeNull()
 
-    // 5. node.call
-    expect(resolveCompositeSubAction(RPC_METHOD.NODE_CALL, { input: { op: 'list' } })?.rule.allOfCapabilities).toEqual(['multiHost', 'workspaceRead'])
-    expect(resolveCompositeSubAction(RPC_METHOD.NODE_CALL, { input: { op: 'send' } })?.rule.allOfCapabilities).toEqual(['multiHost', 'agentChat'])
-    expect(resolveCompositeSubAction(RPC_METHOD.NODE_CALL, { input: { op: 'delegate' } })?.rule.allOfCapabilities).toEqual(['multiHost', 'taskExecute'])
+    expect(resolveCompositeSubAction(RPC_METHOD.NODE_CALL, { input: { op: 'workbench' } })?.rule.access).toBe('personal')
     expect(resolveCompositeSubAction(RPC_METHOD.NODE_CALL, { input: { op: 'taskSync' } })?.rule.access).toBe('sync_tasks')
-    expect(resolveCompositeSubAction(RPC_METHOD.NODE_CALL, { input: { op: 'task' } })?.rule.allOfCapabilities).toEqual(['multiHost', 'taskWrite'])
-    expect(resolveCompositeSubAction(RPC_METHOD.NODE_CALL, { input: { op: 'workbench' } })?.rule.allOfCapabilities).toEqual(['multiHost'])
     expect(resolveCompositeSubAction(RPC_METHOD.NODE_CALL, { input: { op: 'execShell' } })).toBeNull()
 
-    // 6. agent.plugins
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_PLUGINS, {})?.subAction).toBe('list')
-    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_PLUGINS, { action: 'reload' })?.rule.capability).toBe('adminSettings')
-    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_PLUGINS, { action: 'installLink' })?.rule.access).toBe('local_only')
-    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_PLUGINS, { action: 'uninstall' })?.rule.access).toBe('local_only')
+    expect(resolveCompositeSubAction(RPC_METHOD.AGENT_PLUGINS, { action: 'installLink' })?.rule.access).toBe('personal')
     expect(resolveCompositeSubAction(RPC_METHOD.AGENT_PLUGINS, { action: 'arbitrary' })).toBeNull()
-  })
 
-  it('denies unknown method and unknown sub-action with POLICY_MISSING', () => {
-    const unknownMethod = authorizeAction({
-      subject: remoteWith(FULL_DEVICE_CAPABILITIES),
-      action: 'evil.unregisteredMethod'
+    const pairedDevice = { kind: 'remote_device' as const, deviceId: 'dev-1', trusted: true }
+    expect(authorizeAction({ subject: pairedDevice, action: 'evil.unregisteredMethod' })).toMatchObject({
+      allowed: false,
+      code: 'POLICY_MISSING'
     })
-    expect(unknownMethod).toMatchObject({ allowed: false, code: 'POLICY_MISSING' })
-
-    const unknownSubAction = authorizeAction({
-      subject: remoteWith(FULL_DEVICE_CAPABILITIES),
-      action: RPC_METHOD.TASK_CHANGE,
-      params: { action: 'sudoRun' }
-    })
-    expect(unknownSubAction).toMatchObject({ allowed: false, code: 'POLICY_MISSING' })
-
-    const missingSubAction = authorizeAction({
-      subject: remoteWith(FULL_DEVICE_CAPABILITIES),
-      action: RPC_METHOD.MEMORY,
-      params: {}
-    })
-    expect(missingSubAction).toMatchObject({ allowed: false, code: 'POLICY_MISSING' })
-  })
-
-  it('grants confirmed personal devices management while keeping unknown and peer-only actions closed', () => {
-    const subject = { ...remoteWith(FULL_DEVICE_CAPABILITIES), fullTrust: true }
-    expect(authorizeAction({ subject, action: RPC_METHOD.HUB_MANAGE, params: { action: 'createInvite' } }).allowed).toBe(true)
-    expect(authorizeAction({ subject, action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'uninstall' } }).allowed).toBe(true)
-    expect(authorizeAction({ subject, action: RPC_METHOD.AGENT_SET_CONFIG, params: { configId: 'mode', value: 'bypass' } }).allowed).toBe(true)
-    expect(authorizeAction({ subject, action: 'unknown.unregistered' }).allowed).toBe(false)
-    expect(authorizeAction({ subject: remoteWith(FULL_DEVICE_CAPABILITIES), action: RPC_METHOD.HUB_MANAGE, params: { action: 'createInvite' } }).allowed).toBe(false)
-  })
-
-  it('enforces local_only for agent.plugins installLink/uninstall even with FULL capabilities', () => {
     expect(
-      authorizeAction({
-        subject: remoteWith(FULL_DEVICE_CAPABILITIES),
-        action: RPC_METHOD.AGENT_PLUGINS,
-        params: { action: 'installLink' }
-      })
-    ).toMatchObject({ allowed: false, code: 'LOCAL_ONLY' })
-
-    expect(
-      authorizeAction({
-        subject: remoteWith(FULL_DEVICE_CAPABILITIES),
-        action: RPC_METHOD.AGENT_PLUGINS,
-        params: { action: 'uninstall' }
-      })
-    ).toMatchObject({ allowed: false, code: 'LOCAL_ONLY' })
+      authorizeAction({ subject: pairedDevice, action: RPC_METHOD.TASK_CHANGE, params: { action: 'sudoRun' } })
+    ).toMatchObject({ allowed: false, code: 'POLICY_MISSING' })
+    expect(authorizeAction({ subject: pairedDevice, action: RPC_METHOD.MEMORY, params: {} })).toMatchObject({
+      allowed: false,
+      code: 'POLICY_MISSING'
+    })
   })
-})
 
-describe('M2.1 non-RPC actions authorization', () => {
   it('covers all 9 NON_RPC_AUTHZ_ACTIONS', () => {
     expect(Object.values(NON_RPC_AUTHZ_ACTIONS).sort()).toEqual([
       'attachment.read',
@@ -310,154 +268,24 @@ describe('M2.1 non-RPC actions authorization', () => {
       'pty.read',
       'pty.write'
     ])
-
-    expect(authorizeAction({ subject: remoteWith(onlyCap('agentChat')), action: NON_RPC_AUTHZ_ACTIONS.ATTACHMENT_UPLOAD }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remoteWith(READ_ONLY_DEVICE_CAPABILITIES), action: NON_RPC_AUTHZ_ACTIONS.ATTACHMENT_UPLOAD }).allowed).toBe(false)
-
-    expect(authorizeAction({ subject: remoteWith(onlyCap('workspaceRead')), action: NON_RPC_AUTHZ_ACTIONS.ATTACHMENT_READ }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remoteWith(onlyCap('agentChat')), action: NON_RPC_AUTHZ_ACTIONS.ATTACHMENT_READ }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remoteWith(DENY_ALL_DEVICE_CAPABILITIES), action: NON_RPC_AUTHZ_ACTIONS.ATTACHMENT_READ }).allowed).toBe(false)
-
-    expect(authorizeAction({ subject: remoteWith(onlyCap('terminalRead')), action: NON_RPC_AUTHZ_ACTIONS.PTY_READ }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remoteWith(onlyCap('terminalRead')), action: NON_RPC_AUTHZ_ACTIONS.PTY_FLOW }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remoteWith(onlyCap('terminalRead')), action: NON_RPC_AUTHZ_ACTIONS.PTY_DATA }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remoteWith(onlyCap('terminalRead')), action: NON_RPC_AUTHZ_ACTIONS.PTY_WRITE }).allowed).toBe(false)
-    expect(authorizeAction({ subject: remoteWith(onlyCap('terminalRead')), action: NON_RPC_AUTHZ_ACTIONS.PTY_FENCED_WRITE }).allowed).toBe(false)
-
-    expect(authorizeAction({ subject: remoteWith(onlyCap('terminalControl')), action: NON_RPC_AUTHZ_ACTIONS.PTY_WRITE }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remoteWith(onlyCap('terminalControl')), action: NON_RPC_AUTHZ_ACTIONS.PTY_FENCED_WRITE }).allowed).toBe(true)
-
-    expect(authorizeAction({ subject: remoteWith(onlyCap('workspaceRead')), action: NON_RPC_AUTHZ_ACTIONS.EVENT_SUBSCRIBE }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remoteWith(DENY_ALL_DEVICE_CAPABILITIES), action: NON_RPC_AUTHZ_ACTIONS.EVENT_SUBSCRIBE }).allowed).toBe(false)
-
-    // HTTP local resources are strictly local_only for remote devices
-    expect(authorizeAction({ subject: remoteWith(FULL_DEVICE_CAPABILITIES), action: NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE })).toMatchObject({ allowed: false, code: 'LOCAL_ONLY' })
-
-    // Local admin allowed for HTTP local resources
-    expect(authorizeAction({ subject: { kind: 'local_admin' }, action: NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE }).allowed).toBe(true)
   })
 })
 
-describe('M2.1 bypass safety mode boundaries', () => {
-  it('blocks remote_device from creating, switching, or messaging bypass sessions while allowing view and interrupt', () => {
-    const remote = remoteWith(FULL_DEVICE_CAPABILITIES)
-
-    // Forbidden: create bypass, switch to bypass, sendTurn/queue/worker.send on bypass session
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.AGENT_CREATE, params: { safetyMode: 'bypass' } })).toMatchObject({ allowed: false, code: 'BYPASS_DENIED' })
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.AGENT_SET_CONFIG, params: { configId: 'mode', value: 'bypass' } })).toMatchObject({ allowed: false, code: 'BYPASS_DENIED' })
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.SETTINGS_SAVE, params: { values: { safetyMode: 'bypass' } } })).toMatchObject({ allowed: false, code: 'BYPASS_DENIED' })
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.BOT_UPDATE, params: { safetyMode: 'bypass' } })).toMatchObject({ allowed: false, code: 'BYPASS_DENIED' })
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.AGENT_SEND_TURN, resource: { kind: 'session', safetyMode: 'bypass' } })).toMatchObject({ allowed: false, code: 'BYPASS_DENIED' })
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.AGENT_QUEUE, resource: { kind: 'session', safetyMode: 'bypass' } })).toMatchObject({ allowed: false, code: 'BYPASS_DENIED' })
-
-    // Allowed: view and interrupt bypass session
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.AGENT_HISTORY, resource: { kind: 'session', safetyMode: 'bypass' } }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.SESSION_GET, resource: { kind: 'session', safetyMode: 'bypass' } }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.SESSION_STOP, resource: { kind: 'session', safetyMode: 'bypass' } }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.AGENT_HIBERNATE, resource: { kind: 'session', safetyMode: 'bypass' } }).allowed).toBe(true)
-    expect(authorizeAction({ subject: remote, action: RPC_METHOD.WORKER_STOP, resource: { kind: 'session', safetyMode: 'bypass' } }).allowed).toBe(true)
-  })
-
-  it('requires confirmDangerousBypass for local_admin bypass switch helper', () => {
-    expect(checkDangerousBypassSwitch({ subject: { kind: 'local_admin' }, targetSafetyMode: 'bypass' })).toMatchObject({ allowed: false, code: 'BYPASS_DENIED' })
-    expect(checkDangerousBypassSwitch({ subject: { kind: 'local_admin' }, targetSafetyMode: 'bypass', confirmDangerousBypass: true }).allowed).toBe(true)
-    expect(checkDangerousBypassSwitch({ subject: remoteWith(FULL_DEVICE_CAPABILITIES), targetSafetyMode: 'bypass', confirmDangerousBypass: true })).toMatchObject({ allowed: false, code: 'BYPASS_DENIED' })
-  })
-})
-
-describe('M2.1 peer_node trusted proxy mode and legacy no-escalation', () => {
-  const fullPeerGrant: PeerEffectiveGrant = {
-    grant: 'write',
-    taskRead: true,
-    taskWrite: true,
-    taskExecute: true,
-    syncTasks: true,
-    workbench: true,
-    delegatedCapCeiling: FULL_DEVICE_CAPABILITIES
-  }
-
-  it('conservatively denies peer_node when delegatedCapabilities is missing (legacy pairingVersion 2)', () => {
-    const decision = authorizeAction({
-      subject: {
-        kind: 'peer_node',
-        nodeId: 'peer-legacy-v2',
-        pairingVersion: 2,
-        peerGrant: fullPeerGrant,
-        delegatedCapabilities: undefined,
-        sourceForwardPolicy: FULL_DEVICE_CAPABILITIES,
-        targetResourcePolicy: FULL_DEVICE_CAPABILITIES
-      },
-      action: RPC_METHOD.AGENT_SEND_TURN
-    })
-    expect(decision).toMatchObject({ allowed: false, code: 'PEER_DENIED' })
-  })
-
-  it('enforces targetPeerGrant and targetResourcePolicy as hard upper bounds', () => {
-    const decision = authorizeAction({
-      subject: {
-        kind: 'peer_node',
-        nodeId: 'peer-1',
-        peerGrant: {
-          ...fullPeerGrant,
-          grant: 'read'
-        },
-        delegatedCapabilities: FULL_DEVICE_CAPABILITIES,
-        sourceForwardPolicy: FULL_DEVICE_CAPABILITIES,
-        targetResourcePolicy: FULL_DEVICE_CAPABILITIES
-      },
-      action: RPC_METHOD.AGENT_SEND_TURN
-    })
-    expect(decision.allowed).toBe(false)
-
-    // Transitive multiHost forwarding is always forbidden on inbound peer links
-    const multiHop = authorizeAction({
-      subject: {
-        kind: 'peer_node',
-        nodeId: 'peer-1',
-        peerGrant: fullPeerGrant,
-        delegatedCapabilities: FULL_DEVICE_CAPABILITIES,
-        sourceForwardPolicy: FULL_DEVICE_CAPABILITIES,
-        targetResourcePolicy: FULL_DEVICE_CAPABILITIES
-      },
-      action: RPC_METHOD.NODE_CALL,
-      params: { input: { op: 'send' } }
-    })
-    expect(multiHop).toMatchObject({ allowed: false, code: 'MULTI_HOST_DENIED' })
-  })
-
-  it('allows valid taskSync only when peerGrant.syncTasks is true', () => {
-    expect(
-      authorizeAction({
-        subject: { kind: 'peer_node', nodeId: 'p1', peerGrant: { ...fullPeerGrant, syncTasks: true } },
-        action: RPC_METHOD.NODE_CALL,
-        params: { input: { op: 'taskSync' } }
-      }).allowed
-    ).toBe(true)
-    expect(
-      authorizeAction({
-        subject: { kind: 'peer_node', nodeId: 'p1', peerGrant: { ...fullPeerGrant, syncTasks: false } },
-        action: RPC_METHOD.NODE_CALL,
-        params: { input: { op: 'taskSync' } }
-      })
-    ).toMatchObject({ allowed: false, code: 'PEER_DENIED' })
-  })
-})
-
-describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', () => {
-  it.each([false, true])('browser-e2ee enforces confirmed trust (confirmed=%s)', async (confirmed) => {
+describe('Entrypoint integration: browser-e2ee, requests, node-workbench', () => {
+  it.each([false, true])('browser-e2ee admits only paired devices (paired=%s) and immediately kicks on revoke', async (paired) => {
     const hostKey = generateEd25519KeyPair()
     const deviceKey = generateEd25519KeyPair()
     const hostId = nodeIdFromPublicKey(hostKey.publicKey)
     const deviceId = nodeIdFromPublicKey(deviceKey.publicKey)
     const devices = createDeviceRegistry(':memory:', () => {}, () => {})
-    devices.approvePublicKey({
-      publicKey: deviceKey.publicKey,
-      name: 'Test Phone',
-      hubId: 'lan',
-      hubName: 'LAN',
-      multiHost: false,
-      ...(confirmed ? { fullTrust: true, capabilities: FULL_DEVICE_CAPABILITIES } : {})
-    })
+    if (paired) {
+      devices.approvePublicKey({
+        publicKey: deviceKey.publicKey,
+        name: 'Test Phone',
+        hubId: 'lan',
+        hubName: 'LAN'
+      })
+    }
 
     const onRpcRequest = vi.fn(async (_conn, req) => ({ id: req.id, result: { ok: true } }))
     const onPtyWrite = vi.fn()
@@ -537,7 +365,7 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       signature: signE2eeTranscript('initiator', transcriptHash, deviceKey.secretKey)
     })
 
-    if (!confirmed) {
+    if (!paired) {
       expect(relays.some(({ payload }) => payload.kind === 'e2ee.state' && payload.state === 'unpaired')).toBe(true)
       expect(bridge.onConnect).not.toHaveBeenCalled()
       devices.close()
@@ -555,7 +383,6 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       })
     }
 
-    // Complete HELLO
     sendRpc('h1', RPC_METHOD.HELLO, {
       compatTag: COMPAT_PROTOCOL_TAG,
       protocolVersion: PROTOCOL_VERSION,
@@ -565,16 +392,15 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
     })
     await Promise.resolve()
 
-    // Unknown method must be blocked immediately with UNAUTHORIZED (never reaching bridge.onRpcRequest!)
+    // Unknown method and local_only method must be blocked immediately before reaching bridge.onRpcRequest
     sendRpc('u1', 'security.unknownEvilMethod', {})
-    // M2.3: default device has workspaceRead=true (read allowed) and adminSettings=false / terminalControl=false (write & PTY denied)
+    sendRpc('loc1', RPC_METHOD.DAEMON_SHUTDOWN, {})
+    // Paired personal device RPCs & PTY writes succeed directly
     sendRpc('m1', RPC_METHOD.MEMORY, { action: 'read', bot: 'b1' })
-    sendRpc('m2', RPC_METHOD.MEMORY, { action: 'save', bot: 'b1', text: 'nope' })
+    sendRpc('m2', RPC_METHOD.MEMORY, { action: 'save', bot: 'b1', text: 'note' })
     sendRpc('w1', RPC_METHOD.WORKSPACE_DIRECTORIES, {})
-    // bypass create blocked immediately
     sendRpc('b1', RPC_METHOD.AGENT_CREATE, { safetyMode: 'bypass' })
 
-    // PTY frame blocked because default device lacks terminalControl
     const ptyFrame = encodeFrame(FRAME_KIND.PTY_WRITE, encodePtyWritePayload('term-1', new Uint8Array([65])))
     if (!ptyFrame.ok) throw new Error('pty encode failed')
     const sealedPty = clientChannel.seal(ptyFrame.value)
@@ -585,21 +411,13 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
     })
 
     await vi.waitFor(() => {
-      expect(relays.filter((r) => r.payload.kind === 'e2ee.frame').length).toBeGreaterThanOrEqual(6)
+      expect(relays.filter((r) => r.payload.kind === 'e2ee.frame').length).toBeGreaterThanOrEqual(7)
     })
 
     expect(onRpcRequest.mock.calls.map(([, req]) => req.id)).toEqual(['m1', 'm2', 'w1', 'b1'])
     expect(onPtyWrite).toHaveBeenCalledOnce()
 
-    // A new explicit confirmation is persisted and picked up by an already connected channel.
-    devices.approvePublicKey({
-      publicKey: deviceKey.publicKey, name: 'Test Phone', hubId: 'lan', hubName: 'LAN',
-      fullTrust: true, capabilities: FULL_DEVICE_CAPABILITIES
-    })
-    sendRpc('trusted', RPC_METHOD.HUB_STATUS)
-    await vi.waitFor(() => expect(onRpcRequest.mock.calls.map(([, req]) => req.id)).toContain('trusted'))
-    expect(onRpcRequest.mock.calls.find(([, req]) => req.id === 'trusted')?.[0].fullTrust).toBe(true)
-
+    // Immediate revocation closes channel and blocks further frames
     devices.revoke(deviceId)
     sendRpc('revoked', RPC_METHOD.HUB_STATUS)
     await vi.waitFor(() => expect(relays.some(({ payload }) => payload.kind === 'e2ee.close')).toBe(true))
@@ -607,7 +425,7 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
     devices.close()
   })
 
-  it('requests.ts eliminates split-brain with browser-e2ee for memory.manage and workspace.directories', async () => {
+  it('guardRequests blocks untrusted devices, non-hook calls from hook connections, and restricted managed-agent calls', async () => {
     const diagnostics = new RuntimeDiagnostics()
     const dispatch = vi.fn(async (_conn, req) => ({ id: req.id, result: { ok: true } }))
     const guarded = guardRequests(
@@ -617,20 +435,38 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       createDefaultAuthzPort()
     )
 
-    const legacyRemote = { id: 'r1', deviceId: 'dev1', clientKind: 'remote' }
-    expect((await guarded(legacyRemote, { id: '1', method: RPC_METHOD.MEMORY, params: { bot: 'b1', action: 'read' } })).error?.code).toBe('UNAUTHORIZED')
-    expect((await guarded(legacyRemote, { id: '2', method: RPC_METHOD.WORKSPACE_DIRECTORIES, params: {} })).error?.code).toBe('UNAUTHORIZED')
-    expect((await guarded(legacyRemote, { id: '3', method: 'totally.unknown', params: {} })).error?.code).toBe('NOT_FOUND')
+    const untrustedRemote = { id: 'r1', deviceId: 'dev1', clientKind: 'remote', trusted: false }
+    expect(
+      (await guarded(untrustedRemote, { id: '1', method: RPC_METHOD.MEMORY, params: { bot: 'b1', action: 'read' } }))
+        .error?.code
+    ).toBe('UNAUTHORIZED')
+    expect((await guarded(untrustedRemote, { id: '2', method: 'totally.unknown', params: {} })).error?.code).toBe(
+      'NOT_FOUND'
+    )
 
-    // With explicit capabilities, both honor the 11-cap matrix strictly
-    const capRemote = { id: 'r2', deviceId: 'dev2', clientKind: 'remote', deviceCapabilities: onlyCap('workspaceRead') }
-    expect((await guarded(capRemote, { id: '4', method: RPC_METHOD.MEMORY, params: { bot: 'b1', action: 'read' } })).result).toEqual({ ok: true })
-    expect((await guarded(capRemote, { id: '5', method: RPC_METHOD.MEMORY, params: { bot: 'b1', action: 'save', text: 'x' } })).error?.code).toBe('UNAUTHORIZED')
-    expect((await guarded(capRemote, { id: '6', method: RPC_METHOD.WORKSPACE_DIRECTORIES, params: {} })).result).toEqual({ ok: true })
+    const trustedRemote = { id: 'r2', deviceId: 'dev2', clientKind: 'remote', trusted: true }
+    expect(
+      (await guarded(trustedRemote, { id: '3', method: RPC_METHOD.MEMORY, params: { bot: 'b1', action: 'save', text: 'x' } }))
+        .result
+    ).toEqual({ ok: true })
+    expect(
+      (await guarded(trustedRemote, { id: '4', method: RPC_METHOD.WORKSPACE_DIRECTORIES, params: {} })).result
+    ).toEqual({ ok: true })
+    expect((await guarded(trustedRemote, { id: '5', method: RPC_METHOD.DAEMON_SHUTDOWN, params: {} })).error?.code).toBe(
+      'UNAUTHORIZED'
+    )
+
+    const hookConn = { id: 'h1', clientKind: 'hook' }
+    expect((await guarded(hookConn, { id: '6', method: RPC_METHOD.AGENT_HOOK, params: {} })).result).toEqual({
+      ok: true
+    })
+    expect((await guarded(hookConn, { id: '7', method: RPC_METHOD.WORKSPACE_LIST, params: {} })).error?.code).toBe(
+      'UNAUTHORIZED'
+    )
     diagnostics.dispose()
   })
 
-  it('node-workbench fails closed on unknown actions and plugin link install/uninstall', async () => {
+  it('node-workbench fails closed on unknown actions, local_only actions, multi-hop node.call, and untrusted peers', async () => {
     const handler: DispatcherTransportHandler = {
       onConnect: vi.fn(),
       onDisconnect: vi.fn(),
@@ -644,8 +480,7 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       'peer-node-1',
       () => {},
       { isActive: () => false, read: () => null, save: () => null } as unknown as ChatAttachmentStore,
-      false,
-      { authz: createDefaultAuthzPort() }
+      { authz: createDefaultAuthzPort(), trusted: true }
     )
 
     const unknownRes = (await wb.call({
@@ -655,13 +490,30 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
     })) as { error?: { code: string } }
     expect(unknownRes.error?.code).toBe('UNAUTHORIZED')
 
-    const installRes = (await wb.call({
+    const localOnlyRes = (await wb.call({
       op: 'workbench',
-      method: 'agent.plugins',
-      params: { action: 'installLink', targetPath: '/tmp/x' }
+      method: 'daemon.shutdown' as never,
+      params: {}
     })) as { error?: { code: string } }
-    expect(installRes.error?.code).toBe('UNAUTHORIZED')
+    expect(localOnlyRes.error?.code).toBe('UNAUTHORIZED')
 
+    const multiHopRes = (await wb.call({
+      op: 'workbench',
+      method: 'node.call' as never,
+      params: { nodeId: 'c'.repeat(64), input: { op: 'list' } }
+    })) as { error?: { code: string } }
+    expect(multiHopRes.error?.code).toBe('UNAUTHORIZED')
+
+    expect(handler.onRpcRequest).not.toHaveBeenCalled()
+
+    // Untrusted peer is blocked even on workspace.list
+    wb.updateAuthz({ trusted: false })
+    const untrustedRes = (await wb.call({
+      op: 'workbench',
+      method: 'workspace.list',
+      params: {}
+    })) as { error?: { code: string } }
+    expect(untrustedRes.error?.code).toBe('UNAUTHORIZED')
     expect(handler.onRpcRequest).not.toHaveBeenCalled()
     wb.close()
   })

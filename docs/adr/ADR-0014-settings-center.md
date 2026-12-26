@@ -5,7 +5,7 @@
 > **现行架构与体验说明**：
 > 1. 设备信任与跨机设置权限已由 [ADR-0021](ADR-0021-personal-workbench.md) 统一（所有完整信任设备均可按 `target: 'host' | 'bot'` 远程管理目标主机与 Bot 配置）。
 > 2. 容器形态已由早期 `1040 × 720` 浮窗升级为全屏工作面（`100vw × 100dvh`，宽屏表单阅读宽度约束 `max-width: 820px`），顶栏统一承载跨页保持上下文的 `target` 选择器，支持声明式 `aliases` 深链解析、精确到子 Tab 的脏状态圆点，以及窄屏通用入口进分类目录（`browse: true`）与深链直达详情页的分层导航。
-> 3. `frontend/feature-settings`（`harbor.settings`）已彻底提纯为零业务依赖的设置中心框架（`settings: []`，仅依赖 `design-system` 与 `plugin-api`），所有业务设置已全量归位至各自领域插件（`harbor.workbench` 外观、`harbor.terminal` 终端、`harbor.connection` 设备与连接三子页、`harbor.agent` Agent 默认/适配器/授权目录三页、`harbor.bot` Bot 资料/设定/记忆/运行四页、`harbor.releases` 扩展与版本），现行细则见[设置中心设计](../design/features/settings.md)与[插件边界规范](../architecture/plugin-boundaries.md)。下文保留原始决策记录。
+> 3. `frontend/feature-settings`（`harbor.settings`）已彻底提纯为零业务依赖的设置中心框架（`settings: []`，仅依赖 `design-system` 与 `plugin-api`），所有业务设置已全量归位至各自领域插件（`harbor.workbench` 外观、`harbor.terminal` 终端、`harbor.connection` 设备与连接三子页、`harbor.agent` Agent 默认/适配器两页、`harbor.bot` Bot 资料/设定/记忆/运行四页、`harbor.releases` 扩展与版本），现行细则见[设置中心设计](../design/features/settings.md)与[插件边界规范](../architecture/plugin-boundaries.md)。下文保留原始决策记录。
 ## 入口与归属
 
 工作台始终加载 `harbor.settings`。左下角设置、连接、局域网管理和 Bot 菜单共享一个浮窗。桌面目标尺寸为 1040 × 720，内容在页内滚动。小屏使用全屏列表与详情。设置独立于布局和会话，关闭面板不会禁用对应设置。

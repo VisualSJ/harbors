@@ -14,7 +14,7 @@ export interface ParsedResourceRef {
 export type ResourceMediaKind = 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'binary'
 
 export type ResourceErrorCode =
-  | 'UNAUTHORIZED_ROOT'
+  | 'OUTSIDE_WORKSPACE'
   | 'SYMLINK_ESCAPE'
   | 'SENSITIVE_FILE'
   | 'UNSUPPORTED_TYPE'
@@ -649,15 +649,67 @@ export function isBlockedLocalOpenPath(filePath: string): boolean {
   return false
 }
 
+export interface SensitiveResourceOptions {
+  readonly harborHome?: string
+}
+
 const SENSITIVE_DOT_SEGMENT_RE =
   /^\.(?:ssh|gnupg|aws|kube|docker|npmrc|netrc|git-credentials|pypirc|pgpass|my\.cnf|vault-token)$/i
 const SENSITIVE_ENV_SEGMENT_RE = /^\.env(?:\.|$)/i
 const SENSITIVE_GIT_INTERNAL_RE = /(?:^|\/)\.git\/(?:config|credentials|hooks)(?:\/|$)/i
 const SENSITIVE_NAME_RE =
-  /(^|[\/_.-])(?:credentials?|secrets?|private[-_]?key|tokens?|auth\.json|id_rsa|id_ed25519|id_ecdsa|mcp_config)([\/_.-]|$)/i
+  /(^|[\/_.-])(?:credentials?|secrets?|private[-_]?key|tokens?|auth\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|mcp_config|devices\.db)([\/_.-]|$)/i
+const SENSITIVE_KEYCHAIN_DIR_RE =
+  /(?:^|\/)(?:Library\/Keychains|\.local\/share\/keyrings|AppData\/(?:Local|Roaming)\/Microsoft\/(?:Credentials|Protect|Vault))(?:\/|$)/i
+const SENSITIVE_KEYCHAIN_EXT_RE = /\.(?:keychain|keychain-db)$/i
+const HARBOR_SAFE_SUBPATH_RE =
+  /^(?:bots|worktrees|data\/(?:chat-inputs|chat-attachments|conversation-assets))\/.+/i
 
-export function isSensitiveResourcePath(filePath: string): boolean {
-  const normalized = parseResourceRef(filePath).path.replace(/\\/g, '/')
+function normalizePosixPathForCheck(rawPath: string): string {
+  let clean = parseResourceRef(rawPath).path.replace(/\\/g, '/')
+  if (/^file:\/\//i.test(clean)) {
+    clean = clean.replace(/^file:\/\//i, '')
+    if (/^localhost\//i.test(clean)) clean = clean.slice('localhost'.length)
+  }
+  clean = (clean.split(/[?#]/, 1)[0] ?? '').replace(/\/{2,}/g, '/')
+  if (clean.length > 1) clean = clean.replace(/\/+$/, '')
+  return clean
+}
+
+function isBlockedHarborInternalPath(normalizedPath: string, harborHome?: string): boolean {
+  const checkSubpath = (sub: string): boolean => !HARBOR_SAFE_SUBPATH_RE.test(sub)
+
+  if (harborHome && harborHome.trim()) {
+    const cleanHome = normalizePosixPathForCheck(harborHome.trim())
+    if (cleanHome && cleanHome !== '/') {
+      const lowerPath = normalizedPath.toLowerCase()
+      const lowerHome = cleanHome.toLowerCase()
+      if (lowerPath === lowerHome) return true
+      if (lowerPath.startsWith(`${lowerHome}/`)) {
+        const sub = normalizedPath.slice(cleanHome.length + 1)
+        if (checkSubpath(sub)) return true
+      }
+    }
+  }
+
+  const dotHarborMatch = /(?:^|\/)\.harbor(?:\/(.*))?$/i.exec(normalizedPath)
+  if (dotHarborMatch) {
+    const sub = dotHarborMatch[1] ?? ''
+    if (!sub || checkSubpath(sub)) return true
+  }
+
+  return false
+}
+
+export function isSensitiveResourcePath(
+  filePath: string,
+  options?: SensitiveResourceOptions
+): boolean {
+  const normalized = normalizePosixPathForCheck(filePath)
+  if (!normalized) return false
+  if (isBlockedHarborInternalPath(normalized, options?.harborHome)) return true
+  if (SENSITIVE_KEYCHAIN_DIR_RE.test(normalized)) return true
+  if (SENSITIVE_KEYCHAIN_EXT_RE.test(normalized)) return true
   if (SENSITIVE_GIT_INTERNAL_RE.test(normalized)) return true
   if (SENSITIVE_NAME_RE.test(normalized)) return true
   const segments = normalized.split('/')

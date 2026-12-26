@@ -56,14 +56,14 @@ export interface ResourceProbeSeed {
 export interface ResourceReader {
   readonly forward: boolean
   readonly localAction?: (path: string, action: 'open' | 'reveal', parent?: string) => Promise<void>
-  readonly authorizeRoot?: (dir: string) => Promise<void>
   readonly probe?: (path: string, signal: AbortSignal, parent?: string) => Promise<ResourceProbeSeed>
   readonly load: (
     path: string,
     signal: AbortSignal,
     parent?: string,
     onProgress?: (loaded: number, total: number) => void,
-    seed?: ResourceProbeSeed
+    seed?: ResourceProbeSeed,
+    options?: { readonly autoInline?: boolean }
   ) => Promise<{ blob: Blob; name: string; kind?: ResourceMediaKind }>
 }
 
@@ -199,26 +199,18 @@ export function shouldInlineFetchMedia(media: ResolvedPreviewMedia, size: number
   }
 }
 
-function parentDirOf(filePath: string): string {
-  const clean = filePath.replace(/\/+$/, '')
-  const idx = clean.lastIndexOf('/')
-  return idx > 0 ? clean.slice(0, idx) : ''
-}
-
 export function readResourceErrorMeta(
   error: unknown,
   fallback: string
 ): {
   readonly message: string
   readonly code?: string
-  readonly suggestedRoot?: string
 } {
   if (error instanceof Error) {
-    const meta = error as Error & { code?: unknown; suggestedRoot?: unknown }
+    const meta = error as Error & { code?: unknown }
     return {
       message: error.message || fallback,
-      code: typeof meta.code === 'string' ? meta.code : undefined,
-      suggestedRoot: typeof meta.suggestedRoot === 'string' ? meta.suggestedRoot : undefined
+      code: typeof meta.code === 'string' ? meta.code : undefined
     }
   }
   return { message: fallback }
@@ -261,8 +253,8 @@ export function FileActions({
       await local(cleanPath, action, parentFile)
     } catch (e) {
       const fallback = zh
-        ? '无法打开原文件，请检查文件是否存在、磁盘挂载和目录授权。'
-        : 'Check the original file, mounted volume and folder access.'
+        ? '无法打开原文件，请检查文件是否存在、磁盘挂载和系统权限。'
+        : 'Check the original file, mounted volume and file permissions.'
       setErrorMessage(readResourceErrorMeta(e, fallback).message)
     } finally {
       setBusy(false)
@@ -416,10 +408,7 @@ export function PreviewLightboxHost({
   const [loadError, setLoadError] = useState<{
     readonly message: string
     readonly code?: string
-    readonly suggestedRoot?: string
   } | null>(null)
-  const [authorizing, setAuthorizing] = useState(false)
-  const [authError, setAuthError] = useState('')
   const [mediaDecodeFailed, setMediaDecodeFailed] = useState(false)
   const [data, setData] = useState<LoadedPreviewData | null>(null)
   const [downloading, setDownloading] = useState(false)
@@ -549,7 +538,6 @@ export function PreviewLightboxHost({
       setLoading(false)
       setProgress(null)
       setLoadError(null)
-      setAuthError('')
       setMediaDecodeFailed(false)
       setData(null)
       return
@@ -567,7 +555,6 @@ export function PreviewLightboxHost({
     setLoading(true)
     setProgress(null)
     setLoadError(null)
-    setAuthError('')
     setMediaDecodeFailed(false)
     setData(null)
 
@@ -770,7 +757,14 @@ export function PreviewLightboxHost({
         })
         setLoading(false)
       } catch (err) {
+        const errCode = (err as { code?: string })?.code
+        const isSecurityBlock =
+          errCode === 'OUTSIDE_WORKSPACE' ||
+          errCode === 'SENSITIVE_FILE' ||
+          errCode === 'UNREFERENCED' ||
+          errCode === 'SYMLINK_ESCAPE'
         if (
+          !isSecurityBlock &&
           !signal.aborted &&
           !reader.forward &&
           cleanPath.startsWith('/') &&
@@ -878,16 +872,6 @@ export function PreviewLightboxHost({
     current?.source === 'resource' ? parseResourceRef(current.path).path : undefined
   const isWeb = Boolean(cleanResourcePath && isLoopbackUrl(cleanResourcePath))
   const lineRange = current?.source === 'resource' ? current.lineRange : undefined
-
-  const targetAuthorizeDir =
-    loadError?.suggestedRoot ||
-    (cleanResourcePath?.startsWith('/') ? parentDirOf(cleanResourcePath) : '')
-  const canAuthorize =
-    current?.source === 'resource' &&
-    !activeReader?.forward &&
-    Boolean(activeReader?.authorizeRoot) &&
-    loadError?.code === 'UNAUTHORIZED_ROOT' &&
-    Boolean(targetAuthorizeDir)
 
   const formatProgressLabel = (p: { readonly loaded: number; readonly total: number } | null) =>
     p && p.total > 0
@@ -1067,41 +1051,8 @@ export function PreviewLightboxHost({
           ) : loadError ? (
             <div className="hb-preview__error">
               <p role="alert">{loadError.message}</p>
-              {authError ? <p role="alert">{authError}</p> : null}
               <div className="hb-md__error-actions">
-                {canAuthorize ? (
-                  <Button
-                    variant="primary"
-                    disabled={authorizing}
-                    title={targetAuthorizeDir}
-                    onClick={() => {
-                      if (!activeReader?.authorizeRoot || !targetAuthorizeDir) return
-                      setAuthorizing(true)
-                      setAuthError('')
-                      void activeReader
-                        .authorizeRoot(targetAuthorizeDir)
-                        .then(() => {
-                          if (mountedRef.current) setAttempt((n) => n + 1)
-                        })
-                        .catch((e) => {
-                          if (mountedRef.current) {
-                            setAuthError(
-                              readResourceErrorMeta(
-                                e,
-                                l('授权目录失败', 'Failed to authorize folder')
-                              ).message
-                            )
-                          }
-                        })
-                        .finally(() => {
-                          if (mountedRef.current) setAuthorizing(false)
-                        })
-                    }}
-                  >
-                    {l('授权此目录并重试', 'Authorize folder & retry')}
-                  </Button>
-                ) : null}
-                <Button disabled={authorizing} onClick={() => setAttempt((n) => n + 1)}>
+                <Button onClick={() => setAttempt((n) => n + 1)}>
                   {t('workbench.retry')}
                 </Button>
               </div>

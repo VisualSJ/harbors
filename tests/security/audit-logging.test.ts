@@ -8,7 +8,6 @@ import {
   COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   createE2eeChannel,
-  DEFAULT_DEVICE_CAPABILITIES,
   deriveE2eeSessionKeys,
   encodeJsonFrame,
   FRAME_KIND,
@@ -230,8 +229,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       publicKey: devKeys.publicKey,
       name: 'Phone',
       hubId: 'lan',
-      hubName: 'LAN',
-      multiHost: true
+      hubName: 'LAN'
     })
 
     const nodes = createNodes({
@@ -263,21 +261,20 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       expect(addUpstreamRes.ok).toBe(false)
       expect(nodes.hubStatus().upstreams).toHaveLength(0)
 
-      const mhEnableRes = await nodes.manageHub({
-        action: 'setDeviceMultiHost',
-        deviceId: approved.deviceId,
-        enabled: true
+      const inviteFailRes = await nodes.manageHub({
+        action: 'createInvite',
+        hubId: 'lan'
       })
-      expect(mhEnableRes.ok).toBe(false)
+      expect(inviteFailRes.ok).toBe(false)
 
       // Privilege reductions MUST succeed immediately and mark degraded
-      const mhDisableRes = await nodes.manageHub({
-        action: 'setDeviceMultiHost',
+      const shortenExpiryRes = await nodes.manageHub({
+        action: 'setDeviceExpiry',
         deviceId: approved.deviceId,
-        enabled: false
+        expiresInDays: 1
       })
-      expect(mhDisableRes.ok).toBe(true)
-      if (mhDisableRes.ok) expect(mhDisableRes.value.auditDegraded).toBe(true)
+      expect(shortenExpiryRes.ok).toBe(true)
+      if (shortenExpiryRes.ok) expect(shortenExpiryRes.value.auditDegraded).toBe(true)
 
       const revokeRes = await nodes.manageHub({
         action: 'revokeDevice',
@@ -308,8 +305,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
         publicKey: devKeys.publicKey,
         name: 'Phone',
         hubId: 'lan',
-        hubName: 'LAN',
-        multiHost: true
+        hubName: 'LAN'
       })
       const relays: HubEnvelopePayload[] = []
       const bridge: RemoteBrowserDispatcherBridge = {
@@ -483,7 +479,6 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       transport: 'ws' as const,
       clientKind: 'frontend' as const,
       capabilities: [],
-      deviceCapabilities: DEFAULT_DEVICE_CAPABILITIES,
       sendFrame: () => true,
       sendEvent: () => true,
       sendPtyData: () => true,
@@ -508,7 +503,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const bypassConfigRes = await agentHandlers[RPC_METHOD.AGENT_SET_CONFIG]!({
       id: '2',
       method: RPC_METHOD.AGENT_SET_CONFIG,
-      params: { sessionId: 'sess_1', configId: 'mode', value: 'bypass', confirmDangerousBypass: true },
+      params: { sessionId: 'sess_1', configId: 'mode', value: 'bypass' },
       conn,
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
@@ -519,7 +514,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const settingsBypassRes = await settingsHandlers[RPC_METHOD.SETTINGS_SAVE]!({
       id: '3',
       method: RPC_METHOD.SETTINGS_SAVE,
-      params: { scope: 'global', id: '', version: 1, confirmDangerousBypass: true, values: { safetyMode: 'bypass' } },
+      params: { scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } },
       conn,
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
@@ -530,7 +525,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const botBypassRes = await botHandlers[RPC_METHOD.BOT_UPDATE]!({
       id: '4',
       method: RPC_METHOD.BOT_UPDATE,
-      params: { botId: 'bot_1', name: 'Bot', purpose: 'Test', safetyMode: 'bypass', confirmDangerousBypass: true },
+      params: { botId: 'bot_1', name: 'Bot', purpose: 'Test', safetyMode: 'bypass' },
       conn,
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
@@ -576,7 +571,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     expect(JSON.stringify([warnings, audit.getStatus()])).not.toContain('audit-canary')
 
     // Revoke after the request has entered the asynchronous audit write.
-    const device = { ...conn, deviceId: 'phone', fullTrust: true }
+    const device = { ...conn, deviceId: 'phone', trusted: true }
     const pending = settingsHandlers[RPC_METHOD.SETTINGS_SAVE]!({
       id: 'revoked', method: RPC_METHOD.SETTINGS_SAVE,
       params: { scope: 'global', id: '', version: 2, values: { safetyMode: 'bypass' } },
@@ -1113,15 +1108,13 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       onWarning: () => {}
     })
 
-    let currentSafetyMode: 'default' | 'bypass' = 'default'
     const approveSpy = vi.fn().mockResolvedValue({ ok: true, value: undefined })
     const conn = {
       id: 'remote-dev-1',
       transport: 'ws' as const,
       clientKind: 'remote' as const,
-      deviceId: 'dev_restricted',
-      fullTrust: false,
-      deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, approvalStandard: true, approvalHighRisk: true },
+      deviceId: 'dev_revoked_midflight',
+      trusted: true as boolean,
       capabilities: CLIENT_CAPABILITIES,
       sendFrame: () => true,
       sendEvent: () => true,
@@ -1141,7 +1134,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
             management: 'active',
             status: 'waiting_approval',
             capabilities: ['approve'],
-            launch: { safetyMode: currentSafetyMode }
+            launch: { safetyMode: 'default' }
           })
         },
         agentSupervisor: {
@@ -1177,8 +1170,9 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     })
 
     await auditStarted
-    // Session switches to bypass while the async audit write is in flight.
-    currentSafetyMode = 'bypass'
+    // Device is revoked while the async audit write is in flight.
+    audit.markDeviceRevoked('dev_revoked_midflight')
+    conn.trusted = false
     finishAudit()
 
     const res = await pending

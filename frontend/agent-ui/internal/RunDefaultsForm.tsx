@@ -208,15 +208,13 @@ export function RunDefaultsForm({
       safetyMode: nextSafetyMode,
       nativeLaunchMode: nextNativeMode
     } = nextValues
-    const preservedRoots = scope === 'global' ? editing.values.resourceRoots : undefined
     const cleaned: RunDefaults = {
       ...(nextAgent ? { agent: nextAgent } : {}),
       ...(nextModelAgent ? { modelAgent: nextModelAgent } : {}),
       ...(nextModel ? { model: nextModel } : {}),
       ...(nextEffort ? { effort: nextEffort } : {}),
       ...(nextSafetyMode ? { safetyMode: nextSafetyMode } : {}),
-      ...(nextNativeMode ? { nativeLaunchMode: nextNativeMode } : {}),
-      ...(preservedRoots?.length ? { resourceRoots: preservedRoots } : {})
+      ...(nextNativeMode ? { nativeLaunchMode: nextNativeMode } : {})
     }
     const next = { ...editing, values: cleaned }
     drafts?.set(draftKey, next)
