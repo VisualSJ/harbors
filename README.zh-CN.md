@@ -213,8 +213,9 @@ harbors/
 ### 本地开发与质量门禁
 
 ```bash
-pnpm check                 # 一键运行完整质量门禁（build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security）
+pnpm check                 # 一键运行完整质量门禁（check:docs -> build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security）
 pnpm build                 # 全量构建后端、CLI 与前端（自动注入 SHA-384 SRI）
+pnpm check:docs            # 检查文档链接、索引与记录状态
 pnpm check:arch            # dependency-cruiser 8 层单向 DAG 边界检查
 pnpm check:compat          # 版本号对齐、兼容链连续性与 V1 冻结样本检查
 pnpm check:frontend-async  # 前端异步闭包与会话导航约束静态检查
@@ -230,13 +231,7 @@ pnpm test:main             # 主流程覆盖率与 60 秒耗时门禁
 
 ## 文档导航
 
-完整知识库入口见 [`docs/README.md`](./docs/README.md)：
-
-- **使用与运维指南**：[任务看板使用指南](./docs/guides/usage/tasks.md) · [Bot 长期记忆与专题笔记](./docs/guides/usage/bot-memory.md) · [手机局域网访问](./docs/guides/usage/lan-access.md) · [多机节点互联](./docs/guides/usage/multi-host-nodes.md) · [插件独立发布与回滚](./docs/guides/usage/plugin-releases.md)
-- **架构与安全**：[系统总体架构](./docs/architecture/system-overview.md) · [8 层模块边界规范](./docs/architecture/module-boundaries.md) · [插件与模块边界规范](./docs/architecture/plugin-boundaries.md) · [运行时磁盘与安全边界](./docs/architecture/runtime-layout.md) · [威胁模型](./docs/security/threat-model.md) · [验证与可追溯矩阵](./docs/security/verification-matrix.md)
-- **通信与控制协议**：[双平面通信协议 (Wire Protocol)](./docs/protocol/wire-protocol.md) · [统一 Agent 事件模型](./docs/protocol/agent-event-schema.md) · [节点互联协议](./docs/protocol/nodes.md) · [本机业务插件控制协议](./docs/protocol/business-plugin-control.md)
-- **产品与界面设计**：[产品与界面设计总览](./docs/design/README.md) · [设计系统与双主题 Token](./docs/design/design-system.md) · [可复用 UI 组件库](./docs/design/component-library.md) · [工作台与多面板协作](./docs/design/workbench.md)
-- **工程实践与决策**：[AGENTS.md](./AGENTS.md) · [标准开发流程](./docs/guides/contributing/development-workflow.md) · [ADR 决策索引](./docs/adr/README.md) · [路线图与里程碑](./docs/roadmap/README.md)
+从[项目知识库](./docs/README.md)按任务查找使用指南、设计、架构、协议与决策记录。发布宿主或独立更新 Agent 插件见[发版规范](./RELEASING.md)。
 
 ## 开源协议
 

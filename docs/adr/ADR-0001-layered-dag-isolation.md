@@ -1,6 +1,7 @@
 # ADR-0001: 采用 7 层物理目录隔离、单向模块 DAG 与机器门禁
 
-- **状态**: Accepted
+- **状态**: Accepted（部分条款由 [ADR-0019](./ADR-0019-unified-multi-hub-e2ee-gateway.md) 取代）
+- **演进**: 原七层记录保留，新增 Hub 后的八层边界见下方关联文档。
 - **日期**: 2026-12-12
 - **相关文档**: [module-boundaries.md](../architecture/module-boundaries.md)
 

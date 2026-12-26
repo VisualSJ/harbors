@@ -2,6 +2,7 @@
 
 - **状态**: Accepted
 - **日期**: 2026-12-25
+- **相关文档**: [动态 Agent 插件系统](../guides/contributing/agent-plugin-system.md)、[发版规范](../../RELEASING.md)
 - **关联决策**: [ADR-0008](./ADR-0008-session-lifecycle.md), [ADR-0015](./ADR-0015-detached-process-host-handover.md), [ADR-0020](./ADR-0020-two-package-protocol-compatibility.md), [ADR-0021](./ADR-0021-personal-workbench.md), [ADR-0022](./ADR-0022-local-ipc.md)
 
 ---

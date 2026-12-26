@@ -1,6 +1,6 @@
 # 独立 `hub/` 前端网关层、多 Hub 并发择优路由与局域网/公网统一端到端加密（E2EE）接入方案
 
-- **状态**：`Done / Archived`（代码已在 `main` 工作区完整落地并通过全量 8 层架构与 169 个测试套件门禁；现行权威规范见 [ADR-0019](../../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)、[节点与多 Hub 协议](../../protocol/nodes.md)、[线协议](../../protocol/wire-protocol.md)、[模块边界](../../architecture/module-boundaries.md)与[设置中心](../../design/features/settings.md)）
+- **状态**：`Archived`（代码已在 `main` 工作区完整落地并通过全量 8 层架构与 169 个测试套件门禁；现行权威规范见 [ADR-0019](../../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)、[节点与多 Hub 协议](../../protocol/nodes.md)、[线协议](../../protocol/wire-protocol.md)、[模块边界](../../architecture/module-boundaries.md)与[设置中心](../../design/features/settings.md)）
 - **日期**：`2026-12-20`
 - **关联需求**：[backlog.md](../backlog.md) 中的 `P-014` 与 `T-004`
 - **架构决策**：[ADR-0019](../../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)

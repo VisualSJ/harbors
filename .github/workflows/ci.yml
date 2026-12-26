@@ -41,6 +41,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check documentation links, indexes and records
+        run: pnpm check:docs
+
       - name: Build all packages (hub + full)
         run: pnpm build:full
 

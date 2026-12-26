@@ -1,5 +1,7 @@
 # Bot、Session、Agent 与 Worker 的职责边界
 
+- **状态**：`Archived`
+
 2026-12-16 讨论记录，现状以本地 `596a2fd` 为准。本文记录设计方向，现行行为见[系统概览](../../architecture/system-overview.md)和[会话生命周期](../../adr/ADR-0008-session-lifecycle.md)。
 
 本文中的点击行为按讨论时的方案记录。当前入口、会话选择和返回规则见 [Bot 与会话](../../design/features/bot.md)、[Worker](../../design/features/worker.md)与[工作台](../../design/workbench.md)。

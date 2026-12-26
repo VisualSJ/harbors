@@ -32,7 +32,7 @@ RPC 客户端在业务请求前完成 `hello` 握手，校验协议代际、能�
 | `kind` | 名称 | 方向 | 负载说明 |
 | :--- | :--- | :--- | :--- |
 | `0x01` | `CTRL_RPC_REQ` | Client → Server | UTF-8 JSON-RPC 2.0 请求帧 `{ id, method, params }` |
-| `0x02` | `CTRL_RPC_RES` | Server → Client | UTF-8 JSON-RPC 2.0 响应帧 `{ id, result | error }` |
+| `0x02` | `CTRL_RPC_RES` | Server → Client | UTF-8 JSON-RPC 2.0 响应帧 `{ id, result \| error }` |
 | `0x03` | `CTRL_EVENT` | Server → Client | UTF-8 JSON 服务端主动推送事件（`AgentEvent`, `WorkspaceEvent`, `SessionEvent`, `BotEvent`、本机 `hub.changed`、定向 `terminal.control`） |
 | `0x11` | `PTY_WRITE` | Client → Server | `[u16 BE sid_len][sid_utf8][raw_bytes]`（终端按键输入） |
 | `0x12` | `PTY_FENCED_WRITE` | Client → Server | `[u16 BE sid_len][sid_utf8][i32 BE expected_fg_pgid][raw_bytes]`（**前台进程组围栏写入**） |
@@ -108,9 +108,9 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
 - `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `icon?`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
-- `bot.create`：`{ name, purpose?, icon?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置与可选专属线框图标标识，不创建会话或启动引擎。
+- `bot.create`：`{ name, purpose?, icon?, agentKind, model?, effort?, safetyMode?, nativeLaunchMode? }`（两种权限字段互斥） → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置与可选专属线框图标标识，不创建会话或启动引擎。
 - `bot.update` 接受 `{ botId, name, purpose, icon?, safetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空，`icon` 为受控图标注册表键名（或 `null` 回退按名称确定性默认图标）。通过 settings.save 修改新会话的默认引擎、模型与权限档位，用户编写的角色和记忆文件保持原样。本机桌面、已配对手机及已配对的跨机工作台均可直接调用。
-- 执行权限直接透传各引擎原厂模式，例如 `plan` / `default` / `accept-edits` / `auto` / `bypass (Turbo)`，对历史旧库遗留的 `compat` 记录自动平滑兼容映射（Antigravity → `auto`，其余引擎 → `default`），界面不再暴露 `compat`。`safetyMode` 支持设为 `inherit`（回退继承全局默认）或引擎支持的模式；`settings.save`（`scope: 'global' | 'bot'`）同样支持 `values.safetyMode` 并与 `BotRecord.safetyMode` 保持双向同步。
+- `bot.update` 的 `safetyMode` 可设为权限档位或 `inherit`，后者清除 Bot 的档位覆盖。权限配置存放在 `run_defaults` 中，[BotRecord](../../contracts/events/internal/domain-events.ts) 仅记录绑定的 `agentKind` 等角色信息。通过 `settings.save` 设置权限时使用 `agent` 或 `bot` 作用域，`safetyMode` 与 `nativeLaunchMode` 互斥。`global` 行只保存主机首选 Agent。见[设置校验](../../server/rpc-dispatcher/internal/handlers-settings.ts)与[配置解析](../../contracts/events/internal/defaults.ts)。
 - `agent.setConfig` 只更新当前对话，唤醒时沿用。可在线修改的字段由引擎决定。见[配置来源](../design/features/settings.md)和[原厂限制](../design/features/agent-chat.md)。
 - `worker.start` 可为同机项目指定 `--agent`、`--model`、`--effort`，不提供 `--safety` 或 `safetyMode` 覆盖。指定目标 Bot 时拒绝传入这三项配置覆盖。`worker.send` 续派不重置子会话。默认值与跨引擎处理见[委派规则](../design/features/worker.md)。
 

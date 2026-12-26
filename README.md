@@ -147,8 +147,9 @@ harbors/
 ### Development & Quality Gates
 
 ```bash
-pnpm check                 # Full quality gate: build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security
+pnpm check                 # Full quality gate: check:docs -> build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security
 pnpm build                 # Build backend, CLI, and frontend bundle (with build-time SRI)
+pnpm check:docs            # Check documentation links, indexes, and record status
 pnpm check:arch            # Verify 8-layer unidirectional module & plugin boundaries
 pnpm check:compat          # Verify package version alignment, compat chain & V1 fixtures
 pnpm check:frontend-async  # Verify frontend async closure & session navigation invariants

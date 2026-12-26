@@ -1,6 +1,6 @@
 # T-014 自动化测试规范与 Worker 配置继承试点
 
-2026-12-21 · `Archived` · 基线 `1c2b8ab3` · [需求池](../backlog.md)
+- **状态**：`Archived` · 2026-12-21 · 基线 `1c2b8ab3` · [需求池](../backlog.md)
 
 长期规则见[模块可测试性与自动化测试规范](../../guides/contributing/testability.md)。本页仅记录试点范围、取舍与验证证据。
 

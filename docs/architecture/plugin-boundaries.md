@@ -16,10 +16,10 @@
    - **状态归属**。`useShellLayout` 管抽屉和桌面折叠，`ColumnResize` 管栏宽，`useExplorerState` 保存浏览位置和展开状态。选择对象才改变路由。`useSessionCommands` 统一资源行与任务的创建校验，异步完成时按连接、目标、挂载状态和请求序号判断是否仍应打开。`useSessionNavigation` 处理打开、等待、检查和不可用。草稿和进程仍归对应业务状态与面板实例管理。
    - **接入验证**。在[外壳集成测试](../../tests/unit/frontend/app-shell/seamless-reconnect.test.tsx)中检索 `data-only feature`，可复验三个入口共用笔记视图、命令及浏览器返回。普通功能只需增加插件清单和实现，并在组合根装配。
 3. **全局贡献**。业务通过语义接口提供能力。
-   - `chromeWidgets` 以 `purpose` 区分全局部件与连接控制，宿主按连接状态和屏幕分配位置。
+   - `chromeWidgets` 以 `purpose` 区分全局部件与连接控制。当前[工作台外壳](../../frontend/app-shell/internal/AppShell.tsx)把全局部件放在功能轨底部，连接控件放在独立顶栏。建立连接后该顶栏折叠，用户从「设置 → 设备与连接」管理主机。
    - `overlays`（`ShellOverlay[]`）：全局模态弹窗浮层（如 `harbor.bot` 的创建/移除/新建会话弹窗与 `harbor.agent` 的外部 CLI 会话导入弹窗）；
    - `sessionDetails`（`ShellSessionDetailSection[]`）：会话详情弹窗扩展段（如 `harbor.bot` 的 Worker 派发历史与中断核实区）；另有会话级展示契约 `SessionPresentation` 及聊天区挂件钩子（`renderComposerPerch`、`renderBotEmptyState`）均在 `plugin-api` 中声明并经 `PluginBoundary` 隔离渲染。
-4. **设置中心贡献契约（`SettingSection`）**：所有业务设置均由所属插件通过 `SettingSection` 注册（ID 全局唯一），按需声明 `target: 'host' | 'bot'`、`navigation.tabs` 多子页、声明式 `aliases` 历史/快捷别名及插件自有搜索词 `keywords`（框架层绝不硬编码业务搜索词）。页面通过 `status(dirty, busy, dirtyTabs)` 汇报精确到子 Tab 的未保存草稿与提交态；提交草稿前保留原版本，冲突时保留用户输入，切换目标异步请求必须携带递增请求序号 `seqRef` 与目标一致性校验。两级运行默认值表单 `RunDefaultsForm` 与共用 Agent 选择/状态组件统一由 `agent-ui` 提供，分别在 `feature-agent`（主机全局默认）与 `feature-bot`（Bot 默认配置）中消费。禁止跨 feature 依赖内部样式。
+4. **设置中心贡献契约（`SettingSection`）**：所有业务设置均由所属插件通过 `SettingSection` 注册（ID 全局唯一），按需声明 `target: 'host' | 'bot'`、`navigation.tabs` 多子页、声明式 `aliases` 历史/快捷别名及插件自有搜索词 `keywords`（框架层绝不硬编码业务搜索词）。页面通过 `status(dirty, busy, dirtyTabs)` 汇报精确到子 Tab 的未保存草稿与提交态；提交草稿前保留原版本，冲突时保留用户输入，切换目标异步请求必须携带递增请求序号 `seqRef` 与目标一致性校验。`feature-agent` 在「Agent 适配器」页选择主机首选 Agent，并为各插件设置默认值。`feature-bot` 维护 Bot 的逐字段覆盖项。两者共用 `agent-ui` 的 `RunDefaultsForm` 与 Agent 选择和状态组件。禁止跨 feature 依赖内部样式。
 5. **本地消息契约与校验**：本地消息契约在 `frontend/plugin-api` 统一声明。声明请求输入、结果、事件来源与校验器，插件清单再声明请求、处理、允许调用者及发布订阅。已有工作区打开命令复用工作区校验器。新权限类型单独评审，禁止将 RPC 方法、通配符或调用方提供的权限校验器直接注册为路由。宿主负责实例归属、授权、连接生命周期、超时和取消。详见[消息与诊断](../guides/contributing/messages-and-diagnostics.md)。
 6. **边界验证**：验证插件缺席、注册冲突、停用、重新启用、切换会话、草稿保留及远程权限。修改消息时覆盖越权、畸形输入与迟到结果。跨模块只能导入公开 `index.ts` 入口。更新静态门禁并运行 `pnpm check`。
 
@@ -27,7 +27,7 @@
 
 - 新增模型选择能力须在适配器 manifest 声明 `modelInput`。省略时不展示模型输入，`text` 使用协议允许的模型标识，`catalog` 由适配器实现 `listModels()`。每项只返回 `name` 与 `levels`，没有推理强度时返回空数组。普通目录并行读取，单项超时 2 秒。需要联网的适配器声明 `modelsOnDemand`，普通读取只返回本地缓存。客户端看到 `onDemand: true` 且目录为空时，可在展示配置项时通过 `settings.read` 指定 `discoverModels`，仅对目标引擎允许主动查询，超时 16 秒。失败时展示空列表及重试入口，不猜测模型值。保存时只查询选中适配器。禁止返回凭据、提示词或完整配置。
 - 选择器优先显示可选的 `descriptionZh`，缺省时使用 `description`。新 Agent 不应在设置页或 RPC 处理器增加按厂商名分支。服务端保存前按实际注册的适配器重新验证，不能只依靠前端选项。
-- 既有 `run_defaults` 保存格式和版本冲突规则保持不变。配置只影响新会话。扩展前先核对老客户端、老守护进程和缺失插件的行为。需要迁移持久数据时先说明影响范围、备份与回退方法。
+- `run_defaults` 使用 `global`、`agent` 和 `bot` 三种作用域。[启动迁移](../../core/storage/internal/sqlite-storage.ts)处理旧行，保存时按行校验版本。默认值的解析和生效范围见[设置中心](../design/features/settings.md)。扩展前先核对老客户端、老守护进程和缺失插件的行为。需要迁移持久数据时先说明影响范围、备份与回退方法。
 
 ## 服务端及产物
 

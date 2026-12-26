@@ -36,7 +36,7 @@ Harbors 用四个对象描述工作。**Workspace** 确定在哪里工作，**Bo
 
 | 场景 | 状态归属与协作 | 跨边界验证 |
 | --- | --- | --- |
-| [配置继承](../adr/ADR-0021-personal-workbench.md) | 主机保存全局默认，Bot 保存覆盖项，Session 保存当前值。设置中心提供编辑入口。解析规则无独立状态，适配器声明支持的选项 | 项目取执行主机默认，普通 Bot 委派取目标 Bot 默认。同机新 Worker 按父会话实时配置及目标引擎规则启动，续派保留手改值。核对启动实参与默认值 |
+| [配置继承](../design/features/settings.md) | 主机指定首选 Agent，插件保存各自的默认值，Bot 按字段覆盖。浏览器保存普通项目的上次启动选择，Session 保存当前值。[解析函数](../../contracts/events/internal/defaults.ts)不持有状态 | 核对[项目启动与权限](../../tests/unit/frontend/app-shell/project-launch-and-task-session.test.tsx)、目标 Bot 的配置、同机 Worker 的继承与跨引擎回退。续派保留子会话当前值 |
 | [会话与进程](system-overview.md) | Runtime 报告进程存活和轮次事实，Supervisor 协调执行，Session 决定可用操作。工作台持有选中项和本地草稿 | 关闭页面后后台继续；休眠后能续聊；未发送草稿与服务端队列分别恢复 |
 | [配对与连接](../security/permission-matrix.md) | 目标主机决定设备信任。连接端维护在线状态与路径选择。Hub 管准入和中继 | 切换路径不丢配对。撤销已信任的创建端后释放其全部路径，其他设备仍可用，本人安排的下一期任务仍按计划执行。旧受限关系另按[迁移策略](../security/compatibility-and-migration.md)核对 |
 | [任务与执行](../protocol/business-plugin-control.md) | Task 管事项、依赖、启动意图、周期实例和账本合并。宿主按可用能力协调启动，目标端按预留标识创建普通会话。Bot 插件管理回报作业，Dispatch 决定回报对象和去重 | 重试同一次启动不多建会话。会话结束不自动勾选任务。停用 Task 后委派仍可回报，停用 Bot 后个人待办仍可用 |

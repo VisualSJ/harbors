@@ -1,6 +1,7 @@
 # T-015 跨机续派恢复与模块协作验收
 
-2026-12-21 · Archived · 基线 `b5ff81ef` · [需求池](../backlog.md)
+- **状态**：`Archived` · 2026-12-21 · 基线 `b5ff81ef` · [需求池](../backlog.md)
+- **现行文档**：[模块职责与测试](../../architecture/module-responsibilities.md)、[Worker 委派](../../design/features/worker.md)
 
 ## 范围
 

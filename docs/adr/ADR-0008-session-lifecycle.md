@@ -2,7 +2,8 @@
 
 > 适用范围　任务不参与会话归档判定。正式会话与附属旁路的删除规则见[通用交互](../design/interaction.md)。
 
-- **状态** Accepted（2026-12 演进补充：工作台界面隐藏 `structured / pty` 协议模式开关，自由终端探测仅作只读提示，休眠状态对界面无感收敛为「空闲」）
+- **状态**: Accepted（部分条款由 [ADR-0012](./ADR-0012-bot-conversations.md) 取代）
+- **2026-12 修订**: 工作台界面隐藏 `structured / pty` 协议模式开关，自由终端探测仅作只读提示，休眠状态对界面无感收敛为「空闲」
 - **日期** 2026-12-13
 - **延续** [ADR-0004](./ADR-0004-session-process-decoupling.md) 的按需唤醒、[ADR-0005](./ADR-0005-multi-bot-memory-and-session-orchestration.md) 的 Bot 关联与 [ADR-0007](./ADR-0007-panel-lifecycle.md) 的视图生命周期。
 

@@ -2,6 +2,7 @@
 
 - **状态** Proposed。补录已合入的 [#121](https://github.com/itharbors/harbors/pull/121)，待评审。
 - **日期** 2026-12-24
+- **相关文档** [运行时布局](../architecture/runtime-layout.md)、[通信协议](../protocol/wire-protocol.md)
 
 ## 背景
 

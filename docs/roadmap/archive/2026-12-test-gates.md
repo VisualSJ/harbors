@@ -1,6 +1,7 @@
 # T-016 测试完整性与变更评审
 
-2026-12-21 · Archived · 基线 `67badf09` · [需求池](../backlog.md)
+- **状态**：`Archived` · 2026-12-21 · 基线 `67badf09` · [需求池](../backlog.md)
+- **现行文档**：[测试策略](../../guides/contributing/testing-strategy.md)、[模块可测试性](../../guides/contributing/testability.md)
 
 普通测试自动发现，只对核心回归和关键安全套件保留必跑清单。改名、迁移或合并核心套件时同步检查替代证据。Git 差异摘要辅助评审，不根据断言数量判断质量。不改变产品行为、业务协议和既有覆盖率门槛。
 
