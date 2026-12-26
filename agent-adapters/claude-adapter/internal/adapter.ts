@@ -50,6 +50,7 @@ const CLAUDE_MANIFEST: AgentAdapterManifest = {
   description: rawClaudeManifest.description,
   defaultCommand: rawClaudeManifest.defaultCommand,
   modelInput: 'text',
+  speedLevels: ['standard', 'fast'],
   effortLevels: CLAUDE_EFFORT_LEVELS,
   supportsStructured: rawClaudeManifest.supportsStructured,
   supportsPty: rawClaudeManifest.supportsPty,
@@ -77,6 +78,8 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
   return {
     kind: 'claude',
     supportsStructured: true,
+    speedLevels: CLAUDE_MANIFEST.speedLevels,
+    nativeLaunchModes: [{ value: 'dontAsk', name: 'Don’t ask' }],
     effortLevels: CLAUDE_EFFORT_LEVELS,
     safetyCapabilities: {
       enforce: true,

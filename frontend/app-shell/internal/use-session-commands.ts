@@ -125,6 +125,7 @@ export function useSessionCommands(context: Context) {
           ? {
               agentKind: chosenKind,
               model: usePreviousModel ? previous!.model : pluginPref?.model,
+              speed: usePreviousModel ? previous!.speed : pluginPref?.speed,
               effort: usePreviousModel ? previous!.effort : pluginPref?.effort,
               safetyMode: pluginPref?.safetyMode
             }
@@ -135,6 +136,7 @@ export function useSessionCommands(context: Context) {
         ...(!hasTargetDefaults || (!preferredAgent && !chosenKind) ? { useDefaultAgent: true } : {}),
         mode: 'structured',
         ...(launch?.model ? { model: launch.model } : {}),
+        ...(launch?.speed ? { speed: launch.speed } : {}),
         ...(launch?.effort ? { effort: launch.effort } : {}),
         ...(launch?.safetyMode ? { defaultSafetyMode: launch.safetyMode } : {}),
         ...(cleanTitle ? { title: cleanTitle } : {}),

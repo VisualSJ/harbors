@@ -278,6 +278,7 @@ export function resolveEffectiveSessionTier(
 export interface EffectiveSessionConfig {
   readonly agentKind?: import('@harbor/contracts').AgentKind
   readonly model?: string
+  readonly speed?: string
   readonly effort?: string
   readonly safetyMode: PermissionTier
   readonly hasExplicitSafety: boolean
@@ -324,30 +325,16 @@ export function resolveEffectiveSessionConfig(
       ? deps.agentSupervisor.readAgentHistory?.(session.sessionId, { limit: 1 }, true)
           ?.configOptions
       : undefined
-  const liveModelOpt = liveOptions?.find((o) => o.id === 'model')?.currentValue
-  const liveEffortOpt = liveOptions?.find((o) => o.id === 'thought_level')?.currentValue
-  const liveModeOpt = liveOptions?.find((o) => o.id === 'mode')?.currentValue
-
-  // When a parent session record exists, its launch snapshot already captured initial defaults;
-  // an omitted launch.model / launch.effort (or 'cli-default' live option) means CLI default
-  // and MUST NOT be reverse-overwritten back to resolved Bot/plugin defaults.
-  const model =
-    liveModelOpt !== undefined
-      ? liveModelOpt === 'cli-default' || !liveModelOpt.trim()
-        ? undefined
-        : liveModelOpt.trim()
-      : session
-        ? session.launch?.model
-        : resolved.model
-
-  const effort =
-    liveEffortOpt !== undefined
-      ? liveEffortOpt === 'cli-default' || !liveEffortOpt.trim()
-        ? undefined
-        : liveEffortOpt.trim()
-      : session
-        ? session.launch?.effort
-        : (!model || model === resolved.model ? resolved.effort : undefined)
+  const liveModeOpt = liveOptions?.find(o => o.id === 'mode')?.currentValue
+  const current = (id: string, fallback?: string) => {
+    const value = liveOptions?.find(o => o.id === id)?.currentValue
+    if (value === undefined) return fallback
+    return value === 'cli-default' ? undefined : value.trim() || undefined
+  }
+  const source = session ? session.launch : resolved
+  const model = current('model', source?.model)
+  const effort = current('thought_level', source?.effort)
+  const speed = current('speed', source?.speed)
 
   const safety = resolveEffectiveSessionTier(session, deps, fallbackBotId)
   const liveModeIsStandardTier =
@@ -362,6 +349,7 @@ export function resolveEffectiveSessionConfig(
   return {
     ...(agentKind ? { agentKind } : {}),
     ...(model ? { model } : {}),
+    speed,
     ...(effort ? { effort } : {}),
     safetyMode: safety.tier,
     hasExplicitSafety: safety.hasExplicitPolicy,

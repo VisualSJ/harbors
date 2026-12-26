@@ -1,3 +1,4 @@
+import { readRunConfig } from '@harbor/contracts'
 import { realpathSync } from 'node:fs'
 import { resolve as resolvePath } from 'node:path'
 import { createQueueHandler } from './message-queue.js'
@@ -122,6 +123,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       : session.capabilities
     return {
       ...session,
+      ...(session.agentMode === 'structured' && session.agentKind && session.launch ? {
+        runConfig: readRunConfig(session.agentKind, session.launch ?? {})
+      } : {}),
       capabilities,
       execution,
       pendingApprovalCount: count,

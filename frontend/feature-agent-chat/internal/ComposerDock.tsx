@@ -80,7 +80,7 @@ function localizeConfigCategoryLabel(option: AgentConfigOption, t: TranslatorFn)
   if (cat === 'model') return t('chat.configCategoryModel')
   if (cat === 'thought_level') return t('chat.configCategoryThought')
   if (cat === 'mode') return t('chat.configCategoryMode')
-  return option.name
+  return option.id === 'speed' ? t('chat.configCategorySpeed') : option.name
 }
 
 export function localizeConfigChoiceLabel(
@@ -91,11 +91,13 @@ export function localizeConfigChoiceLabel(
   const cat = resolveConfigCategory(option)
   if (choice.value === 'cli-default') return t('chat.cliDefault')
   const val = choice.value.toLowerCase()
+  if (option.id === 'speed' && val === 'standard') return t('chat.speedStandard')
+  if (option.id === 'speed' && val === 'fast') return t('chat.speedFast')
   if (cat === 'thought_level') {
-    if (val === 'low' || val === 'fast') return t('chat.configThoughtLow')
-    if (val === 'medium' || val === 'balanced') return t('chat.configThoughtMedium')
-    if (val === 'high' || val === 'deep') return t('chat.configThoughtHigh')
-    if (val === 'xhigh' || val === 'extra') return t('chat.configThoughtXhigh')
+    if (val === 'low') return t('chat.configThoughtLow')
+    if (val === 'medium') return t('chat.configThoughtMedium')
+    if (val === 'high') return t('chat.configThoughtHigh')
+    if (val === 'xhigh') return t('chat.configThoughtXhigh')
   }
   if (cat === 'mode') return choice.name || choice.value
   return choice.name
@@ -144,9 +146,9 @@ function ComposerConfigBar({
 
     const isBypassSafety =
       cat === 'mode' && normalizePermissionTier(option.currentValue) === 'bypass'
-    const isFastThought = cat === 'thought_level' && option.currentValue === 'low'
+    const accelerated = option.id === 'speed' && option.currentValue === 'fast'
 
-    const tone = isBypassSafety ? 'warning' : isFastThought ? 'accent' : 'neutral'
+    const tone = isBypassSafety ? 'warning' : accelerated ? 'accent' : 'neutral'
 
     const items = option.options.map((choice) => ({
       value: choice.value,

@@ -650,9 +650,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         params.agentKind !== undefined ||
         params.kind !== undefined ||
         params.model !== undefined ||
-        params.effort !== undefined
+        params.speed !== undefined || params.effort !== undefined
       ) {
-        return invalid('委派给其他 Bot 时使用目标 Bot 自身配置，不接受 --agent / --model / --effort 参数')
+        return invalid('委派给其他 Bot 时使用目标 Bot 自身配置，不接受 --agent / --model / --effort / --speed 参数')
       }
 
       const parentSession = sessionService.getSession(parent)
@@ -723,6 +723,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
             title,
             model: config.model,
             effort: config.effort,
+            speed: config.speed,
             initialPrompt,
             botId: targetBot.botId,
             createdBySessionId: parent,

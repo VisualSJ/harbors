@@ -98,6 +98,7 @@ export interface CreateBotInput {
   readonly agentKind: AgentKind
   readonly model?: string
   readonly effort?: string
+  readonly speed?: string
   readonly safetyMode?: PermissionTier
   readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
 }
@@ -128,6 +129,7 @@ export interface CreateBotSessionOptions {
   readonly agentKind?: AgentKind
   readonly model?: string
   readonly effort?: string
+  readonly speed?: string
   readonly safetyMode?: PermissionTier
   readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
   readonly automated?: boolean

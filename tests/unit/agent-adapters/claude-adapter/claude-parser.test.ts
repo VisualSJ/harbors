@@ -526,7 +526,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
             'default',
             'accept-edits',
             'auto',
-            'bypass'
+            'bypass',
+            'dontAsk'
           ])
           const sw = await res.value.setConfigOption!('mode', 'bypass')
           expect(sw.ok).toBe(true)

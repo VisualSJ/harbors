@@ -20,8 +20,9 @@ export interface AgentModelOptions {
   kind: string
   input: 'text' | 'catalog'
   onDemand?: boolean
+  speedLevels?: string[]
   effortLevels?: string[]
-  models: { name: string; levels: string[] }[]
+  models: { name: string; levels: string[]; speeds?: string[] }[]
 }
 
 const id = z.string().trim().min(1).max(1024)
@@ -50,6 +51,7 @@ const schemas = {
     version: z.number().int().nonnegative().safe(),
     values: z.object({
       agent: token.optional(), modelAgent: token.optional(), model: token.optional(),
+      speed: z.string().regex(/^[a-z_]{1,32}$/).optional(),
       effort: z.string().regex(/^[a-z_]{1,32}$/).optional(),
       codexNetwork: z.enum(['restricted', 'localhost', 'enabled']).optional(),
       safetyMode: z.enum(['plan', 'default', 'accept-edits', 'auto', 'bypass']).optional(),
@@ -101,7 +103,7 @@ export interface RequestResults {
   }
   'settings.read': {
     rows: DefaultsRow[]
-    codex: { name: string; levels: string[] }[]
+    codex: { name: string; levels: string[]; speeds?: string[] }[]
     modelOptions?: AgentModelOptions[]
   }
   'resource.read': {

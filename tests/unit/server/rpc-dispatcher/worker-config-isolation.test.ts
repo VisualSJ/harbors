@@ -175,7 +175,7 @@ it('uses target defaults across engines and reports unsupported safety fallback'
     sessionId: wCross.sessionId,
     kind: 'codex',
     model: undefined,
-    effort: undefined,
+    effort: 'high',
     safetyMode: 'bypass'
   })
 
@@ -190,7 +190,7 @@ it('uses target defaults across engines and reports unsupported safety fallback'
   expect(spawns.at(-1)).toMatchObject({ kind: 'limited', safetyMode: undefined })
 })
 
-it('uses the target engine plugin model and effort when available', async () => {
+it('uses the target plugin model and preserves compatible parent effort', async () => {
   const h = createWorkerHarness()
   h.storage.defaults.save({
     scope: 'agent', id: 'codex', version: 0,
@@ -205,7 +205,7 @@ it('uses the target engine plugin model and effort when available', async () => 
   expect(result.error).toBeUndefined()
   expect(h.spawns.at(-1)).toMatchObject({
     sessionId: (result.result as { sessionId: string }).sessionId,
-    kind: 'codex', model: 'gpt-5-codex', effort: 'medium', safetyMode: 'bypass'
+    kind: 'codex', model: 'gpt-5-codex', effort: 'high', safetyMode: 'bypass'
   })
 })
 
@@ -440,8 +440,8 @@ it('restores native launch modes and checks current adapter support', async () =
     id: 'native-cross-worker', method: RPC_METHOD.WORKER_START,
     params: { fromBotSession: botNative.value.sessionId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'other engine' }
   })
-  expect(crossNativeWorker.error).toBeUndefined()
-  expect((crossNativeWorker.result as { safetyModeNotice?: string }).safetyModeNotice).toContain('默认模式 default')
+  expect(crossNativeWorker.error?.code).toBe('CONFLICT')
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
   const native = await dispatcher.handler.onRpcRequest(ui, {
     id: 'native-create', method: RPC_METHOD.AGENT_CREATE,
     params: { workspaceId: 'ws-1', agentKind: 'claude', useDefaultAgent: true, lazy: true }

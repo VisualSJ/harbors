@@ -432,7 +432,8 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
     expect(cfgEv.options.map((o) => ({ id: o.id, current: o.currentValue }))).toEqual([
       { id: 'mode', current: 'default' },
       { id: 'model', current: 'sonnet' },
-      { id: 'thought_level', current: 'medium' }
+      { id: 'thought_level', current: 'medium' },
+      { id: 'speed', current: 'cli-default' }
     ])
 
     // Turn 1 binds externalSessionId 'claude-sess-live-1'
@@ -453,7 +454,8 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
       expect(updatedEffort.value.find((o) => o.id === 'thought_level')?.currentValue).toBe('xhigh')
     }
 
-    // Turn 2 transparently reconnects with --resume claude-sess-live-1 --model claude-opus-4-6 --effort xhigh
+    expect((await spawned.value.setConfigOption!('speed', 'fast')).ok).toBe(true)
+    // Turn 2 transparently reconnects with --resume claude-sess-live-1 --model claude-opus-4-6 --settings {"fastMode":true} --effort xhigh
     expect((await spawned.value.sendTurn('second turn')).ok).toBe(true)
     await vi.waitFor(() => {
       expect(events.filter((e) => e.type === 'turn.finished')).toHaveLength(2)
@@ -466,7 +468,7 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
       .map((e) => e.delta)
       .join('\n')
     expect(deltaTexts).toContain(
-      '--resume claude-sess-live-1 --model claude-opus-4-6 --effort xhigh'
+      '--resume claude-sess-live-1 --model claude-opus-4-6 --settings {"fastMode":true} --effort xhigh'
     )
   })
 

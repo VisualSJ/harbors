@@ -160,6 +160,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
       storeUpsert(bot)
       const overrideValues: import('@harbor/contracts').RunDefaults = {
         ...(input.model ? { model: input.model } : {}),
+        ...(input.speed ? { speed: input.speed } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
         ...(input.nativeLaunchMode && input.nativeLaunchMode.agent === input.agentKind
           ? { nativeLaunchMode: input.nativeLaunchMode }
@@ -226,6 +227,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
               delete nextValues.codexNetwork
               delete nextValues.model
               delete nextValues.effort
+              delete nextValues.speed
               if (nextValues.nativeLaunchMode && nextValues.nativeLaunchMode.agent !== nextAgentKind) {
                 delete nextValues.nativeLaunchMode
               }
@@ -292,7 +294,8 @@ export function createBotService(options: BotServiceOptions): IBotService {
         await memoryStore.syncInstructions(bot).catch(() => {})
         const defaults = resolveDefaults(storage.defaults?.list() ?? [], {
           botId,
-          botAgent: bot.agentKind
+          botAgent: bot.agentKind,
+          selected: options?.agentKind
         })
         const isSide = Boolean(options?.sideOfSessionId)
         const count = sessionService
@@ -322,6 +325,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
             status: 'dormant',
             launch: {
               ...(effectiveModel ? { model: effectiveModel } : {}),
+              speed: options?.speed ?? defaults.speed,
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
               ...(!isSide && effectiveKind === 'codex' && defaults.codexNetwork ? { codexNetwork: defaults.codexNetwork } : {}),
               ...(effectiveSafety ? { safetyMode: effectiveSafety } : {}),

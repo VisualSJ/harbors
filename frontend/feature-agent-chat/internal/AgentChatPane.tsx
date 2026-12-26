@@ -2,7 +2,7 @@ import { useModelCatalog } from '../../state-settings/index.js'
 import {
   enginePermissionChoices,
   normalizePermissionTier,
-  resolveAvailableEffortLevels,
+  availableSpeeds, resolveAvailableEffortLevels,
   resourceHost
 } from '@harbor/contracts'
 import type {
@@ -407,9 +407,11 @@ function SessionChat({
     setSideQuotes((prev) => prev.filter((item) => item.id !== quoteId))
   }
 
-  const resolveCurrentModelAndEffort = (): { readonly model?: string; readonly effort?: string } => {
+  const resolveCurrentModelSettings = (): { readonly model?: string; readonly effort?: string; readonly speed?: string } => {
     const liveOpts = agentSession?.configOptions ?? []
     const modelVal = liveOpts.find((o) => o.id === 'model')?.currentValue
+    const speedVal = liveOpts.find(o => o.id === 'speed')?.currentValue ?? record?.launch?.speed
+    const speed = speedVal === 'cli-default' ? undefined : speedVal
     const effortVal = liveOpts.find((o) => o.id === 'thought_level')?.currentValue
     const model =
       modelVal && modelVal !== 'cli-default'
@@ -421,6 +423,7 @@ function SessionChat({
         : (record?.launch?.effort)
     return {
       ...(model ? { model } : {}),
+      ...(speed ? { speed } : {}),
       ...(effort ? { effort } : {})
     }
   }
@@ -457,7 +460,7 @@ function SessionChat({
     if (!targetId) {
       setCreatingSide(true)
       try {
-        const { model, effort } = resolveCurrentModelAndEffort()
+        const { model, effort, speed } = resolveCurrentModelSettings()
         const derivedTitle = truncateExcerpt(
           questionText.trim() || carriedQuotes[0]?.text || t('chat.sideChatTitle'),
           48
@@ -467,6 +470,7 @@ function SessionChat({
           title: derivedTitle,
           ...(activeKind ? { agentKind: activeKind } : {}),
           ...(model ? { model } : {}),
+          ...(speed ? { speed } : {}),
           ...(effort ? { effort } : {})
         })
         if (!created) {
@@ -662,6 +666,12 @@ function SessionChat({
         ]
       })
     }
+    const speeds = availableSpeeds(modelSpec, record?.launch?.model)
+    if (speeds.length) preLaunchOptions.push({
+      id: 'speed', category: 'speed', type: 'select', name: t('chat.configCategorySpeed'),
+      currentValue: record?.launch?.speed ?? 'cli-default',
+      options: ['cli-default', ...speeds].map(value => ({ value, name: value }))
+    })
     const effortLevels = resolveAvailableEffortLevels(
       modelSpec,
       record?.launch?.model,

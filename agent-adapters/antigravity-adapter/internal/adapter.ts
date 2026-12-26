@@ -1,3 +1,4 @@
+import { err, createHarborError } from '@harbor/contracts'
 import {
   ADAPTER_API_VERSION,
   matchCliCompatibilityProfile,
@@ -114,6 +115,7 @@ export function createAntigravityAdapter(
     async spawnStructured(
       options: StructuredAgentSpawnOptions
     ): Promise<Result<IStructuredAgentSession>> {
+      if (options.speed) return err(createHarborError('INVALID_ARGUMENT', 'Antigravity does not support speed selection'))
       const skipVersionProbe =
         Boolean(options.argsOverride) ||
         (Boolean(options.commandOverride) && !options.effort)

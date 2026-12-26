@@ -107,6 +107,7 @@ rl.on('line', (line) => {
         data: [
           {
             model: 'gpt-5.2-codex',
+            serviceTiers: [{ id: 'fast', name: 'Fast' }, { id: 'ultrafast', name: 'Ultrafast' }],
             supportedReasoningEfforts: [
               { reasoningEffort: 'low' },
               { reasoningEffort: 'medium' },
@@ -436,6 +437,7 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
     expect(initialCfg?.type === 'config.updated' && initialCfg.options.map((o) => o.id)).toEqual([
       'model',
       'thought_level',
+      'speed',
       'mode'
     ])
 
@@ -480,6 +482,8 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
     expect((await session.setConfigOption!('thought_level', 'xhigh')).ok).toBe(true)
     expect((await session.setConfigOption!('mode', 'accept-edits')).ok).toBe(true)
 
+    expect((await session.setConfigOption!('speed', 'invalid')).ok).toBe(false)
+    expect((await session.setConfigOption!('speed', 'ultrafast')).ok).toBe(true)
     expect((await session.sendTurn('second-turn')).ok).toBe(true)
     await vi.waitFor(() => {
       expect(events.filter((e) => e.type === 'turn.finished')).toHaveLength(2)
@@ -494,6 +498,7 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
       threadId: THREAD_UUID,
       model: 'gpt-5.2-codex',
       effort: 'xhigh',
+      serviceTierForTurn: 'ultrafast',
       approvalPolicy: 'on-request',
       sandboxPolicy: { type: 'workspaceWrite' }
     })

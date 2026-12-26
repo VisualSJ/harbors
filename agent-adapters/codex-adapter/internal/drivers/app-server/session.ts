@@ -218,6 +218,7 @@ function buildAppServerController(
           status: currentStatus,
           ...(state.activeCodexTurnId ? { activeCodexTurnId: state.activeCodexTurnId } : {}),
           ...(explicitModel ? { model: explicitModel } : {}),
+          ...(configController?.currentSpeed() ? { speed: configController.currentSpeed() } : {}),
           ...(explicitEffort ? { effort: explicitEffort } : {}),
           ...(state.pendingQuestion ? { pendingQuestion: state.pendingQuestion } : {})
         }
@@ -651,6 +652,7 @@ function buildAppServerController(
           readOnly: turnOptions?.readOnly,
           replyOnly
         })
+        const speed = configController?.currentSpeed()
         const activeModel = configController?.currentModel() ?? explicitModel
         const activeEffort = configController?.currentEffort() ?? explicitEffort
 
@@ -658,6 +660,7 @@ function buildAppServerController(
           threadId: state.threadId,
           cwd: opts.cwd,
           input: inputItems,
+          ...(speed ? { serviceTierForTurn: speed === 'standard' ? 'default' : speed } : {}),
           ...(activeModel && activeModel !== 'cli-default' ? { model: activeModel } : {}),
           ...(activeEffort && activeEffort !== 'cli-default' ? { effort: activeEffort } : {}),
           ...(turnPolicy.approvalPolicy ? { approvalPolicy: turnPolicy.approvalPolicy } : {}),
@@ -917,6 +920,9 @@ function buildAppServerController(
       }
     }
 
+    if (spawnOptions.speed && !configController?.update('speed', spawnOptions.speed)) {
+      return err(createHarborError('INVALID_ARGUMENT', 'Unsupported Codex speed'))
+    }
     const resumeId = replyOnly ? undefined : spawnOptions.resumeExternalSessionId?.trim()
     const threadPolicy = mapCodexThreadSafetyPolicy(safetyMode, replyOnly)
     const initialModel = configController?.currentModel() ?? spawnOptions.model
@@ -1103,6 +1109,7 @@ export async function attachAppServerSession(
     typeof custom?.effort === 'string' ? custom.effort : undefined
   )
 
+  if (typeof custom?.speed === 'string') config?.update('speed', custom.speed)
   const controller = buildAppServerController(proc, {
     sessionId: options.hostedProcess.sessionId,
     workspaceId: options.workspaceId,

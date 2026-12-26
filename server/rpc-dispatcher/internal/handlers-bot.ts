@@ -88,6 +88,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
             ...(agentKind ? { agentKind } : {}),
             ...(model ? { model } : {}),
             ...(effort ? { effort } : {}),
+            speed: asNonEmptyString(params.speed),
             safetyMode: 'plan' as const
           }),
           withApprovals
@@ -230,6 +231,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         agentKind,
         model,
         ...(effort ? { effort } : {}),
+        speed: asNonEmptyString(params.speed),
         ...(safetyMode ? { safetyMode } : {}),
         ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
         ...(iconRaw !== undefined ? { icon: iconRaw } : {})

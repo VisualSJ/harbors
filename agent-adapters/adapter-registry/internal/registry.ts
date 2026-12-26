@@ -1002,11 +1002,12 @@ async function readCatalog(adapter: IAgentAdapter, discover: boolean): Promise<A
       })
     ])
     const result: AgentModelOptions['models'] = []
-    for (const { name, levels } of models) {
+    for (const { name, levels, speeds } of models) {
       if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(name)) continue
       if (!Array.isArray(levels)) continue
       result.push({
         name,
+        ...(speeds?.length ? { speeds: speeds.filter(v => /^[a-z_]{1,32}$/.test(v)) } : {}),
         levels: levels.filter((level) => typeof level === 'string' && /^[a-z_]{1,32}$/.test(level))
       })
       if (result.length === 128) break
@@ -1031,6 +1032,9 @@ export async function readModelOptions(
     if (selected && selected !== kind) continue
     const adapter = registry.getAdapter(kind)
     if (!adapter || !supportsStructured) continue
+    const declaredSpeed = (adapter.speedLevels ?? manifest.speedLevels)?.filter(
+      level => typeof level === 'string' && /^[a-z_]{1,32}$/.test(level)
+    )
     const declaredEffort = (adapter.effortLevels ?? manifest.effortLevels)?.filter(
       (level): level is string => typeof level === 'string' && /^[a-z_]{1,32}$/.test(level)
     )
@@ -1050,6 +1054,7 @@ export async function readModelOptions(
         kind,
         input: modelInput,
         models,
+        ...(declaredSpeed?.length ? { speedLevels: [...declaredSpeed] } : {}),
         ...(declaredEffort?.length ? { effortLevels: [...declaredEffort] } : {}),
         ...(adapter.modelsOnDemand && { onDemand: true })
       }))

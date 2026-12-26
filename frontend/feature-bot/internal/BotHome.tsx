@@ -70,7 +70,7 @@ export function BotHome({
   })
   const emptyInstructions = !editable ? t('prefs.offline')
     : loading || !snapshot ? t('botMemoryModal.loading') : t('botMemoryModal.soulHint')
-  const summary = [defaults.agent, defaults.model, defaults.effort, defaults.nativeLaunchMode ?? defaults.safetyMode]
+  const summary = [defaults.agent, defaults.model, defaults.effort, defaults.speed, defaults.nativeLaunchMode ?? defaults.safetyMode]
     .filter(Boolean).join(' · ')
 
   useEffect(() => {

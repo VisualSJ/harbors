@@ -1,4 +1,4 @@
-import { createHarborError, RPC_METHOD, type DefaultsRow } from '@harbor/contracts'
+import { availableSpeeds, createHarborError, RPC_METHOD, type DefaultsRow } from '@harbor/contracts'
 import { recheckAuthorization } from './requests.js'
 import {
   auditSubjectForConn,
@@ -45,7 +45,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           rpcErr(id, createHarborError('NOT_FOUND', 'Settings target unavailable'))
 
         const catalog = await agentSupervisor.catalog()
-        const { agent, modelAgent, model, effort, safetyMode, nativeLaunchMode, codexNetwork } = row.values
+        const { agent, modelAgent, model, effort, speed, safetyMode, nativeLaunchMode, codexNetwork } = row.values
 
         let targetKind: string | undefined
         let targetBot: ReturnType<NonNullable<typeof botService>['get']> | undefined
@@ -55,7 +55,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           if (row.id !== '') return notFound()
           if (
             model !== undefined ||
-            effort !== undefined ||
+            speed !== undefined || effort !== undefined ||
             codexNetwork !== undefined ||
             safetyMode !== undefined ||
             nativeLaunchMode !== undefined ||
@@ -81,6 +81,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           normalizedValues = {
             ...(model ? { model } : {}),
             ...(effort ? { effort } : {}),
+            ...(speed ? { speed } : {}),
             ...(safetyMode ? { safetyMode } : {}),
             ...(nativeLaunchMode ? { nativeLaunchMode } : {})
           }
@@ -97,6 +98,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           normalizedValues = {
             ...(model ? { model } : {}),
             ...(effort ? { effort } : {}),
+            ...(speed ? { speed } : {}),
             ...(safetyMode ? { safetyMode } : {}),
             ...(nativeLaunchMode ? { nativeLaunchMode } : {})
           }
@@ -123,8 +125,10 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
             }
           }
 
-          if (model !== undefined || effort !== undefined) {
+          if (model !== undefined || effort !== undefined || speed !== undefined) {
             const option = (await options(targetKind)).find((item) => item.kind === targetKind)
+            if (speed && !availableSpeeds(option, model ?? (row.scope === 'bot'
+              ? store.list().find(r => r.scope === 'agent' && r.id === targetKind)?.values.model : undefined)).includes(speed)) return invalid()
             const declaredLevels =
               option?.effortLevels ??
               (catalogEntry?.effortLevels ? [...catalogEntry.effortLevels] : undefined)

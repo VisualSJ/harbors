@@ -92,8 +92,10 @@ export function toClaudeNativeMode(tier: PermissionTier): string {
 }
 
 export function buildModernClaudeConfigOptions(input: {
-  readonly mode: PermissionTier
+  readonly mode: PermissionTier | 'dontAsk'
   readonly model?: string
+  readonly nativeLaunchMode?: string
+  readonly speed?: string
   readonly effort?: string
 }): readonly AgentConfigOption[] {
   const activeModel =
@@ -124,7 +126,7 @@ export function buildModernClaudeConfigOptions(input: {
       category: 'mode',
       type: 'select',
       currentValue: input.mode,
-      options: CLAUDE_MODE_CHOICES
+      options: [...CLAUDE_MODE_CHOICES, { value: 'dontAsk', name: 'Don’t ask' }]
     },
     {
       id: 'model',
@@ -151,6 +153,8 @@ export function buildModernClaudeArgs(options: {
   readonly systemContext?: string
   readonly resumeExternalSessionId?: string
   readonly model?: string
+  readonly nativeLaunchMode?: string
+  readonly speed?: string
   readonly effort?: string
   readonly safetyMode?: PermissionTier
   readonly attachmentDir?: string
@@ -185,6 +189,8 @@ export function buildModernClaudeArgs(options: {
     args.push('--resume', options.resumeExternalSessionId.trim())
   }
   if (cleanModel) args.push('--model', cleanModel)
+  if (options.nativeLaunchMode === 'dontAsk') args.push('--permission-mode', 'dontAsk')
+  if (options.speed) args.push('--settings', JSON.stringify({ fastMode: options.speed === 'fast' }))
   if (cleanEffort) args.push('--effort', cleanEffort)
   switch (options.safetyMode) {
     case 'plan':
@@ -350,6 +356,8 @@ function createModernClaudeSession(
     readonly startupFallbackTimeoutMs: number
     readonly initialSafetyMode?: PermissionTier
     readonly initialModel?: string
+    readonly initialNativeMode?: string
+    readonly initialSpeed?: string
     readonly initialEffort?: string
     readonly replyOnly?: boolean
     readonly resumeExternalSessionId?: string
@@ -398,7 +406,9 @@ function createModernClaudeSession(
     reattach?.meta.externalSessionId ?? options.resumeExternalSessionId?.trim() ?? null
   let currentStatus: AgentStatus =
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
-  let currentMode: PermissionTier =
+  let speed = options.initialSpeed ?? (typeof custom?.speed === 'string' ? custom.speed : undefined)
+  let currentMode: PermissionTier | 'dontAsk' =
+    (options.initialNativeMode === 'dontAsk' || savedConfigList.find(o => o.id === 'mode')?.currentValue === 'dontAsk' ? 'dontAsk' : undefined) ??
     options.initialSafetyMode ??
     (savedConfigList.length > 0
       ? (normalizePermissionTier(
@@ -442,11 +452,15 @@ function createModernClaudeSession(
   let procUnsubscribers: Array<() => void> = []
 
   const buildCurrentConfigOptions = (): readonly AgentConfigOption[] =>
-    buildModernClaudeConfigOptions({
+    [...buildModernClaudeConfigOptions({
       mode: currentMode,
       model: currentModel,
       effort: currentEffort
-    })
+    }), {
+      id: 'speed', category: 'speed', name: 'Speed', type: 'select',
+      currentValue: speed ?? CLI_DEFAULT,
+      options: [CLI_DEFAULT, 'standard', 'fast'].map(value => ({ name: value, value }))
+    }]
 
   const syncMeta = (ackSeq?: number): void => {
     proc.updateMeta(
@@ -467,6 +481,7 @@ function createModernClaudeSession(
           isResumedSession: parserState.isResumedSession,
           usageBaseline: parserState.usageBaseline,
           ...(currentModel ? { model: currentModel } : {}),
+          ...(speed ? { speed } : {}),
           ...(currentEffort ? { effort: currentEffort } : {}),
           ...(pendingConfigRespawn ? { pendingConfigRespawn: true } : {}),
           ...(parserState.pendingQuestion ? { pendingQuestion: parserState.pendingQuestion } : {})
@@ -735,8 +750,10 @@ function createModernClaudeSession(
       systemContext: turnCounter === 0 ? options.systemContext : undefined,
       resumeExternalSessionId: externalSessionId ?? undefined,
       model: currentModel,
+      speed,
       effort: currentEffort,
-      safetyMode: currentMode,
+      safetyMode: currentMode === 'dontAsk' ? undefined : currentMode,
+      nativeLaunchMode: currentMode === 'dontAsk' ? currentMode : undefined,
       attachmentDir: options.attachmentDir
     })
 
@@ -991,7 +1008,7 @@ function createModernClaudeSession(
       }
 
       if (configId === 'mode') {
-        const targetTier = normalizePermissionTier(value, 'claude')
+        const targetTier = value === 'dontAsk' ? value : normalizePermissionTier(value, 'claude')
         if (!targetTier) {
           return err(
             createHarborError('INVALID_ARGUMENT', `Unsupported Claude permission mode "${value}"`)
@@ -1004,7 +1021,7 @@ function createModernClaudeSession(
             type: 'control_request',
             request: {
               subtype: 'set_permission_mode',
-              mode: toClaudeNativeMode(targetTier)
+              mode: targetTier === 'dontAsk' ? targetTier : toClaudeNativeMode(targetTier)
             }
           })
           if (!writeRes.ok) {
@@ -1063,6 +1080,14 @@ function createModernClaudeSession(
         return ok(updated)
       }
 
+      if (configId === 'speed' && [CLI_DEFAULT, 'standard', 'fast'].includes(value) && !options.argsOverride && !replyOnly) {
+        speed = value === CLI_DEFAULT ? undefined : value
+        pendingConfigRespawn = true
+        const updated = buildCurrentConfigOptions()
+        emitEvent({ type: 'config.updated', options: updated })
+        syncMeta()
+        return ok(updated)
+      }
       if (configId === 'thought_level') {
         const trimmed = value.trim()
         const normalizedEffort =
@@ -1194,6 +1219,8 @@ export async function spawnModernClaudeSession(
     startupFallbackTimeoutMs: driverOpts.startupFallbackTimeoutMs,
     initialSafetyMode: options.replyOnly ? 'plan' : options.safetyMode,
     initialModel: options.model,
+    initialNativeMode: options.nativeLaunchMode,
+    initialSpeed: options.speed,
     initialEffort: options.effort,
     replyOnly: options.replyOnly,
     resumeExternalSessionId: resumeId,

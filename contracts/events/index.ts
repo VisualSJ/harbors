@@ -57,6 +57,7 @@ export {
 } from './internal/connection-state.js'
 export type { AgentHistoryQuery, AgentHistoryGap, AgentHistoryPage } from './internal/history.js'
 export * from './internal/defaults.js'
+export * from './internal/run-config.js'
 export * from './internal/worker.js'
 export type {
   AgentQuotaSource,

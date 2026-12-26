@@ -230,6 +230,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       if (!launchConfig && session.launch?.model) {
         savedConfigSelections.set('model', session.launch.model)
       }
+      if (!launchConfig && session.launch?.speed) savedConfigSelections.set('speed', session.launch.speed)
       if (!launchConfig && session.launch?.effort) {
         savedConfigSelections.set('thought_level', session.launch.effort)
       }
@@ -265,6 +266,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           ...(launchConfig && session.launch
             ? {
                 ...(session.launch.model ? { model: session.launch.model } : {}),
+                ...(session.launch.speed ? { speed: session.launch.speed } : {}),
                 ...(session.launch.effort ? { effort: session.launch.effort } : {})
               }
             : {}),
@@ -366,6 +368,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
             currentOpt === undefined ||
             currentOpt.options.some((choice) => choice.value === desiredVal && !choice.disabled)
           const required = (cfgId === 'model' && session.launch?.model) ||
+            (cfgId === 'speed' && session.launch?.speed) ||
             (cfgId === 'thought_level' && session.launch?.effort)
           if (currentOpt?.currentValue === desiredVal) continue
           if (cfgId === 'mode') {
