@@ -83,15 +83,24 @@ it('groups open tasks into In Progress, Scheduled, and To Do with collapsible he
   await click('[data-group="upcoming"] .task-tree__group-toggle')
   expect(el.querySelectorAll('[data-group="upcoming"] .task-tree__node')).toHaveLength(1)
 
-  // Bottom fixed entry bar replaces legacy inline folds; opens full-width Closed & Archived view
+  // Bottom fixed entry bar replaces legacy inline folds; opens full-width All tasks view
   expect(el.querySelector('.task-tree__folds')).toBeNull()
-  expect(el.querySelector('[data-archive-entry="true"] .task-tree__archive-count')?.textContent).toBe('24')
-  expect(el.querySelector('[data-archive-quick="true"]')).not.toBeNull()
+  expect(el.querySelector('[data-archive-entry="true"] .task-tree__archive-count')?.textContent).toBe('28')
+  expect(el.querySelector('[data-archive-quick="true"]')).toBeNull()
 
   await click('[data-archive-entry="true"]')
   expect(el.querySelector('[data-archive-view="true"]')).not.toBeNull()
   expect(el.querySelector('[data-segment="unarchived"] small')?.textContent).toBe('24')
-  expect(el.querySelectorAll('.task-archive__row')).toHaveLength(24)
+  expect(el.querySelectorAll('.task-archive__row')).toHaveLength(28)
+
+  expect(el.querySelector('[data-archive-row=":2"] input')?.hasAttribute('disabled')).toBe(true)
+  expect(el.querySelector('[data-archive-row=":2"] .task-archive__action-btn')).toBeNull()
+  await click('[data-segment="in_progress"]')
+  expect(el.querySelectorAll('.task-archive__row')).toHaveLength(2)
+  expect(el.querySelector('.task-archive__batch-bar')).toBeNull()
+  await click('[data-segment="todo"]')
+  expect(el.querySelectorAll('.task-archive__row')).toHaveLength(2)
+  await click('[data-segment="all"]')
 
   // Clicking a completed item in the archive view opens it in the editor with history & notes intact and a one-click return pill
   await click('[data-archive-task-id=":5"]')
@@ -100,7 +109,7 @@ it('groups open tasks into In Progress, Scheduled, and To Do with collapsible he
   await click('.task-editor .task-history .hb-disclosure__trigger')
   expect(el.querySelector('.task-editor .task-history')?.textContent).toContain('Old note')
 
-  // Clicking "← 返回已结束与归档" returns straight to the full-width archive view
+  // Clicking "← 返回全部任务" returns straight to the full-width archive view
   await click('[data-return-archive="true"]')
   expect(el.querySelector('[data-archive-view="true"]')).not.toBeNull()
 })
@@ -424,11 +433,11 @@ it('retains failed edits across task switches and supports Logbook completed/arc
   await click('.task-tree [data-task-id=":b"]')
   expect(el.querySelector<HTMLTextAreaElement>('.task-editor .task-inline-card__title')?.value).toBe('Retry later')
 
-  // Left sidebar shows compact bottom Closed & Archived entry (2 total: 1 unarchived + 1 archived)
+  // Left sidebar shows compact bottom All tasks entry (2 total: 1 unarchived + 1 archived)
   expect(el.querySelector('.task-tree__folds')).toBeNull()
-  expect(el.querySelector('[data-archive-entry="true"] .task-tree__archive-count')?.textContent).toBe('2')
+  expect(el.querySelector('[data-archive-entry="true"] .task-tree__archive-count')?.textContent).toBe('4')
   await click('[data-archive-entry="true"]')
-  expect(el.querySelector('[data-segment="unarchived"][data-active="true"]')).not.toBeNull()
+  expect(el.querySelector('[data-segment="all"][data-active="true"]')).not.toBeNull()
   await click('[data-archive-task-id=":done-1"]')
   expect(el.querySelector<HTMLTextAreaElement>('.task-editor .task-inline-card__title')?.value).toBe('Finished item')
 

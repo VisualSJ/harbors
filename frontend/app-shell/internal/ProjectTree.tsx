@@ -33,6 +33,7 @@ export interface ProjectActions {
   readonly canCreateTerminal: boolean
   readonly canCreateAgent: boolean
   readonly onTerminal: (workspaceId: string) => void
+  readonly onImportExternal?: (id: string) => void
   readonly onAgent: (workspaceId: string) => void
 }
 
@@ -121,6 +122,14 @@ export function projectMenu(
       onSelect: () => actions.onTerminal(id)
     }
   ]
+  if (actions.onImportExternal) {
+    items.push({
+      id: 'import',
+      label: t('sidebar.importExternal'),
+      disabled: !actions.canCreateAgent,
+      onSelect: () => actions.onImportExternal?.(id)
+    })
+  }
   if (workspacePath) {
     items.push({
       id: 'copy-path',

@@ -311,6 +311,12 @@ describe('P-013 harbor agent CLI toolchain & agent.plugins RPC authorization', (
       })
       expect(reloadAttempt.error?.code).toBe('UNAUTHORIZED')
 
+      const cliAttempt = await dispatcher.handler.onRpcRequest(conn, {
+        id: 'cli-' + idx, method: RPC_METHOD.AGENT_PLUGINS,
+        params: { action: 'installCli', pluginId: 'claude', confirmCli: true }
+      })
+      expect(cliAttempt.error?.code).toBe('UNAUTHORIZED')
+
       const linkAttempt = await dispatcher.handler.onRpcRequest(conn, {
         id: `m-${idx}`,
         method: RPC_METHOD.AGENT_PLUGINS,

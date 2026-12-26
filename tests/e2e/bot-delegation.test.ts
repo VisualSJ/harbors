@@ -80,6 +80,21 @@ it('enforces zero project prompt injection, Bot-only memory.manage, 1-hop same-h
     })
     expect(botNoteSaved.files).toContain('conventions.md')
 
+    for (const name of ['conventions.md', 'MEMORY.md']) {
+      const memory = (action: string, patch = {}) =>
+        host.call<RequestResults['memory.manage']>(RPC_METHOD.MEMORY, { bot: alpha.botId, name, action, ...patch })
+      const initial = await memory('read')
+      const duplicate = await memory('save', { version: initial.version, text: '- Rule\n- Rule\n' })
+      const review = await memory('review', { version: duplicate.version })
+      expect(review.text).toBe(duplicate.text)
+      const repaired = await memory('repair', { version: review.version, fixes: [review.suggestions![0]!.id] })
+      expect(repaired.text).toBe('- Rule\n')
+      expect(repaired.canRestore).toBe(true)
+      const restored = await memory('restore', { version: repaired.version })
+      expect(restored.text).toBe(duplicate.text)
+      await memory('save', { version: restored.version, text: initial.text })
+    }
+
     // 3. Same-host project Worker also receives 100% untouched prompt (no workerPolicy prefix)
     const alphaChat = await host.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
       botId: alpha.botId,

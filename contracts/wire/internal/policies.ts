@@ -40,7 +40,8 @@ const schemas = {
   }).strict(),
   'memory.manage': z.object({
     bot: id, name: z.string().min(1).max(100).optional(),
-    action: z.enum(['read', 'save', 'delete', 'search']),
+    action: z.enum(['read', 'save', 'delete', 'search', 'review', 'repair', 'restore']),
+    fixes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(200).optional(),
     text: z.string().max(131072).optional(), version: z.string().length(64).optional()
   }).strict().refine(p => p.action !== 'save' || p.text !== undefined),
   'settings.read': z.object({ discoverModels: token.optional() }).strict(),
@@ -90,6 +91,11 @@ export interface RequestResults {
   'memory.manage': {
     path: string; files: string[]; name: string; text: string
     version: string; status: string
+    canRestore?: boolean
+    suggestions?: {
+      id: string; line: number; before: string; after?: string; evidence?: string
+      kind: 'duplicate' | 'policy' | 'path' | 'format' | 'history'
+    }[]
     results?: { name: string; text: string; version: string; status: string }[]
   }
   'settings.read': {

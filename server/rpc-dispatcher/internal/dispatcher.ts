@@ -984,6 +984,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (method === RPC_METHOD.MEMORY) {
           const action = asNonEmptyString(params.action)
           const targetBotId = asNonEmptyString(params.bot)
+          if (action === 'review' || action === 'repair' || action === 'restore') {
+            return deny('记忆修复仅限个人工作台')
+          }
           if (action !== 'read' && action !== 'list') {
             if (!isGenuineBotCaller || !targetBotId || targetBotId !== callerSession!.botId) {
               return deny('受管 Agent 进程无权写入或删除非本 Bot 的记忆')
@@ -1030,6 +1033,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             params.action === 'installPackage' ||
             params.action === 'uninstall' ||
             params.action === 'checkUpdates' ||
+            params.action === 'installCli' ||
             params.action === 'installOnline' ||
             params.action === 'reload')
         ) {

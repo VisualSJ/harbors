@@ -1,3 +1,4 @@
+import { installAgentCli } from './install-cli.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createResources, normalizeResourceRoots } from './resources.js'
@@ -39,6 +40,9 @@ import {
 import {
   createEvolutionService,
   manageBotTopicNote,
+  reviewMemory,
+  prepareRepair,
+  hasRepairBackup,
   createWorkerService,
   builtInSessionTypes,
   createAgentSupervisor,
@@ -1284,26 +1288,30 @@ export async function startHarborDaemon(
       const { bot, action, name = 'MEMORY.md' } = input
       const record = botService.get(bot)
       if (!record) throw Error('Bot unavailable')
-      if (action === 'save' && name === 'MEMORY.md') {
+      const home = record.homePath
+      const read = () => manageBotTopicNote(home, { action: 'read', name })
+      const projects = () => workspaceService.list().filter(w => w.workspaceId !== '__harbor_bots__')
+      if (action === 'review') {
+        const note = await read()
+        if (input.version !== note.version) throw Error('Memory changed. Reload before reviewing.')
+        return { ...note, suggestions: await reviewMemory(note.text, projects()), canRestore: await hasRepairBackup(home, note) }
+      }
+      const repairing = action === 'repair' || action === 'restore'
+      const text = repairing ? await prepareRepair(home, await read(), input, projects()) : input.text
+      const operation = repairing ? 'save' : action
+      if (operation === 'save' && name === 'MEMORY.md') {
         if (!input.version) throw Error('Invalid Bot memory update')
         const result = await botService.setMemory({
-          botId: bot,
-          memoryMarkdown: input.text,
-          expectedMemoryHash: input.version
+          botId: bot, memoryMarkdown: text, expectedMemoryHash: input.version
         })
         if (!result.ok) throw Error(result.error.message)
-        return manageBotTopicNote(record.homePath, { action: 'read', name: 'MEMORY.md' })
+      } else {
+        const outcome = await manageBotTopicNote(home, { name, action: operation, text, version: input.version })
+        if (operation === 'save' || operation === 'delete') await botService.getMemory(bot)
+        if (operation !== 'save') return { ...outcome, canRestore: await hasRepairBackup(home, outcome) }
       }
-      const outcome = await manageBotTopicNote(record.homePath, {
-        name,
-        action,
-        text: input.text,
-        version: input.version
-      })
-      if (action === 'save' || action === 'delete') {
-        await botService.getMemory(bot)
-      }
-      return outcome
+      const updated = await read()
+      return { ...updated, canRestore: await hasRepairBackup(home, updated) }
     },
     attachments: storage.attachments,
     plugins: control.request,
@@ -1347,6 +1355,11 @@ export async function startHarborDaemon(
       }
       if (action === 'checkUpdates') {
         return agentPluginManager.checkUpdates(canManageLocal, params.registryUrl)
+      }
+      if (action === 'installCli') {
+        const result = await installAgentCli(params, canManageLocal, () => agentPluginManager.reloadSnapshot(canManageLocal))
+        if (result.ok) notifyAgentPluginsChanged()
+        return result
       }
       if (action === 'installOnline') {
         const targetId = params.pluginId ?? params.id ?? ''

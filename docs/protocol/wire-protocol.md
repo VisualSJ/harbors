@@ -90,7 +90,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ### 3.4 Agent 原生会话、配置与唤醒导入
 - `agent.catalog`：列出已成功加载的内置与自定义插件 Agent 适配器（请求时自动按插件目录与 `agent-links.json` 的 `mtimeMs` 指纹增量热重扫）及本机 CLI 安装探测结果，返回 `AgentCatalogEntry[]` 数组（保持结构稳定以兼容跨机旧节点；`AgentKind` 覆盖 5 个内置枚举与合法的自定义插件 `id`）。
-- `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'uninstall', targetPath?, pluginId? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）由本人从任一可信工作台或人工 CLI 操作，路径按目标主机解释。禁止受管进程管理插件。
+- `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'installPackage' | 'checkUpdates' | 'installOnline' | 'installCli' | 'uninstall', targetPath?, pluginId?, confirmCli? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）由本人从任一可信工作台或人工 CLI 操作，路径按目标主机解释。禁止受管进程管理插件。
 - `agent.commands`：`{ sessionId?, workspaceId?, agentKind? }` → 返回 `{ commands: AgentComposerCommand[] }`，聚合目标主机已缓存的引擎协议可用命令（如 ACP/Antigravity `available_commands_update`、Claude `init` 的 `slash_commands / skills`）与当前工作区/用户目录扫描到的自定义命令、技能（`SKILL.md`）及 Codex 提示词模板（`~/.codex/prompts/*.md`），并统一过滤 `/exit`、`/quit`、`/logout`、`/keybindings`、`/statusline`、`/resume`、`/config`、`/vim` 等纯 TUI 控制命令，供空白懒启动会话与已运行会话零等待呼出 `/`（及 Codex `$`）自动补全菜单。运行期子进程上报命令变更时透出 `commands.updated` 事件；`turn.finished` 可选携带 `suggestedPrompt` 供输入框零成本幽灵建议优先展示。
 - `workspace.files`：`{ workspaceId?, sessionId?, query?, limit? }` → 受控检索目标主机上已登记项目工作区（或会话 `cwd`）下的相对文件与目录列表 `{ entries: WorkspaceMentionEntry[] }`（优先走 `git ls-files -co --exclude-standard`，非 Git 目录回退有界遍历，自动剔除 `.git`、`node_modules`、`dist`、`coverage`、`.worktrees` 等目录并防越界路径穿越），驱动项目会话与项目 Worker 会话的 `@` 上下文引用补全。
 - `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的单流附属旁路只读问答，校验父会话活跃且非嵌套附属会话，强制以 `plan` 只读档位锁定初始化；附属旁路会话不出现在左侧常规主列表与全局搜索列表中）
@@ -335,7 +335,17 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 演进服务缺席时返回 `UNAVAILABLE`。参数与错误处理见[分发器](../../server/rpc-dispatcher/internal/dispatcher.ts)，候选与长期记忆的关系见[操作指南](../guides/usage/bot-memory.md)。
 
+### 工作台 CLI 安装
+
+`agent.plugins` 新增可选动作 `installCli`，仅接受 `pluginId` 为 `codex` 或 `claude` 且 `confirmCli: true`。沿用个人工作台插件管理权限，拒绝受管 Agent、hook 和不可信连接。目标主机通过 npm 官方源安装固定包，禁止传入命令、目录或自定义源。返回重新探测的插件快照。旧节点不支持该动作时保留手动安装和重新检测入口。
+
 ### Bot 专题记忆管理（`memory.manage`）
+
+当前文件的修复使用以下可选动作，沿用个人记忆权限，受管 Agent 不可调用。未支持这些动作的旧节点仍可正常读写文件。
+
+- `review` 传入文件名和当前 `version`，返回 `suggestions`。每项包含标识、行号、类型、原文和可选的依据与建议文本。缺少建议文本的项目仅供核对。
+- `repair` 传入同一版本和选中的 `fixes` 标识列表。服务端重新计算建议，发现变化则拒绝写入。只读取已注册项目根目录的常规 `AGENTS.md` 文件来核对规则。
+- `restore` 传入当前版本，读取与文件名和该版本匹配的备份。修复和恢复均在写入前备份原文。响应中 `canRestore` 表示是否有对应备份。备份不在专题笔记列表或提示词中出现。
 
 平台仅受管 **Bot 记忆**（项目规范与本地记忆完全归代码仓文件与原生 Agent 原厂机制管理，不提供项目级 `memory.manage` 或 `harbor memory` CLI）。桌面端与所有已配对授权的手机浏览器均可在设置中心「Bot 专题笔记」通过 `memory.manage` 传入必填 `bot` 标识及 `action`（`read`、`save`、`delete`、`search`）：`name` 默认 `MEMORY.md`，专题笔记限定为 `memory/` 目录下的单层 `.md` 文件名；`save` 与 `delete` 校验当前正文的 SHA-256 `version`，`MEMORY.md` 不可删除，更新后自动触发该 Bot 规则文件索引同步。
 

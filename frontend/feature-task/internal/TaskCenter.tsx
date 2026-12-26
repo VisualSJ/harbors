@@ -651,17 +651,7 @@ export function TaskCenter({
         .sort(recentlyUpdatedTaskFirst),
     [allArchived, allArchivedKeys]
   )
-  const matchedArchiveCount = useMemo(() => {
-    if (!hasCriteria) return 0
-    let count = 0
-    for (const r of allStandaloneClosed) {
-      if (matchesTaskSearch(r, lowerQuery)) count++
-    }
-    for (const r of allArchived) {
-      if (matchesTaskSearch(r, lowerQuery)) count++
-    }
-    return count
-  }, [hasCriteria, lowerQuery, allStandaloneClosed, allArchived])
+  const matchedArchiveCount = hasCriteria ? allRows.filter(row => matchesTaskSearch(row, lowerQuery)).length : 0
 
   const mirrorOptions = { sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
   const attention = descendantAttention(relations.byKey, mirrorOptions)
@@ -797,19 +787,10 @@ export function TaskCenter({
     setReturnToArchive(false)
     if (selection?.sessionId) clearSelection(true)
     const transferredQuery = options?.transferSearch ? query.trim() : ''
-    setArchiveViewState((prev) => {
-      const nextSegment: ArchiveSegment =
-        options?.segment ??
-        (transferredQuery
-          ? 'all'
-          : allClosedRoots.length === 0 && allArchivedRoots.length > 0 && prev.segment === 'unarchived'
-            ? 'archived'
-            : prev.segment)
-      return {
-        ...prev,
-        segment: nextSegment,
-        ...(transferredQuery ? { query: transferredQuery } : {})
-      }
+    setArchiveViewState({
+      ...DEFAULT_ARCHIVE_VIEW_STATE,
+      segment: options?.segment ?? 'all',
+      query: transferredQuery
     })
     setLayout('archive')
     shellSlots?.onNavigate?.()
@@ -1623,16 +1604,11 @@ export function TaskCenter({
         inProgressRoots={inProgressRoots}
         upcomingRoots={upcomingRoots}
         todoRoots={todoRoots}
-        closedRoots={closedRoots}
-        archivedRoots={archivedRoots}
         today={today}
         searching={hasCriteria}
         matchedKeys={matchedKeys}
         archiveActive={layout === 'archive' && !isCreateCanvas}
-        closedUnarchivedRootCount={allClosedRoots.length}
-        archivedRootCount={allArchivedRoots.length}
         matchedArchiveCount={matchedArchiveCount}
-        archiveReadOnly={stale('')}
         creatingDraftTitle={isCreateCanvas ? draftTitlePreview : undefined}
         busy={pendingKeys.size > 0}
         relations={relations}
@@ -1655,7 +1631,6 @@ export function TaskCenter({
           void mutateTask(row.host ?? '', { action: 'reopen', id: row.id, version: row.version })
         }}
         onOpenArchiveView={() => openArchiveView({ transferSearch: hasCriteria && matchedArchiveCount > 0 })}
-        onArchiveAllClosed={() => void runBatchCommands(allClosedRoots, 'archive')}
       />
     </div>
   )
@@ -1702,8 +1677,8 @@ export function TaskCenter({
     </span>
   ) : layout === 'archive' ? (
     <span className="task-topbar-title">
-      <ArchiveIcon size={15} aria-hidden />
-      <span>{l('已结束与归档', 'Closed & Archived')}</span>
+      <BoardIcon size={15} aria-hidden />
+      <span>{l('全部任务', 'All tasks')}</span>
     </span>
   ) : returnToArchive ? (
     <div className="task-path">
@@ -1716,7 +1691,7 @@ export function TaskCenter({
           setLayout('archive')
         }}
       >
-        ← <span>{l('返回已结束与归档', 'Closed & Archived')}</span>
+        ← <span>{l('返回全部任务', 'All tasks')}</span>
       </button>
       {selected && (
         <span className="task-path__crumb">
@@ -2671,7 +2646,7 @@ export function TaskCenter({
                     { target: row, skipAdvance: true }
                   )
                 }
-                onArchiveAllUnarchived={() => void runBatchCommands(allClosedRoots, 'archive')}
+                onArchiveAllUnarchived={() => void runBatchCommands(allClosedRoots.filter(row => !stale(row.host ?? '')), 'archive')}
                 onBatchArchive={(roots) => void runBatchCommands(roots, 'archive')}
                 onBatchRestore={(roots) => void runBatchCommands(roots, 'restore')}
                 onBatchDelete={(orderedRoots) => void runBatchCommands(orderedRoots, 'delete')}

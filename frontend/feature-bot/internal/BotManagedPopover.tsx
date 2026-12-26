@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { ComposerPerchAction } from '../../plugin-api/index.js'
+import { useContext, useEffect, useId, useMemo, useState } from 'react'
 import type { AgentStatus, BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
@@ -564,6 +565,7 @@ export function WorkerMascotPerch({
   parentSession,
   onOpenSession
 }: WorkerMascotPerchProps) {
+  const action = useContext(ComposerPerchAction)
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
 
@@ -846,6 +848,7 @@ export function WorkerMascotPerch({
             />
           </button>
         ) : null}
+        {action && <div className="hb-worker-popover__footer">{action}</div>}
       </div>
     </Popover>
   )

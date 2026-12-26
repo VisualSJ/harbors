@@ -43,7 +43,6 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
     useBotsStore.setState({ bots: [SAMPLE_BOT] })
 
     vi.spyOn(useBotsStore.getState(), 'loadMemory').mockResolvedValue(null)
-    const resume = vi.fn()
     const updateSpy = vi.spyOn(useBotsStore.getState(), 'updateBot').mockImplementation(async (p) => ({
       ...SAMPLE_BOT,
       name: p.name,
@@ -82,7 +81,7 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
             <SettingsResources.Provider
               value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}
             >
-              <BotEmptyState bot={SAMPLE_BOT} canEdit canCreate onNewChat={() => {}} onResume={resume} />
+              <BotEmptyState bot={SAMPLE_BOT} canEdit />
             </SettingsResources.Provider>
           </TooltipProvider>
         )
@@ -92,10 +91,10 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
       expect(page()).toBeNull()
       expect(document.querySelector('.hb-bot-home')?.textContent).toContain(SAMPLE_BOT.purpose)
       await act(async () => {
-        document.querySelector<HTMLButtonElement>('.hb-bot-home__actions button:last-child')!.click()
+        expect(document.querySelector('.hb-bot-home__actions')).toBeNull()
+        expect(document.querySelector('.hb-bot-home')?.textContent).not.toContain(t('session.resumeRecent'))
         document.querySelector<HTMLButtonElement>('.hb-bot-home header button')!.click()
       })
-      expect(resume).toHaveBeenCalledOnce()
       // Profile tab must NOT render duplicate safetyMode dropdown
       expect(page().textContent).not.toContain(t('bot.safetyLabel'))
 
@@ -135,7 +134,7 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
             <SettingsResources.Provider
               value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}
             >
-              <BotEmptyState bot={SAMPLE_BOT} canEdit canCreate onNewChat={() => {}} initialEditor="memory" />
+              <BotEmptyState bot={SAMPLE_BOT} canEdit initialEditor="memory" />
             </SettingsResources.Provider>
           </TooltipProvider>
         )

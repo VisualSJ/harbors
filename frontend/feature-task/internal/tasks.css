@@ -2610,36 +2610,6 @@ button.task-bot-pill[data-heat='danger']:hover {
   color: var(--accent-fg);
 }
 
-.task-tree__archive-quick {
-  flex: none;
-  min-height: 26px;
-  padding: 2px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background var(--motion-fast) var(--ease-ui),
-    border-color var(--motion-fast) var(--ease-ui),
-    color var(--motion-fast) var(--ease-ui);
-}
-
-.task-tree__archive-quick:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-default);
-  color: var(--text-primary);
-}
-
-.task-tree__archive-quick:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .task-tree__children {
   position: relative;
   margin-inline-start: var(--indent);
@@ -3042,6 +3012,7 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-archive__segments {
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -3538,7 +3509,6 @@ button.task-bot-pill[data-heat='danger']:hover {
   .task-tree__closed-subtasks-toggle,
   .task-tree__name,
   .task-tree__archive-btn,
-  .task-tree__archive-quick { min-height: 36px; }
   .task-tree__item .task-checkbox { position: relative; }
   .task-tree__item .task-checkbox::after { content: ''; position: absolute; inset: -8px; }
 }

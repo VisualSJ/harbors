@@ -1371,13 +1371,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const activeBot = activeBotId ? botsById.get(activeBotId) : undefined
   const sessionOrder = useSidebarOrder('session')
-  const recentSession = !activePage && !tools.hasSelection
-    ? (activeBotId ? conversations(activeBotId) : projectSessions.filter(s => s.workspaceId === activeWorkspaceId))
-        .filter(s => s.management !== 'archived')
-        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)[0]
-    : undefined
-  const resumeRecent = recentSession ? () => { handleSelectSession(recentSession.sessionId) } : undefined
-
   const showingSession = presenting && tools.focusedResource?.sessionId === pageSession
   const embeddedPageContextRef = useRef<{
     readonly active: boolean
@@ -2192,6 +2185,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                       workspaces, projectSessions, onAddProject: handleOpenProjectModal,
                       onSelectProject: handleSelectWorkspace, onRemoveProject: handleRequestRemoveWorkspace,
                       onNewTerminal: handleNewTerminal, onNewProjectChat: handleNewProjectChat,
+                      onImportExternal: handleOpenImportExternal,
                     }}>
                       <BotExplorerAdapter.Provider value={{ bots, conversations, onSelectBot: handleSelectBot,
                         onNewBotChat: id => { void handleNewBotChat(id) } }}>
@@ -2237,14 +2231,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                           canEdit: canMutateHost(activeBotId),
                           initialEditor: linkTarget === activeBotId ? botLink?.editor : undefined,
                           onEditorOpened: () => openSettings(null),
-                          onResume: resumeRecent,
                           bot: activeBot,
                           hostLabel: resourceLabel?.(activeBotId),
                           leading: overlaySessions ? mobileNavTrigger : desktopNavTrigger,
                           hideTitle: overlaySessions,
                           hostOffline: !canMutateHost(activeBotId),
-                          canCreate: canMutateHost(activeBotId) && tools.supports('structured'),
-                          onNewChat: () => { void handleNewBotChat(activeBotId) }
                         })}
                       </DefaultsContext.Provider>
                     </SettingsResources.Provider>
@@ -2255,17 +2246,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     hideTitle={overlaySessions}
                     hasWorkspaces={workspaces.length > 0}
                     activeWorkspace={activeWorkspace}
-                    onResume={resumeRecent}
+                    hostLabel={activeWorkspace && hostLabel(activeWorkspace.workspaceId)}
+                    sessions={projectSessions}
+                    onChangeIcon={activeWorkspace ? icon => {
+                      const id = activeWorkspace.workspaceId
+                      if (canMutateHost(id)) void useWorkspacesStore.getState().updateWorkspace(id, icon)
+                    } : undefined}
                     hostOffline={!canMutateHost(activeWorkspace?.workspaceId)}
                     connected={conn.state === 'connected'}
                     hasConnectionKey={Boolean(connectionKey)}
-                    supportsStructured={tools.supports('structured')}
-                    supportsPty={tools.supports('pty')}
                     onOpenProject={handleOpenProjectModal}
                     onCreateBot={botEnabled ? handleOpenCreateBotModal : undefined}
-                    onAddAgent={() => { void handleNewProjectChat() }}
-                    onAddTerminal={() => void handleNewTerminal()}
-                    onImportExternal={() => handleOpenImportExternal()}
                   />
                 )}
                 </div>

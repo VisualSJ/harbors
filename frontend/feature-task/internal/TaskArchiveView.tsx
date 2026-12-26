@@ -33,7 +33,7 @@ import {
 
 const ARCHIVE_PAGE_STEP = 80
 
-export type ArchiveSegment = 'unarchived' | 'archived' | 'all'
+export type ArchiveSegment = 'in_progress' | 'todo' | 'unarchived' | 'archived' | 'all'
 export type ArchiveStatusFilter = 'all' | 'done' | 'cancelled' | 'open_archived'
 export type ArchiveSortMode = 'updated' | 'created'
 
@@ -47,7 +47,7 @@ export interface TaskArchiveViewState {
 }
 
 export const DEFAULT_ARCHIVE_VIEW_STATE: TaskArchiveViewState = {
-  segment: 'unarchived',
+  segment: 'all',
   query: '',
   statusFilter: 'all',
   tagFilter: '',
@@ -147,21 +147,27 @@ export function TaskArchiveView({
   )
 
   const archivedPool = useMemo(() => allRows.filter((r) => r.archived), [allRows])
-  const archivedPoolKeys = useMemo(() => new Set(archivedPool.map((r) => taskKey(r))), [archivedPool])
-  const archivedRoots = useMemo(
-    () => archivedPool.filter((r) => !r.parent || !archivedPoolKeys.has(taskKey(r, r.parent))),
-    [archivedPool, archivedPoolKeys]
-  )
-
   const unarchivedCount = unarchivedRoots.length
-  const archivedCount = archivedRoots.length
-  const totalCount = unarchivedCount + archivedCount
-
-  const segmentPool = useMemo(() => {
-    if (state.segment === 'unarchived') return unarchivedPool
-    if (state.segment === 'archived') return archivedPool
-    return [...unarchivedPool, ...archivedPool]
-  }, [state.segment, unarchivedPool, archivedPool])
+  const writableCount = unarchivedRoots.filter(row => !readOnly?.(row.host ?? '')).length
+  const pools = useMemo(() => ({
+    all: allRows,
+    in_progress: allRows.filter(r => !r.archived && r.status === 'in_progress'),
+    todo: allRows.filter(r => !r.archived && r.status === 'todo'),
+    unarchived: unarchivedPool,
+    archived: archivedPool
+  }), [allRows, unarchivedPool, archivedPool])
+  const segmentPool = pools[state.segment]
+  function countRoots(rows: readonly HostedTask[]) {
+    const keys = new Set(rows.map(row => taskKey(row)))
+    return rows.filter(row => !row.parent || !keys.has(taskKey(row, row.parent))).length
+  }
+  const tabs = [
+    ['all', l('全部', 'All'), countRoots(allRows)],
+    ['in_progress', l('进行中', 'In progress'), countRoots(pools.in_progress)],
+    ['todo', l('待办', 'To do'), countRoots(pools.todo)],
+    ['unarchived', l('已结束', 'Closed'), unarchivedCount],
+    ['archived', l('已归档', 'Archived'), countRoots(archivedPool)]
+  ] as const
 
   const availableTags = useMemo(() => {
     const tags = new Set<string>()
@@ -212,7 +218,7 @@ export function TaskArchiveView({
     const matchedPool = segmentPool.filter(matchesItem)
     const matchedKeys = new Set(matchedPool.map((r) => taskKey(r)))
 
-    // Aggregate subtasks under their closed/archived parent when the parent itself is in the matched list
+    // Aggregate subtasks under their parent when the parent itself is in the matched list
     // unless a search query explicitly hit the subtask text directly.
     const rows = matchedPool.filter((r) => {
       if (!r.parent) return true
@@ -235,7 +241,10 @@ export function TaskArchiveView({
     availableBots
   ])
 
-  const filteredByKey = useMemo(() => new Map(filteredRows.map((r) => [taskKey(r), r])), [filteredRows])
+  const selectable = useMemo(() => filteredRows.filter(row =>
+    !readOnly?.(row.host ?? '') && (row.archived || unarchivedPoolKeys.has(taskKey(row)))
+  ), [filteredRows, readOnly, unarchivedPoolKeys])
+  const selectableKeys = useMemo(() => new Set(selectable.map(row => taskKey(row))), [selectable])
 
   // Prune stale selections that are no longer in filteredRows
   useEffect(() => {
@@ -244,20 +253,20 @@ export function TaskArchiveView({
       let changed = false
       const next = new Set<string>()
       for (const k of prev) {
-        if (filteredByKey.has(k)) next.add(k)
+        if (selectableKeys.has(k)) next.add(k)
         else changed = true
       }
       return changed ? next : prev
     })
-  }, [filteredByKey])
+  }, [selectableKeys])
 
   const selectedRows = useMemo(
-    () => filteredRows.filter((r) => selectedKeys.has(taskKey(r))),
-    [filteredRows, selectedKeys]
+    () => selectable.filter((r) => selectedKeys.has(taskKey(r))),
+    [selectable, selectedKeys]
   )
   const selectedUnarchived = useMemo(
-    () => selectedRows.filter((r) => !r.archived && !readOnly?.(r.host ?? '')),
-    [selectedRows, readOnly]
+    () => selectedRows.filter((r) => unarchivedPoolKeys.has(taskKey(r)) && !readOnly?.(r.host ?? '')),
+    [selectedRows, readOnly, unarchivedPoolKeys]
   )
   const selectedArchived = useMemo(
     () => selectedRows.filter((r) => r.archived && !readOnly?.(r.host ?? '')),
@@ -268,7 +277,7 @@ export function TaskArchiveView({
     [allRows, selectedArchived]
   )
 
-  const allFilteredSelected = filteredRows.length > 0 && selectedRows.length === filteredRows.length
+  const allFilteredSelected = selectable.length > 0 && selectable.every(row => selectedKeys.has(taskKey(row)))
   const visibleRows = filteredRows.slice(0, visibleLimit)
   const remainingCount = Math.max(0, filteredRows.length - visibleRows.length)
 
@@ -276,7 +285,7 @@ export function TaskArchiveView({
     if (allFilteredSelected) {
       setSelectedKeys(new Set())
     } else {
-      setSelectedKeys(new Set(filteredRows.map((r) => taskKey(r))))
+      setSelectedKeys(new Set(selectable.map((r) => taskKey(r))))
     }
   }
 
@@ -339,46 +348,18 @@ export function TaskArchiveView({
     >
       <div className="task-archive__header">
         <div className="task-archive__top-row">
-          <div className="task-archive__segments" role="tablist" aria-label={l('归档视图分段', 'Archive segments')}>
-            <button
-              type="button"
-              role="tab"
-              className="task-archive__segment"
-              data-segment="unarchived"
-              aria-selected={state.segment === 'unarchived'}
-              data-active={state.segment === 'unarchived' || undefined}
-              onClick={() => onStateChange({ segment: 'unarchived' })}
-            >
-              <span>{l('未归档', 'Unarchived')}</span>
-              <small>{unarchivedCount}</small>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className="task-archive__segment"
-              data-segment="archived"
-              aria-selected={state.segment === 'archived'}
-              data-active={state.segment === 'archived' || undefined}
-              onClick={() => onStateChange({ segment: 'archived' })}
-            >
-              <span>{l('已归档', 'Archived')}</span>
-              <small>{archivedCount}</small>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className="task-archive__segment"
-              data-segment="all"
-              aria-selected={state.segment === 'all'}
-              data-active={state.segment === 'all' || undefined}
-              onClick={() => onStateChange({ segment: 'all' })}
-            >
-              <span>{l('全部', 'All')}</span>
-              <small>{totalCount}</small>
-            </button>
+          <div className="task-archive__segments" role="tablist" aria-label={l('任务筛选', 'Task filters')}>
+            {tabs.map(([segment, label, count]) => (
+              <button key={segment} type="button" role="tab" className="task-archive__segment"
+                data-segment={segment} aria-selected={state.segment === segment}
+                data-active={state.segment === segment || undefined}
+                onClick={() => onStateChange({ segment, statusFilter: 'all', botFilter: '', tagFilter: '' })}>
+                {label} <small>{count}</small>
+              </button>
+            ))}
           </div>
 
-          {state.segment === 'unarchived' && unarchivedCount > 0 && !readOnly?.('') && (
+          {state.segment === 'unarchived' && writableCount > 0 && (
             <Button
               size="sm"
               variant="secondary"
@@ -387,7 +368,7 @@ export function TaskArchiveView({
               onClick={onArchiveAllUnarchived}
             >
               <ArchiveIcon size={13} aria-hidden />
-              {l(`全部归档 (${unarchivedCount})`, `Archive all (${unarchivedCount})`)}
+              {l(`全部归档 (${writableCount})`, `Archive all (${writableCount})`)}
             </Button>
           )}
         </div>
@@ -397,7 +378,7 @@ export function TaskArchiveView({
             <SearchIcon size={14} aria-hidden />
             <input
               type="search"
-              aria-label={l('搜索已结束与归档任务', 'Search closed & archived tasks')}
+              aria-label={l('搜索全部任务', 'Search all tasks')}
               placeholder={l(
                 '搜索 #编号、标题、描述、验收标准、标签…',
                 'Search #id, title, description, checklist, tags…'
@@ -418,7 +399,7 @@ export function TaskArchiveView({
           </div>
 
           <div className="task-archive__filter-pills">
-            <Select
+            {state.segment !== 'todo' && state.segment !== 'in_progress' && <Select
               variant="pill"
               ariaLabel={l('状态筛选', 'Filter by status')}
               value={
@@ -428,7 +409,7 @@ export function TaskArchiveView({
               }
               options={statusOptions}
               onValueChange={(v) => onStateChange({ statusFilter: v as ArchiveStatusFilter })}
-            />
+            />}
 
             {availableTags.length > 0 && (
               <Select
@@ -464,7 +445,7 @@ export function TaskArchiveView({
           </div>
         </div>
 
-        {filteredRows.length > 0 && (
+        {selectable.length > 0 && (
           <div className="task-archive__batch-bar" data-has-selection={selectedRows.length > 0 || undefined}>
             <label className="task-archive__select-all">
               <input
@@ -476,7 +457,7 @@ export function TaskArchiveView({
               <span>
                 {selectedRows.length > 0
                   ? l(`已选 ${selectedRows.length} 项`, `${selectedRows.length} selected`)
-                  : l(`全选 (${filteredRows.length})`, `Select all (${filteredRows.length})`)}
+                  : l(`全选 (${selectable.length})`, `Select all (${selectable.length})`)}
               </span>
             </label>
 
@@ -558,12 +539,12 @@ export function TaskArchiveView({
             icon={<ArchiveIcon size={26} />}
             title={
               hasNarrowingCriteria
-                ? l('没有匹配的已结束或归档任务', 'No matching closed or archived tasks')
+                ? l('没有匹配的任务', 'No matching tasks')
                 : state.segment === 'unarchived'
                   ? l('暂无未归档的已结束任务', 'No unarchived closed tasks')
                   : state.segment === 'archived'
                     ? l('暂无已归档任务', 'No archived tasks')
-                    : l('暂无已结束或归档任务', 'No closed or archived tasks')
+                    : l('暂无任务', 'No tasks')
             }
             actions={
               hasNarrowingCriteria ? (
@@ -590,7 +571,7 @@ export function TaskArchiveView({
           {visibleRows.map((row) => {
             const key = taskKey(row)
             const host = row.host ?? ''
-            const isChecked = selectedKeys.has(key)
+            const isChecked = selectableKeys.has(key) && selectedKeys.has(key)
             const rowReadOnly = Boolean(readOnly?.(host))
             const count = host ? progressByHost?.get(host)?.get(row.id) : progress.get(row.id)
             const parentTask = row.parent ? byKey.get(taskKey(row, row.parent)) : undefined
@@ -612,6 +593,7 @@ export function TaskArchiveView({
                 <input
                   type="checkbox"
                   className="task-archive__checkbox"
+                  disabled={!selectableKeys.has(key)}
                   checked={isChecked}
                   aria-label={l('选择任务 ', 'Select task ') + row.title}
                   onChange={() => toggleSelectOne(key)}
@@ -666,7 +648,7 @@ export function TaskArchiveView({
                 </span>
 
                 <span className="task-archive__actions">
-                  {!row.archived ? (
+                  {!row.archived && !unarchivedPoolKeys.has(key) ? null : !row.archived ? (
                     <>
                       <Tooltip content={l('重新打开', 'Reopen')}>
                         <button

@@ -138,6 +138,8 @@ export interface ShellComposerPerchItem {
   readonly archived?: boolean
 }
 
+export const ComposerPerchAction = createContext<ReactNode>(null)
+
 export interface ShellComposerPerchContext {
   readonly workers: readonly ShellComposerPerchItem[]
   readonly currentSessionId: string
@@ -148,7 +150,6 @@ export interface ShellComposerPerchContext {
 
 export interface ShellBotEmptyStateContext {
   readonly canEdit?: boolean
-  readonly onResume?: () => void
   readonly initialEditor?: 'profile' | 'soul' | 'memory' | 'run'
   readonly onEditorOpened?: () => void
   readonly bot?: BotRecord
@@ -156,8 +157,6 @@ export interface ShellBotEmptyStateContext {
   readonly leading?: ReactNode
   readonly hideTitle?: boolean
   readonly hostOffline?: boolean
-  readonly canCreate?: boolean
-  readonly onNewChat: () => void
 }
 
 export const SessionHostStatusContext = createContext<

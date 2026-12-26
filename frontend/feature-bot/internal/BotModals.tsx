@@ -1,3 +1,4 @@
+import { AgentInstall } from './AgentInstall.js'
 import { useModelCatalog } from '../../state-settings/index.js'
 import {
   enginePermissionChoices,
@@ -33,6 +34,7 @@ import { AgentPicker, pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 export interface CreateBotModalProps {
   models?: readonly AgentModelOptions[]
   defaultsRows?: readonly DefaultsRow[]
+  hostName?: string
   host?: string
   hostField?: import('react').ReactNode
   readonly preferred?: string
@@ -46,6 +48,7 @@ export function CreateBotModal({
   models,
   defaultsRows,
   host,
+  hostName,
   hostField,
   open,
   structuredCatalog,
@@ -268,6 +271,8 @@ export function CreateBotModal({
         />
       </Field>
 
+      <AgentInstall key={JSON.stringify([host, selectedBotAgentEntry?.kind])}
+        host={host ?? ''} hostName={hostName} entry={selectedBotAgentEntry} />
       <div className="hb-bot-inherit-box">
         <span className="hb-bot-inherit-box__summary">
           {t('botModal.inheritSummary', {
@@ -404,17 +409,6 @@ export function CreateBotModal({
             </Banner>
           )}
         </div>
-      ) : null}
-
-      {selectedBotAgentEntry && !selectedBotAgentEntry.installed ? (
-        <Banner
-          variant="warning"
-          title={t('agentModal.notInstalledTitle', {
-            name: selectedBotAgentEntry.displayName
-          })}
-        >
-          {selectedBotAgentEntry.installHint ?? selectedBotAgentEntry.defaultCommand}
-        </Banner>
       ) : null}
 
       {botError ? <Banner variant="danger">{botError}</Banner> : null}

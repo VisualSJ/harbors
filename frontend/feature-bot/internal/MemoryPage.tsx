@@ -45,6 +45,9 @@ export function MemoryPage({
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [scanning, setScanning] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const [repaired, setRepaired] = useState(false)
+  const [restore, setRestore] = useState(false)
   const [saved, setSaved] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const mountedRef = useRef(true)
@@ -64,6 +67,11 @@ export function MemoryPage({
   }, [])
 
   useEffect(() => {
+    setRepaired(false)
+    setNote(undefined)
+    setDraft('')
+    setRestore(false)
+    setSelected([])
     memorySeqRef.current += 1
     evoSeqRef.current += 1
     scanSeqRef.current += 1
@@ -89,6 +97,7 @@ export function MemoryPage({
       const seq = ++memorySeqRef.current
       const activeTarget = target
       setBusy(true)
+      if (input.action === 'review' || input.action === 'repair' || input.action === 'restore') setNotice('')
       setConfirm(false)
       setSaved(false)
       const result = await botService.memory({ ...input, bot: activeTarget })
@@ -98,6 +107,9 @@ export function MemoryPage({
       setBusy(false)
       setError(result.ok ? '' : result.error.message)
       if (!result.ok) return null
+      setSelected([])
+      setRestore(false)
+      setRepaired(input.action === 'repair' || input.action === 'restore')
       setNote(result.value)
       setDraft(result.value.text)
       if (input.action !== 'search') setTopic('')
@@ -222,6 +234,10 @@ export function MemoryPage({
 
   const locked = busy || scanning || dirty
 
+  const reasons = {
+    duplicate: 'memory.duplicate', path: 'memory.path', history: 'memory.history',
+    policy: 'memory.policy', format: 'memory.format'
+  } as const
   const checklistBlocks = useMemo(() => {
     const out: Array<
       | { readonly type: 'entry'; readonly entry: MemoryEntry }
@@ -245,6 +261,7 @@ export function MemoryPage({
   return (
     <div className="hb-pref-form" hidden={hidden}>
       {error && <Banner variant="danger">{error}</Banner>}
+      {repaired && <Banner variant="info">{t('memory.repaired')}</Banner>}
       {notice && <Banner variant="info">{notice}</Banner>}
       {evoStatus?.paused && (
         <Banner variant="warning">
@@ -286,9 +303,45 @@ export function MemoryPage({
               >
                 {scanning ? t('memory.evolutionScanning') : t('memory.evolutionScan')}
               </Button>
+              <Button size="sm" disabled={locked} onClick={() => void request({
+                action: 'review', name: note.name, version: note.version
+              })}>{t('memory.review')}</Button>
             </div>
           </div>
 
+          {note.canRestore && <div className="hb-pref-actions">
+            <Button size="sm" disabled={locked} onClick={() => restore
+              ? void request({ action: 'restore', name: note.name, version: note.version })
+              : setRestore(true)}>{t(restore ? 'memory.confirmRestore' : 'memory.restore')}</Button>
+            {restore && <Button size="sm" variant="ghost" onClick={() => setRestore(false)}>{t('common.cancel')}</Button>}
+          </div>}
+          {note.suggestions && <section className="hb-memory-review">
+            <strong>{note.name}</strong>
+            <p>{t(note.suggestions.length ? 'memory.reviewHelp' : 'memory.emptyReview')}</p>
+            {note.suggestions.map(fix => (
+              <label key={fix.id}>
+                <strong>
+                  {fix.after !== undefined && <input type="checkbox" checked={selected.includes(fix.id)}
+                    disabled={locked} onChange={() => setSelected(ids => ids.includes(fix.id)
+                      ? ids.filter(id => id !== fix.id) : [...ids, fix.id])} />}
+                  {t(reasons[fix.kind])} · L{fix.line}
+                </strong>
+                <span>{fix.before}</span>
+                <span>{fix.after === undefined ? t('memory.advice') : '→ ' + (fix.after || t('memory.removeDuplicate'))}</span>
+                {fix.evidence && <small>{fix.evidence}</small>}
+              </label>
+            ))}
+            <div className="hb-pref-actions">
+              <Button disabled={busy} onClick={() => {
+                setNote({ ...note, suggestions: undefined })
+                setSelected([])
+              }}>{t('common.close')}</Button>
+              <Button variant="primary" disabled={locked || !selected.length}
+                onClick={() => void request({ action: 'repair', name: note.name, version: note.version, fixes: selected })}>
+                {t('memory.apply', { count: selected.length })}
+              </Button>
+            </div>
+          </section>}
           <Field label={t('memory.file')} hint={note.path}>
             <Select
               value={note.name}

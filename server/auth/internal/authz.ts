@@ -201,12 +201,17 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
     return deny('MANAGED_AGENT_DENIED', `Managed agent cannot invoke ${action}`)
   }
 
+  if (action === RPC_METHOD.MEMORY && ['repair', 'review', 'restore'].includes(String(params?.action))) {
+    return deny('MANAGED_AGENT_DENIED', 'Memory repairs require a personal workbench')
+  }
+
   if (
     action === RPC_METHOD.AGENT_PLUGINS &&
     (params?.action === 'installLink' ||
       params?.action === 'installPackage' ||
       params?.action === 'uninstall' ||
       params?.action === 'checkUpdates' ||
+      params?.action === 'installCli' ||
       params?.action === 'installOnline' ||
       params?.action === 'reload')
   ) {

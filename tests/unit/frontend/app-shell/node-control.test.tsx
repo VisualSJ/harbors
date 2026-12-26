@@ -55,20 +55,20 @@ it('shows an in-panel read-only notice and disables writes when viewing an offli
       hostOffline={true}
       connected={true}
       hasConnectionKey={true}
-      supportsStructured={true}
-      supportsPty={true}
+
+
       onOpenProject={() => {}}
       onCreateBot={() => {}}
-      onAddAgent={() => {}}
-      onAddTerminal={() => {}}
+
+
     />
   )
   expect(emptyHtml).toContain(t('nodes.hostOfflineReadonly'))
-  expect(emptyHtml).toContain('disabled=""')
+  expect(emptyHtml).not.toContain(t('sidebar.addAgent'))
   expect(emptyHtml).toContain('hb-dock-bar')
-  expect(emptyHtml).toContain('hb-welcome')
+  expect(emptyHtml).toContain('hb-project-home')
   expect(emptyHtml).toContain('>main<')
-  expect(emptyHtml).toContain('>/srv/repo<')
+  expect(emptyHtml).toContain('/srv/repo')
 
   const botEmptyHtml = renderToStaticMarkup(
     <BotEmptyState
@@ -84,8 +84,8 @@ it('shows an in-panel read-only notice and disables writes when viewing an offli
       hostLabel="Node B"
       leading={<button type="button">nav</button>}
       hostOffline={true}
-      canCreate={false}
-      onNewChat={() => {}}
+
+
     />
   )
   expect(botEmptyHtml).toContain(t('nodes.hostOfflineReadonly'))
@@ -94,7 +94,7 @@ it('shows an in-panel read-only notice and disables writes when viewing an offli
   expect(botEmptyHtml).toContain('hb-dock-bar__leading')
   expect(botEmptyHtml).toContain('hb-bot-home')
   expect(botEmptyHtml).toContain('Cross-repo planner')
-  expect(botEmptyHtml).toContain(t('bot.wayOfWorking'))
+  expect(botEmptyHtml).toContain('SOUL.md')
   expect(botEmptyHtml).not.toContain(t('session.resumeRecent'))
 
   const chatHtml = renderToStaticMarkup(

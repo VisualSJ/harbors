@@ -1,17 +1,17 @@
 import type { ReactNode } from 'react'
-import type { WorkspaceInfo } from '@harbor/contracts'
+import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
   Banner,
   BotIcon,
   Button,
-  ChatIcon,
+  CopyButton,
   EmptyState,
   FolderIcon,
   ScopeIcon,
+  ScopeIconPicker,
   SidebarIcon,
   StatusDot,
-  TerminalIcon,
   useI18n,
   type StatusDotTone
 } from '../../design-system/index.js'
@@ -270,37 +270,36 @@ export function ShellBanners({
 export interface WorkspaceEmptyStateProps {
   readonly sidebarToggle?: ReactNode
   readonly hideTitle?: boolean
-  readonly onResume?: () => void
+  readonly hostLabel?: string
+  readonly sessions?: readonly SessionRecord[]
   readonly hasWorkspaces: boolean
   readonly activeWorkspace?: WorkspaceInfo
+  readonly onChangeIcon?: (icon: string | null) => void
   readonly hostOffline?: boolean
   readonly connected: boolean
   readonly hasConnectionKey: boolean
-  readonly supportsStructured: boolean
-  readonly supportsPty: boolean
+
+
   readonly onOpenProject: () => void
   readonly onCreateBot?: () => void
-  readonly onAddAgent: () => void
-  readonly onAddTerminal: () => void
-  readonly onImportExternal?: () => void
+
+
+
 }
 
 export function WorkspaceEmptyState({
   sidebarToggle,
   hideTitle = false,
-  onResume,
+  hostLabel,
+  sessions = [],
   hasWorkspaces,
   activeWorkspace,
+  onChangeIcon,
   hostOffline = false,
   connected,
   hasConnectionKey,
-  supportsStructured,
-  supportsPty,
   onOpenProject,
   onCreateBot,
-  onAddAgent,
-  onAddTerminal,
-  onImportExternal
 }: WorkspaceEmptyStateProps) {
   const { t } = useI18n()
 
@@ -338,6 +337,7 @@ export function WorkspaceEmptyState({
     </>
   }
 
+  const rows = sessions.filter(s => s.workspaceId === activeWorkspace?.workspaceId && s.management !== 'archived')
   const title = activeWorkspace?.name ?? t('sidebar.sessions')
   const showHeaderContent = !hideTitle || Boolean(activeWorkspace?.branch)
 
@@ -364,54 +364,38 @@ export function WorkspaceEmptyState({
           {t('nodes.hostOfflineReadonly')}
         </Banner>
       ) : null}
-      <div className="hb-welcome">
-        <EmptyState
-          icon={<ScopeIcon kind="project" icon={activeWorkspace?.icon} seed={title} size={36} />}
-          title={title}
-          description={activeWorkspace
-            ? activeWorkspace.path
-            : t('projectEmpty.noSessionTitle')}
-          actions={
-            <div className="hb-welcome__actions">
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={
-                  hostOffline || !activeWorkspace || !hasConnectionKey || !supportsStructured
-                }
-                onClick={onAddAgent}
-              >
-                <ChatIcon size={18} aria-hidden /> {t('sidebar.addAgent')}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={hostOffline || !activeWorkspace || !hasConnectionKey || !supportsPty}
-                onClick={onAddTerminal}
-              >
-                <TerminalIcon size={18} aria-hidden /> {t('sidebar.addTerm')}
-              </Button>
-              {onResume && (
-                <Button size="sm" disabled={hostOffline} onClick={onResume}>
-                  {t('session.resumeRecent')}
-                </Button>
-              )}
-              {onImportExternal ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={
-                    hostOffline || !activeWorkspace || !hasConnectionKey || !supportsStructured
-                  }
-                  onClick={onImportExternal}
-                >
-                  {t('sidebar.importExternal')}
-                </Button>
-              ) : null}
-            </div>
-          }
-        />
-      </div>
+      {activeWorkspace ? (
+        <div className="hb-project-home">
+          <article>
+            <header>
+              <ScopeIcon kind="project" icon={activeWorkspace.icon} seed={title} size={32} />
+              <h2>{title}</h2>
+              {onChangeIcon && <ScopeIconPicker key={activeWorkspace.workspaceId} kind="project"
+                value={activeWorkspace.icon} seed={title} onSelect={onChangeIcon} disabled={hostOffline}
+                trigger={<Button size="sm" variant="ghost" disabled={hostOffline}>{t('project.icon')}</Button>} />}
+            </header>
+            <dl>
+              {hostLabel && <><dt>{t('botModal.hostLabel')}</dt><dd>{hostLabel}</dd></>}
+              <dt>{t('projectModal.folderPathLabel')}</dt>
+              <dd>{activeWorkspace.path} <CopyButton size="sm" variant="ghost" text={activeWorkspace.path} /></dd>
+              {activeWorkspace.repoPath && activeWorkspace.repoPath !== activeWorkspace.path && <>
+                <dt>{t('projectModal.repoPathLabel')}</dt>
+                <dd>{activeWorkspace.repoPath} <CopyButton size="sm" variant="ghost" text={activeWorkspace.repoPath} /></dd>
+              </>}
+              {activeWorkspace.branch && <>
+                <dt>{t('project.branch')}</dt><dd>{activeWorkspace.branch}</dd>
+                <dt>{t('project.tree')}</dt><dd>{t(activeWorkspace.isMainWorktree ? 'project.main' : 'project.linked')}</dd>
+              </>}
+            </dl>
+            <h3>{t('project.sessions')}</h3>
+            <dl>
+              <dt>{t('project.agents')}</dt><dd>{rows.filter(s => s.sessionKind === 'agent').length}</dd>
+              <dt>{t('project.terms')}</dt><dd>{rows.filter(s => s.sessionKind === 'terminal').length}</dd>
+              <dt>{t('project.active')}</dt><dd>{rows.filter(s => s.activity === 'running').length}</dd>
+            </dl>
+          </article>
+        </div>
+      ) : <div className="hb-welcome"><EmptyState title={t('projectEmpty.noSessionTitle')} /></div>}
     </>
   )
 }

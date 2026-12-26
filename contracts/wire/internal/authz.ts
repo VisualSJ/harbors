@@ -216,6 +216,9 @@ export const COMPOSITE_SUB_ACTION_RULES: Readonly<
   [RPC_METHOD.MEMORY]: Object.freeze({
     read: personalRule(false, 'memory'),
     search: personalRule(false, 'memory'),
+    review: personalRule(false, 'memory'),
+    repair: personalRule(true, 'memory'),
+    restore: personalRule(true, 'memory'),
     save: personalRule(true, 'memory'),
     delete: personalRule(true, 'memory')
   }),
@@ -246,6 +249,7 @@ export const COMPOSITE_SUB_ACTION_RULES: Readonly<
     installPackage: personalRule(true, 'plugin'),
     uninstall: personalRule(true, 'plugin'),
     checkUpdates: personalRule(true, 'plugin'),
+    installCli: personalRule(true, 'plugin'),
     installOnline: personalRule(true, 'plugin')
   })
 })
