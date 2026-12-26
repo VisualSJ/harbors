@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import {
   type SessionRecord,
   type TaskRecord
 } from '../../contracts/index.js'
+import { delegationFixturePlugin } from './delegation-fixture.js'
 import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 it('manages the personal task kanban lifecycle through real CLI, daemon and persistent storage', async () => {
@@ -130,17 +131,8 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
   const project = join(harborHome, 'work')
   await mkdir(dir, { recursive: true })
   await mkdir(project)
-  const delayed = plugin
-    .replace('supportsPty:false', 'supportsPty:false,supportsResume:true')
-    .replace(
-      'emit=listener;',
-      "emit=listener;emit({type:'agent.session_bound',externalSessionId:sessionId,resumable:true});"
-    )
-    .replace(
-      " emit({type:'message.delta'",
-      " if (userPrompt.includes('slow-fixture')) {setTimeout(()=>{emit({type:'turn.finished',turnId,outcome:'completed'});emit({type:'session.status',status:'idle'})},200);return {ok:true}}\n emit({type:'message.delta'"
-    )
-  await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', delayed)
+  const release = join(harborHome, 'release.flag')
+  await writeTrustedSingleFilePlugin(dir, 'delegation-fixture.mjs', delegationFixturePlugin)
   const daemon = await startHarborDaemon({
     harborHome,
     wsHost: '127.0.0.1',
@@ -154,7 +146,7 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
     try {
       const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
         name: 'RD',
-        agentKind: 'task-fixture'
+        agentKind: 'delegation-fixture'
       })
       if (!owner.ok) throw Error(owner.error.message)
       const { botId } = owner.value
@@ -169,7 +161,7 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
       const start = async (initialPrompt: string) => {
         const worker = await rpc.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
           workspaceId: workspace.value.workspaceId,
-          agentKind: 'task-fixture',
+          agentKind: 'delegation-fixture',
           createdBySessionId: parent,
           requestId: initialPrompt,
           initialPrompt
@@ -177,6 +169,16 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
         if (!worker.ok) throw Error(worker.error.message)
         return worker.value.sessionId
       }
+      // A real Bot consumes synchronous results during its own turn. Keep it busy
+      // so the notification scheduler cannot deliver a fast result before the read.
+      const parentPrompt = 'Coordinate workers [HOLD_UNTIL_RELEASE]'
+      expect(
+        await rpc.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: parent, content: parentPrompt })
+      ).toMatchObject({ ok: true })
+      expect(await rpc.call(RPC_METHOD.SESSION_GET, { sessionId: parent })).toMatchObject({
+        ok: true,
+        value: { status: 'running' }
+      })
       const fast = await start('fast')
       expect(await start('fast')).toBe(fast)
       expect(
@@ -219,10 +221,17 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
         timeoutMs: 500
       })
       expect(consumed.ok).toBe(true)
+      await writeFile(release, 'fast result consumed')
+      expect(
+        await rpc.call(RPC_METHOD.AGENT_WAIT_TURN, { sessionId: parent, timeoutMs: 3000 })
+      ).toMatchObject({ ok: true, value: { status: 'idle' } })
+      await rm(release)
       const asleep = await rpc.call(RPC_METHOD.AGENT_HIBERNATE, { sessionId: parent })
-      expect(asleep).toMatchObject({ ok: true, value: { session: { status: 'dormant' } } })
+      if (!asleep.ok) throw Error(asleep.error.message)
+      expect(asleep.value).toMatchObject({ session: { status: 'dormant' } })
 
-      const slow = await start('slow-fixture')
+      // Release the slow Worker only after the caller actually observes TIMEOUT.
+      const slow = await start('slow-fixture [HOLD_UNTIL_RELEASE]')
       const current = await rpc.call<SessionRecord>(RPC_METHOD.SESSION_GET, { sessionId: parent })
       expect(current).toMatchObject({
         ok: true,
@@ -235,6 +244,7 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
         timeoutMs: 10
       })
       expect(timeout).toMatchObject({ ok: false, error: { code: 'TIMEOUT' } })
+      await writeFile(release, 'slow result ready')
       await vi.waitFor(
         async () => {
           const result = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, {
@@ -244,9 +254,11 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
           const turns = result.value.events.flatMap(({ event }) =>
             event.type === 'turn.started' ? [event] : []
           )
-          expect(turns).toHaveLength(1)
-          expect(turns[0]?.workerNotice).toMatchObject({ worker: slow, outcome: 'completed' })
-          expect(turns[0]?.userPrompt).toBeUndefined()
+          expect(turns).toHaveLength(2)
+          expect(turns[0]?.userPrompt).toBe(parentPrompt)
+          expect(turns[1]?.workerNotice).toMatchObject({ worker: slow, outcome: 'completed' })
+          expect(turns[1]?.workerNotice?.batch).toBeUndefined()
+          expect(turns[1]?.userPrompt).toBeUndefined()
         },
         { timeout: 4500, interval: 100 }
       )
