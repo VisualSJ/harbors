@@ -2,14 +2,11 @@ import type { BotMemorySnapshot, BotRecord } from '@harbor/contracts'
 import { soulSections } from './soulSections.js'
 import { useEffect, useRef, useState } from 'react'
 import {
-  Badge,
+  connectForm, Badge,
   Banner,
-  Button,
   Field,
-  Input,
   ScopeIcon,
   ScopeIconPicker,
-  Textarea,
   useHarborLocale,
   useT
 } from '../../design-system/index.js'
@@ -226,7 +223,7 @@ export function BotSettings({ section, bot, initialTab, hidden = false, status }
     : null
 
   return (
-    <form
+    <form ref={connectForm}
       className="hb-pref-form"
       hidden={hidden}
       onSubmit={(event) => {
@@ -256,32 +253,30 @@ export function BotSettings({ section, bot, initialTab, hidden = false, status }
                 align="start"
                 tooltip={t('scopeIcon.title')}
                 trigger={
-                  <Button
-                    variant="secondary"
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--md hb-scope-icon-field-btn"
                     size="md"
                     disabled={saving}
-                    className="hb-scope-icon-field-btn"
                     aria-label={t('scopeIcon.title')}
                   >
                     <ScopeIcon kind="bot" icon={icon} seed={name || bot.botId} size={17} />
-                  </Button>
+                  </v-button>
                 }
               />
-              <Input
+              <v-input className="hb-input"
                 id="bot-profile-name"
                 value={name}
                 invalid={nameEmpty}
                 required
                 disabled={saving}
-                onChange={(event) => {
+                oninput={(event) => {
                   setSaved(false)
-                  setName(event.target.value)
+                  setName(event.detail.value)
                 }}
               />
             </div>
           </Field>
           <Field label={t('bot.purpose')} htmlFor="bot-profile-purpose" hint={t('bot.profileHint')}>
-            <Textarea
+            <textarea className="hb-textarea"
               id="bot-profile-purpose"
               rows={3}
               value={purpose}
@@ -305,12 +300,10 @@ export function BotSettings({ section, bot, initialTab, hidden = false, status }
               </Badge>
             )}
           </div>
-          <Textarea
+          <textarea className="hb-textarea hb-textarea--mono hb-bot-memory__editor"
             key="soul"
             id="bot-instructions"
-            monospace
             rows={13}
-            className="hb-bot-memory__editor"
             value={part ? part.read(soul) : soul}
             disabled={saving}
             onChange={(event) => {
@@ -332,17 +325,16 @@ export function BotSettings({ section, bot, initialTab, hidden = false, status }
           variant="warning"
           action={
             <>
-              <Button size="sm" disabled={Boolean(loading)} onClick={() => void reloadLatestMemory()}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={Boolean(loading)} onClick={() => void reloadLatestMemory()}>
                 {actionLabels.reloadLatest}
-              </Button>
-              <Button
+              </v-button>
+              <v-button className="hb-btn hb-btn--danger hb-btn--sm"
                 size="sm"
-                variant="danger"
                 disabled={Boolean(loading)}
                 onClick={() => void commitSave(true)}
               >
                 {actionLabels.overwriteAnyway}
-              </Button>
+              </v-button>
             </>
           }
         >
@@ -353,9 +345,9 @@ export function BotSettings({ section, bot, initialTab, hidden = false, status }
         <Banner
           variant="warning"
           action={
-            <Button size="sm" onClick={refreshProfile}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={refreshProfile}>
               {t('bot.useLatest')}
-            </Button>
+            </v-button>
           }
         >
           {t('bot.profileConflict')}
@@ -363,12 +355,12 @@ export function BotSettings({ section, bot, initialTab, hidden = false, status }
       )}
       <div className="hb-pref-actions">
         {saved && !dirty && <span role="status">{t('common.saved')}</span>}
-        <Button type="button" variant="ghost" disabled={Boolean(loading) || saving} onClick={refresh}>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--md" type="button" disabled={Boolean(loading) || saving} onClick={refresh}>
           {dirty ? t('common.cancel') : t('common.refresh')}
-        </Button>
-        <Button type="submit" variant="primary" disabled={!valid}>
+        </v-button>
+        <v-button className="hb-btn hb-btn--primary hb-btn--md" type="submit" disabled={!valid}>
           {t(saving ? 'common.saving' : 'common.save')}
-        </Button>
+        </v-button>
       </div>
     </form>
   )

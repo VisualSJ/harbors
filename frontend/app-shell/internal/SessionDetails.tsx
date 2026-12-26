@@ -1,6 +1,8 @@
 import { resourceHost, type SessionAction, type SessionRecord } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Badge, Banner, Button, Field, Select, HistoryPager, Input, Modal, PastApprovals, PluginBoundary, useI18n } from '../../design-system/index.js'
+import {
+  connectForm, Badge, Banner, Field, HistoryPager, Modal, PastApprovals, PluginBoundary, useI18n
+} from '../../design-system/index.js'
 import type { ShellSessionDetailSection } from './PluginPage.js'
 import { agentStatusLabel } from '../../agent-ui/index.js'
 import { useAgentsStore, removeTextDraft } from '../../state-agents/index.js'
@@ -115,37 +117,37 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
       className="hb-session-details" size="lg" onClose={onClose}
       footer={confirmation ? (
         <>
-          <Button disabled={busy} onClick={() => setConfirmation(null)}>{t('common.cancel')}</Button>
-          <Button variant="danger" disabled={busy || !can(confirmation)}
+          <v-button className="hb-btn hb-btn--secondary hb-btn--md" disabled={busy} onClick={() => setConfirmation(null)}>{t('common.cancel')}</v-button>
+          <v-button className="hb-btn hb-btn--danger hb-btn--md" disabled={busy || !can(confirmation)}
             onClick={() => void submit(confirmation === 'delete'
               ? { action: 'delete', confirm: true } : { action: 'stop' })}>
             {t(confirmation === 'delete' ? 'session.confirmDelete' : 'session.confirmStop')}
-          </Button>
+          </v-button>
         </>
       ) : archived ? (
         <>
           {can('delete') && (
-            <Button variant="danger" disabled={busy} onClick={() => setConfirmation('delete')}>
+            <v-button className="hb-btn hb-btn--danger hb-btn--md" disabled={busy} onClick={() => setConfirmation('delete')}>
               {t('session.delete')}
-            </Button>
+            </v-button>
           )}
           {can('restore') && (
-            <Button variant="primary" disabled={busy} onClick={() => void submit({ action: 'restore' })}>
+            <v-button className="hb-btn hb-btn--primary hb-btn--md" disabled={busy} onClick={() => void submit({ action: 'restore' })}>
               {t('session.restore')}
-            </Button>
+            </v-button>
           )}
         </>
       ) : (
         <>
           {can('interrupt') && (
-            <Button disabled={busy} onClick={() => void interruptTurn()}>{t('chat.stop')}</Button>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--md" disabled={busy} onClick={() => void interruptTurn()}>{t('chat.stop')}</v-button>
           )}
           {can('stop') && (
-            <Button disabled={busy} onClick={() => setConfirmation('stop')}>{t('session.stop')}</Button>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--md" disabled={busy} onClick={() => setConfirmation('stop')}>{t('session.stop')}</v-button>
           )}
-          <Button variant="primary" disabled={busy || !can('archive')} onClick={() => void submit({ action: 'archive' })}>
+          <v-button className="hb-btn hb-btn--primary hb-btn--md" disabled={busy || !can('archive')} onClick={() => void submit({ action: 'archive' })}>
             {t('session.archive')}
-          </Button>
+          </v-button>
         </>
       )}
     >
@@ -181,17 +183,17 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
             </PluginBoundary>
           ))}
           {can('rename') && (
-            <form onSubmit={event => {
+            <form ref={connectForm} onSubmit={event => {
               event.preventDefault()
               if (name.trim() && name.trim() !== title) void submit({ action: 'rename', title: name.trim() })
             }}>
               <Field htmlFor="hb-session-title" label={t('session.title')}>
                 <div className="hb-session-details__rename">
-                  <Input id="hb-session-title" value={name} maxLength={120} disabled={busy || !canMutate}
-                    onChange={event => setDraft(event.target.value)} />
-                  <Button type="submit" disabled={busy || !canMutate || !name.trim() || name.trim() === title}>
+                  <v-input className="hb-input" id="hb-session-title" value={name} maxlength={120} disabled={busy || !canMutate}
+                    oninput={event => setDraft(event.detail.value)} />
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--md" type="submit" disabled={busy || !canMutate || !name.trim() || name.trim() === title}>
                     {t('session.rename')}
-                  </Button>
+                  </v-button>
                 </div>
               </Field>
             </form>
@@ -260,16 +262,16 @@ export function SwitchAgentModal({ session, canMutate = false, onClose }: Pick<P
   return (
     <Modal open title={t('session.switchAgent')} subtitle={session.title} onClose={onClose}
       footer={<>
-        <Button disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
-        <Button variant="primary" disabled={busy || !canSwitch || !valid}
-          onClick={() => void switchAgent()}>{t('session.switchAgent')}</Button>
+        <v-button className="hb-btn hb-btn--secondary hb-btn--md" disabled={busy} onClick={onClose}>{t('common.cancel')}</v-button>
+        <v-button className="hb-btn hb-btn--primary hb-btn--md" disabled={busy || !canSwitch || !valid}
+          onClick={() => void switchAgent()}>{t('session.switchAgent')}</v-button>
       </>}>
       {error && <Banner variant="danger">{error}</Banner>}
       {!canSwitch && <Banner>{t('session.switchUnavailable')}</Banner>}
       <p>{t('session.currentAgent', { name: choices.find(choice => choice.value === current)?.label ?? current })}</p>
       <Field htmlFor="hb-switch-agent" label={t('chat.configCategoryAgent')}>
-        <Select id="hb-switch-agent" options={choices} value={selected || current}
-          disabled={busy || !canSwitch} onValueChange={setSelected} />
+        <v-select className="hb-select hb-select--default" id="hb-switch-agent" options={choices} value={selected || current}
+          disabled={busy || !canSwitch} onchange={event => setSelected(event.detail.value)} />
       </Field>
     </Modal>
   )

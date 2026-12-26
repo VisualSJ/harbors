@@ -37,9 +37,9 @@ function mountContainer() {
 }
 
 function setReactInput(el: HTMLInputElement, val: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-  setter.call(el, val)
-  el.dispatchEvent(new Event('input', { bubbles: true }))
+  const input = el.shadowRoot!.querySelector('input')!
+  input.value = val
+  input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
 afterEach(() => {
@@ -102,7 +102,7 @@ function makeHubStatus(baseMs: number, overrides: Partial<HubStatus> = {}): HubS
   }
 }
 
-it('warns at actual expiry, uses design-system Input with 1..3650 validation, and requires ConfirmDialog before revoking an authorized browser', () => {
+it('warns at actual expiry, uses v-input with 1..3650 validation, and requires ConfirmDialog before revoking an authorized browser', () => {
   const { container, root } = mountContainer()
   const runManage = vi.fn().mockResolvedValue(true)
   const now = Date.now()
@@ -135,8 +135,8 @@ it('warns at actual expiry, uses design-system Input with 1..3650 validation, an
     )
     expect(container.querySelector('[data-testid="device-expiry-warn-badge"]')).not.toBeNull()
 
-    // Uses design-system <Input type="number"> (.hb-input) and validates 1..3650 range
-    const expiryInput = container.querySelector<HTMLInputElement>('input[type="number"]')!
+    // Uses design-system <v-input inputmode="numeric"> (.hb-input) and validates 1..3650 range
+    const expiryInput = container.querySelector<HTMLInputElement>('v-input[inputmode="numeric"]')!
     expect(expiryInput.classList.contains('hb-input')).toBe(true)
     act(() => setReactInput(expiryInput, '0'))
     expect(container.querySelector('[data-testid="device-expiry-error"]')).not.toBeNull()
@@ -154,7 +154,7 @@ it('warns at actual expiry, uses design-system Input with 1..3650 validation, an
     const revokeDialog = document.querySelector('[role="dialog"]')!
     expect(revokeDialog.textContent).toContain('Personal Phone')
     act(() =>
-      Array.from(revokeDialog.querySelectorAll('button'))
+      Array.from(revokeDialog.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)'))
         .find((b) => b.textContent === revokeBtn.textContent)!
         .click()
     )
@@ -167,7 +167,7 @@ it('warns at actual expiry, uses design-system Input with 1..3650 validation, an
   }
 })
 
-it('approves SAS browser pairing directly without legacy capability flags and validates SAS expiry days with design-system Input', () => {
+it('approves SAS browser pairing directly without legacy capability flags and validates SAS expiry days with v-input', () => {
   const { container, root } = mountContainer()
   const runManage = vi.fn().mockResolvedValue(true)
   const now = Date.now()
@@ -203,20 +203,26 @@ it('approves SAS browser pairing directly without legacy capability flags and va
     )
     const pending = container.querySelector('[data-testid="hub-pending-sas"]')!
     expect(pending.textContent).toContain('123456')
-    expect(pending.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
-    const sasInput = pending.querySelector<HTMLInputElement>('input[type="number"]')!
+    expect(pending.querySelectorAll('v-checkbox')).toHaveLength(0)
+    const sasInput = pending.querySelector<HTMLInputElement>('v-input[inputmode="numeric"]')!
     expect(sasInput.classList.contains('hb-input')).toBe(true)
 
     // Invalid expiry blocks approval and displays inline reason
     const approveBtn = pending.querySelector<HTMLButtonElement>('[data-testid="sas-approve-standard"]')!
-    act(() => setReactInput(sasInput, '9999'))
-    expect(pending.querySelector('[data-testid="sas-expiry-error"]')).not.toBeNull()
-    expect(approveBtn.disabled).toBe(true)
+    for (const value of ['9999', '0', '1.5', '3651', '-3', 'invalid']) {
+      act(() => setReactInput(sasInput, value))
+      sasInput.blur()
+      expect(sasInput.value).toBe(value)
+      expect(pending.querySelector('[data-testid="sas-expiry-error"]')).not.toBeNull()
+      expect(approveBtn.disabled).toBe(true)
+      act(() => approveBtn.click())
+      expect(runManage).not.toHaveBeenCalled()
+    }
 
     act(() => setReactInput(sasInput, ''))
     expect(pending.querySelector('[data-testid="sas-expiry-error"]')).toBeNull()
     expect(approveBtn.disabled).toBe(false)
-    expect(pending.querySelectorAll('button')).toHaveLength(2)
+    expect(pending.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).toHaveLength(2)
 
     act(() => approveBtn.click())
     expect(runManage).toHaveBeenCalledWith({
@@ -256,7 +262,7 @@ it('guards toggleAutostart against target host switching races, tracks pairWebBa
       autoMount.root.render(<DaemonAutostartSection conn={conn} host="host-a" />)
       await Promise.resolve()
     })
-    const toggleBtn = autoMount.container.querySelector<HTMLButtonElement>('[data-autostart-card="true"] button')!
+    const toggleBtn = autoMount.container.querySelector<HTMLButtonElement>('[data-autostart-card="true"] :is(button, v-button)')!
     act(() => toggleBtn.click())
     expect(typeof resolveHostAToggle).toBe('function')
 
@@ -303,7 +309,7 @@ it('guards toggleAutostart against target host switching races, tracks pairWebBa
     act(() => setReactInput(pairInput, 'https://app.example.com'))
     expect(states.at(-1)?.dirty).toBe(true)
 
-    const savePairBtn = container.querySelector<HTMLButtonElement>('[data-testid="hub-pair-web-card"] button')!
+    const savePairBtn = container.querySelector<HTMLButtonElement>('[data-testid="hub-pair-web-card"] :is(button, v-button)')!
     await act(async () => {
       savePairBtn.click()
       await Promise.resolve()
@@ -313,7 +319,7 @@ it('guards toggleAutostart against target host switching races, tracks pairWebBa
     expect(container.querySelector('[data-testid="pair-web-saved"]')).not.toBeNull()
 
     // Add Hub form shows inline validation message when 0 < secret.length < 24
-    const addHubToggle = container.querySelector<HTMLButtonElement>('[data-testid="hub-upstreams-section"] button')!
+    const addHubToggle = container.querySelector<HTMLButtonElement>('[data-testid="hub-upstreams-section"] :is(button, v-button)')!
     act(() => addHubToggle.click())
     const secretInput = container.querySelector<HTMLInputElement>('#hb-new-hub-secret')!
     act(() => setReactInput(secretInput, 'short-secret'))
@@ -328,7 +334,7 @@ it('guards toggleAutostart against target host switching races, tracks pairWebBa
     expect(manageSpy).not.toHaveBeenCalled()
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.textContent).toContain('Home NAS')
-    const confirmBtn = Array.from(dialog.querySelectorAll('button')).find(
+    const confirmBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find(
       (b) => b.textContent === removeHubBtn.textContent
     )!
     await act(async () => {
@@ -458,7 +464,7 @@ describe('Invite countdown, expiration, and activeInvite handling across AccessS
       const officialCard = () => container.querySelector('[data-testid="hub-official-card"]')!
       expect(officialCard().querySelector('[data-testid="invite-countdown"]')?.textContent).toContain('2:00')
 
-      const officialRefreshBtn = [...officialCard().querySelectorAll('button')].find(
+      const officialRefreshBtn = [...officialCard().querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')].find(
         (b) => b.textContent?.includes('Refresh') || b.textContent?.includes('刷新')
       )
       await act(async () => {
@@ -548,7 +554,7 @@ describe('Invite countdown, expiration, and activeInvite handling across AccessS
       })
 
       const upstreams = container.querySelector('[data-testid="hub-upstreams-section"]')!
-      const createBtn = [...upstreams.querySelectorAll('button')].find(
+      const createBtn = [...upstreams.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')].find(
         (b) => b.textContent?.includes('Create web pairing code') || b.textContent?.includes('生成远程网页配对码')
       )
       await act(async () => {
@@ -626,11 +632,11 @@ describe('Invite countdown, expiration, and activeInvite handling across AccessS
         )
       })
 
-      const inviteNavBtn = [...nodeMount.container.querySelectorAll('button')].find(
+      const inviteNavBtn = [...nodeMount.container.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')].find(
         (b) => b.textContent?.includes('Invite') || b.textContent?.includes('邀请')
       )
       act(() => inviteNavBtn?.click())
-      const generateBtn = [...nodeMount.container.querySelectorAll('button')].find(
+      const generateBtn = [...nodeMount.container.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')].find(
         (b) => b.textContent?.includes('Generate') || b.textContent?.includes('生成')
       )
       await act(async () => {

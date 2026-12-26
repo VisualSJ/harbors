@@ -1,3 +1,4 @@
+import { connectRadioGroup } from './elements.js'
 import { useT } from './i18n.js'
 import { useHarborTheme, type HarborTheme } from './theme.js'
 
@@ -52,13 +53,14 @@ export function ThemeToggle({ value, onChange, className = '' }: ThemeToggleProp
 
   return (
     <div
-      role="radiogroup"
+      ref={connectRadioGroup} role="radiogroup"
       aria-label={t('theme.ariaLabel')}
       className={`hb-theme-toggle${className ? ` ${className}` : ''}`}
     >
       <button
         type="button"
         role="radio"
+        tabIndex={active === 'dark' ? 0 : -1}
         aria-checked={active === 'dark'}
         className={`hb-theme-toggle__btn${active === 'dark' ? ' hb-theme-toggle__btn--active' : ''}`}
         onClick={() => handleSelect('dark')}
@@ -71,6 +73,7 @@ export function ThemeToggle({ value, onChange, className = '' }: ThemeToggleProp
       <button
         type="button"
         role="radio"
+        tabIndex={active === 'warm' ? 0 : -1}
         aria-checked={active === 'warm'}
         className={`hb-theme-toggle__btn${active === 'warm' ? ' hb-theme-toggle__btn--active' : ''}`}
         onClick={() => handleSelect('warm')}

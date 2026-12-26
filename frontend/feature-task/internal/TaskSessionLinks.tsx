@@ -5,7 +5,7 @@ import {
   CloseIcon,
   LinkIcon,
   PlusIcon,
-  Popover,
+  ActionSurface,
   ScopeIcon,
   SearchIcon,
   SessionKindIcon,
@@ -81,7 +81,7 @@ export function TaskSessionLinkPopover({
   if (disabled) return <>{trigger}</>
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
@@ -94,12 +94,12 @@ export function TaskSessionLinkPopover({
       <div className="task-session-picker">
         <div className="task-session-picker__search">
           <SearchIcon size={13} aria-hidden />
-          <input
+          <v-input
             type="search"
             aria-label={l('搜索会话、项目或 Bot', 'Search sessions, projects or Bots')}
             placeholder={l('搜索会话、项目或 Bot…', 'Search sessions, projects, Bots…')}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            oninput={(e) => setQuery(e.detail.value)}
           />
         </div>
         <div
@@ -133,13 +133,13 @@ export function TaskSessionLinkPopover({
                 ? l('终端', 'Terminal')
                 : mirrorStateLabel(s.mirror.state, locale)
               return (
-                <button
+                <v-button
                   type="button"
                   role="option"
-                  aria-selected={checked}
+                  aria-selected={String(checked)}
                   key={s.id}
                   className="task-session-picker__item"
-                  data-checked={checked || undefined}
+                  data-checked={checked ? 'true' : undefined}
                   onClick={() => onToggle(s.id, !checked)}
                 >
                   <span className="task-session-picker__check" data-checked={checked || undefined} aria-hidden>
@@ -158,7 +158,7 @@ export function TaskSessionLinkPopover({
                       </span>
                     </span>
                   </span>
-                </button>
+                </v-button>
               )
             })
           )}
@@ -167,7 +167,7 @@ export function TaskSessionLinkPopover({
           {l('单向活书签：不会向会话发消息，解绑不删原会话', 'One-way bookmark: never sends messages or deletes sessions')}
         </p>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }
 
@@ -201,7 +201,7 @@ export function TaskNewSessionPopover({
   const showSearch = bots.length + workspaces.length > 5
 
   return (
-    <Popover
+    <ActionSurface
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
@@ -210,7 +210,7 @@ export function TaskNewSessionPopover({
       className="task-session-popover"
       tooltip={l('新建会话并关联到当前任务', 'Create a new session linked to this task')}
       trigger={
-        <button
+        <v-button
           type="button"
           className="task-session-list__add task-session-list__add--primary"
           disabled={disabled}
@@ -218,19 +218,19 @@ export function TaskNewSessionPopover({
         >
           <PlusIcon size={12} aria-hidden />
           <span>{l('新建会话', 'New session')}</span>
-        </button>
+        </v-button>
       }
     >
       <div className="task-session-picker">
         {showSearch && (
           <div className="task-session-picker__search">
             <SearchIcon size={13} aria-hidden />
-            <input
+            <v-input
               type="search"
               aria-label={l('搜索 Bot 或项目', 'Search Bots or projects')}
               placeholder={l('搜索 Bot 或项目…', 'Search Bots or projects…')}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              oninput={(e) => setQuery(e.detail.value)}
             />
           </div>
         )}
@@ -243,7 +243,7 @@ export function TaskNewSessionPopover({
                 <div className="task-new-session__group">
                   <small className="task-new-session__group-title">Bots</small>
                   {filteredBots.map((bot) => (
-                    <button
+                    <v-button
                       type="button"
                       key={'bot:' + bot.id}
                       className="task-new-session__item"
@@ -255,7 +255,7 @@ export function TaskNewSessionPopover({
                       <ScopeIcon kind="bot" icon={bot.icon} seed={bot.seed ?? bot.name} size={14} />
                       <span className="task-session-picker__title">{bot.name}</span>
                       <small className="task-new-session__action">{l('新建对话', 'New chat')}</small>
-                    </button>
+                    </v-button>
                   ))}
                 </div>
               )}
@@ -264,7 +264,7 @@ export function TaskNewSessionPopover({
                   <small className="task-new-session__group-title">{l('项目', 'Projects')}</small>
                   {filteredWorkspaces.map((ws) => (
                     <div key={'ws:' + ws.id} className="task-new-session__ws-row">
-                      <button
+                      <v-button
                         type="button"
                         className="task-new-session__item"
                         onClick={() => {
@@ -275,9 +275,9 @@ export function TaskNewSessionPopover({
                         <ScopeIcon kind="project" icon={ws.icon} seed={ws.seed ?? ws.name} size={14} />
                         <span className="task-session-picker__title">{ws.name}</span>
                         <small className="task-new-session__action">{l('新建对话', 'New chat')}</small>
-                      </button>
+                      </v-button>
                       <Tooltip content={l('在该项目新建终端', 'New terminal in this project')}>
-                        <button
+                        <v-button
                           type="button"
                           className="task-new-session__term-btn"
                           aria-label={l('新建终端 ', 'New terminal ') + ws.name}
@@ -287,7 +287,7 @@ export function TaskNewSessionPopover({
                           }}
                         >
                           <TerminalIcon size={12} aria-hidden />
-                        </button>
+                        </v-button>
                       </Tooltip>
                     </div>
                   ))}
@@ -300,7 +300,7 @@ export function TaskNewSessionPopover({
           {l('自动关联到当前任务，并将任务内容预填进新对话输入框', 'Links to this task and pre-fills task details in the chat input')}
         </p>
       </div>
-    </Popover>
+    </ActionSurface>
   )
 }
 
@@ -373,7 +373,7 @@ export function TaskLinkedSessionsList({
                 else onUnlink(sid)
               }}
               trigger={
-                <button
+                <v-button
                   type="button"
                   className="task-session-list__add"
                   disabled={busy}
@@ -381,7 +381,7 @@ export function TaskLinkedSessionsList({
                 >
                   <LinkIcon size={12} aria-hidden />
                   <span>{totalCount > 0 ? l('关联已有', 'Link existing') : l('关联已有会话', 'Link existing')}</span>
-                </button>
+                </v-button>
               }
             />
           )}
@@ -406,7 +406,7 @@ export function TaskLinkedSessionsList({
                 </span>
               </div>
               <Tooltip content={l('取消待新建会话', 'Clear pending new session')}>
-                <button
+                <v-button
                   type="button"
                   className="task-session-item__unlink"
                   disabled={busy}
@@ -414,7 +414,7 @@ export function TaskLinkedSessionsList({
                   onClick={pendingNewSession.onClear}
                 >
                   <CloseIcon size={12} />
-                </button>
+                </v-button>
               </Tooltip>
             </div>
           )}
@@ -431,7 +431,7 @@ export function TaskLinkedSessionsList({
                 data-heat={item.heat}
                 data-closed={item.isClosed || undefined}
               >
-                <button
+                <v-button
                   type="button"
                   className="task-session-item__main"
                   data-task-target={'session:' + item.id}
@@ -456,10 +456,10 @@ export function TaskLinkedSessionsList({
                       {cleanPreview}
                     </span>
                   )}
-                </button>
+                </v-button>
                 {editable && onSendToSession && item.kind !== 'terminal' && !item.isRemoteOffline && !item.isClosed && (
                   <Tooltip content={l('将当前任务标题与描述发送到该会话', 'Send task details to this session')}>
-                    <button
+                    <v-button
                       type="button"
                       className="task-session-item__send"
                       disabled={busy}
@@ -468,12 +468,12 @@ export function TaskLinkedSessionsList({
                     >
                       <ArrowUpIcon size={11} aria-hidden />
                       <span>{l('发送任务', 'Send task')}</span>
-                    </button>
+                    </v-button>
                   </Tooltip>
                 )}
                 {editable && onUnlink && (
                   <Tooltip content={l('解除关联（不删除原会话）', 'Unlink (keeps original session)')}>
-                    <button
+                    <v-button
                       type="button"
                       className="task-session-item__unlink"
                       disabled={busy}
@@ -481,7 +481,7 @@ export function TaskLinkedSessionsList({
                       onClick={() => onUnlink(item.id)}
                     >
                       <CloseIcon size={12} />
-                    </button>
+                    </v-button>
                   </Tooltip>
                 )}
               </div>

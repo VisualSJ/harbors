@@ -2,7 +2,6 @@ import { resolveDefaults } from '@harbor/contracts'
 import { useContext, useEffect, useState } from 'react'
 import {
   BotIcon,
-  Select,
   useT
 } from '../../design-system/index.js'
 import {
@@ -97,10 +96,10 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
   const hostField = (
     <div className="hb-nodes-row">
       {t('botModal.hostLabel')}
-      <Select
-        ariaLabel={t('botModal.hostLabel')}
+      <v-select className="hb-select hb-select--default"
+        aria-label={t('botModal.hostLabel')}
         value={creationHost || 'local'}
-        onValueChange={(v) => {
+        onchange={({ detail: { value: v } }) => {
           const nextHost = v === 'local' ? '' : v
           setCreationHost(nextHost)
           void loadPlugins(nextHost)

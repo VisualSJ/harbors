@@ -3,7 +3,6 @@ import { resolve } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { TaskBoard } from '../../../../frontend/feature-task/internal/TaskBoard.js'
 import { TaskInlineEditCard } from '../../../../frontend/feature-task/internal/TaskInlineCard.js'
 import { TaskLinkedSessionsList } from '../../../../frontend/feature-task/internal/TaskSessionLinks.js'
@@ -155,7 +154,7 @@ describe('Task rows, inline cards and linked sessions', () => {
     })
 
     const boardHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskBoard
           visible={[hotMulti, coolMulti]}
           relations={taskRelations([hotMulti, coolMulti])}
@@ -167,7 +166,7 @@ describe('Task rows, inline cards and linked sessions', () => {
           onComplete={vi.fn()}
           onSelect={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
     // Strictly 1 pill per row (2 rows -> 2 pills total, never 5 pills).
     expect(boardHtml.match(/class="task-bot-pill"/g)).toHaveLength(2)
@@ -182,7 +181,7 @@ describe('Task rows, inline cards and linked sessions', () => {
     // Plain unassigned tasks hide the competing "Assign Bot" pill even when Bots exist, and surface inline "+ Dependency"
     const plainUnassigned = makeTask(22, { status: 'todo', assigneeBotId: null, sessionIds: [] })
     const plainHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskInlineEditCard
           task={plainUnassigned}
           today="2026-12-19"
@@ -193,14 +192,14 @@ describe('Task rows, inline cards and linked sessions', () => {
           onCommand={vi.fn()}
           onCollapse={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
     expect(plainHtml).not.toMatch(/aria-label="(指派 Bot|Assign Bot)"/)
     expect(plainHtml).toMatch(/aria-label="(前置依赖|Dependencies)"/)
 
     // Expanded card works cleanly with `assignees={[]}` (Bot plugin disabled): hides Assign Bot, keeps Link Session + sorted list + unlink buttons.
     const expandedHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskInlineEditCard
           task={hotMulti}
           today="2026-12-19"
@@ -216,7 +215,7 @@ describe('Task rows, inline cards and linked sessions', () => {
           onDuplicate={vi.fn()}
           onCollapse={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
     expect(expandedHtml).toContain('task-session-list')
     expect(expandedHtml).toMatch(/aria-label="(关联会话|Link session)"/)
@@ -234,7 +233,7 @@ describe('Task rows, inline cards and linked sessions', () => {
       launchSafetyMode: 'plan'
     })
     const boardHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskBoard
           visible={[botDraft]}
           relations={taskRelations([botDraft])}
@@ -246,13 +245,13 @@ describe('Task rows, inline cards and linked sessions', () => {
           onComplete={vi.fn()}
           onSelect={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
     expect(boardHtml).toContain('task-row__start--bot')
     expect(boardHtml).toMatch(/启动 Bot|Launch Bot/)
 
     const expandedHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskInlineEditCard
           task={botDraft}
           today="2026-12-20"
@@ -266,7 +265,7 @@ describe('Task rows, inline cards and linked sessions', () => {
           onDuplicate={vi.fn()}
           onCollapse={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
     expect(expandedHtml).toContain('task-inline-card__start')
     expect(expandedHtml).toMatch(/启动权限档位|Launch permission/)
@@ -298,7 +297,7 @@ describe('Task rows, inline cards and linked sessions', () => {
       sessionIds: ['sess-proj', 'sess-term']
     })
     const linkedHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskInlineEditCard
           task={linkedTask}
           today="2026-12-20"
@@ -314,7 +313,7 @@ describe('Task rows, inline cards and linked sessions', () => {
           onDuplicate={vi.fn()}
           onCollapse={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
     // Only 1 send button (for project session, NOT terminal)
     expect(linkedHtml.match(/class="task-session-item__send"/g)).toHaveLength(1)
@@ -322,7 +321,7 @@ describe('Task rows, inline cards and linked sessions', () => {
     // Archived / read-only important tasks still display the "! 重要 / ! Important" priority badge
     const archivedImportant = makeTask(32, { archived: true, priority: 1 })
     const archivedHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskInlineEditCard
           task={archivedImportant}
           today="2026-12-20"
@@ -331,7 +330,7 @@ describe('Task rows, inline cards and linked sessions', () => {
           onCommand={vi.fn()}
           onCollapse={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
     expect(archivedHtml).toMatch(/! 重要|! Important/)
   })
@@ -415,7 +414,7 @@ describe('Session-authored task notes and rename audit rendering', () => {
     })
 
     const inlineHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskInlineEditCard
           task={task}
           today="2026-12-24"
@@ -424,7 +423,7 @@ describe('Session-authored task notes and rename audit rendering', () => {
           onCommand={vi.fn()}
           onCollapse={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
     expect(inlineHtml).toContain('task-inline-notes-preview')
     expect(inlineHtml).toContain('已完成根因分析')
@@ -474,7 +473,7 @@ describe('TaskTree linked session compact display & detail state color alignment
     const attention = descendantAttention(relations.byKey, { sessionsById, locale: 'zh' })
 
     const treeHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskTree
           allRows={[activeTask]}
           inProgressRoots={[activeTask]}
@@ -492,7 +491,7 @@ describe('TaskTree linked session compact display & detail state color alignment
           onComplete={vi.fn()}
           onReopen={vi.fn()}
         />
-      </TooltipProvider>
+      </>
     )
 
     expect(treeHtml).not.toContain('task-tree__session-state')
@@ -507,14 +506,15 @@ describe('TaskTree linked session compact display & detail state color alignment
     // Session button titles only render session names, not inline status words
     const sessionButtons = treeHtml.split('class="task-tree__session"').slice(1)
     for (const chunk of sessionButtons) {
-      const inner = '<button' + chunk.slice(0, chunk.indexOf('</button>'))
+      expect(chunk).toContain('</v-button>')
+      const inner = '<v-button' + chunk.slice(0, chunk.indexOf('</v-button>'))
       const textOnly = inner.replace(/<[^>]+>/g, '')
       expect(textOnly).not.toMatch(/运行中|Running|待回复|Waiting input|对话异常|Chat error/)
     }
 
     // Pending-new session placeholder in TaskLinkedSessionsList does not falsely mark data-heat="running"
     const pendingHtml = renderToStaticMarkup(
-      <TooltipProvider>
+      <>
         <TaskLinkedSessionsList
           items={[]}
           sessions={[]}
@@ -522,7 +522,7 @@ describe('TaskTree linked session compact display & detail state color alignment
           pendingNewSession={{ kind: 'bot', label: 'Repo Steward', onClear: vi.fn() }}
           editable={true}
         />
-      </TooltipProvider>
+      </>
     )
     expect(pendingHtml).toContain('data-pending-new="true"')
     expect(pendingHtml).not.toContain('data-heat="running"')

@@ -13,20 +13,16 @@ import {
   Badge,
   Banner,
   BotIcon,
-  Button,
   CloseIcon,
   CpuIcon,
   PaperclipIcon,
-  Popover,
+  ActionSurface,
   QuoteIcon,
-  Select,
   ShieldIcon as LucideShieldIcon,
   SlidersIcon,
   StatusDot,
   ZapIcon,
   useT,
-  type SelectOptionItem,
-  type SelectTone,
   type TranslatorFn
 } from '../../design-system/index.js'
 import { DraftChip } from './AttachmentView.js'
@@ -146,9 +142,9 @@ function ComposerConfigBar({
       cat === 'mode' && normalizePermissionTier(option.currentValue) === 'bypass'
     const isFastThought = cat === 'thought_level' && option.currentValue === 'low'
 
-    const tone: SelectTone = isBypassSafety ? 'warning' : isFastThought ? 'accent' : 'neutral'
+    const tone = isBypassSafety ? 'warning' : isFastThought ? 'accent' : 'neutral'
 
-    const items: readonly SelectOptionItem[] = option.options.map((choice) => ({
+    const items = option.options.map((choice) => ({
       value: choice.value,
       label: localizeConfigChoiceLabel(option, choice, t),
       description: localizeConfigChoiceDesc(option, choice, t),
@@ -169,25 +165,25 @@ function ComposerConfigBar({
       )
 
     return (
-      <Select
+      <v-select className={`hb-select hb-select--pill ${
+          cat === 'model' ? 'hb-chat__config-select--model' : 'hb-chat__config-select--compact'
+        }`} placement="top-start"
         key={option.id}
-        variant="pill"
-        tone={tone}
-        side="top"
-        align="start"
-        ariaLabel={categoryLabel}
+        data-tone={tone}
+        aria-label={categoryLabel}
         placeholder={activeLabel}
         title={tooltip}
-        leadingIcon={leadingIcon}
         value={option.currentValue}
         options={items}
         disabled={disabled || updating}
-        className={
-          cat === 'model' ? 'hb-chat__config-select--model' : 'hb-chat__config-select--compact'
-        }
-        onValueChange={(nextValue) => onChange(option.id, nextValue)}
-        onOpenChange={(open) => onSelectOpenChange?.(option.id, open)}
-      />
+        onchange={event => {
+          // Keep the confirmed configuration visible until the owner accepts the command.
+          const host = event.currentTarget as HTMLElementTagNameMap['v-select']
+          host.value = option.currentValue
+          onChange(option.id, event.detail.value)
+        }}
+        onopen-changed={({ detail: { open } }) => onSelectOpenChange?.(option.id, open)}
+      ><span slot="prefix" aria-hidden="true">{leadingIcon}</span></v-select>
     )
   })
 
@@ -208,7 +204,7 @@ function ComposerConfigBar({
           className="hb-chat-workblock__spinner hb-chat__config-loading-spinner"
           aria-hidden="true"
         />
-        <span className="hb-radix-select__value">{t('chat.loadingModels')}</span>
+        <span className="hb-chat__loading-label">{t('chat.loadingModels')}</span>
       </span>
     )
   }
@@ -891,6 +887,7 @@ export function ComposerDock({
 
     if (shouldSubmitComposerKey(event, { touchMode: touchComposerMode })) {
       event.preventDefault()
+      if (event.repeat) return
       submit(!touchComposerMode && !!running && (event.metaKey || event.ctrlKey))
     }
   }
@@ -920,9 +917,9 @@ export function ComposerDock({
   }
 
   const stopChildren = !minimalSideChat && !hostOffline && !isExited && activeChildTaskCount > 0 && onStopChildTasks ? (
-    <Button size="sm" variant="secondary" disabled={busy || Boolean(queue?.busy)} onClick={onStopChildTasks}>
+    <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy || Boolean(queue?.busy)} onClick={onStopChildTasks}>
       {t('chat.stopActiveSubtasks', { count: activeChildTaskCount })}
-    </Button>
+    </v-button>
   ) : null
 
   return (
@@ -973,9 +970,9 @@ export function ComposerDock({
             variant="danger"
             action={
               onReloadModels ? (
-                <Button size="sm" variant="ghost" onClick={onReloadModels}>
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={onReloadModels}>
                   {t('prefs.retry')}
-                </Button>
+                </v-button>
               ) : undefined
             }
           >
@@ -987,13 +984,13 @@ export function ComposerDock({
           <Banner
             variant="warning"
             action={
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
                 disabled={Boolean(historySyncError.retrying)}
                 onClick={historySyncError.onRetry}
               >
                 {t('workbench.retry')}
-              </Button>
+              </v-button>
             }
           >
             {t('history.failed')} {historySyncError.message}
@@ -1004,9 +1001,9 @@ export function ComposerDock({
           <Banner
             variant="danger"
             action={
-              <Button size="sm" variant="ghost" onClick={onDismissError}>
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={onDismissError}>
                 {t('common.dismiss')}
-              </Button>
+              </v-button>
             }
           >
             {outcomeUnknown ? t('chat.outcomeUnknown') : sessionError}
@@ -1022,9 +1019,9 @@ export function ComposerDock({
             variant="warning"
             action={
               onLaunchAgent ? (
-                <Button size="sm" variant="primary" onClick={onLaunchAgent}>
+                <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={onLaunchAgent}>
                   {t(newBotChat ? 'bot.newChat' : 'chat.startNewAgent')}
-                </Button>
+                </v-button>
               ) : undefined
             }
           >
@@ -1074,19 +1071,19 @@ export function ComposerDock({
               {autocompleteItems.map((item, idx) => {
                 const active = idx === safeActiveIndex
                 return (
-                  <button
+                  <v-button
                     key={item.key}
                     type="button"
                     role="option"
-                    aria-selected={active}
+                    aria-selected={String(active)}
                     className={`hb-chat__autocomplete-item${
                       active ? ' hb-chat__autocomplete-item--active' : ''
                     }`}
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      applySelection(item)
+                    onPointerEnter={e => {
+                      if (e.pointerType === 'mouse') setActiveIndex(idx)
                     }}
+                    onPointerDown={e => e.preventDefault()}
+                    onClick={() => applySelection(item)}
                   >
                     <span className="hb-chat__autocomplete-main">
                       <span className="hb-chat__autocomplete-label">{item.primaryLabel}</span>
@@ -1098,7 +1095,7 @@ export function ComposerDock({
                       ) : null}
                     </span>
                     <Badge variant="neutral">{badgeLabel(item.badgeKind)}</Badge>
-                  </button>
+                  </v-button>
                 )
               })}
             </div>
@@ -1126,7 +1123,7 @@ export function ComposerDock({
           onClick={(event) => {
             if (minimalSideChat || isComposerExpanded) return
             const target = event.target as Element | null
-            if (target?.closest('button, input, [role="listbox"], [role="menu"]')) return
+            if (target?.closest('v-button, button, input, v-input, v-number, v-select, [role="listbox"], [role="menu"]')) return
             setComposerFocused(true)
             textareaRef.current?.focus()
           }}
@@ -1134,9 +1131,9 @@ export function ComposerDock({
           {warning && (
             <div className="hb-chat__attachment-warning" role="alert">
               {warning}
-              {!incompatible && <Button size="sm" variant="ghost" onClick={() => setRejection('')}>
+              {!incompatible && <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => setRejection('')}>
                 {t('common.dismiss')}
-              </Button>}
+              </v-button>}
             </div>
           )}
           {quotes.length > 0 ? (
@@ -1149,14 +1146,14 @@ export function ComposerDock({
                     {formatQuoteChipPreview(quote)}
                   </span>
                   {onRemoveQuote ? (
-                    <button
+                    <v-button
                       type="button"
                       className="hb-chat__quote-chip-remove"
                       aria-label={t('chat.removeQuoteAria')}
                       onClick={() => onRemoveQuote(quote.id)}
                     >
                       <CloseIcon size={12} aria-hidden />
-                    </button>
+                    </v-button>
                   ) : null}
                 </div>
               ))}
@@ -1186,11 +1183,11 @@ export function ComposerDock({
                     event.target.value = ''
                   }}
                 />
-                <button type="button" className="hb-chat__config-btn hb-chat__attach"
+                <v-button type="button" className="hb-chat__config-btn hb-chat__attach"
                   disabled={!canAttach} aria-label={t('chat.attach')} title={t('chat.attachHint')}
                   onClick={() => picker.current?.click()}>
                   <PaperclipIcon size={15} />
-                </button>
+                </v-button>
               </>
             )}
             <div className="hb-chat__textarea-wrap">
@@ -1225,28 +1222,25 @@ export function ComposerDock({
                   <span className="hb-chat__ghost-text" aria-hidden="true">
                     {ghostSuggestion.text}
                   </span>
-                  <button
+                  <v-button
                     type="button"
                     tabIndex={-1}
                     className="hb-chat__ghost-accept"
                     aria-label={t('chat.ghostAcceptAria')}
                     title={t('chat.ghostAcceptAria')}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      acceptGhostText()
-                    }}
-                    onClick={() => acceptGhostText()}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={acceptGhostText}
                   >
                     <kbd className="hb-chat__ghost-kbd">Tab</kbd>
                     <span className="hb-chat__ghost-tap">{t('chat.ghostTapAccept')}</span>
-                  </button>
+                  </v-button>
                 </div>
               ) : null}
             </div>
             {minimalSideChat || !isComposerExpanded ? (
               <div className="hb-chat__composer-compact-actions">
                 {!minimalSideChat && compactModeLabel ? (
-                  <button
+                  <v-button
                     type="button"
                     className="hb-chat__compact-mode"
                     disabled={isExited}
@@ -1257,22 +1251,22 @@ export function ComposerDock({
                     }}
                   >
                     {compactModeLabel}
-                  </button>
+                  </v-button>
                 ) : null}
                 {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0 || quotes.length > 0))) && (
-                  <button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+                  <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                     aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                     className="hb-chat__primary-btn hb-chat__primary-btn--send"
                     disabled={!canSubmit} onClick={() => submit()}>
                     <ArrowUpIcon />
-                  </button>
+                  </v-button>
                 )}
                 {canInterrupt && !canSend && (
-                  <button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
+                  <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
                     className="hb-chat__primary-btn hb-chat__primary-btn--stop"
                     disabled={busy || queue?.busy} onClick={onStop}>
                     <StopSquareIcon />
-                  </button>
+                  </v-button>
                 )}
               </div>
             ) : null}
@@ -1289,11 +1283,11 @@ export function ComposerDock({
                       event.target.value = ''
                     }}
                   />
-                  <button type="button" className="hb-chat__config-btn hb-chat__attach"
+                  <v-button type="button" className="hb-chat__config-btn hb-chat__attach"
                     disabled={!canAttach} aria-label={t('chat.attach')} title={t('chat.attachHint')}
                     onClick={() => picker.current?.click()}>
                     <PaperclipIcon size={16} />
-                  </button>
+                  </v-button>
                 </>
               )}
               {inlineConfig && (configOptions.length > 0 || loadingModels) ? (
@@ -1307,23 +1301,23 @@ export function ComposerDock({
                 />
               ) : !inlineConfig && hasConfigTrigger ? (
                 <div className="hb-chat__config-trigger-wrap">
-                  <Popover
+                  <ActionSurface
                     open={configOpen}
                     onOpenChange={setConfigOpen}
                     side="top"
                     align="start"
                     className="hb-chat__config-popover"
                     trigger={
-                      <button
+                      <v-button
                         type="button"
                         className="hb-chat__config-btn"
                         aria-label={t('chat.configToolbarAria')}
-                        aria-expanded={configOpen}
+                        aria-expanded={String(configOpen)}
                         title={t('chat.configToolbarAria')}
                         disabled={hasInteractiveConfig ? !canConfigure || updatingConfig : false}
                       >
                         <SlidersIcon size={14} aria-hidden />
-                      </button>
+                      </v-button>
                     }
                   >
                     <div className="hb-chat__config-sheet">
@@ -1348,18 +1342,17 @@ export function ComposerDock({
                         <span className="hb-chat__mode-pill">{trimmedModeLabel}</span>
                       ) : null}
                       {onResetConfig ? (
-                        <Button
+                        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                           size="sm"
-                          variant="ghost"
                           title={t('prefs.resetHint')}
                           disabled={!canConfigure || updatingConfig}
                           onClick={() => void onResetConfig()}
                         >
                           {t('prefs.restore')}
-                        </Button>
+                        </v-button>
                       ) : null}
                     </div>
-                  </Popover>
+                  </ActionSurface>
                 </div>
               ) : null}
             </div>
@@ -1367,22 +1360,22 @@ export function ComposerDock({
             {isComposerExpanded ? (
               <div className="hb-chat__composer-actions">
                 {canInsert && (!!draft.trim() || drafts.length > 0 || quotes.length > 0) &&
-                  <Button variant="ghost" size="sm" disabled={!canSubmit || Boolean(queue?.busy)} title={t('chat.insertHint')}
-                    onClick={() => submit(true)}>{t('chat.insert')}</Button>}
+                  <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={!canSubmit || Boolean(queue?.busy)} title={t('chat.insertHint')}
+                    onClick={() => submit(true)}>{t('chat.insert')}</v-button>}
                 {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0 || quotes.length > 0))) && (
-                  <button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+                  <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                     aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                     className="hb-chat__primary-btn hb-chat__primary-btn--send"
                     disabled={!canSubmit} onClick={() => submit()}>
                     <ArrowUpIcon />
-                  </button>
+                  </v-button>
                 )}
                 {canInterrupt && !canSend && (
-                  <button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
+                  <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
                     className="hb-chat__primary-btn hb-chat__primary-btn--stop"
                     disabled={busy || queue?.busy} onClick={onStop}>
                     <StopSquareIcon />
-                  </button>
+                  </v-button>
                 )}
               </div>
             ) : null}

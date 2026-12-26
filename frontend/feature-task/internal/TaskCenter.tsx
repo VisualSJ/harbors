@@ -22,10 +22,9 @@ import {
   usePageShellSlots
 } from '../../plugin-api/index.js'
 import {
-  ArchiveIcon,
+  connectForm, ArchiveIcon,
   Banner,
   BoardIcon,
-  Button,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -45,7 +44,6 @@ import {
   StatusIcon,
   TaskIcon,
   Tooltip,
-  TooltipProvider,
   allocateHostTones,
   resolveHostTone,
   type HostBadgeMeta,
@@ -250,8 +248,8 @@ export function TaskCenter({
 
   const [saved] = useState(() => readSelection(storageKey))
   const body = useRef<HTMLDivElement>(null)
-  const searchInputRef = useRef<HTMLInputElement>(null)
-  const subtaskInputRef = useRef<HTMLInputElement>(null)
+  const searchInputRef = useRef<HTMLElementTagNameMap['v-input']>(null)
+  const subtaskInputRef = useRef<HTMLElementTagNameMap['v-input']>(null)
   const commentInputRef = useRef<HTMLTextAreaElement>(null)
   const sectionOpenedAtRef = useRef(0)
   const pendingAddSubtaskKeyRef = useRef<string | null>(null)
@@ -902,7 +900,7 @@ export function TaskCenter({
     if (creating) {
       setViewingCreate(true)
       queueMicrotask(() => {
-        document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')?.focus()
+        document.querySelector<HTMLElementTagNameMap['v-input']>('.task-inline-card--create .task-inline-card__title')?.focus()
       })
       return
     }
@@ -924,7 +922,7 @@ export function TaskCenter({
       const target = e.target instanceof HTMLElement ? e.target : null
       const inEditable = Boolean(
         target &&
-          (target.tagName === 'INPUT' ||
+          (target.matches('input,v-input,v-select,v-number,v-checkbox,v-switch') ||
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
             target.isContentEditable ||
@@ -1496,23 +1494,20 @@ export function TaskCenter({
         items={sortMenuItems}
         tooltip={l(`排序：${activeSortLabel}`, `Sort: ${activeSortLabel}`)}
         trigger={
-          <Button
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm task-sidebar__sort-btn"
             size="sm"
-            variant="ghost"
-            className="task-sidebar__sort-btn"
-            data-active={sortMode !== 'smart' || undefined}
+            data-active={sortMode !== 'smart' ? 'true' : undefined}
             aria-label={l('任务排序', 'Sort tasks')}
           >
             <SortIcon size={15} aria-hidden />
             {sortMode !== 'smart' && <span className="task-sidebar__sort-dot" aria-hidden />}
-          </Button>
+          </v-button>
         }
       />
       <Tooltip content={searchOpen ? l('收起搜索', 'Hide search') : l('搜索任务 (/)', 'Search tasks (/)')}>
-        <Button
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
           size="sm"
-          variant="ghost"
-          data-active={searchOpen || query.length > 0 || undefined}
+          data-active={searchOpen || query.length > 0 ? 'true' : undefined}
           aria-label={searchOpen ? l('收起搜索', 'Hide search') : l('搜索任务', 'Search tasks')}
           onClick={() => {
             const next = !(searchOpen || query.length > 0)
@@ -1522,13 +1517,12 @@ export function TaskCenter({
           }}
         >
           <SearchIcon size={15} aria-hidden />
-        </Button>
+        </v-button>
       </Tooltip>
       <Tooltip content={layout === 'board' && !isCreateCanvas ? l('返回任务详情', 'Back to task detail') : l('看板总览', 'Board overview')}>
-        <Button
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
           size="sm"
-          variant="ghost"
-          data-active={(layout === 'board' && !isCreateCanvas) || undefined}
+          data-active={(layout === 'board' && !isCreateCanvas) ? 'true' : undefined}
           aria-label={l('看板视图', 'Board view')}
           onClick={() => {
             const next = isCreateCanvas ? 'board' : layout === 'board' ? 'list' : 'board'
@@ -1540,12 +1534,11 @@ export function TaskCenter({
           }}
         >
           <BoardIcon size={15} aria-hidden />
-        </Button>
+        </v-button>
       </Tooltip>
       <Tooltip content={l('新建任务 (N)', 'New task (N)')}>
-        <Button
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
           size="sm"
-          variant="ghost"
           disabled={!!creationHint}
           aria-label={l('新建任务', 'New task')}
           onClick={() => {
@@ -1554,7 +1547,7 @@ export function TaskCenter({
           }}
         >
           <PlusIcon size={16} aria-hidden />
-        </Button>
+        </v-button>
       </Tooltip>
     </div>
   )
@@ -1572,23 +1565,23 @@ export function TaskCenter({
         <div className="task-sidebar__controls">
           <div className="task-search">
             <SearchIcon size={14} aria-hidden />
-            <input
+            <v-input
               ref={searchInputRef}
               type="search"
               aria-label={l('搜索', 'Search')}
               placeholder={l('搜索任务、备注、已完成记录…', 'Search tasks, notes, history…')}
               value={query}
-              onChange={(e) => {
-                search(e.target.value)
+              oninput={(e) => {
+                search(e.detail.value)
               }}
-              onKeyDown={(e) => {
+              onkeydown={(e) => {
                 if (e.key === 'Escape') {
                   search('')
                   setSearchOpen(false)
                 }
               }}
             />
-            <button
+            <v-button
               type="button"
               className="task-search__close"
               aria-label={l('关闭搜索', 'Close search')}
@@ -1598,7 +1591,7 @@ export function TaskCenter({
               }}
             >
               <CloseIcon size={12} />
-            </button>
+            </v-button>
           </div>
         </div>
       )}
@@ -1613,8 +1606,8 @@ export function TaskCenter({
         matchedKeys={matchedKeys}
         archiveActive={layout === 'archive' && !isCreateCanvas}
         sessionsEntry={onOpenSession && (
-          <button type="button" className="task-tree__archive-btn" data-sessions-entry="true"
-            data-active={(layout === 'sessions' && !isCreateCanvas) || undefined}
+          <v-button type="button" className="task-tree__archive-btn" data-sessions-entry="true"
+            data-active={layout === 'sessions' && !isCreateCanvas ? 'true' : undefined}
             aria-current={layout === 'sessions' && !isCreateCanvas ? 'page' : undefined}
             onClick={() => {
               if (selection?.sessionId) clearSelection(true)
@@ -1627,7 +1620,7 @@ export function TaskCenter({
             <SessionKindIcon kind="project" size={13} />
             <span className="task-tree__archive-label">{l('全部会话', 'All sessions')}</span>
             <small className="task-tree__archive-count">{directory.length}</small>
-          </button>
+          </v-button>
         )}
         matchedArchiveCount={matchedArchiveCount}
         creatingDraftTitle={isCreateCanvas ? draftTitlePreview : undefined}
@@ -1644,7 +1637,7 @@ export function TaskCenter({
         resolveMirror={resolveSessionMirror}
         canChange={(row) => canEditTask(row) && !stale(row.host ?? '') && !pendingKeys.has(taskKey(row))}
         onFocusDraft={() => {
-          document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')?.focus()
+          document.querySelector<HTMLElementTagNameMap['v-input']>('.task-inline-card--create .task-inline-card__title')?.focus()
         }}
         onOpen={(row, sid) => openTask(row, sid, { fromArchive: false })}
         onComplete={(row) => void handleCompleteWithUndo(row)}
@@ -1661,9 +1654,9 @@ export function TaskCenter({
       items={overflowMenuItems}
       tooltip={l('更多操作与视图', 'More actions & views')}
       trigger={
-        <Button size="sm" variant="ghost" aria-label={l('视图与搜索', 'View & search')}>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={l('视图与搜索', 'View & search')}>
           <MoreIcon size={17} />
-        </Button>
+        </v-button>
       }
     />
   )
@@ -1671,7 +1664,7 @@ export function TaskCenter({
   const topbarLeft = selection?.sessionId ? (
     <div className="task-path">
       {selected ? (
-        <button
+        <v-button
           type="button"
           className="task-path__back"
           aria-label={l('返回任务详情', 'Back to task detail') + ' · ' + selected.title}
@@ -1679,11 +1672,11 @@ export function TaskCenter({
         >
           <TaskIcon size={13} aria-hidden />
           <span>{path.map((r) => r.title).join(' › ')}</span>
-        </button>
+        </v-button>
       ) : (
-        <button type="button" className="task-path__back" onClick={() => clearSelection(true)}>
+        <v-button type="button" className="task-path__back" onClick={() => clearSelection(true)}>
           ← {l('任务中心', 'Tasks')}
-        </button>
+        </v-button>
       )}
     </div>
   ) : isCreateCanvas ? (
@@ -1708,7 +1701,7 @@ export function TaskCenter({
     </span>
   ) : returnToArchive ? (
     <div className="task-path">
-      <button
+      <v-button
         type="button"
         className="task-path__back"
         data-return-archive="true"
@@ -1718,7 +1711,7 @@ export function TaskCenter({
         }}
       >
         ← <span>{l('返回全部任务', 'All tasks')}</span>
-      </button>
+      </v-button>
       {selected && (
         <span className="task-path__crumb">
           <span className="task-path__sep" aria-hidden>›</span>
@@ -1730,9 +1723,9 @@ export function TaskCenter({
     <div className="task-path">
       {path.slice(0, -1).map((ancestor) => (
         <span key={taskKey(ancestor)} className="task-path__crumb">
-          <button type="button" onClick={() => openTask(ancestor)}>
+          <v-button type="button" onClick={() => openTask(ancestor)}>
             {ancestor.title}
-          </button>
+          </v-button>
           <span className="task-path__sep" aria-hidden>›</span>
         </span>
       ))}
@@ -1757,23 +1750,21 @@ export function TaskCenter({
       {isCreateCanvas ? (
         <small className="task-topbar-hint">{l('Enter 创建 · ⌘Enter 连建 · Esc 取消', 'Enter add · ⌘Enter next · Esc cancel')}</small>
       ) : layout !== 'list' ? (
-        <Button
+        <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
           size="sm"
-          variant="secondary"
           onClick={() => {
             setReturnToArchive(false)
             setLayout('list')
           }}
         >
           {l('返回详情视图', 'Detail view')}
-        </Button>
+        </v-button>
       ) : selected && !stale(selected.host ?? '') ? (
         <>
           {selected.archived ? (
             <>
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
-                variant="secondary"
                 disabled={pendingKeys.has(taskKey(selected))}
                 onClick={() =>
                   void mutateTask(selected.host ?? '', {
@@ -1784,11 +1775,10 @@ export function TaskCenter({
                 }
               >
                 {l('恢复任务', 'Restore')}
-              </Button>
+              </v-button>
               {selectedDeleteInfo.allowed && (
-                <Button
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                   size="sm"
-                  variant="ghost"
                   disabled={pendingKeys.has(taskKey(selected))}
                   onClick={() =>
                     void mutateTask(
@@ -1800,14 +1790,13 @@ export function TaskCenter({
                 >
                   <TrashIcon size={13} aria-hidden />
                   {l('永久删除', 'Delete permanently')}
-                </Button>
+                </v-button>
               )}
             </>
           ) : selected.status === 'done' || selected.status === 'cancelled' ? (
             <>
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
-                variant="secondary"
                 disabled={pendingKeys.has(taskKey(selected))}
                 onClick={() =>
                   void mutateTask(selected.host ?? '', {
@@ -1819,10 +1808,9 @@ export function TaskCenter({
               >
                 <RotateCcwIcon size={13} aria-hidden />
                 {l('重新打开', 'Reopen')}
-              </Button>
-              <Button
+              </v-button>
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                 size="sm"
-                variant="ghost"
                 disabled={pendingKeys.has(taskKey(selected))}
                 onClick={() =>
                   void mutateTask(selected.host ?? '', {
@@ -1834,7 +1822,7 @@ export function TaskCenter({
               >
                 <ArchiveIcon size={13} aria-hidden />
                 {l('归档', 'Archive')}
-              </Button>
+              </v-button>
             </>
           ) : null}
         </>
@@ -1977,7 +1965,7 @@ export function TaskCenter({
             </div>
             <div className="task-attention__list">
               {pendingSessions.map((item) => (
-                <button
+                <v-button
                   type="button"
                   key={item.id}
                   className="task-attention__item"
@@ -1989,7 +1977,7 @@ export function TaskCenter({
                     <SessionKindIcon kind={item.kind} size={15} />
                   </StatusIcon>
                   <span>{targetLabel(item)}</span>
-                </button>
+                </v-button>
               ))}
             </div>
           </section>
@@ -2006,11 +1994,11 @@ export function TaskCenter({
             const childSummary = summarizeTaskSessions(child, mirrorOptions, attention.get(childKey))
             return (
               <div key={child.id} className="task-subtask-row" data-status={child.status}>
-                <button
+                <v-button
                   type="button"
                   className="task-checkbox"
-                  data-checked={childClosed || undefined}
-                  data-blocked={(!childClosed && childBlocked) || undefined}
+                  data-checked={childClosed ? 'true' : undefined}
+                  data-blocked={(!childClosed && childBlocked) ? 'true' : undefined}
                   disabled={!editable || (!childClosed && childBlocked) || pendingKeys.has(childKey)}
                   aria-label={(childClosed ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + child.title}
                   onClick={() => {
@@ -2022,19 +2010,19 @@ export function TaskCenter({
                   }}
                 >
                   {childClosed && <CheckIcon size={11} strokeWidth={3} />}
-                </button>
+                </v-button>
 
-                <button
+                <v-button
                   type="button"
                   className="task-subtask-row__title"
                   data-task-target={'child:' + child.id}
                   onClick={() => openTask(child)}
                 >
                   {child.title}
-                </button>
+                </v-button>
 
                 {childSummary && (
-                  <button
+                  <v-button
                     type="button"
                     className="task-bot-pill"
                     data-heat={childSummary.heat}
@@ -2048,7 +2036,7 @@ export function TaskCenter({
                   >
                     <StatusDot tone={childSummary.tone} pulse={childSummary.pulse} />
                     <span>{childSummary.label}</span>
-                  </button>
+                  </v-button>
                 )}
               </div>
             )
@@ -2066,16 +2054,16 @@ export function TaskCenter({
               </span>
               {editable && (
                 <div className="task-session-list__actions">
-                  <button
+                  <v-button
                     type="button"
                     className="task-session-list__add"
                     aria-label={l('添加子任务', 'Add subtask')}
-                    onMouseDown={(e) => e.preventDefault()}
+                    onPointerDown={(e) => e.preventDefault()}
                     onClick={openSubtaskInline}
                   >
                     <PlusIcon size={12} aria-hidden />
                     <span>{l('添加', 'Add')}</span>
-                  </button>
+                  </v-button>
                 </div>
               )}
             </div>
@@ -2084,7 +2072,7 @@ export function TaskCenter({
               {openChildren.map(renderSubtaskRow)}
 
               {editable && addingSubtask && (
-                <form
+                <form ref={connectForm}
                   className="task-subtask-add task-subtask-add--active"
                   onSubmit={(e) => {
                     e.preventDefault()
@@ -2096,16 +2084,16 @@ export function TaskCenter({
                   }}
                 >
                   <span className="task-checkbox task-checkbox--draft" aria-hidden />
-                  <input
+                  <v-input
                     ref={subtaskInputRef}
                     aria-label={l('添加子任务', 'Add subtask')}
                     placeholder={l('输入子任务标题，回车连建（Esc 收起）…', 'Subtask title, Enter to add (Esc to close)…')}
-                    maxLength={160}
+                    maxlength={160}
                     value={subtaskDraft}
                     onFocus={() => {
                       subtaskBlurredDuringSubmitRef.current = false
                     }}
-                    onChange={(e) => updateSubtaskDraft(e.target.value)}
+                    oninput={(e) => updateSubtaskDraft(e.detail.value)}
                     onBlur={() => {
                       if (subtaskClosingRef.current) return
                       if (subtaskSubmittingRef.current) {
@@ -2122,8 +2110,8 @@ export function TaskCenter({
                       }
                       void handleAddSubtaskInline(row, 'collapse')
                     }}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return
+                    onkeydown={(e) => {
+                      if (e.isComposing || e.keyCode === 229) return
                       if (e.key === 'Escape') {
                         e.preventDefault()
                         e.stopPropagation()
@@ -2144,10 +2132,10 @@ export function TaskCenter({
 
               {closedChildren.length > 0 && (
                 <div className="task-subtasks-closed">
-                  <button
+                  <v-button
                     type="button"
                     className="task-subtasks-closed-toggle"
-                    aria-expanded={isDetailClosedOpen}
+                    aria-expanded={String(isDetailClosedOpen)}
                     onClick={() => {
                       const k = taskKey(row)
                       setExpandedDetailSubtasks((prev) => {
@@ -2166,7 +2154,7 @@ export function TaskCenter({
                     <span>
                       {l(`已结束子任务 (${closedChildren.length})`, `Closed subtasks (${closedChildren.length})`)}
                     </span>
-                  </button>
+                  </v-button>
                   {isDetailClosedOpen && (
                     <div className="task-subtasks-closed-list">
                       {closedChildren.map(renderSubtaskRow)}
@@ -2208,7 +2196,7 @@ export function TaskCenter({
                         </span>
                       )}
                       {run.sessionId && (
-                        <button
+                        <v-button
                           type="button"
                           className="task-run-row__session"
                           onClick={() => openTask(row, run.sessionId)}
@@ -2222,13 +2210,13 @@ export function TaskCenter({
                             size={13}
                           />
                           <span>{sessionLabel}</span>
-                        </button>
+                        </v-button>
                       )}
                     </div>
                   )
                 })}
                 {sortedRuns.length > 5 && (
-                  <button
+                  <v-button
                     type="button"
                     className="task-runs-more"
                     onClick={() => {
@@ -2244,7 +2232,7 @@ export function TaskCenter({
                     {showAllRuns
                       ? l('收起历史记录', 'Show fewer runs')
                       : l(`展开其余 ${sortedRuns.length - 5} 条`, `Show ${sortedRuns.length - 5} more runs`)}
-                  </button>
+                  </v-button>
                 )}
               </div>
             </Disclosure>
@@ -2261,7 +2249,7 @@ export function TaskCenter({
                 </span>
                 {editable && !addingNote && (
                   <div className="task-session-list__actions">
-                    <button
+                    <v-button
                       type="button"
                       className="task-session-list__add"
                       aria-label={l('添加备注', 'Add note')}
@@ -2273,14 +2261,14 @@ export function TaskCenter({
                     >
                       <PlusIcon size={12} aria-hidden />
                       <span>{l('备注', 'Note')}</span>
-                    </button>
+                    </v-button>
                   </div>
                 )}
               </div>
             )}
 
             {editable && addingNote && (
-              <form
+              <form ref={connectForm}
                 className="task-comment-inline"
                 onSubmit={(e) => {
                   e.preventDefault()
@@ -2323,9 +2311,9 @@ export function TaskCenter({
                   }}
                 />
                 {inlineComment.trim() && (
-                  <Button size="sm" variant="secondary" type="submit" disabled={busy}>
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" type="submit" disabled={busy}>
                     {l('发送', 'Post')}
-                  </Button>
+                  </v-button>
                 )}
               </form>
             )}
@@ -2388,7 +2376,7 @@ export function TaskCenter({
   }
 
   return (
-    <TooltipProvider>
+    <>
       <section
         data-plugin-busy={pendingKeys.size > 0 || undefined}
         data-in-shell={shellSlots ? 'true' : undefined}
@@ -2702,19 +2690,19 @@ export function TaskCenter({
                 }
                 actions={
                   hasCriteria ? (
-                    <Button
+                    <v-button className="hb-btn hb-btn--secondary hb-btn--md"
                       onClick={() => {
                         search('')
                         setSearchOpen(false)
                       }}
                     >
                       {l('清除搜索', 'Clear search')}
-                    </Button>
+                    </v-button>
                   ) : (
-                    <Button variant="secondary" size="sm" onClick={() => openCreateCard()}>
+                    <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => openCreateCard()}>
                       <PlusIcon size={14} />
                       {l('新建任务', 'New task')}
-                    </Button>
+                    </v-button>
                   )
                 }
               />
@@ -2729,9 +2717,9 @@ export function TaskCenter({
                   : l('已完成', 'Completed')}{' '}
                 · <strong>{undoToast.title}</strong>
               </span>
-              <button type="button" onClick={() => void handleUndoComplete()}>
+              <v-button type="button" onClick={() => void handleUndoComplete()}>
                 {l('撤销', 'Undo')}
-              </button>
+              </v-button>
             </div>
           )}
           {!undoToast && sendToast && (
@@ -2742,7 +2730,7 @@ export function TaskCenter({
 
           {!isCreateCanvas && !selection?.sessionId && (
             <Tooltip content={l('新建任务', 'New task')} side="left">
-              <button
+              <v-button
                 type="button"
                 className="task-fab"
                 disabled={!!creationHint}
@@ -2750,7 +2738,7 @@ export function TaskCenter({
                 onClick={() => openCreateCard()}
               >
                 <PlusIcon size={22} strokeWidth={2.4} aria-hidden />
-              </button>
+              </v-button>
             </Tooltip>
           )}
         </div>
@@ -2788,6 +2776,6 @@ export function TaskCenter({
         )}
         <TaskSyncLogDrawer open={syncLogOpen} onClose={() => setSyncLogOpen(false)} onRolledBack={() => void refresh('')} />
       </section>
-    </TooltipProvider>
+    </>
   )
 }

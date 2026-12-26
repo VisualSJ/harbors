@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { cliInstallArgs, type AgentCatalogEntry, type AgentPluginOnlineUpdateEntry } from '@harbor/contracts'
-import { Banner, Button, CopyButton, useT } from '../../design-system/index.js'
+import { Banner, CopyButton, useT } from '../../design-system/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 
 type Intent = { cli: true } | { plugin: AgentPluginOnlineUpdateEntry }
@@ -66,29 +66,29 @@ export function AgentInstall({ host, hostName, entry }: {
   return <div className="hb-agent-install">
     {entry && !entry.installed && <>
       <span>{t('agent.loaded')} · {t(entry.kind === 'acp' ? 'agent.configure' : 'agent.missing')}</span>
-      {args && manageable && <Button size="sm" disabled={busy} onClick={() => setIntent({ cli: true })}>
+      {args && manageable && <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => setIntent({ cli: true })}>
         {t('agent.install')}
-      </Button>}
-      <Button size="sm" disabled={busy} onClick={() => void request('detect')}>{t('agent.check')}</Button>
+      </v-button>}
+      <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => void request('detect')}>{t('agent.check')}</v-button>
       {manual && <details><summary>{t('agent.manual')}</summary>
         <code>{manual}</code> <CopyButton size="sm" text={manual} />
       </details>}
     </>}
-    {manageable && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void request('check')}>
+    {manageable && <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={busy} onClick={() => void request('check')}>
       {t('agent.plugins')}
-    </Button>}
-    {available.map(plugin => <Button key={plugin.id} size="sm" disabled={busy} onClick={() => setIntent({ plugin })}>
+    </v-button>}
+    {available.map(plugin => <v-button className="hb-btn hb-btn--secondary hb-btn--sm" key={plugin.id} size="sm" disabled={busy} onClick={() => setIntent({ plugin })}>
       {plugin.displayName} · v{plugin.remoteVersion}
-    </Button>)}
+    </v-button>)}
     {intent && <Banner variant="warning">
       {'cli' in intent ? <>
         {t('agent.source', { host: target })}
         <code>npm {args?.join(' ')}</code>
       </> : <>{t('agent.pluginConfirm', { host: target, name: intent.plugin.displayName + ' · v' + intent.plugin.remoteVersion })}
         <code>{intent.plugin.downloadUrl}</code></>}
-      <Button size="sm" onClick={() => setIntent(undefined)}>{t('common.cancel')}</Button>
-      <Button size="sm" variant="primary" disabled={!manageable || busy}
-        onClick={() => void request(intent)}>{t('agent.confirm')}</Button>
+      <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => setIntent(undefined)}>{t('common.cancel')}</v-button>
+      <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={!manageable || busy}
+        onClick={() => void request(intent)}>{t('agent.confirm')}</v-button>
     </Banner>}
     {(error || state?.error) && <Banner variant="danger">{error || state?.error}</Banner>}
     <span role="status">{busy ? t('agent.busy') : message}</span>

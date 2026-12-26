@@ -8,14 +8,11 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Badge,
   Banner,
-  Button,
   ConfirmDialog,
   CopyButton,
   Disclosure,
   Field,
-  Input,
   PlusIcon,
-  Select,
   useT
 } from '../../design-system/index.js'
 import {
@@ -155,7 +152,7 @@ export function DaemonAutostartSection({
           {connBadgeLabel}
         </Badge>
         {!connected && !connBusy && !conn.revoked && conn.state !== 'revoked' && (
-          <Button
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
             size="sm"
             onClick={() =>
               void connectionService.connect({
@@ -165,7 +162,7 @@ export function DaemonAutostartSection({
             }
           >
             {t('conn.reconnect')}
-          </Button>
+          </v-button>
         )}
       </div>
       {!connected && !connBusy && (
@@ -217,14 +214,13 @@ export function DaemonAutostartSection({
             </Badge>
           )}
           {autostart?.supported && (
-            <Button
+            <v-button className={`hb-btn hb-btn--${autostart.enabled ? 'secondary' : 'primary'} hb-btn--sm`}
               size="sm"
-              variant={autostart.enabled ? 'secondary' : 'primary'}
               disabled={autostartBusy}
               onClick={() => void toggleAutostart()}
             >
               {t(autostart.enabled ? 'conn.autostart.disable' : 'conn.autostart.enable')}
-            </Button>
+            </v-button>
           )}
         </div>
       )}
@@ -335,9 +331,9 @@ export function AccessSettingsTab({
           data-testid="hub-pending-sas-banner"
           action={
             onReviewPendingSas ? (
-              <Button size="sm" variant="primary" onClick={onReviewPendingSas}>
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={onReviewPendingSas}>
                 {t('hub.pendingBannerAction')}
-              </Button>
+              </v-button>
             ) : undefined
           }
         >
@@ -379,32 +375,30 @@ export function AccessSettingsTab({
         </div>
         <p className="hb-pref-card__desc">{t('hub.pairWebDesc')}</p>
         <div className="hb-pref-card__header">
-          <Input
+          <v-input className="hb-input"
             value={pairWebDraft}
             placeholder={t('hub.pairWebPlaceholder')}
-            onChange={(e) => {
-              setPairWebDraft(e.target.value)
+            oninput={(e) => {
+              setPairWebDraft(e.detail.value)
               setPairWebSaved(false)
             }}
             data-testid="hub-pair-web-input"
           />
-          <Button
+          <v-button className="hb-btn hb-btn--primary hb-btn--sm"
             size="sm"
-            variant="primary"
             disabled={busy || !status || !pairWebDirty}
             onClick={() => void handleSavePairWeb(pairWebDraft.trim() || null)}
           >
             {t('hub.pairWebSave')}
-          </Button>
+          </v-button>
           {status?.pairWebBaseUrl && (
-            <Button
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
               size="sm"
-              variant="ghost"
               disabled={busy}
               onClick={() => void handleSavePairWeb(null)}
             >
               {t('hub.pairWebClear')}
-            </Button>
+            </v-button>
           )}
         </div>
       </article>
@@ -428,14 +422,13 @@ export function AccessSettingsTab({
               )
             })()}
           </div>
-          <Button
+          <v-button className={`hb-btn hb-btn--${status?.allowLan ? 'secondary' : 'primary'} hb-btn--sm`}
             size="sm"
-            variant={status?.allowLan ? 'secondary' : 'primary'}
             disabled={busy || !status || status.lanLinkState === 'unknown'}
             onClick={() => void runManage({ action: 'setLan', enabled: !status?.allowLan })}
           >
             {t(status?.allowLan ? 'hub.lanDisable' : 'hub.lanEnable')}
-          </Button>
+          </v-button>
         </div>
         <p className="hb-pref-card__desc">{t('hub.lanDesc')}</p>
         {status?.lanLastError && !status.allowLan && (
@@ -460,7 +453,7 @@ export function AccessSettingsTab({
               />
             ) : null}
             <div className="hb-pref-card__header">
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
                 disabled={busy}
                 onClick={() => void runManage({ action: 'createInvite', hubId: 'lan', kind: 'device' })}
@@ -468,7 +461,7 @@ export function AccessSettingsTab({
                 {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl)
                   ? t('hub.refreshInvite')
                   : t('hub.generateInvite')}
-              </Button>
+              </v-button>
             </div>
             {status.lanWsUrl && (
               <Disclosure summary={t('hub.peerHubInfo')}>
@@ -505,16 +498,15 @@ export function AccessSettingsTab({
             })()}
             <Badge variant="neutral">{t('hub.publicModeBadge')}</Badge>
           </div>
-          <Button
+          <v-button className={`hb-btn hb-btn--${status?.allowOfficial ? 'secondary' : 'primary'} hb-btn--sm`}
             size="sm"
-            variant={status?.allowOfficial ? 'secondary' : 'primary'}
             disabled={busy || !status}
             onClick={() =>
               void runManage({ action: 'setOfficial', enabled: !status?.allowOfficial })
             }
           >
             {t(status?.allowOfficial ? 'hub.officialDisable' : 'hub.officialEnable')}
-          </Button>
+          </v-button>
         </div>
         <p className="hb-pref-card__desc">{t('hub.officialDesc')}</p>
         <div className="hb-pref-card__meta">{status?.officialUrl ?? 'wss://relay.itharbors.com/ws'}</div>
@@ -552,7 +544,7 @@ export function AccessSettingsTab({
               />
             ) : null}
             <div className="hb-pref-card__header">
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
                 disabled={busy}
                 onClick={() =>
@@ -562,7 +554,7 @@ export function AccessSettingsTab({
                 {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl)
                   ? t('hub.refreshInvite')
                   : t('hub.generateInvite')}
-              </Button>
+              </v-button>
             </div>
           </>
         )}
@@ -574,52 +566,51 @@ export function AccessSettingsTab({
             <h4 className="hb-pref-section__title">{t('hub.upstreamsTitle')}</h4>
             <p>{t('hub.upstreamsDesc')}</p>
           </div>
-          <Button
+          <v-button className={`hb-btn hb-btn--${addingHub ? 'secondary' : 'primary'} hb-btn--sm`}
             size="sm"
-            variant={addingHub ? 'secondary' : 'primary'}
             disabled={busy}
             onClick={() => setAddingHub((v) => !v)}
           >
             <PlusIcon size={14} aria-hidden />
             {t('hub.addHub')}
-          </Button>
+          </v-button>
         </div>
 
         {addingHub && (
           <div className="hb-pref-card" data-testid="hub-add-form">
             <div className="hb-settings-grid">
               <Field label={t('hub.hubName')} htmlFor="hb-new-hub-name">
-                <Input
+                <v-input className="hb-input"
                   id="hb-new-hub-name"
                   value={hubName}
                   placeholder="Home NAS / Cloud Hub"
-                  onChange={(e) => setHubName(e.target.value)}
+                  oninput={(e) => setHubName(e.detail.value)}
                 />
               </Field>
               <Field label={t('hub.hubUrl')} htmlFor="hb-new-hub-url">
-                <Input
+                <v-input className="hb-input"
                   id="hb-new-hub-url"
                   value={hubUrl}
                   placeholder="wss://hub.example.com/ws"
-                  onChange={(e) => setHubUrl(e.target.value)}
+                  oninput={(e) => setHubUrl(e.detail.value)}
                 />
               </Field>
               <Field label={t('hub.hubSecret')} htmlFor="hb-new-hub-secret">
-                <Input
+                <v-input className="hb-input"
                   id="hb-new-hub-secret"
                   type="password"
                   value={hubSecret}
                   placeholder={t('hub.hubSecretPlaceholder')}
-                  aria-invalid={secretTooShort || undefined}
-                  onChange={(e) => setHubSecret(e.target.value)}
+                  aria-invalid={secretTooShort ? 'true' : undefined}
+                  oninput={(e) => setHubSecret(e.detail.value)}
                 />
               </Field>
               <Field label={t('hub.visibility')} htmlFor="hb-new-hub-vis">
-                <Select
+                <v-select className="hb-select hb-select--default"
                   id="hb-new-hub-vis"
                   value={cleanSecret ? hubVis : 'paired_only'}
                   disabled={!cleanSecret}
-                  onValueChange={(v) => setHubVis(v as HubVisibility)}
+                  onchange={({ detail: { value: v } }) => setHubVis(v as HubVisibility)}
                   options={[
                     { value: 'paired_only', label: t('hub.visPaired') },
                     { value: 'discoverable', label: t('hub.visDiscoverable') }
@@ -637,17 +628,16 @@ export function AccessSettingsTab({
               </p>
             )}
             <div className="hb-pref-card__actions">
-              <Button
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                 size="sm"
-                variant="primary"
                 disabled={busy || !hubName.trim() || !hubUrl.trim() || secretTooShort}
                 onClick={() => void handleAddHub()}
               >
                 {t('hub.saveHub')}
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setAddingHub(false)}>
+              </v-button>
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => setAddingHub(false)}>
                 {t('common.cancel')}
-              </Button>
+              </v-button>
             </div>
           </div>
         )}
@@ -703,18 +693,16 @@ export function AccessSettingsTab({
                   </div>
                   <div className="hb-pref-card__actions">
                     {u.online && u.enabled && (
-                      <Button
+                      <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                         size="sm"
-                        variant="secondary"
                         disabled={busy}
                         onClick={() => void runManage({ action: 'createInvite', hubId: u.hubId })}
                       >
                         {t('hub.remoteInvite')}
-                      </Button>
+                      </v-button>
                     )}
-                    <Button
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                       size="sm"
-                      variant="ghost"
                       disabled={busy}
                       onClick={() =>
                         void runManage({
@@ -725,16 +713,15 @@ export function AccessSettingsTab({
                       }
                     >
                       {t(u.enabled ? 'hub.pause' : 'hub.resume')}
-                    </Button>
-                    <Button
+                    </v-button>
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                       size="sm"
-                      variant="ghost"
                       disabled={busy}
                       data-testid={`hub-upstream-remove-${u.hubId}`}
                       onClick={() => setConfirmRemoveHub(u)}
                     >
                       {t('hub.remove')}
-                    </Button>
+                    </v-button>
                   </div>
                 </div>
                 <div className="hb-pref-card__meta">{u.url}</div>

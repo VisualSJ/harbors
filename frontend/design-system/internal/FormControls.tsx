@@ -1,11 +1,24 @@
-import {
-  forwardRef,
-  useEffect,
-  useRef,
-  type InputHTMLAttributes,
-  type ReactNode,
-  type TextareaHTMLAttributes
-} from 'react'
+import type { ReactNode } from 'react'
+import { bindField, bindForm } from '@itharbors/ui-primitives/behaviors/form'
+import { bindTextarea } from '@itharbors/ui-primitives/behaviors/textarea'
+
+export function connectForm(form: HTMLFormElement | null) {
+  if (form) return bindForm(form).dispose
+}
+
+export function resizeTextarea(field: HTMLTextAreaElement | null) {
+  if (field) return bindTextarea(field, { maxHeight: 180 }).dispose
+}
+
+function associateField(root: HTMLDivElement | null) {
+  const field = root?.querySelector<HTMLElement>('v-input,v-select,v-switch,v-checkbox,v-number,textarea,input')
+  if (!root || !field) return
+  return bindField(field, {
+    label: root.querySelector<HTMLLabelElement>('.hb-field__label') ?? undefined,
+    description: root.querySelector<HTMLElement>('.hb-field__hint') ?? undefined,
+    error: root.querySelector<HTMLElement>('.hb-field__error') ?? undefined
+  }).dispose
+}
 
 export interface FieldProps {
   readonly label: ReactNode
@@ -27,7 +40,7 @@ export function Field({
   children
 }: FieldProps) {
   return (
-    <div className={`hb-field${className ? ` ${className}` : ''}`}>
+    <div ref={node => associateField(node)} className={`hb-field${className ? ` ${className}` : ''}`}>
       <label className="hb-field__label" htmlFor={htmlFor}>
         <span>{label}</span>
         {required ? (
@@ -47,91 +60,3 @@ export function Field({
     </div>
   )
 }
-
-export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
-  readonly invalid?: boolean
-  readonly monospace?: boolean
-}
-
-export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  { invalid = false, monospace = false, className = '', 'aria-invalid': ariaInvalid, ...rest },
-  ref
-) {
-  const isInvalid = invalid || ariaInvalid === true || ariaInvalid === 'true'
-  const classes = [
-    'hb-input',
-    monospace ? 'hb-input--mono' : '',
-    isInvalid ? 'hb-input--invalid' : '',
-    className
-  ]
-    .filter(Boolean)
-    .join(' ')
-
-  return (
-    <input
-      ref={ref}
-      className={classes}
-      aria-invalid={isInvalid ? true : undefined}
-      {...rest}
-    />
-  )
-})
-
-export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
-  readonly invalid?: boolean
-  readonly monospace?: boolean
-  readonly autoResize?: boolean
-  readonly maxAutoHeight?: number
-}
-
-export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function Textarea(
-  {
-    invalid = false,
-    monospace = false,
-    autoResize = false,
-    maxAutoHeight = 180,
-    className = '',
-    value,
-    'aria-invalid': ariaInvalid,
-    ...rest
-  },
-  forwardedRef
-) {
-  const localRef = useRef<HTMLTextAreaElement | null>(null)
-  const isInvalid = invalid || ariaInvalid === true || ariaInvalid === 'true'
-
-  useEffect(() => {
-    if (!autoResize) return
-    const el = localRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const nextHeight = Math.min(el.scrollHeight, maxAutoHeight)
-    el.style.height = `${Math.max(nextHeight, 34)}px`
-  }, [autoResize, maxAutoHeight, value])
-
-  const classes = [
-    'hb-textarea',
-    monospace ? 'hb-textarea--mono' : '',
-    isInvalid ? 'hb-textarea--invalid' : '',
-    className
-  ]
-    .filter(Boolean)
-    .join(' ')
-
-  return (
-    <textarea
-      ref={(node) => {
-        localRef.current = node
-        if (typeof forwardedRef === 'function') {
-          forwardedRef(node)
-        } else if (forwardedRef) {
-          forwardedRef.current = node
-        }
-      }}
-      className={classes}
-      value={value}
-      aria-invalid={isInvalid ? true : undefined}
-      {...rest}
-    />
-  )
-})

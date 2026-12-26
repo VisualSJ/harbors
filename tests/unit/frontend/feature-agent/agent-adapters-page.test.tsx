@@ -123,7 +123,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       })
 
       // Zero internal targetHost Select dropdown inside the page body
-      expect(document.querySelector('.hb-radix-select__trigger')).toBeNull()
+      expect(document.querySelector('.hb-select')).toBeNull()
 
       const text = document.body.textContent ?? ''
       expect(reqSpy).toHaveBeenCalledWith('agent.plugins', { action: 'list' })
@@ -138,7 +138,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       expect(text).toContain('Cursor Agent')
 
       // Click Unlink on Cursor Agent -> opens secondary confirmation dialog; default purgeData=false
-      const unlinkBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const unlinkBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersUnlink'))
       )!
       await act(async () => unlinkBtn.click())
@@ -146,24 +146,33 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       const dialog = document.querySelector('[role="dialog"]')!
       expect(dialog).not.toBeNull()
       expect(dialog.textContent).toContain('Cursor Agent')
+      const purge = dialog.querySelector('v-checkbox')!
+      expect(purge.closest('label')).toBeNull()
+      expect(dialog.querySelector('label')?.htmlFor).toBe(purge.id)
+      expect(purge.checked).toBe(false)
+      await act(async () => purge.click())
+      expect(purge.checked).toBe(true)
+      expect(uninstallSpy).not.toHaveBeenCalled()
+      await act(async () => purge.click())
+      expect(purge.checked).toBe(false)
 
-      const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersUnlink'))
       )!
       await act(async () => confirmBtn.click())
       expect(uninstallSpy).toHaveBeenCalledWith('cursor-agent', '', { purgeData: false })
 
       // Click Restore Built-in on Codex CLI with purge checkbox checked -> passes purgeData: true
-      const restoreBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const restoreBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersRestoreBuiltin'))
       )!
       await act(async () => restoreBtn.click())
       const restoreDialog = document.querySelector('[role="dialog"]')!
       expect(restoreDialog.textContent).toContain('0.1.0')
-      const checkbox = restoreDialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      const checkbox = restoreDialog.querySelector<HTMLInputElement>('v-checkbox')!
       await act(async () => checkbox.click())
       const confirmRestoreBtn = [
-        ...restoreDialog.querySelectorAll<HTMLButtonElement>('button')
+        ...restoreDialog.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')
       ].find((b) => b.textContent?.includes(t('prefs.adaptersRestoreBuiltin')))!
       await act(async () => confirmRestoreBtn.click())
       expect(uninstallSpy).toHaveBeenCalledWith('codex', '', { purgeData: true })
@@ -261,7 +270,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       })
 
       // 2. Click [Check online updates] -> renders [Hot-update to v0.2.0] on Claude & host upgrade warning on Codex
-      const checkBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const checkBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersCheckUpdates'))
       )!
       await act(async () => checkBtn.click())
@@ -272,7 +281,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       expect(afterCheckText).toContain('Requires Harbors >= 2.0.0')
 
       // 3. Bind the update to the exact package the user selected.
-      const hotUpdateBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const hotUpdateBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersHotUpdateTo', { version: '0.2.0' }))
       )!
       await act(async () => hotUpdateBtn.click())
@@ -375,23 +384,21 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       await act(async () => {
         root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
       })
-      const addBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const addBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersAddFolder'))
       )!
       await act(async () => addBtn.click())
 
       const browseBtn = [
-        ...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box button')
+        ...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box :is(button, v-button)')
       ].find((b) => b.textContent?.includes(t('prefs.adaptersBrowse')))!
       await act(async () => browseBtn.click())
 
-      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box input')!
+      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box v-input')!
       await act(async () => {
-        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(
-          input,
-          '/custom/my-adapter'
-        )
-        input.dispatchEvent(new Event('input', { bubbles: true }))
+        const control = input.shadowRoot?.querySelector('input') ?? input
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), 'value')!.set!.call(control, '/custom/my-adapter')
+        control.dispatchEvent(new Event('input', { bubbles: true }))
       })
 
       await act(async () => {
@@ -440,13 +447,13 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       await act(async () => {
         root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
       })
-      const addBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const addBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersAddFolder'))
       )!
       await act(async () => addBtn.click())
 
       const browseBtn = [
-        ...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box button')
+        ...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box :is(button, v-button)')
       ].find((b) => b.textContent?.includes(t('prefs.adaptersBrowse')))!
       await act(async () => browseBtn.click())
 
@@ -455,7 +462,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       await act(async () => dirItem.click())
 
       expect(listDirsSpy).toHaveBeenLastCalledWith('C:\\Users\\dev\\Adapters', undefined, undefined, '')
-      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box input')!
+      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box v-input')!
       expect(input.value).toBe('C:\\Users\\dev\\Adapters')
     } finally {
       act(() => root.unmount())
@@ -538,7 +545,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       expect(claudeCard.textContent).toContain(t('prefs.adaptersSetDefault'))
 
       // 2. Click [Set as default] on Claude -> updates global defaultAgent to 'claude' WITHOUT wiping Codex's config!
-      const setDefaultBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const setDefaultBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersSetDefault'))
       )!
       await act(async () => {
@@ -559,22 +566,24 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       expect(codexCard.textContent).toContain('gpt-5-codex · high')
 
       // 3. Expand Claude Code's defaults editor -> configure reasoning effort ('xhigh') WITHOUT filling model!
-      const expandClaudeBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>('button')].find(
+      const expandClaudeBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find(
         (b) => b.textContent?.includes(t('prefs.adaptersConfigureDefaults'))
       )!
       await act(async () => {
         expandClaudeBtn.click()
       })
 
-      const triggers = [...claudeCard.querySelectorAll<HTMLButtonElement>('.hb-radix-select__trigger')]
+      const triggers = [...claudeCard.querySelectorAll<HTMLButtonElement>('.hb-select')]
       // Claude has 2 Select dropdowns (Reasoning effort + Default permissions) and 1 text Input (Default model)
       expect(triggers).toHaveLength(2)
       const effortTrigger = triggers[0]!
       await act(async () => {
-        effortTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-        effortTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        effortTrigger.shadowRoot!.querySelector<HTMLElement>('[part=trigger]')!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+        )
       })
-      const xhighOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      expect(effortTrigger.hasAttribute('open')).toBe(true)
+      const xhighOpt = [...effortTrigger.shadowRoot!.querySelectorAll<HTMLElement>('[role="option"]')].find(
         (el) => el.textContent?.trim() === 'xhigh'
       )!
       expect(xhighOpt).toBeTruthy()
@@ -583,10 +592,10 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       })
       // Wait for Radix Select portal to unmount cleanly
       await vi.waitFor(() => {
-        expect(document.querySelector('[role="listbox"]')).toBeNull()
+        expect(document.querySelector('v-select[open]')).toBeNull()
       })
 
-      const saveBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>('button')].find(
+      const saveBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find(
         (b) => b.textContent === t('common.save')
       )!
       await act(async () => {
@@ -694,7 +703,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       expect(legacyNotice.textContent).toContain('claude update')
 
       // Expand Codex CLI compatibility matrix table -> highlights active app-server row
-      const toggleBtn = [...codexCard.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const toggleBtn = [...codexCard.querySelectorAll('v-button')].find((b) =>
         b.textContent?.includes(t('prefs.adaptersCompatTableToggle'))
       )!
       expect(toggleBtn.getAttribute('aria-expanded')).toBe('false')

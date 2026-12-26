@@ -6,9 +6,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Badge,
   Banner,
-  Button,
   EmptyState,
-  Panel,
+  PanelHeader,
   StatusDot,
   useHarborTheme,
   useT,
@@ -397,32 +396,43 @@ export function TerminalPane({
 
   if (!sessionId) {
     return (
-      <Panel title={t('terminal.title')}>
-        <EmptyState
-          icon=">_"
-          title={t('terminal.noSessionTitle')}
-          description={t('terminal.noSessionDesc')}
-        />
-      </Panel>
+      <v-panel padding="none" className="hb-panel">
+        <PanelHeader title={t('terminal.title')} />
+        <div className="hb-panel__body">
+          <EmptyState
+            icon=">_"
+            title={t('terminal.noSessionTitle')}
+            description={t('terminal.noSessionDesc')}
+          />
+        </div>
+      </v-panel>
     )
   }
 
   if (hostOffline) {
     return (
-      <Panel title={session?.title || sessionId} subtitle={session?.cwd}>
-        <Banner layout="strip" variant="info">
-          {t('nodes.hostOfflineReadonly')}
-        </Banner>
-        <EmptyState icon=">_" title={t('session.terminalOffline')} description={t('nodes.hostOfflineReadonly')} />
-      </Panel>
+      <v-panel padding="none" className="hb-panel">
+        <PanelHeader title={session?.title || sessionId}
+          subtitle={session?.cwd} />
+        <div className="hb-panel__body">
+          <Banner layout="strip" variant="info">
+            {t('nodes.hostOfflineReadonly')}
+          </Banner>
+          <EmptyState icon=">_" title={t('session.terminalOffline')} description={t('nodes.hostOfflineReadonly')} />
+        </div>
+      </v-panel>
     )
   }
 
   if (!canAttach) {
     return (
-      <Panel title={session?.title || sessionId} subtitle={session?.cwd}>
-        <EmptyState icon=">_" title={t('session.terminalOffline')} description={t('session.terminalHistory')} />
-      </Panel>
+      <v-panel padding="none" className="hb-panel">
+        <PanelHeader title={session?.title || sessionId}
+          subtitle={session?.cwd} />
+        <div className="hb-panel__body">
+          <EmptyState icon=">_" title={t('session.terminalOffline')} description={t('session.terminalHistory')} />
+        </div>
+      </v-panel>
     )
   }
 
@@ -453,15 +463,15 @@ export function TerminalPane({
     session?.agentMode === 'structured' ? t('mode.chat') : t('mode.terminal')
 
   return (
-    <Panel
-      title={
+    <v-panel padding="none" className="hb-panel">
+      <PanelHeader title={
         <span className="hb-terminal__title-row">
           <StatusDot tone={indicator.tone} pulse={indicator.pulse} title={currentStatusLabel} />
           <span>{session?.title || sessionId}</span>
         </span>
       }
-      subtitle={session?.cwd}
-      actions={
+        subtitle={session?.cwd}
+        actions={
         <>
           <div
             className="hb-terminal__meta hb-tabular"
@@ -479,43 +489,44 @@ export function TerminalPane({
             </Badge>
           ) : null}
           {writable && (
-            <Button size="sm" variant="ghost" onClick={handleFitNow}>
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={handleFitNow}>
               {t('terminal.fit')}
-            </Button>
+            </v-button>
           )}
         </>
-      }
-    >
-      <div className="hb-terminal" style={{ backgroundColor: appearance.theme.background }}>
-        {(touchMode || (control && !serverWritable)) && (
-          <div className="hb-terminal__control">
-            <span role="status">
-              {t(writable ? 'terminal.inputHint' : control?.remoteControlled ? 'terminal.controlledRemotely' : 'terminal.viewOnly')}
-            </span>
-            <Button size="sm" variant="secondary" disabled={!control}
-              onClick={handleControl}>
-              {t(!touchMode ? 'terminal.reclaimControl' : writable ? 'terminal.releaseControl' : 'terminal.takeControl')}
-            </Button>
-          </div>
-        )}
-        <div ref={containerRef} className="hb-terminal__canvas" data-readonly={!!control && !writable} />
-        {touchMode && writable && (
-          <div className="hb-terminal__keys" role="toolbar" aria-label={t('terminal.title')}>
-            {TERMINAL_AUX_KEYS.map(([key, data]) => (
-              <Button key={key} size="sm" variant="ghost"
-                onPointerDown={e => e.preventDefault()}
-                onClick={() => {
-                  const owner = ownerRef.current
-                  if (visible && (owner || !remote)) {
-                    if (owner) sendInput(sessionId, data, owner)
-                  }
-                }}>
-                {key}
-              </Button>
-            ))}
-          </div>
-        )}
+      } />
+      <div className="hb-panel__body">
+        <div className="hb-terminal" style={{ backgroundColor: appearance.theme.background }}>
+          {(touchMode || (control && !serverWritable)) && (
+            <div className="hb-terminal__control">
+              <span role="status">
+                {t(writable ? 'terminal.inputHint' : control?.remoteControlled ? 'terminal.controlledRemotely' : 'terminal.viewOnly')}
+              </span>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={!control}
+                onClick={handleControl}>
+                {t(!touchMode ? 'terminal.reclaimControl' : writable ? 'terminal.releaseControl' : 'terminal.takeControl')}
+              </v-button>
+            </div>
+          )}
+          <div ref={containerRef} className="hb-terminal__canvas" data-readonly={!!control && !writable} />
+          {touchMode && writable && (
+            <div className="hb-terminal__keys" role="toolbar" aria-label={t('terminal.title')}>
+              {TERMINAL_AUX_KEYS.map(([key, data]) => (
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm" key={key} size="sm"
+                  onPointerDown={e => e.preventDefault()}
+                  onClick={() => {
+                    const owner = ownerRef.current
+                    if (visible && (owner || !remote)) {
+                      if (owner) sendInput(sessionId, data, owner)
+                    }
+                  }}>
+                  {key}
+                </v-button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
-    </Panel>
+    </v-panel>
   )
 }

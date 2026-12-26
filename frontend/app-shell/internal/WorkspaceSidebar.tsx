@@ -1,5 +1,16 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { Button, CloseIcon, ColumnResize, Panel, useT } from '../../design-system/index.js'
+import { useRef, type ReactNode } from 'react'
+import { CloseIcon, bindSplit, useDrawerMotion, useT } from '../../design-system/index.js'
+
+function resizeSessions(handle: HTMLElement | null) {
+  if (!handle) return
+  const key = 'harbor.width.sessions'
+  const initial = Number(localStorage.getItem(key)) || 282
+  return bindSplit(handle, initial, {
+    min: 236, max: 380, step: 12, reset: 282,
+    unit: 'px', property: '--sessions-width',
+    onChange: width => localStorage.setItem(key, String(width))
+  })
+}
 
 export function WorkspaceSidebar({
   open,
@@ -22,38 +33,30 @@ export function WorkspaceSidebar({
 }) {
   const t = useT()
   const panel = useRef<HTMLElement>(null)
-  useLayoutEffect(() => {
-    if (!open || !overlay) return
-    const previous = document.activeElement
-    const drawer = panel.current
-    drawer?.focus({ preventScroll: true })
-    return () => {
-      if (previous instanceof HTMLElement && previous.isConnected &&
-          (drawer?.contains(document.activeElement) || document.activeElement === document.body)) {
-        previous.focus({ preventScroll: true })
-      }
-    }
-  }, [open, overlay])
+  const scrim = useRef<HTMLElementTagNameMap['v-button']>(null)
+  useDrawerMotion(panel, open && overlay, 'drawer', scrim)
   const content = (
-    <Panel className={overlay ? 'hb-drawer-list' : 'hb-workspace-sidebar__inner'} header={
-      <header className="hb-workspace-sidebar__header">
+    <v-panel padding="none" className={`hb-panel ${overlay ? 'hb-drawer-list' : 'hb-workspace-sidebar__inner'}`}>
+      <header slot="header" className="hb-workspace-sidebar__header">
         <strong title={name}>{name}</strong>
         {headerSlotRef && <div className="hb-workspace-sidebar__slot" ref={headerSlotRef} />}
         {actions}
-        {overlay && <Button size="sm" variant="ghost" aria-label={t('common.close')} title={t('common.close')} onClick={toggle}>
+        {overlay && <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={t('common.close')} title={t('common.close')} onClick={toggle}>
           <CloseIcon size={16} aria-hidden />
-        </Button>}
+        </v-button>}
       </header>
-    }>{children}</Panel>
+      <div className="hb-panel__body">{children}</div>
+    </v-panel>
   )
   const state = open ? 'open' : 'closed'
   return <>
-    <button
+    <v-button
       type="button"
+      ref={scrim}
       className="hb-session-scrim"
       data-state={overlay ? state : 'closed'}
       aria-label={t('tools.collapse')}
-      aria-hidden={!overlay || !open}
+      aria-hidden={!overlay || !open ? 'true' : undefined}
       tabIndex={overlay && open ? 0 : -1}
       onClick={toggle}
     />
@@ -69,11 +72,15 @@ export function WorkspaceSidebar({
       inert={!open}
       aria-label={t('tools.name')}
       onKeyDown={e => {
-        if (e.key === 'Escape' && !e.defaultPrevented && window.innerWidth <= 960) toggle()
+        if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.nativeEvent.isComposing ||
+            e.keyCode === 229 || !overlay || !open) return
+        e.preventDefault()
+        toggle()
       }}
     >
       {overlay ? <div className="hb-drawer-split">{rail}{content}</div> : content}
     </aside>
-    {open && !overlay && <ColumnResize name="sessions" label={t('tools.name')} min={236} max={380} initial={282} />}
+    {open && !overlay && <v-divider ref={resizeSessions} className="hb-column-resize"
+      orientation="vertical" aria-label={t('tools.name')} />}
   </>
 }

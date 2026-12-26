@@ -1119,7 +1119,7 @@
   color: var(--chat-fg-faint);
 }
 
-/* Floating glass Jump to latest circular button */
+/* Floating glass Jump to latest circular :is(button, v-button) */
 .hb-chat__jump-btn {
   position: absolute;
   left: 50%;
@@ -1489,7 +1489,7 @@
   min-width: 0;
 }
 
-.hb-chat__config-bar .hb-radix-select__trigger {
+.hb-chat__config-bar .hb-select {
   flex: 0 1 auto;
   min-width: 60px;
 }
@@ -1554,7 +1554,7 @@
   max-width: 14em;
 }
 
-/* Send / Stop primary action button */
+/* Send / Stop primary action :is(button, v-button) */
 .hb-chat__primary-btn {
   display: inline-flex;
   align-items: center;
@@ -1714,17 +1714,17 @@
   gap: 6px;
 }
 
-.hb-chat__config-sheet .hb-radix-select__trigger,
+.hb-chat__config-sheet .hb-select,
 .hb-chat__config-sheet .hb-chat__config-loading-pill {
   width: 100%;
   max-width: none;
   justify-content: space-between;
   height: 32px;
-  padding: 0 10px;
   font-size: 12px;
 }
 
 .hb-chat__config-sheet .hb-chat__config-loading-pill {
+  padding: 0 10px;
   justify-content: flex-start;
 }
 
@@ -1930,7 +1930,7 @@
   cursor: pointer;
 }
 
-.hb-chat__chip > button:not(.hb-chat__chip-preview) {
+.hb-chat__chip > :is(button, v-button):not(.hb-chat__chip-preview) {
   display: grid;
   place-items: center;
   width: 30px;
@@ -1941,9 +1941,9 @@
   border-radius: var(--radius-sm);
 }
 
-.hb-chat__attachments button { cursor: pointer; }
-.hb-chat__attachments button:disabled { cursor: wait; }
-.hb-chat__attachments button:hover { background: var(--chat-row-hover); }
+.hb-chat__attachments :is(button, v-button) { cursor: pointer; }
+.hb-chat__attachments :is(button, v-button):disabled { cursor: wait; }
+.hb-chat__attachments :is(button, v-button):hover { background: var(--chat-row-hover); }
 .hb-chat__chip[data-status="error"],
 .hb-chat__attachment-warning { color: var(--danger-fg); }
 .hb-chat__attachment-warning {
@@ -2139,7 +2139,7 @@
 }
 
 @media (any-pointer: coarse) {
-  .hb-chat__chip > button:not(.hb-chat__chip-preview) { width: 42px; height: 42px; }
+  .hb-chat__chip > :is(button, v-button):not(.hb-chat__chip-preview) { width: 42px; height: 42px; }
   .hb-chat__config-btn { position: relative; }
   .hb-chat__config-btn::after {
     content: '';
@@ -2174,4 +2174,13 @@
   color: var(--text-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+
+@starting-style {
+  .hb-side-drawer-slot[data-state='open'] { width: 0; opacity: 0; }
+  @media (max-width: 960px) {
+    .hb-side-drawer-slot[data-state='open'] { opacity: 1; }
+    .hb-side-drawer[data-state='open'] { transform: translateY(100%); }
+    .hb-side-drawer__backdrop[data-state='open'] { opacity: 0; }
+  }
 }

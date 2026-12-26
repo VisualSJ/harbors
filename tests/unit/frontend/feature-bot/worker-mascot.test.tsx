@@ -4,7 +4,6 @@ import { resolve } from 'node:path'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import {
   WorkerMascotPerch,
   classifyWorkerItem,
@@ -50,13 +49,13 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
   it('renders nothing when a normal session has 0 workers and is not a child worker', () => {
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={[]}
             currentSessionId="sess-main"
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
     expect(document.querySelector('.hb-worker-perch')).toBeNull()
@@ -71,13 +70,13 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
     ]
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={idleWorkers}
             currentSessionId="parent-1"
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
     let perch = document.querySelector<HTMLButtonElement>('.hb-worker-perch')!
@@ -92,13 +91,13 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
     ]
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={runningWorkers}
             currentSessionId="parent-1"
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
     perch = document.querySelector<HTMLButtonElement>('.hb-worker-perch')!
@@ -117,13 +116,13 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
     ]
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={warningWorkers}
             currentSessionId="parent-1"
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
     perch = document.querySelector<HTMLButtonElement>('.hb-worker-perch')!
@@ -133,7 +132,7 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
     // ④ Inside child Worker state: shows position "1 / 3" when no other sibling needs urgent attention
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={idleWorkers}
             currentSessionId="w3"
@@ -141,7 +140,7 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
             parentSession={{ sessionId: 'parent-1', title: 'Main Discussion' }}
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
     perch = document.querySelector<HTMLButtonElement>('.hb-worker-perch')!
@@ -151,7 +150,7 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
     // Inside child Worker when ANOTHER sibling needs approval -> escalates to warning!
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={warningWorkers}
             currentSessionId="w-run"
@@ -159,7 +158,7 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
             parentSession={{ sessionId: 'parent-1', title: 'Main Discussion' }}
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
     perch = document.querySelector<HTMLButtonElement>('.hb-worker-perch')!
@@ -210,7 +209,7 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
 
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={workers}
             currentSessionId="run-cross"
@@ -218,7 +217,7 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
             parentSession={{ sessionId: 'parent-main', title: 'Harbors 优化讨论' }}
             onOpenSession={onOpenSession}
           />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -311,13 +310,13 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
 
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={[recovering]}
             currentSessionId="parent-main"
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
     const perch = document.querySelector<HTMLButtonElement>('.hb-worker-perch')!
@@ -328,7 +327,7 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
   it('isolates head-lift SVG group from stationary paws and bubble with generous unclipped halo headroom', () => {
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={[
               makeWorker('w-err-1', { status: 'error', dispatchStatus: 'failed' }),
@@ -337,7 +336,7 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
             currentSessionId="parent-main"
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -415,13 +414,13 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
 
     act(() => {
       root.render(
-        <TooltipProvider>
+        <>
           <WorkerMascotPerch
             workers={workers}
             currentSessionId="parent-1"
             onOpenSession={() => {}}
           />
-        </TooltipProvider>
+        </>
       )
     })
 

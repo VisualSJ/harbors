@@ -9,7 +9,6 @@ import {
   ChatIcon,
   ScopeIcon,
   TerminalIcon,
-  TooltipProvider
 } from '../../../../frontend/design-system/index.js'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
@@ -114,7 +113,7 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <div>
             <TaskSessionLinkPopover
               sessions={sessions}
@@ -128,7 +127,7 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
               onStart={() => {}}
             />
           </div>
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -147,7 +146,7 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
     }
 
     await act(async () => {
-      el.querySelector<HTMLButtonElement>('button[aria-label="新建会话"], button[aria-label="New session"]')!.click()
+      el.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label="新建会话"], :is(button, v-button)[aria-label="New session"]')!.click()
     })
     const newItems = [...document.querySelectorAll<HTMLElement>('.task-new-session__item')]
     expect(newItems[0]!.innerHTML).toContain(rocketSvg)
@@ -288,12 +287,12 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
     // Searching for "Secret Done" in left sidebar auto-expands `p1`'s closed subtasks in left tree;
     // even when expanded, closed task `c-done` renders ZERO linked session rows in left tree!
     await act(async () => {
-      el.querySelector<HTMLButtonElement>('button[aria-label*="搜索"], button[aria-label*="Search"]')!.click()
+      el.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label*="搜索"], :is(button, v-button)[aria-label*="Search"]')!.click()
     })
-    const searchInput = el.querySelector<HTMLInputElement>('.task-sidebar .task-search input')!
+    const searchInput = el.querySelector<HTMLInputElement>('.task-sidebar .task-search v-input')!
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, 'Secret Done')
-      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+      searchInput.shadowRoot!.querySelector('input')!.value = 'Secret Done'
+      searchInput.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(el.querySelector('.task-tree [data-task-id=":c-done"]')).not.toBeNull()
     expect(el.querySelector('.task-tree')?.textContent).not.toContain('Completed Subtask Session')
@@ -407,17 +406,17 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
 
     // Sidebar search displays "(匹配 N 项)" on bottom entry and carries search term into TaskArchiveView
     await act(async () => {
-      el.querySelector<HTMLButtonElement>('button[aria-label*="搜索"], button[aria-label*="Search"]')!.click()
+      el.querySelector<HTMLButtonElement>(':is(button, v-button)[aria-label*="搜索"], :is(button, v-button)[aria-label*="Search"]')!.click()
     })
-    const sidebarSearch = el.querySelector<HTMLInputElement>('.task-sidebar .task-search input')!
+    const sidebarSearch = el.querySelector<HTMLInputElement>('.task-sidebar .task-search v-input')!
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(sidebarSearch, 'Legacy migration')
-      sidebarSearch.dispatchEvent(new Event('input', { bubbles: true }))
+      sidebarSearch.shadowRoot!.querySelector('input')!.value = 'Legacy migration'
+      sidebarSearch.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(entryBtn.querySelector('.task-tree__archive-match')?.textContent).toMatch(/1/)
 
     await act(async () => entryBtn.click())
-    const archiveSearch = el.querySelector<HTMLInputElement>('.task-archive__search input')!
+    const archiveSearch = el.querySelector<HTMLInputElement>('.task-archive__search v-input')!
     expect(archiveSearch.value).toBe('Legacy migration')
     expect(el.querySelectorAll('.task-archive__row')).toHaveLength(1)
 
@@ -437,17 +436,18 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
 
     // Search for child `#done-child` inside archive view -> surfaces child with parent hint; selecting BOTH parent & child deduplicates batch archive to 1 RPC on parent!
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(archiveSearch, 'Q3 release')
-      archiveSearch.dispatchEvent(new Event('input', { bubbles: true }))
+      archiveSearch.shadowRoot!.querySelector('input')!.value = 'Q3 release'
+      archiveSearch.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(el.querySelectorAll('.task-archive__row')).toHaveLength(2)
     expect(el.querySelector('[data-archive-row=":done-child"] .task-archive__parent-hint')?.textContent).toContain(
       'Q3 release parent'
     )
 
-    await act(async () => {
-      el.querySelector<HTMLInputElement>('.task-archive__select-all input')!.click()
-    })
+    const toggle = el.querySelector<HTMLElementTagNameMap['v-checkbox']>('.task-archive__select-all v-checkbox')!
+    expect(toggle.closest('label')).toBeNull()
+    expect(el.querySelector<HTMLLabelElement>('.task-archive__select-all label')?.htmlFor).toBe(toggle.id)
+    await act(async () => toggle.click())
     await act(async () => {
       el.querySelector<HTMLButtonElement>('[data-batch-action="archive"]')!.click()
     })
@@ -466,7 +466,7 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
       el.querySelector<HTMLButtonElement>('[data-archive-task-id=":arch-parent"]')!.click()
     })
     expect(el.querySelector('[data-return-archive="true"]')).not.toBeNull()
-    const delBtn = [...el.querySelectorAll<HTMLButtonElement>('.task-topbar-actions button')].find((b) =>
+    const delBtn = [...el.querySelectorAll<HTMLButtonElement>('.task-topbar-actions :is(button, v-button)')].find((b) =>
       /永久删除|Delete permanently/.test(b.textContent ?? '')
     )!
     expect(delBtn).toBeTruthy()
@@ -486,7 +486,7 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
     // ConfirmDialog warns about total deleted count (parent + child = 2)
     const dialog = document.querySelector('.hb-modal')!
     expect(dialog.textContent).toContain('2')
-    const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
       /确认永久删除|Delete permanently/.test(b.textContent ?? '')
     )!
     await act(async () => confirmBtn.click())

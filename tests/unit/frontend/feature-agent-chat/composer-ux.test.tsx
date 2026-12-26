@@ -301,8 +301,13 @@ describe('T-012 Native Composer UX four-piece suite', () => {
 
     // Clear draft, verify touch/click button on .hb-chat__ghost-accept also adopts into draft!
     setInputValue(textarea, '')
-    const ghostBtn = hostEl.querySelector<HTMLButtonElement>('.hb-chat__ghost-accept')!
+    const ghostBtn = hostEl.querySelector<HTMLElementTagNameMap['v-button']>('v-button.hb-chat__ghost-accept')!
     expect(ghostBtn).toBeTruthy()
+    expect(ghostBtn.tabIndex).toBe(-1)
+    act(() => {
+      expect(ghostBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))).toBe(false)
+    })
+    expect(currentDraft).toBe('')
     act(() => {
       ghostBtn.click()
     })

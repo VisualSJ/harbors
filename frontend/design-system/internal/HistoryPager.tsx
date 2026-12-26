@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { Banner } from './Banner.js'
-import { Button } from './Button.js'
+
 import { useT } from './i18n.js'
 
 interface PageInfo {
@@ -81,15 +81,15 @@ export function HistoryPager({
   if (!page || (page.loading && !page.hasOlder)) return <div role="status" className="hb-history-state">{t('history.loading')}</div>
   const showTopError = Boolean(page.error && (!hideLiveError || page.olderFailed))
   return <>
-    {showTopError && <Banner variant="warning" action={<Button size="sm" disabled={busy} onClick={onRetry}>
+    {showTopError && <Banner variant="warning" action={<v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={onRetry}>
       {t('workbench.retry')}
-    </Button>}>{t('history.failed')} {page.error}</Banner>}
+    </v-button>}>{t('history.failed')} {page.error}</Banner>}
     {page.incomplete && <Banner variant="warning">{t('history.incomplete')}</Banner>}
     {page.hasOlder && (
       <div className="hb-history-state">
-        <Button size="sm" variant="ghost" disabled={busy} onClick={load}>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={busy} onClick={load}>
           {t(busy ? 'history.loading' : 'history.earlier')}
-        </Button>
+        </v-button>
         {page.partialStart && <span>{t('history.partial')}</span>}
       </div>
     )}

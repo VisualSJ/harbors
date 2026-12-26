@@ -3,15 +3,12 @@ import { INVITE_TTL_MS, parsePairUrl, type NodeInviteResult } from '@harbor/cont
 import {
   Badge,
   Banner,
-  Button,
   ChevronRightIcon,
   ConfirmDialog,
   CopyButton,
   Disclosure,
   HomeIcon,
-  Input,
   PlusIcon,
-  Select,
   ServerIcon,
   SettingsIcon,
   StatusDot,
@@ -249,9 +246,9 @@ export function NodePanel({
           data-testid="nodes-pending-sas-banner"
           action={
             onReviewPendingSas ? (
-              <Button size="sm" variant="primary" onClick={onReviewPendingSas}>
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={onReviewPendingSas}>
                 {t('hub.pendingBannerAction')}
-              </Button>
+              </v-button>
             ) : undefined
           }
         >
@@ -268,27 +265,27 @@ export function NodePanel({
       {!device && page === 'home' && (
         <div className="hb-nodes-row">
           <span>{t('nodes.localName')}</span>
-          <Input
+          <v-input className="hb-input"
             aria-label={t('nodes.localName')}
-            maxLength={48}
+            maxlength={48}
             value={name ?? status.name ?? ''}
-            onChange={(e) => setName(e.target.value)}
+            oninput={(e) => setName(e.detail.value)}
           />
-          <Button
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
             size="sm"
             disabled={busy || !name?.trim() || name.trim() === status.name}
             onClick={() => void manage('rename', { name })}
           >
             {t('nodes.saveName')}
-          </Button>
+          </v-button>
         </div>
       )}
 
       {(device || page !== 'home') && (
         <div className="hb-nodes-row">
-          <Button variant="ghost" size="sm" onClick={home}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={home}>
             {t('nodes.back')}
-          </Button>
+          </v-button>
           <strong>
             {device
               ? device.nodeId === nodeId
@@ -302,23 +299,23 @@ export function NodePanel({
       {page === 'home' && !device && (
         <>
           <div className="hb-nodes-row">
-            <Button size="sm" variant="primary" onClick={() => setPage('add')}>
+            <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={() => setPage('add')}>
               <PlusIcon size={15} />
               {t('nodes.add')}
-            </Button>
+            </v-button>
             {enabled ? (
-              <Button size="sm" onClick={() => setPage('invite')}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => setPage('invite')}>
                 {t('nodes.invite')}
-              </Button>
+              </v-button>
             ) : (
-              <Button size="sm" disabled={busy} onClick={() => void manage('enable')}>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => void manage('enable')}>
                 {t('hub.lanEnable')}
-              </Button>
+              </v-button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => setPage('settings')}>
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => setPage('settings')}>
               <SettingsIcon size={15} />
               {t('nodes.settings')}
-            </Button>
+            </v-button>
           </div>
 
           <div className="hb-nodes-row hb-nodes-heading">
@@ -341,7 +338,7 @@ export function NodePanel({
           {peers.map((p) => {
             const peerPending = p.linkState === 'pending_sas' || p.linkState === 'handshaking'
             return (
-              <button className="hb-node-device" key={p.nodeId} onClick={() => openDevice(p)}>
+              <v-button className="hb-node-device" key={p.nodeId} onClick={() => openDevice(p)}>
                 <ServerIcon size={20} />
                 <span className="hb-node-info">
                   <strong>{p.name || p.alias || t('nodes.remote')}</strong>
@@ -364,7 +361,7 @@ export function NodePanel({
                 />
                 {connectionLabel(p, t)}
                 <ChevronRightIcon size={16} />
-              </button>
+              </v-button>
             )
           })}
 
@@ -397,14 +394,13 @@ export function NodePanel({
                     <strong>{cand.name || short(cand.nodeId)}</strong> · {short(cand.nodeId)} ·{' '}
                     {t('hub.viaRoute', { hub: cand.hubName })}
                   </span>
-                  <Button
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                     size="sm"
-                    variant="secondary"
                     disabled={busy}
                     onClick={() => setConfirmDiscovery({ nodeId: cand.nodeId, hubId: cand.hubId })}
                   >
                     {t('hub.requestPeer')}
-                  </Button>
+                  </v-button>
                 </div>
               ))}
             </section>
@@ -428,8 +424,8 @@ export function NodePanel({
           {peers.length > 0 && (
             <div className="hb-nodes-row">
               <span>{t('nodes.defaultHost')}</span>
-              <Select
-                ariaLabel={t('nodes.defaultHost')}
+              <v-select className="hb-select hb-select--default"
+                aria-label={t('nodes.defaultHost')}
                 value={defaultHost || 'local'}
                 disabled={busy}
                 options={[
@@ -450,7 +446,7 @@ export function NodePanel({
                       ]
                     : [])
                 ]}
-                onValueChange={(id) => void manage('defaultHost', { nodeId: id === 'local' ? '' : id })}
+                onchange={({ detail: { value: id } }) => void manage('defaultHost', { nodeId: id === 'local' ? '' : id })}
               />
               <span>{t('nodes.defaultHint')}</span>
             </div>
@@ -463,13 +459,13 @@ export function NodePanel({
           {connected(device) && (
             <div className="hb-nodes-row">
               <span>{t('nodes.deviceName')}</span>
-              <Input
+              <v-input className="hb-input"
                 aria-label={t('nodes.deviceName')}
-                maxLength={48}
+                maxlength={48}
                 value={peerName}
-                onChange={(e) => setPeerName(e.target.value)}
+                oninput={(e) => setPeerName(e.detail.value)}
               />
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
                 onClick={() => void renamePeer(device)}
                 disabled={
@@ -480,7 +476,7 @@ export function NodePanel({
                 }
               >
                 {t('nodes.saveName')}
-              </Button>
+              </v-button>
               <small>{t('nodes.renameHint')}</small>
             </div>
           )}
@@ -529,17 +525,16 @@ export function NodePanel({
                 </Banner>
               ) : null}
               {device.syncTasks ? (
-                <Button
+                <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                   size="sm"
                   disabled={busy}
                   onClick={() => void manage('syncTasks', { nodeId: device.nodeId, enabled: false })}
                 >
                   {t('nodes.syncTasksDisable')}
-                </Button>
+                </v-button>
               ) : (
-                <Button
+                <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                   size="sm"
-                  variant="secondary"
                   disabled={busy || !connected(device)}
                   onClick={() => {
                     setConfirmSyncPeer({
@@ -550,7 +545,7 @@ export function NodePanel({
                   }}
                 >
                   {t('nodes.syncTasksEnable')}
-                </Button>
+                </v-button>
               )}
             </section>
           )}
@@ -577,31 +572,30 @@ export function NodePanel({
             <strong>{t('nodes.management')}</strong>
             <p>{t('nodes.disconnectHint')}</p>
             <div className="hb-nodes-row">
-              <Button
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                 size="sm"
                 disabled={busy}
                 onClick={() => void manage('pause', { nodeId: device.nodeId, paused: !device.paused })}
               >
                 {device.paused ? t('nodes.resume') : t('nodes.disconnect')}
-              </Button>
+              </v-button>
               {confirmRemoval ? (
                 <>
-                  <Button
+                  <v-button className="hb-btn hb-btn--danger hb-btn--sm"
                     size="sm"
-                    variant="danger"
                     disabled={busy}
                     onClick={() => void manage('revoke', { nodeId: device.nodeId })}
                   >
                     {t('nodes.confirmRemove')}
-                  </Button>
-                  <Button size="sm" disabled={busy} onClick={() => setConfirmRemoval(false)}>
+                  </v-button>
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => setConfirmRemoval(false)}>
                     {t('common.cancel')}
-                  </Button>
+                  </v-button>
                 </>
               ) : (
-                <Button size="sm" disabled={busy} onClick={() => setConfirmRemoval(true)}>
+                <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => setConfirmRemoval(true)}>
                   {t('nodes.remove')}
-                </Button>
+                </v-button>
               )}
             </div>
           </section>
@@ -615,14 +609,13 @@ export function NodePanel({
             {status.port ? `　${t('nodes.port')} ${status.port}` : ''}
           </p>
           <div className="hb-nodes-row">
-            <Button
+            <v-button className={`hb-btn hb-btn--${discovery ? 'secondary' : 'primary'} hb-btn--sm`}
               size="sm"
-              variant={discovery ? 'secondary' : 'primary'}
               disabled={busy}
               onClick={() => void manage('discover', { enabled: !discovery })}
             >
               {t('nodes.discover')} ({discovery ? t('hub.lanOn') : t('hub.lanOff')})
-            </Button>
+            </v-button>
           </div>
         </>
       )}
@@ -632,29 +625,27 @@ export function NodePanel({
           <p>{t('nodes.inviteHint')}</p>
           <div className="hb-nodes-row">
             {hosts.length > 1 ? (
-              <Select
-                ariaLabel={t('nodes.localAddress')}
+              <v-select className="hb-select hb-select--default hb-select--mono"
+                aria-label={t('nodes.localAddress')}
                 value={host ?? hosts[0] ?? ''}
-                onValueChange={setHost}
+                onchange={event => setHost(event.detail.value)}
                 options={hosts.map((ip) => ({ value: ip, label: ip }))}
-                monospace
               />
             ) : (
-              <Input
+              <v-input className="hb-input"
                 aria-label={t('nodes.localAddress')}
                 placeholder={t('nodes.host')}
                 value={host ?? hosts[0] ?? ''}
-                onChange={(e) => setHost(e.target.value)}
+                oninput={(e) => setHost(e.detail.value)}
               />
             )}
-            <Button
+            <v-button className="hb-btn hb-btn--primary hb-btn--sm"
               size="sm"
-              variant="primary"
               disabled={busy}
               onClick={() => void manage('invite', { host: host || hosts[0] })}
             >
               {t('nodes.generate')}
-            </Button>
+            </v-button>
           </div>
           {invite && (
             <div
@@ -678,19 +669,17 @@ export function NodePanel({
               <div className={`hb-pref-card__code${inviteExpired ? ' hb-pref-card__code--expired' : ''}`}>
                 <code>{invite.url}</code>
                 {inviteExpired ? (
-                  <Button
+                  <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                     size="sm"
-                    variant="primary"
                     disabled={busy}
                     data-testid="node-invite-regenerate-btn"
                     onClick={() => void manage('invite', { host: host || hosts[0] })}
                   >
                     {t('hub.inviteRegenerate')}
-                  </Button>
+                  </v-button>
                 ) : inviteExpiringSoon ? (
-                  <Button
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                     size="sm"
-                    variant="secondary"
                     disabled={busy || refreshCopyState === 'working'}
                     data-testid="node-invite-refresh-copy-btn"
                     onClick={() => void handleNodeRefreshAndCopy()}
@@ -700,7 +689,7 @@ export function NodePanel({
                       : refreshCopyState === 'failed'
                         ? t('common.copyFailed')
                         : t('hub.inviteRefreshAndCopy')}
-                  </Button>
+                  </v-button>
                 ) : (
                   <CopyButton key={invite.url} variant="secondary" text={invite.url} />
                 )}
@@ -721,20 +710,19 @@ export function NodePanel({
           <p>{t('nodes.addHint')}</p>
           <p>{t('nodes.fullTrustHint')}</p>
           <div className="hb-nodes-row">
-            <Input
+            <v-input className="hb-input"
               aria-label={t('nodes.peerInvite')}
               placeholder="http(s)://<hub>/#pair=<nodeId>.<inviteId>.<secret>"
               value={link}
-              onChange={(e) => setLink(e.target.value)}
+              oninput={(e) => setLink(e.detail.value)}
             />
-            <Button
+            <v-button className="hb-btn hb-btn--primary hb-btn--sm"
               size="sm"
-              variant="primary"
               disabled={busy || !link.trim()}
               onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined })}
             >
               {t('nodes.connect')}
-            </Button>
+            </v-button>
           </div>
         </>
       )}

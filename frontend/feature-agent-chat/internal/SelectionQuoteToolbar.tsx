@@ -189,40 +189,34 @@ export function SelectionQuoteToolbar({
       onPointerDown={lockPointer}
       onMouseDown={lockPointer}
     >
-      <button
+      <v-button
         type="button"
         className="hb-chat__selection-btn"
-        onPointerDown={lockPointer}
-        onMouseDown={lockPointer}
         onClick={() => consumeSnapshot(onQuote)}
       >
         <QuoteIcon size={13} aria-hidden />
         <span>{t('chat.quote')}</span>
-      </button>
+      </v-button>
 
       {isSideChat && onQuoteToMain ? (
-        <button
+        <v-button
           type="button"
           className="hb-chat__selection-btn"
-          onPointerDown={lockPointer}
-          onMouseDown={lockPointer}
           onClick={() => consumeSnapshot(onQuoteToMain)}
         >
           <QuoteIcon size={13} aria-hidden />
           <span>{t('chat.quoteToMain')}</span>
-        </button>
+        </v-button>
       ) : null}
 
       {!isSideChat && onAskInSide ? (
-        <button
+        <v-button
           type="button"
           className="hb-chat__selection-btn"
-          onPointerDown={lockPointer}
-          onMouseDown={lockPointer}
           onClick={() => consumeSnapshot(onAskInSide)}
         >
           <span>{t('chat.askInSide')}</span>
-        </button>
+        </v-button>
       ) : null}
     </div>
   )

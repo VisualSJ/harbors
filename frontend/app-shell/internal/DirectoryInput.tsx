@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { RequestResults } from '@harbor/contracts'
-import { Button, FolderIcon, Input, useI18n } from '../../design-system/index.js'
+import { FolderIcon, useI18n } from '../../design-system/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
 
 type Page = RequestResults['workspace.directories']
@@ -17,10 +17,10 @@ export function DirectoryInput({ host,value, onChange, placeholder, canBrowse }:
   return (
     <>
       <div className="hb-folder-row">
-        <Input id="hb-ws-repo-path" monospace required value={value} placeholder={placeholder}
-          onChange={e => { setOpen(false); onChange(e.target.value) }} />
-        {canBrowse && <Button type="button" variant="secondary" aria-expanded={open}
-          onClick={() => setOpen(!open)}>{t('projectModal.browse')}</Button>}
+        <v-input className="hb-input hb-input--mono" id="hb-ws-repo-path" required value={value} placeholder={placeholder}
+          oninput={e => { setOpen(false); onChange(e.detail.value) }} />
+        {canBrowse && <v-button className="hb-btn hb-btn--secondary hb-btn--md" type="button" aria-expanded={String(open)}
+          onClick={() => setOpen(!open)}>{t('projectModal.browse')}</v-button>}
       </div>
       {canBrowse && open && <DirectoryBrowser host={host} initial={value.trim() || undefined}
         choose={path => { setOpen(false); onChange(path) }} />}
@@ -52,11 +52,11 @@ function DirectoryBrowser({ host,initial, choose }: {
   return (
     <div className="hb-folder-browser">
       <div className="hb-folder-row">
-        <Button type="button" size="sm" variant="ghost" onClick={() => go()}>{t('projectModal.home')}</Button>
-        <Button type="button" size="sm" variant="ghost" disabled={!page?.parent}
-          onClick={() => go(page?.parent ?? undefined)}>{t('projectModal.up')}</Button>
-        <Button type="button" size="sm" variant="secondary" disabled={!page}
-          onClick={() => page && choose(page.path)}>{t('projectModal.choose')}</Button>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm" type="button" size="sm" onClick={() => go()}>{t('projectModal.home')}</v-button>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--sm" type="button" size="sm" disabled={!page?.parent}
+          onClick={() => go(page?.parent ?? undefined)}>{t('projectModal.up')}</v-button>
+        <v-button className="hb-btn hb-btn--secondary hb-btn--sm" type="button" size="sm" disabled={!page}
+          onClick={() => page && choose(page.path)}>{t('projectModal.choose')}</v-button>
       </div>
       <div role="status">{page ? page.path : page === null
         ? t('projectModal.folderError') : t('projectModal.loadingFolders')}</div>
@@ -64,16 +64,16 @@ function DirectoryBrowser({ host,initial, choose }: {
         <div className="hb-folder-list" key={page.path + ':' + query.offset}>
           {!page.directories.length && t('projectModal.emptyFolder')}
           {page.directories.map(name => (
-            <button type="button" key={name} onClick={() => go((page.path === '/' ? '' : page.path) + '/' + name)}>
+            <v-button type="button" key={name} onClick={() => go((page.path === '/' ? '' : page.path) + '/' + name)}>
               <FolderIcon size={16} aria-hidden />{name}
-            </button>
+            </v-button>
           ))}
         </div>
         <div className="hb-folder-row">
-          {query.offset > 0 && <Button type="button" size="sm"
-            onClick={() => go(page.path, Math.max(0, query.offset - 200))}>{t('projectModal.prevFolders')}</Button>}
-          {page.nextOffset !== null && <Button type="button" size="sm"
-            onClick={() => go(page.path, page.nextOffset ?? 0)}>{t('projectModal.moreFolders')}</Button>}
+          {query.offset > 0 && <v-button className="hb-btn hb-btn--secondary hb-btn--sm" type="button" size="sm"
+            onClick={() => go(page.path, Math.max(0, query.offset - 200))}>{t('projectModal.prevFolders')}</v-button>}
+          {page.nextOffset !== null && <v-button className="hb-btn hb-btn--secondary hb-btn--sm" type="button" size="sm"
+            onClick={() => go(page.path, page.nextOffset ?? 0)}>{t('projectModal.moreFolders')}</v-button>}
         </div>
       </>}
     </div>

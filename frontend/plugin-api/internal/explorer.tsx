@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from 'react'
-import { Button, EmptyState, StatusIcon, useT, type StatusDotTone } from '../../design-system/index.js'
+import { EmptyState, StatusIcon, useT, type StatusDotTone } from '../../design-system/index.js'
 import { PageSlotPortal, usePageShellSlots, type PageSelection } from './page-slots.js'
 
 export interface ExplorerObject extends PageSelection {
@@ -68,10 +68,9 @@ export function FeatureContent({ explorer, toolbar, title, actions }: {
 
 export function CommandBar({ commands }: Pick<Collection, 'commands'>) {
   return commands?.map(command => (
-    <Button key={command.id} variant="ghost" size="sm" title={command.label}
-      className={command.icon ? undefined : 'hb-command-label'} aria-label={command.label} disabled={command.disabled} onClick={command.run}>
+    <v-button className={`hb-btn hb-btn--ghost hb-btn--sm ${command.icon ? undefined : 'hb-command-label'}`} key={command.id} size="sm" title={command.label} aria-label={command.label} disabled={command.disabled} onClick={command.run}>
       {command.icon ?? command.label}
-    </Button>
+    </v-button>
   ))
 }
 
@@ -107,10 +106,10 @@ export function StandardExplorer({ feature, ...props }: ExplorerProps & { featur
       const activate = () => open(item)
       return <div key={id}>
         {Row ? <Row item={item} selected={selected} open={activate} /> :
-          <button type="button" className="hb-sidebar__row" aria-current={selected || undefined} onClick={activate}>
+          <v-button type="button" className="hb-sidebar__row" aria-current={selected ? 'true' : undefined} onClick={activate}>
             <StatusIcon tone={item.tone}><span className="hb-sidebar__item-title">{item.title}</span></StatusIcon>
             {item.detail && <small>{item.detail}</small>}
-          </button>}
+          </v-button>}
         {groups.has(id) && <div className="hb-explorer-children">{rows(id)}</div>}
       </div>
     })

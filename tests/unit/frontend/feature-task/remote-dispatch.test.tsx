@@ -332,7 +332,7 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
 
   // Click "+ 新建会话" -> choose Remote Peer Bot
   const newSessionBtn = document.querySelector<HTMLButtonElement>(
-    'button[aria-label="新建会话"], button[aria-label="New session"]'
+    ':is(button, v-button)[aria-label="新建会话"], :is(button, v-button)[aria-label="New session"]'
   )!
   expect(newSessionBtn).not.toBeNull()
   await act(async () => {

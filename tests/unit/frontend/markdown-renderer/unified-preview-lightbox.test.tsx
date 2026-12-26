@@ -85,20 +85,20 @@ describe('Unified Preview Lightbox Modal', () => {
     expect(document.querySelector('img.hb-chat__preview')).not.toBeNull()
 
     // Maximize and restore toggle
-    const maxBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    const maxBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
       /最大化|Maximize/.test(b.getAttribute('aria-label') ?? '')
     )!
     expect(maxBtn).toBeTruthy()
     await act(async () => maxBtn.click())
     expect(document.querySelector('.hb-modal--maximized')).not.toBeNull()
-    const restoreBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    const restoreBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
       /还原|Restore/.test(b.getAttribute('aria-label') ?? '')
     )!
     await act(async () => restoreBtn.click())
     expect(document.querySelector('.hb-modal--maximized')).toBeNull()
 
     // Close and open `frontend/main.tsx#L2-L3`
-    const closeBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    const closeBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
       /关闭|Close/.test(b.textContent ?? '')
     )!
     await act(async () => closeBtn.click())
@@ -117,7 +117,7 @@ describe('Unified Preview Lightbox Modal', () => {
 
     // Toggle line wrap
     expect(document.querySelector('.hb-preview__code-viewport--wrap')).toBeNull()
-    const wrapBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    const wrapBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
       /横向滚动|No wrap/.test(b.textContent ?? '')
     )!
     await act(async () => wrapBtn.click())
@@ -271,7 +271,7 @@ describe('Unified Preview Lightbox Modal', () => {
     expect(document.querySelector('[data-preview-card="info"]')?.textContent).toContain('12.00 MiB')
 
     // Clicking Download button fetches content on demand
-    const dlBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    const dlBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
       /下载文件|Download/.test(b.textContent ?? '')
     )!
     expect(dlBtn).toBeTruthy()
@@ -285,7 +285,7 @@ describe('Unified Preview Lightbox Modal', () => {
     expect(downloadedName).toBe('release.zip')
 
     // Verify >2 MiB text also skips content transfer
-    const closeBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    const closeBtn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
       /关闭|Close/.test(b.textContent ?? '')
     )!
     await act(async () => closeBtn.click())
@@ -333,7 +333,7 @@ describe('Unified Preview Lightbox Modal', () => {
     expect(audio?.controls).toBe(true)
 
     const close = async () => {
-      const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+      const btn = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')).find((b) =>
         /关闭|Close/.test(b.textContent ?? '')
       )!
       await act(async () => btn.click())

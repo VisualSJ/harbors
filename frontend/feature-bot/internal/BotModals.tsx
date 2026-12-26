@@ -16,15 +16,11 @@ import {
 } from '@harbor/contracts'
 import { useEffect, useState, type FormEvent } from 'react'
 import {
-  Banner,
-  Button,
+  resizeTextarea, Banner,
   Field,
-  Input,
   Modal,
   ScopeIcon,
   ScopeIconPicker,
-  Select,
-  Textarea,
   useI18n,
   type ScopeIconKey
 } from '../../design-system/index.js'
@@ -202,12 +198,12 @@ export function CreateBotModal({
       onSubmit={(e) => void handleSubmit(e)}
       footer={
         <>
-          <Button variant="ghost" disabled={creatingBot} onClick={onClose}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--md" disabled={creatingBot} onClick={onClose}>
             {t('common.cancel')}
-          </Button>
-          <Button variant="primary" type="submit" disabled={!canCreateBot}>
+          </v-button>
+          <v-button className="hb-btn hb-btn--primary hb-btn--md" type="submit" disabled={!canCreateBot}>
             {creatingBot ? t('botModal.creating') : t('botModal.title')}
-          </Button>
+          </v-button>
         </>
       }
     >
@@ -225,20 +221,18 @@ export function CreateBotModal({
             align="start"
             tooltip={t('scopeIcon.title')}
             trigger={
-              <Button
-                variant="secondary"
+              <v-button className="hb-btn hb-btn--secondary hb-btn--md hb-scope-icon-field-btn"
                 size="md"
-                className="hb-scope-icon-field-btn"
                 aria-label={t('scopeIcon.title')}
               >
                 <ScopeIcon kind="bot" icon={botIcon} seed={botNameInput || 'bot'} size={17} />
-              </Button>
+              </v-button>
             }
           />
-          <Input
+          <v-input className="hb-input"
             id="hb-bot-name"
             value={botNameInput}
-            onChange={(e) => setBotNameInput(e.target.value)}
+            oninput={(e) => setBotNameInput(e.detail.value)}
             placeholder={t('botModal.namePlaceholder')}
             required
           />
@@ -246,9 +240,8 @@ export function CreateBotModal({
       </Field>
 
       <Field label={t('botModal.purposeLabel')} htmlFor="hb-bot-purpose" hint={t('botModal.purposeHint')}>
-        <Textarea
+        <textarea className="hb-textarea" ref={resizeTextarea}
           id="hb-bot-purpose"
-          autoResize
           rows={2}
           value={botPurposeInput}
           onChange={(e) => setBotPurposeInput(e.target.value)}
@@ -281,13 +274,12 @@ export function CreateBotModal({
           })}
         </span>
         {!customizing ? (
-          <Button size="sm" variant="ghost" onClick={() => setCustomizing(true)}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => setCustomizing(true)}>
             {t('botModal.customizeDefaults')}
-          </Button>
+          </v-button>
         ) : (
-          <Button
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
             size="sm"
-            variant="ghost"
             onClick={() => {
               setCustomizing(false)
               setModel('')
@@ -296,7 +288,7 @@ export function CreateBotModal({
             }}
           >
             {t('botModal.followPluginDefaults')}
-          </Button>
+          </v-button>
         )}
       </div>
 
@@ -306,18 +298,18 @@ export function CreateBotModal({
           {failed && (
             <p>
               {t('chat.modelsFailed')}{' '}
-              <button type="button" onClick={reload}>
+              <v-button type="button" onClick={reload}>
                 {t('prefs.retry')}
-              </button>
+              </v-button>
             </p>
           )}
           {options && (
             <Field label={t('botModal.modelLabel')}>
               {options.input === 'catalog' ? (
-                <Select
-                  ariaLabel={t('botModal.modelLabel')}
+                <v-select className="hb-select hb-select--default"
+                  aria-label={t('botModal.modelLabel')}
                   value={model || '__default'}
-                  onValueChange={(v) => {
+                  onchange={({ detail: { value: v } }) => {
                     const nextModel = v === '__default' ? '' : v
                     setModel(nextModel)
                     if (
@@ -345,14 +337,14 @@ export function CreateBotModal({
                   ]}
                 />
               ) : (
-                <Input
+                <v-input className="hb-input"
                   aria-label={t('botModal.modelLabel')}
                   value={model}
                   placeholder={t('prefs.followPluginDefault', {
                     plugin: pluginDisplayName,
                     value: pluginDefaults.model ?? t('prefs.cliDefault')
                   })}
-                  onChange={(e) => setModel(e.target.value)}
+                  oninput={(e) => setModel(e.detail.value)}
                 />
               )}
             </Field>
@@ -360,10 +352,10 @@ export function CreateBotModal({
 
           {availableEffortLevels.length > 0 && (
             <Field label={t('botModal.effortLabel')}>
-              <Select
-                ariaLabel={t('botModal.effortLabel')}
+              <v-select className="hb-select hb-select--default"
+                aria-label={t('botModal.effortLabel')}
                 value={effort || '__default'}
-                onValueChange={(v) => setEffort(v === '__default' ? '' : v)}
+                onchange={({ detail: { value: v } }) => setEffort(v === '__default' ? '' : v)}
                 options={[
                   {
                     value: '__default',
@@ -380,10 +372,10 @@ export function CreateBotModal({
 
           {(safetyChoices.length > 0 || nativeChoices.length > 0) && (
             <Field label={t('botModal.safetyLabel')}>
-              <Select
-                ariaLabel={t('botModal.safetyLabel')}
+              <v-select className="hb-select hb-select--default"
+                aria-label={t('botModal.safetyLabel')}
                 value={safetySelection}
-                onValueChange={setSafetySelection}
+                onchange={event => setSafetySelection(event.detail.value)}
                 options={[
                   {
                     value: '@inherit',
@@ -444,22 +436,22 @@ export function RemoveBotModal({
       size="sm"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--md" onClick={onClose}>
             {t('common.cancel')}
-          </Button>
+          </v-button>
           {extraChat ? (
-            <Button
+            <v-button className="hb-btn hb-btn--secondary hb-btn--md"
               onClick={() => {
                 onClose()
                 onInspectSession(extraChat.sessionId)
               }}
             >
               {t('session.details')}
-            </Button>
+            </v-button>
           ) : (
-            <Button variant="danger" onClick={() => void onConfirm()}>
+            <v-button className="hb-btn hb-btn--danger hb-btn--md" onClick={() => void onConfirm()}>
               {t('common.remove')}
-            </Button>
+            </v-button>
           )}
         </>
       }
@@ -510,18 +502,18 @@ export function NewBotConversationModal({ bot, error, onClose, onCreated }: NewB
       }}
       onSubmit={(e) => void handleSubmit(e)}
       footer={
-        <Button type="submit" variant="primary" disabled={addingConversation}>
+        <v-button className="hb-btn hb-btn--primary hb-btn--md" type="submit" disabled={addingConversation}>
           {t('bot.newChat')}
-        </Button>
+        </v-button>
       }
     >
       <Field label={t('session.title')} htmlFor="bot-conversation">
-        <Input
+        <v-input className="hb-input"
           id="bot-conversation"
           value={conversationTitle}
-          maxLength={120}
+          maxlength={120}
           placeholder={t('bot.newChat')}
-          onChange={(e) => setConversationTitle(e.target.value)}
+          oninput={(e) => setConversationTitle(e.detail.value)}
         />
       </Field>
       {error && <Banner variant="danger">{error}</Banner>}

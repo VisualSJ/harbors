@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusDot, useT,
+  Badge, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusDot, useT,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import type { ResourceStatusDot } from './host.js'
@@ -80,9 +80,9 @@ export function LayoutSurface({
           {allMenuItems.length > 0 && (
             <DropdownMenu
               trigger={
-                <Button size="sm" variant="ghost" aria-label={t('layout.tabActions')} title={t('layout.tabActions')}>
+                <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" aria-label={t('layout.tabActions')} title={t('layout.tabActions')}>
                   <MoreIcon size={15} aria-hidden />
-                </Button>
+                </v-button>
               }
               items={[...allMenuItems]}
             />

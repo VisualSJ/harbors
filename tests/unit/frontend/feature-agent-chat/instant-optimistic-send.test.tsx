@@ -14,7 +14,6 @@ import {
   type SessionQueueSnapshot,
   type SessionRecord
 } from '@harbor/contracts'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { SwitchAgentModal, hasAgentSwitch } from '../../../../frontend/app-shell/internal/SessionDetails.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/internal/AgentChatPane.js'
 import { createQuoteItem } from '../../../../frontend/feature-agent-chat/internal/quote-helpers.js'
@@ -117,16 +116,16 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     useAgentsStore.getState().seedFromSession(record)
     vi.spyOn(sharedProtocolClient, 'call').mockResolvedValue(ok({ version: 1, turn: 0, items: [] }))
     const render = (session: SessionRecord) => act(async () => {
-      root.render(<TooltipProvider><AgentChatPane sessionId={sid} record={session} />
+      root.render(<><AgentChatPane sessionId={sid} record={session} />
         <SwitchAgentModal session={session} canMutate onClose={() => {}} />
-      </TooltipProvider>)
+      </>)
     })
     await render(record)
     expect(hasAgentSwitch(record)).toBeTruthy()
-    expect(document.querySelector<HTMLButtonElement>('#hb-switch-agent')?.disabled).toBe(false)
+    expect(document.querySelector('v-select#hb-switch-agent')?.hasAttribute('disabled')).toBe(false)
     expect(document.querySelector('.hb-chat__config-bar [aria-label="Agent"]')).toBeNull()
     await render({ ...record, status: 'waiting_input' })
-    expect(document.querySelector<HTMLButtonElement>('#hb-switch-agent')?.disabled).toBe(true)
+    expect(document.querySelector('v-select#hb-switch-agent')?.hasAttribute('disabled')).toBe(true)
     await render({ ...record, launch: undefined })
     expect(document.querySelector('#hb-switch-agent')).toBeNull()
     expect(document.querySelector('.hb-chat__config-bar [aria-label="Agent"]')).toBeTruthy()
@@ -190,9 +189,9 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane sessionId={sid} record={record} />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -323,9 +322,9 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane sessionId={legacySid} record={legacyRecord} />
-        </TooltipProvider>
+        </>
       )
     })
     await act(async () => {
@@ -391,9 +390,9 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane sessionId={sid} record={record} />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -414,7 +413,7 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     expect(failureAlert.textContent).toContain('WebSocket disconnected')
 
     const buttons = Array.from(
-      failureAlert.querySelectorAll<HTMLButtonElement>('.hb-chat__optimistic-actions button')
+      failureAlert.querySelectorAll<HTMLButtonElement>('.hb-chat__optimistic-actions :is(button, v-button)')
     )
     const retryBtn = buttons.find(
       (b) => b.textContent?.includes('Retry') || b.textContent?.includes('重试')
@@ -436,7 +435,7 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     })
 
     const withdrawBtn = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('.hb-chat__optimistic-actions button')
+      document.querySelectorAll<HTMLButtonElement>('.hb-chat__optimistic-actions :is(button, v-button)')
     ).find((b) => b.textContent?.includes('Return to input') || b.textContent?.includes('退回输入框'))!
     expect(withdrawBtn).toBeTruthy()
 
@@ -561,9 +560,9 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane sessionId={sid} record={record} />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -611,7 +610,7 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     queueActions.length = 0
     const itemRows = () => Array.from(document.querySelectorAll('.hb-turn-queue .hb-queue-line')).slice(1)
     const firstRow = itemRows()[0]!
-    const editBtn = Array.from(firstRow.querySelectorAll<HTMLButtonElement>('button')).find(
+    const editBtn = Array.from(firstRow.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')).find(
       (b) => b.textContent?.includes('Edit') || b.textContent?.includes('编辑')
     )!
     await act(async () => {
@@ -628,7 +627,7 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
       editInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
     const saveBtn = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('.hb-turn-queue button')
+      document.querySelectorAll<HTMLButtonElement>('.hb-turn-queue :is(button, v-button)')
     ).find((b) => b.textContent?.includes('Save') || b.textContent?.includes('保存'))!
     await act(async () => {
       saveBtn.click()
@@ -641,7 +640,7 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
       setTextarea('Draft in progress')
     })
     const secondRow = itemRows()[1]!
-    const toInputBtn = Array.from(secondRow.querySelectorAll<HTMLButtonElement>('button')).find(
+    const toInputBtn = Array.from(secondRow.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')).find(
       (b) => b.textContent?.includes('To input') || b.textContent?.includes('撤回')
     )!
     expect(toInputBtn).toBeTruthy()
@@ -690,20 +689,20 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane
             sessionId={sid}
             record={record}
             sideSessions={[]}
             onCreateSideChat={onCreateSideChat}
           />
-        </TooltipProvider>
+        </>
       )
     })
 
     // Quote the assistant message into main composer, then run `/btw explain this`
     const quoteBtn = document.querySelector<HTMLButtonElement>(
-      '.hb-chat__reply-meta button[aria-label*="Quote"], .hb-chat__reply-meta button[aria-label*="引用"]'
+      '.hb-chat__reply-meta :is(button, v-button)[aria-label*="Quote"], .hb-chat__reply-meta :is(button, v-button)[aria-label*="引用"]'
     )!
     expect(quoteBtn).toBeTruthy()
     await act(async () => {
@@ -844,9 +843,9 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane sessionId={sid} record={record} />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -965,9 +964,9 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane sessionId={sid} record={record} />
-        </TooltipProvider>
+        </>
       )
     })
 
@@ -1045,9 +1044,9 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
 
     await act(async () => {
       root.render(
-        <TooltipProvider>
+        <>
           <AgentChatPane sessionId={sid} record={idleRecord} />
-        </TooltipProvider>
+        </>
       )
     })
 

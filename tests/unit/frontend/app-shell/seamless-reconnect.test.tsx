@@ -519,7 +519,7 @@ describe('AppShell seamless reconnect', () => {
       await act(async () => {
         document.dispatchEvent(new Event('visibilitychange'))
         window.dispatchEvent(new Event('online'))
-        pill.querySelector<HTMLButtonElement>('button')?.click()
+        pill.querySelector<HTMLButtonElement>(':is(button, v-button)')?.click()
       })
       expect(connectSpy).toHaveBeenCalledTimes(4)
 
@@ -756,7 +756,7 @@ it('keeps the unified task-and-session sidebar with native panels, preserves dra
     await act(async () => root.render(<AppShell plugins={[panelPlugin]} />))
     expect(find('.task-tree')).toBeNull()
     expect(find('.task-entry')).toBeNull()
-    expect(find('.hb-rail-scroll button')?.getAttribute('aria-label')).toBe('Projects')
+    expect(find('.hb-rail-scroll v-button')?.getAttribute('aria-label')).toBe('Projects')
     expect(current().value).toBe('terminal draft')
   } finally {
     act(() => root.unmount())
@@ -881,7 +881,7 @@ it('navigates between a task-embedded main session and its child Workers in-plac
       useTerminalsStore.setState({ sessions: [mainSession, childWorker] })
     })
 
-    const entries = [...container.querySelectorAll('.hb-rail-scroll > button')]
+    const entries = [...container.querySelectorAll('.hb-rail-scroll :is(button, v-button)')]
     expect(entries[0]).toBe(find('.task-entry'))
     expect(entries.slice(1).map(button => button.getAttribute('aria-label'))).toEqual(['Bots', 'Projects'])
     expect(entries[2]?.getAttribute('aria-current')).toBe('true')
@@ -975,7 +975,7 @@ it('installs a data-only feature, customized rows and a full explorer using one 
   const el = document.body.appendChild(document.createElement('div'))
   const root = createRoot(el)
   async function click(label: string) {
-    const target = [...el.querySelectorAll('button')].find(button => button.textContent === label)
+    const target = [...el.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')].find(button => button.textContent === label)
     expect(target, label).toBeDefined()
     await act(async () => target!.click())
   }
@@ -985,7 +985,7 @@ it('installs a data-only feature, customized rows and a full explorer using one 
       state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
       serverInfo: { authenticated: true, bootId: BOOT_1 }
     }))
-    expect([...el.querySelectorAll('.hb-rail-scroll > button')].map(b => b.textContent || b.getAttribute('aria-label')))
+    expect([...el.querySelectorAll('.hb-rail-scroll :is(button, v-button)')].map(b => b.textContent || b.getAttribute('aria-label')))
       .toEqual(['Recent', 'Projects', 'Notes', 'Stars'])
     await click('Notes')
     await click('Add note')
@@ -1045,8 +1045,8 @@ it.each([390, 960, 961, 1440])('opens workspace search from the rail and returns
     const opener = el.querySelector(narrow ? '.hb-mobile-nav-trigger' : '.hb-rail-search')
     if (narrow) await click('.hb-mobile-nav-trigger')
     expect(drawer()).toBe('open')
-    await click('.hb-scope-rail__top button[aria-haspopup="dialog"]')
-    const search = document.querySelector<HTMLInputElement>('.hb-workspace-search input[type="search"]')!
+    await click('.hb-scope-rail__top :is(button, v-button)[aria-haspopup="dialog"]')
+    const search = document.querySelector<HTMLInputElement>('.hb-workspace-search v-input[type="search"]')!
     expect(document.activeElement).toBe(search)
     expect(drawer()).toBe(narrow ? 'closed' : 'open')
     expect(push).toHaveBeenCalledTimes(1)
@@ -1059,7 +1059,7 @@ it.each([390, 960, 961, 1440])('opens workspace search from the rail and returns
 
     if (narrow) await click('.hb-mobile-nav-trigger')
     await click('.hb-rail-search')
-    const older = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results button')]
+    const older = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results [data-value]')]
       .find(button => button.textContent?.includes('Older chat'))
     await act(async () => older!.click())
     expect(document.querySelector('.hb-workspace-search')).toBeNull()
@@ -1089,29 +1089,27 @@ it('browses other resources without selecting, replacing the session or losing i
     const input = el.querySelector<HTMLInputElement>('input[data-session]')!
     input.value = 'keep me'
     const hash = location.hash
-    await click('.hb-resource__head > button:first-child')
-    await click('.hb-rail-scroll button[aria-label="Bots"]')
+    await click('.hb-resource__head > :is(button, v-button):first-child')
+    await click('.hb-rail-scroll :is(button, v-button)[aria-label="Bots"]')
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true })) })
-    const sameSession = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results button')]
+    const sameSession = [...document.querySelectorAll<HTMLButtonElement>('.hb-search-results [data-value]')]
       .find(button => button.textContent?.includes('Chat 1'))
     await act(async () => sameSession!.click())
     expect(location.hash).toBe(hash)
     expect(el.querySelector('.hb-session-picker')?.textContent).toContain('Chat 1')
     expect(el.querySelector('input[data-session]')).toBe(input)
-    await click('.hb-rail-scroll button[aria-label="Bots"]')
+    await click('.hb-rail-scroll :is(button, v-button)[aria-label="Bots"]')
     expect(el.querySelector('.hb-session-picker')).toBeNull()
     let finish!: (session: SessionRecord) => void
     const delayed = new Promise<SessionRecord>(resolve => { finish = resolve })
     const create = vi.spyOn(useBotsStore.getState(), 'createConversation').mockReturnValueOnce(delayed)
     expect(el.querySelector('.hb-resource__head > .hb-btn')).toBeNull()
     await act(async () => {
-      el.querySelector('.hb-resource__head .hb-sidebar__details')!.dispatchEvent(
-        new PointerEvent('pointerdown', { bubbles: true, button: 0 })
-      )
+      el.querySelector<HTMLElement>('.hb-resource__head .hb-sidebar__details')!.click()
     })
     await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click())
     expect(create).toHaveBeenCalledWith(LOCAL_BOT.botId, '')
-    await click('.hb-resource__head button[aria-expanded]')
+    await click('.hb-resource__head :is(button, v-button)[aria-expanded]')
     expect(el.querySelector('.hb-session-picker')?.textContent).toContain('Other')
     expect(location.hash).toBe(hash)
     expect(el.querySelector('input[data-session]')).toBe(input)
@@ -1124,7 +1122,7 @@ it('browses other resources without selecting, replacing the session or losing i
     await act(async () => finish({ ...LOCAL_SESSION, botId: LOCAL_BOT.botId, sessionId: 'late' }))
     expect(useTerminalsStore.getState().sessions.some(row => row.sessionId === 'late')).toBe(true)
     expect(location.hash).toBe(chosen)
-    expect(el.querySelector('.hb-dock-panel:not([inert]) input')?.getAttribute('data-session')).toBe('other')
+    expect(el.querySelector('.hb-dock-panel:not([inert]) input[data-session]')?.getAttribute('data-session')).toBe('other')
   } finally {
     act(() => root.unmount())
   }
@@ -1162,7 +1160,7 @@ it('hosts a third session resource with its own selection, membership and create
     expect(picker?.textContent).toContain('Chat 1')
     expect(picker?.textContent).not.toContain('Unrelated')
     act(() => el.querySelector<HTMLButtonElement>('[data-review]')!.click())
-    act(() => el.querySelector<HTMLButtonElement>('.hb-workspace-sidebar__header button')!.click())
+    act(() => el.querySelector<HTMLButtonElement>('.hb-workspace-sidebar__header :is(button, v-button)')!.click())
     expect(select).toHaveBeenCalledWith('today')
     expect(create).toHaveBeenCalledWith('today')
   } finally {
@@ -1175,7 +1173,7 @@ it('keeps manual branches, follows the selected resource and restores the prior 
   const el = document.body.appendChild(document.createElement('div'))
   const root = createRoot(el)
   const click = (selector: string) => act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
-  const expanded = () => Array.from(el.querySelectorAll('.hb-resource__head > button:first-child'),
+  const expanded = () => Array.from(el.querySelectorAll('.hb-resource__head > :is(button, v-button):first-child'),
     button => button.getAttribute('aria-expanded'))
   try {
     await act(async () => root.render(<AppShell plugins={[botPlugin]} />))
@@ -1190,10 +1188,10 @@ it('keeps manual branches, follows the selected resource and restores the prior 
     await choose(2)
     await choose(3)
     expect(expanded()).toEqual(['false', 'false', 'true'])
-    await click('.hb-resource__head > button:first-child')
+    await click('.hb-resource__head > :is(button, v-button):first-child')
     await choose(2)
     expect(expanded()).toEqual(['true', 'true', 'false'])
-    await click('.hb-resource:nth-child(2) .hb-resource__head > button:first-child')
+    await click('.hb-resource:nth-child(2) .hb-resource__head > :is(button, v-button):first-child')
     await choose(2)
     expect(expanded()).toEqual(['true', 'true', 'false'])
     await click('.hb-session-area__empty .hb-dock-bar__leading [aria-expanded]')

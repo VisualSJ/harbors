@@ -3,7 +3,6 @@ import type { AgentConfigOption } from '@harbor/contracts'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { ComposerDock, type ComposerDockProps } from '../../../../frontend/feature-agent-chat/internal/ComposerDock.js'
 
 const MODE_OPTIONS: readonly AgentConfigOption[] = [
@@ -73,9 +72,9 @@ afterEach(() => {
 it('expands compact composer on focus, keeps open while Select menu is open on blur, and collapses on Escape or close', async () => {
   act(() =>
     root.render(
-      <TooltipProvider>
+      <>
         <ComposerDock {...makeProps()} />
-      </TooltipProvider>
+      </>
     )
   )
 
@@ -114,33 +113,29 @@ it('expands compact composer on focus, keeps open while Select menu is open on b
   })
   expect(card.className).toContain('hb-chat__composer-card--expanded')
 
-  const modeTrigger = document.querySelector<HTMLButtonElement>('.hb-radix-select__trigger')!
+  const modeTrigger = document.querySelector<HTMLButtonElement>('.hb-select')!
+  const trigger = modeTrigger.shadowRoot!.querySelector<HTMLElement>('[part=trigger]')!
   act(() => {
-    modeTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-    modeTrigger.click()
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+    trigger.click()
   })
-  expect(modeTrigger.getAttribute('data-state')).toBe('open')
+  expect(modeTrigger.hasAttribute('open')).toBe(true)
 
   act(() => {
     textarea.dispatchEvent(new FocusEvent('blur', { bubbles: true, relatedTarget: document.body }))
   })
   expect(card.className).toContain('hb-chat__composer-card--expanded')
 
-  // Close Select via Escape: Radix returns focus to trigger inside card (stays expanded),
+  // Close Select via Escape: v-select returns focus to trigger inside card (stays expanded),
   // then moving focus outside the card collapses composer back to compact.
   const outsideBtn = document.body.appendChild(document.createElement('button'))
   act(() => {
-    const content = document.querySelector('.hb-radix-select__content')
-    if (content) {
-      content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    } else {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    }
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }))
   })
   await act(async () => {
     await Promise.resolve()
   })
-  expect(modeTrigger.getAttribute('data-state')).toBe('closed')
+  expect(modeTrigger.hasAttribute('open')).toBe(false)
   act(() => {
     outsideBtn.focus()
     modeTrigger.dispatchEvent(new FocusEvent('blur', { bubbles: true, relatedTarget: outsideBtn }))
@@ -152,13 +147,13 @@ it('expands compact composer on focus, keeps open while Select menu is open on b
 it('stays expanded when quotes are attached even without focus', () => {
   act(() =>
     root.render(
-      <TooltipProvider>
+      <>
         <ComposerDock
           {...makeProps({
             quotes: [{ id: 'q_1', text: 'Quoted snippet', source: 'assistant' }]
           })}
         />
-      </TooltipProvider>
+      </>
     )
   )
   expect(document.querySelector('.hb-chat__composer-card')?.className).toContain(

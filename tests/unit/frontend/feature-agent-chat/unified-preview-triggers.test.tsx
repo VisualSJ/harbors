@@ -132,7 +132,7 @@ describe('AgentChatPane unified preview triggers and session deactivation lifecy
 
     // Close modal
     await act(async () => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      document.querySelector('dialog[open]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
     expect(document.querySelector('.hb-modal--xl')).toBeNull()
 

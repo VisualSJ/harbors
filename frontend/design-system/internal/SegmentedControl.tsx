@@ -1,3 +1,4 @@
+import { connectRadioGroup } from './elements.js'
 import { useRef, type KeyboardEvent, type ReactNode } from 'react'
 
 export type SegmentedControlSize = 'sm' | 'md'
@@ -63,6 +64,7 @@ export function SegmentedControl<T extends string = string>({
   const hasActiveEnabled = options.some((opt) => opt.value === value && !opt.disabled)
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
     const nextValue = getNextSegmentedValue(options, value, event.key)
     if (nextValue === null) return
     event.preventDefault()
@@ -82,7 +84,7 @@ export function SegmentedControl<T extends string = string>({
     .join(' ')
 
   return (
-    <div role="radiogroup" aria-label={ariaLabel} className={classes}>
+    <div ref={connectRadioGroup} role="radiogroup" aria-label={ariaLabel} className={classes}>
       {options.map((option) => {
         const isActive = option.value === value
         const isFocusable = isActive || (!hasActiveEnabled && option.value === firstEnabledValue)

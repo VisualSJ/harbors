@@ -167,7 +167,7 @@ describe('Frontend 429 retry countdown, deduplicated error banner & failed turn 
       act(() => {
         root.render(<TurnView active={false} turn={zeroProgressTurn} onRetryFailed={onRetryZero} />)
       })
-      const buttons0 = [...host.querySelectorAll('button')]
+      const buttons0 = [...host.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')]
       const retryBtn = buttons0.find((b) => b.textContent?.trim() === '重试')
       expect(retryBtn).toBeDefined()
       act(() => {
@@ -180,7 +180,7 @@ describe('Frontend 429 retry countdown, deduplicated error banner & failed turn 
           <TurnView active={false} turn={partialProgressTurn} onRetryFailed={onContinuePartial} />
         )
       })
-      const buttons1 = [...host.querySelectorAll('button')]
+      const buttons1 = [...host.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')]
       const continueBtn = buttons1.find((b) => b.textContent?.trim() === '继续生成')
       expect(continueBtn).toBeDefined()
       act(() => {

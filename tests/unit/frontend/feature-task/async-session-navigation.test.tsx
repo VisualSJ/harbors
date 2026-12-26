@@ -177,7 +177,7 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
 
       // Click "+ 新建会话" and pick Bot "Steward"
       const newSessionBtn = document.querySelector<HTMLButtonElement>(
-        'button[aria-label="新建会话"], button[aria-label="New session"]'
+        ':is(button, v-button)[aria-label="新建会话"], :is(button, v-button)[aria-label="New session"]'
       )!
       await act(async () => newSessionBtn.click())
       const botOption = [...document.querySelectorAll<HTMLButtonElement>('.task-new-session__item')].find((b) =>
@@ -326,7 +326,7 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
 
       // Failing onCreateSession surfaces actual error message
       const newSessionBtn = document.querySelector<HTMLButtonElement>(
-        'button[aria-label="新建会话"], button[aria-label="New session"]'
+        ':is(button, v-button)[aria-label="新建会话"], :is(button, v-button)[aria-label="New session"]'
       )!
       await act(async () => newSessionBtn.click())
       const botOption = [...document.querySelectorAll<HTMLButtonElement>('.task-new-session__item')].find((b) =>
@@ -530,7 +530,7 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
         document.querySelector<HTMLButtonElement>(`[data-task-id=":${seedTask.id}"]`)!.click()
       })
       const menuTrigger = document.querySelector<HTMLButtonElement>(
-        'button[aria-label="视图与搜索"], button[aria-label="View & search"]'
+        ':is(button, v-button)[aria-label="视图与搜索"], :is(button, v-button)[aria-label="View & search"]'
       )!
       await act(async () => {
         menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
@@ -541,7 +541,7 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
       )!
       await act(async () => dupItem.click())
 
-      const createAndStartBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-inline-card--create button')].find((b) =>
+      const createAndStartBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-inline-card--create :is(button, v-button)')].find((b) =>
         /添加并启动|Add & Launch/.test(b.textContent ?? b.getAttribute('aria-label') ?? '')
       )
       expect(createAndStartBtn).toBeTruthy()

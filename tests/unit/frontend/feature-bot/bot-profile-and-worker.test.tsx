@@ -9,7 +9,7 @@ import {
   type SessionRecord,
   type WorkerDispatch
 } from '@harbor/contracts'
-import { t, TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { t } from '../../../../frontend/design-system/index.js'
 import { BotEmptyState, botPlugin, WorkerDetails } from '../../../../frontend/feature-bot/index.js'
 import { botService, useBotsStore } from '../../../../frontend/state-bots/index.js'
 import { SettingsResources } from '../../../../frontend/state-settings/index.js'
@@ -38,6 +38,42 @@ afterEach(() => {
 })
 
 describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', () => {
+  it('edits just the selected role section with the original SOUL revision and no memory overwrite', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const soulMarkdown = '# Bot\n\n## Role & Responsibilities\nOriginal\n\n## Working Style\n- Keep this\n'
+    const snapshot = {
+      botId: SAMPLE_BOT.botId, soulMarkdown, memoryMarkdown: 'Unrelated', noteFiles: [],
+      overriddenInstructionFiles: [], soulHash: 'a'.repeat(64), memoryHash: 'b'.repeat(64)
+    }
+    useBotsStore.setState({ bots: [SAMPLE_BOT], memoryByBot: { bot_1: snapshot } })
+    vi.spyOn(useBotsStore.getState(), 'loadMemory').mockResolvedValue(snapshot)
+    const save = vi.spyOn(useBotsStore.getState(), 'saveMemory').mockResolvedValue({
+      ...snapshot, soulMarkdown: soulMarkdown.replace('Original', 'Revised')
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => root.render(<BotEmptyState bot={SAMPLE_BOT} canEdit />))
+      const edit = document.querySelectorAll<HTMLElement>('.hb-bot-home__heading v-button')
+      expect(edit).toHaveLength(2)
+      await act(async () => edit[0]!.click())
+      const area = document.querySelector<HTMLTextAreaElement>('#bot-instructions')!
+      expect(area.value).toBe('Original')
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'Revised')
+        area.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(save).not.toHaveBeenCalled()
+      await act(async () => document.querySelector('.hb-bot-home__editor form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+      expect(save).toHaveBeenCalledExactlyOnceWith({
+        botId: SAMPLE_BOT.botId, expectedSoulHash: snapshot.soulHash,
+        soulMarkdown: '# Bot\n\n## Role & Responsibilities\nRevised\n\n## Working Style\n- Keep this\n'
+      })
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
   it('omits duplicate safetyMode selector from profile, shows inline empty-name hint & saved status, and opens memory from a saved link', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     useBotsStore.setState({ bots: [SAMPLE_BOT] })
@@ -77,13 +113,13 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
     try {
       await act(async () => {
         root.render(
-          <TooltipProvider>
+          <>
             <SettingsResources.Provider
               value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}
             >
               <BotEmptyState bot={SAMPLE_BOT} canEdit />
             </SettingsResources.Provider>
-          </TooltipProvider>
+          </>
         )
       })
 
@@ -93,42 +129,40 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
       await act(async () => {
         expect(document.querySelector('.hb-bot-home__actions')).toBeNull()
         expect(document.querySelector('.hb-bot-home')?.textContent).not.toContain(t('session.resumeRecent'))
-        document.querySelector<HTMLButtonElement>('.hb-bot-home header button')!.click()
+        document.querySelector<HTMLElementTagNameMap['v-button']>('.hb-bot-home header v-button')!.click()
       })
       // Profile tab must NOT render duplicate safetyMode dropdown
       expect(page().textContent).not.toContain(t('bot.safetyLabel'))
 
       // Clearing name shows inline validation alert and disables Save
-      const nameInput = page().querySelector<HTMLInputElement>('#bot-profile-name')!
-      const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      const nameInput = page().querySelector<HTMLElementTagNameMap['v-input']>('#bot-profile-name')!
+      const native = nameInput.shadowRoot!.querySelector('input')!
       await act(async () => {
-        setNativeValue.call(nameInput, '   ')
-        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+        native.value = '   '
+        native.dispatchEvent(new Event('input', { bubbles: true }))
       })
       expect(page().textContent).toContain(t('bot.nameRequired'))
 
       // Enter valid updated name and save -> omits safetyMode and displays Saved indicator
       await act(async () => {
-        setNativeValue.call(nameInput, 'Steward Pro')
-        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+        native.value = 'Steward Pro'
+        native.dispatchEvent(new Event('input', { bubbles: true }))
       })
       const reconnect = async (online: boolean) => {
         await act(async () => {
           root.render(
-            <TooltipProvider>
-              <SettingsResources.Provider value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}>
-                <BotEmptyState bot={SAMPLE_BOT} canEdit={online} hostOffline={!online} />
-              </SettingsResources.Provider>
-            </TooltipProvider>
+            <SettingsResources.Provider value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}>
+              <BotEmptyState bot={SAMPLE_BOT} canEdit={online} hostOffline={!online} />
+            </SettingsResources.Provider>
           )
         })
       }
       await reconnect(false)
       expect(page().hasAttribute('disabled')).toBe(true)
-      expect(page().querySelector<HTMLInputElement>('#bot-profile-name')!.value).toBe('Steward Pro')
+      expect(page().querySelector<HTMLElementTagNameMap['v-input']>('#bot-profile-name')!.value).toBe('Steward Pro')
       await reconnect(true)
       expect(page().hasAttribute('disabled')).toBe(false)
-      expect(page().querySelector<HTMLInputElement>('#bot-profile-name')!.value).toBe('Steward Pro')
+      expect(page().querySelector<HTMLElementTagNameMap['v-input']>('#bot-profile-name')!.value).toBe('Steward Pro')
       const form = page().querySelector('form')!
       await act(async () => {
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
@@ -147,13 +181,13 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
       // Restoring the memory editor bypasses the profile form.
       await act(async () => {
         root.render(
-          <TooltipProvider>
+          <>
             <SettingsResources.Provider
               value={{ bots: [SAMPLE_BOT], projects: [], hostLabel: () => 'Local' }}
             >
               <BotEmptyState bot={SAMPLE_BOT} canEdit initialEditor="memory" />
             </SettingsResources.Provider>
-          </TooltipProvider>
+          </>
         )
       })
       await flush()
@@ -242,7 +276,7 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
       })
       await flush()
 
-      const viewBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const viewBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('worker.details.viewResult'))
       )!
       await act(async () => viewBtn.click())
@@ -250,11 +284,11 @@ describe('harbor.bot Bot home, permission deduplication & WorkerDetails slot', (
       expect(readSpy).toHaveBeenCalledWith('sess_worker_1', 'disp_1')
       expect(document.body.textContent).toContain('All 42 checks passed')
 
-      const stopBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      const stopBtn = [...document.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
         b.textContent?.includes(t('worker.details.confirmStopped'))
       )!
       await act(async () => stopBtn.click())
-      const confirmDialogBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      const confirmDialogBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] :is(button, v-button)')].find(
         (b) => b.textContent?.includes(t('worker.details.markInterrupted'))
       )!
       await act(async () => confirmDialogBtn.click())

@@ -116,7 +116,7 @@ export function Banner({
         <BannerIcon variant={variant} />
       </span>
       <div className="hb-banner__content">
-        {title !== undefined ? <div className="hb-banner__title">{title}</div> : null}
+        {title !== undefined ? <v-text weight="medium" className="hb-banner__title">{title}</v-text> : null}
         <div className="hb-banner__body">{children}</div>
       </div>
       {action !== undefined ? <div className="hb-banner__action">{action}</div> : null}

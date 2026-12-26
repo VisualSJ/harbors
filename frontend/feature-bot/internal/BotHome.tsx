@@ -1,7 +1,7 @@
 import { resolveDefaults, resourceHost, type BotRecord } from '@harbor/contracts'
 import { useCallback, useContext, useEffect, useState } from 'react'
 import {
-  Banner, BookOpenIcon, Button, ChevronRightIcon, Modal,
+  Banner, BookOpenIcon, ChevronRightIcon, Modal,
   ScopeIcon, SettingsIcon, useOverlayHistory, useT
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
@@ -59,8 +59,8 @@ function BotEditor({ bot, editor, close, hostLabel, offline }: {
       size={editor === 'profile' ? 'md' : 'lg'} onClose={requestClose} closeOnBackdrop={!dirty}
       footer={confirm ? <>
         <span>{t('prefs.confirmDiscard')}</span>
-        <Button onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</Button>
-        <Button variant="danger" disabled={busy} onClick={close}>{t('prefs.discard')}</Button>
+        <v-button className="hb-btn hb-btn--secondary hb-btn--md" onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</v-button>
+        <v-button className="hb-btn hb-btn--danger hb-btn--md" disabled={busy} onClick={close}>{t('prefs.discard')}</v-button>
       </> : undefined}>
       {offline && <Banner variant="info" layout="strip">{t('nodes.hostOfflineReadonly')}</Banner>}
       <fieldset disabled={offline} className="hb-bot-home__editor">
@@ -120,47 +120,47 @@ export function BotHome({
             <h2>{bot.name}</h2>
             <p>{bot.purpose || bot.agentKind}</p>
           </div>
-          <Button size="sm" variant="ghost" disabled={!editable} onClick={() => setEditor('profile')}>
+          <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={!editable} onClick={() => setEditor('profile')}>
             {t('bot.editProfile')}
-          </Button>
+          </v-button>
         </header>
         {sections ? (['role', 'style'] as const).map(key => (
           <section key={key}>
             <div className="hb-bot-home__heading">
               <h3>{t(headings[key])}</h3>
-              <Button size="sm" variant="ghost" disabled={!editable || loading}
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={!editable || loading}
                 aria-label={t('bot.editSection', { name: t(headings[key]) })} onClick={() => setEditor(key)}>
                 {t('bot.editWay')}
-              </Button>
+              </v-button>
             </div>
             <MarkdownContent content={sections[key].body} loadImages={false} />
-            {key === 'style' && <Button size="sm" variant="ghost" disabled={!editable || loading}
-              onClick={() => setEditor('soul')}>{t('bot.fullSoul')}</Button>}
+            {key === 'style' && <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={!editable || loading}
+              onClick={() => setEditor('soul')}>{t('bot.fullSoul')}</v-button>}
           </section>
         )) : <section>
           <div className="hb-bot-home__heading">
             <h3>SOUL.md</h3>
-            <Button size="sm" variant="ghost" disabled={!editable || loading} onClick={() => setEditor('soul')}>
+            <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={!editable || loading} onClick={() => setEditor('soul')}>
               {t('bot.editWay')}
-            </Button>
+            </v-button>
           </div>
           {snapshot?.soulMarkdown.trim()
             ? <MarkdownContent content={snapshot.soulMarkdown} loadImages={false} />
             : editable && !snapshot && error
               ? <Banner variant="danger" layout="strip">
-                  {error} <Button size="sm" variant="ghost" onClick={() => void load(botId)}>{t('common.refresh')}</Button>
+                  {error} <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => void load(botId)}>{t('common.refresh')}</v-button>
                 </Banner>
               : <p>{emptyInstructions}</p>}
         </section>}
-        <Button className="hb-bot-home__row" variant="ghost" disabled={!editable} onClick={() => setEditor('run')}>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--md hb-bot-home__row" disabled={!editable} onClick={() => setEditor('run')}>
           <SettingsIcon size={17} aria-hidden /><strong>{t('bot.newDefaults')}</strong>
           <span>{summary}</span><ChevronRightIcon size={16} aria-hidden />
-        </Button>
-        <Button className="hb-bot-home__row" variant="ghost" disabled={!editable} onClick={() => setEditor('memory')}>
+        </v-button>
+        <v-button className="hb-btn hb-btn--ghost hb-btn--md hb-bot-home__row" disabled={!editable} onClick={() => setEditor('memory')}>
           <BookOpenIcon size={17} aria-hidden /><strong>{t('bot.memoryButton')}</strong>
           <span>{snapshot && t('bot.noteCount', { count: snapshot.noteFiles.length })}</span>
           <ChevronRightIcon size={16} aria-hidden />
-        </Button>
+        </v-button>
       </article>
       {editor && <BotEditor offline={!editable} bot={bot} editor={editor} hostLabel={hostLabel} close={() => setEditor(undefined)} />}
     </div>

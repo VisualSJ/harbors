@@ -1,9 +1,7 @@
 import { useState } from 'react'
 import {
   Badge,
-  Button,
   ConfirmDialog,
-  Input,
   useI18n,
   useT
 } from '../../design-system/index.js'
@@ -56,15 +54,12 @@ export function PendingSasSection({
                 <>
                   <label className="hb-expiry-field">
                     <span>{t('hub.trustExpiryDays')}</span>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={3650}
-                      className="hb-expiry-input"
-                      aria-invalid={!expiryValid || undefined}
+                    <v-input className="hb-input hb-expiry-input" inputmode="numeric" enterkeyhint="done"
+                      aria-label={t('hub.trustExpiryDays')}
+                      invalid={!expiryValid} aria-invalid={!expiryValid ? 'true' : undefined}
                       value={rawExpiry}
-                      onChange={(event) =>
-                        setExpiryDays((old) => ({ ...old, [req.requestId]: event.target.value }))
+                      oninput={({ detail: { value } }) =>
+                        setExpiryDays((old) => ({ ...old, [req.requestId]: value }))
                       }
                     />
                   </label>
@@ -85,9 +80,8 @@ export function PendingSasSection({
                 </strong>
                 <div className="hb-pref-card__actions">
                   {req.kind === 'device' ? (
-                    <Button
+                    <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                       size="sm"
-                      variant="primary"
                       disabled={busy || !expiryValid}
                       data-testid="sas-approve-standard"
                       onClick={() =>
@@ -100,11 +94,10 @@ export function PendingSasSection({
                       }
                     >
                       {t('hub.allowStandard')}
-                    </Button>
+                    </v-button>
                   ) : (
-                    <Button
+                    <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                       size="sm"
-                      variant="primary"
                       disabled={busy}
                       onClick={() =>
                         void runManage({
@@ -115,9 +108,9 @@ export function PendingSasSection({
                       }
                     >
                       {t('hub.allowNode')}
-                    </Button>
+                    </v-button>
                   )}
-                  <Button
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                     size="sm"
                     disabled={busy}
                     onClick={() =>
@@ -129,7 +122,7 @@ export function PendingSasSection({
                     }
                   >
                     {t('lan.deny')}
-                  </Button>
+                  </v-button>
                 </div>
               </div>
               <p>{t('hub.fullTrustHint')}</p>
@@ -189,9 +182,8 @@ export function AuthorizedBrowsersSection({
                     )}
                   </div>
                   <div className="hb-pref-card__actions">
-                    <Button
+                    <v-button className="hb-btn hb-btn--danger hb-btn--sm"
                       size="sm"
-                      variant="danger"
                       disabled={busy}
                       data-testid={`revoke-browser-${device.deviceId}`}
                       onClick={() =>
@@ -203,28 +195,25 @@ export function AuthorizedBrowsersSection({
                       }
                     >
                       {t('hub.revokeBrowser')}
-                    </Button>
+                    </v-button>
                   </div>
                 </div>
                 <div className="hb-lan-row">
                   <label className="hb-expiry-field">
                     <span>{t('hub.trustExpiryDays')}</span>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={3650}
-                      className="hb-expiry-input"
-                      aria-invalid={!expiryValid || undefined}
+                    <v-input className="hb-input hb-expiry-input" inputmode="numeric" enterkeyhint="done"
+                      aria-label={t('hub.trustExpiryDays')}
+                      invalid={!expiryValid} aria-invalid={!expiryValid ? 'true' : undefined}
                       value={rawExpiry}
-                      onChange={(event) =>
+                      oninput={({ detail: { value } }) =>
                         setExpiryEdits((old) => ({
                           ...old,
-                          [device.deviceId]: event.target.value
+                          [device.deviceId]: value
                         }))
                       }
                     />
                   </label>
-                  <Button
+                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                     size="sm"
                     disabled={busy || !expiryValid}
                     onClick={() =>
@@ -236,7 +225,7 @@ export function AuthorizedBrowsersSection({
                     }
                   >
                     {t('hub.applyExpiry')}
-                  </Button>
+                  </v-button>
                 </div>
                 {!expiryValid && (
                   <p
@@ -309,9 +298,9 @@ export function BrowserSavedHostsSection({
       <div className="hb-lan-row">
         <strong>{t('hub.savedHostsTitle')}</strong>
         {targets.length >= 2 && (
-          <Button size="sm" variant="secondary" onClick={onSwitchHost}>
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onSwitchHost}>
             {t('hub.switchHost')}
-          </Button>
+          </v-button>
         )}
       </div>
       {targets.map((target) => {
@@ -336,13 +325,13 @@ export function BrowserSavedHostsSection({
             </div>
             <div className="hb-pair__host-actions">
               {!isCurrent && (
-                <Button size="sm" variant="primary" onClick={() => onSelectHost(target.nodeId)}>
+                <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={() => onSelectHost(target.nodeId)}>
                   {t('hub.connectHost')}
-                </Button>
+                </v-button>
               )}
-              <Button size="sm" variant="ghost" onClick={() => onForgetHost(target.nodeId)}>
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => onForgetHost(target.nodeId)}>
                 {t('hub.forgetHost')}
-              </Button>
+              </v-button>
             </div>
           </article>
         )
