@@ -14,6 +14,7 @@ import {
   assertRelayAuthorized,
   cancelActiveHubPairing,
   connectionService,
+  RemoteReconnectContext,
   consumePairFragmentFromLocation,
   getBrowserIdentityStorageInfo,
   isHubClient,
@@ -287,7 +288,11 @@ function DevicePairing({
   }, [cryptoAvailable, activeTargetKey, relayBlocked])
 
   if (cryptoAvailable && Boolean(activeTargetKey) && !relayBlocked && access?.state === 'authorized') {
-    return children
+    return (
+      <RemoteReconnectContext.Provider value={() => connection.current?.resume()}>
+        {children}
+      </RemoteReconnectContext.Provider>
+    )
   }
 
   if (standaloneMode && relayCheck && !relayCheck.ok && activeTargetKey) {

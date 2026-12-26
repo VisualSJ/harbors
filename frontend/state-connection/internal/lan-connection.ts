@@ -1,5 +1,8 @@
+import { createContext } from 'react'
 import { RPC_METHOD, type LanAccess } from '@harbor/contracts'
 import { isProtocolVersionMismatchError, type HarborProtocolClient, type lanAccess } from '../../protocol-client/index.js'
+
+export const RemoteReconnectContext = createContext<(() => void) | null>(null)
 
 type Client = Pick<HarborProtocolClient, 'call' | 'connect' | 'disconnect' | 'getConnectionSnapshot' | 'onConnectionState'> & {
   readonly probe?: HarborProtocolClient['probe']
@@ -21,7 +24,8 @@ export function watchLanAccess(
   client: Client,
   access: typeof lanAccess,
   update: (state: PairingState) => void,
-  clear: () => void
+  clear: () => void,
+  hasSavedTarget: () => boolean = () => false
 ) {
   let current: LanAccess | undefined
   let checking = false
@@ -67,6 +71,15 @@ export function watchLanAccess(
     try {
       const next = name ? await access('request', name) : await access('status')
       if (revision !== version) return
+      // Keep the mounted workbench read-only. Only a successful status check
+      // may reopen the transport. Never resubmit an invitation on a timer.
+      if (!name && next.state === 'unpaired' && !next.revoked &&
+          (next.hostOffline || next.ambiguousAdmission) &&
+          (current?.state === 'authorized' || (!current && hasSavedTarget()))) {
+        update({ access: current, failed: true })
+        retry()
+        return
+      }
       if (next.state !== 'authorized') {
         lock(next)
         return
@@ -74,7 +87,8 @@ export function watchLanAccess(
       current = next
       update({ access: next })
       const snapshot = client.getConnectionSnapshot()
-      if (snapshot.state === 'disconnected' || snapshot.state === 'error') {
+      if (snapshot.state === 'disconnected' || snapshot.state === 'error' ||
+          snapshot.state === 'host_offline' || snapshot.state === 'auth_failed') {
         void client.connect()
       } else if (snapshot.state === 'connected') {
         // A suspended tab can resume with a silently dead WebSocket. Probe it

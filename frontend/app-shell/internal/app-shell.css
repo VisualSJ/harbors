@@ -351,6 +351,7 @@
 .hb-main[inert] { opacity: .7; }
 
 .hb-reconnect-pill {
+  width: max-content;
   position: absolute;
   top: 8px;
   left: 50%;
@@ -369,6 +370,14 @@
   box-shadow: var(--shadow-md);
   white-space: nowrap;
 }
+
+.hb-reconnect-pill > span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.hb-reconnect-pill > v-button { flex-shrink: 0; }
 
 @media (max-width: 1140px) {
   .hb-topbar__brand { min-width: 0; }

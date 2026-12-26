@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionSnapshot, lanAccess } from '../../../../frontend/protocol-client/index.js'
 import { watchLanAccess, type PairingState } from '../../../../frontend/state-connection/internal/lan-connection.js'
 
-function fixture() {
+function fixture(saved = false) {
   vi.useFakeTimers()
   let snapshot: ConnectionSnapshot = {
     state: 'disconnected', serverInfo: null, error: null, wsUrl: 'wss://host/ws'
@@ -30,7 +30,7 @@ function fixture() {
   const access = vi.fn<typeof lanAccess>().mockResolvedValue({ state: 'unpaired' })
   const clear = vi.fn()
   const update = vi.fn<(state: PairingState) => void>()
-  const session = watchLanAccess(client, access, update, clear)
+  const session = watchLanAccess(client, access, update, clear, saved ? () => true : undefined)
   return { access, client, clear, update, setConnection, session }
 }
 
@@ -220,5 +220,53 @@ it('reports protocol version mismatch errors and tolerates non-Error rejections'
   session.resume()
   await vi.advanceTimersByTimeAsync(0)
   expect(update).toHaveBeenCalledWith(expect.objectContaining({ failed: true }))
+  session.dispose()
+})
+
+it.each([{ hostOffline: true }, { authFailed: true, ambiguousAdmission: true }])(
+  'retains the mounted workbench and retries only status after %o', async flags => {
+    const { access, client, clear, session, setConnection, update } = fixture()
+    access.mockResolvedValue({ state: 'authorized' })
+    await vi.advanceTimersByTimeAsync(0)
+    setConnection('host_offline')
+    access.mockResolvedValueOnce({ state: 'unpaired', ...flags })
+    await vi.advanceTimersByTimeAsync(20_499)
+    expect(access).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(update).toHaveBeenLastCalledWith({ access: { state: 'authorized' }, failed: true })
+    expect(clear).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(client.connect).toHaveBeenCalledTimes(2)
+    expect(access.mock.calls).toEqual([['status'], ['status'], ['status']])
+    session.dispose()
+  }
+)
+
+it('manual resume skips the offline wait and coalesces concurrent clicks', async () => {
+  const { access, client, session, setConnection } = fixture()
+  access.mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(0)
+  setConnection('host_offline')
+  session.resume()
+  session.resume()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(client.connect).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(access).toHaveBeenCalledTimes(2)
+  expect(client.disconnect).not.toHaveBeenCalled()
+  session.dispose()
+})
+
+it.each([
+  [true, true, 2],
+  [false, true, 1],
+  [true, false, 1]
+] as const)('saved=%s ambiguous=%s performs %i checks', async (saved, ambiguousAdmission, count) => {
+  const { access, client, session } = fixture(saved)
+  access.mockResolvedValueOnce({ state: 'unpaired', authFailed: true, ambiguousAdmission })
+    .mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(access).toHaveBeenCalledTimes(count)
+  expect(client.connect).toHaveBeenCalledTimes(count - 1)
   session.dispose()
 })

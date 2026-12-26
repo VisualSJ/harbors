@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
+import { RemoteReconnectContext } from '../../state-connection/index.js'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
@@ -95,7 +96,9 @@ export function ShellBanners({
 }: ShellBannersProps) {
   const { t } = useI18n()
   const hasSession = Boolean(connectionKey)
+  const resumeRemote = useContext(RemoteReconnectContext)
   const triggerReconnect = () => {
+    if (remote) return resumeRemote?.()
     if (onReconnect) onReconnect()
     else void sharedProtocolClient.connect({ manual: true, reconnecting: hasSession })
   }
@@ -203,12 +206,13 @@ export function ShellBanners({
         >
           <StatusDot tone={connDotTone} pulse={connPulse} />
           <span>{connMessage}</span>
-          {!remote && !conn.revoked && conn.state !== 'revoked' && (
+          {(!remote || (resumeRemote && !conn.versionMismatch && !conn.compatError && !conn.lanStopped)) &&
+            !conn.revoked && conn.state !== 'revoked' && (
             <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
               size="sm"
               onClick={triggerReconnect}
             >
-              {t('conn.reconnect')}
+              {remote ? t('conn.reconnectNow') : t('conn.reconnect')}
             </v-button>
           )}
         </div>

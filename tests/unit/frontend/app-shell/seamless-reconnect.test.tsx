@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHarborError, err, hostKey, ok, RPC_METHOD, type BotRecord, type SessionRecord, type WorkspaceInfo } from '@harbor/contracts'
 import { AppShell, SessionPresentation, type ShellPlugin } from '../../../../frontend/app-shell/index.js'
 import { botPlugin } from '../../../../frontend/feature-bot/index.js'
+import { RemoteReconnectContext } from '../../../../frontend/state-connection/index.js'
 import { ShellBanners } from '../../../../frontend/app-shell/internal/ShellChrome.js'
 import { DeveloperTools } from '../../../../frontend/feature-developer/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../../../frontend/protocol-client/index.js'
@@ -1191,6 +1192,35 @@ it('keeps disclosure independent of resource selection and restores the prior la
     await click('.hb-session-area__empty .hb-dock-bar__leading [aria-pressed=true]')
     expect(el.querySelector('.hb-sidebar')?.getAttribute('aria-hidden')).toBe('false')
     expect(el.querySelector('.hb-workspace-sidebar')?.getAttribute('data-state')).toBe('open')
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('routes the remote reconnect button through the active access check and hides it on revocation', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const resume = vi.fn()
+  const local = vi.fn()
+  const render = (revoked: boolean) => act(() => {
+    root.render(
+      <RemoteReconnectContext.Provider value={resume}>
+        <ShellBanners remote showReconnectNotice connectionKey="saved" syncFailed={false}
+          conn={{ state: revoked ? 'revoked' : 'host_offline', revoked, wsUrl: 'wss://hub/ws', error: null, serverInfo: null }}
+          terminalError={null} bulkFailure={0} onOpenConnection={() => {}} onReconnect={local}
+          onClearTerminalError={() => {}} onClearBulkFailure={() => {}} />
+      </RemoteReconnectContext.Provider>
+    )
+  })
+  try {
+    render(false)
+    const selector = '[data-testid="reconnect-notice"] v-button'
+    act(() => container.querySelector<HTMLElement>(selector)!.click())
+    expect(resume).toHaveBeenCalledOnce()
+    expect(local).not.toHaveBeenCalled()
+    render(true)
+    expect(container.querySelector(selector)).toBeNull()
   } finally {
     act(() => root.unmount())
   }

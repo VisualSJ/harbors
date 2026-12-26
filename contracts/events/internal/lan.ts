@@ -6,4 +6,6 @@ export interface LanAccess {
   readonly revoked?: boolean
   readonly hostOffline?: boolean
   readonly authFailed?: boolean
+  /** Public Hub admission can hide an offline host behind 4001. */
+  readonly ambiguousAdmission?: boolean
 }

@@ -34,6 +34,7 @@ import {
 } from '../../frontend/protocol-client/internal/client.js'
 import {
   createHubE2eeSocket,
+  hubBrowserAccess,
   listStoredHubTargets,
   resetHubClientMemoryForTests,
   saveStoredHubTarget,
@@ -591,6 +592,9 @@ describe('Hub router close codes, syncNodePolicy live kick, and no 4001 -> 4003 
     }
     vi.stubGlobal('WebSocket', FakeHub4001Ws)
 
+    await expect(hubBrowserAccess('status')).resolves.toMatchObject({
+      state: 'unpaired', authFailed: true, ambiguousAdmission: true
+    })
     const sock = createHubE2eeSocket()
     const closeEvent = await new Promise<{ code: number; reason: string }>((resolve) => {
       sock.onclose = resolve

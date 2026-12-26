@@ -1,4 +1,5 @@
 export {
+  RemoteReconnectContext,
   watchLanAccess,
   type PairingState
 } from './internal/lan-connection.js'

@@ -1184,7 +1184,12 @@ export async function hubBrowserAccess(
         }
         if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && action === 'status') {
           // NEVER synthesize 4003 revoked from Hub 4001; preserve existing pairing!
-          finish({ state: 'unpaired', authFailed: true, reason: ev.reason || 'Hub unauthorized (4001)' }, false)
+          finish({
+            state: 'unpaired',
+            authFailed: true,
+            ambiguousAdmission: true,
+            reason: ev.reason || 'Hub unauthorized (4001)'
+          }, false)
           return
         }
         if (ev.code === WS_CLOSE_CODES.HOST_OFFLINE) {

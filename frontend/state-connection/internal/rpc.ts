@@ -72,7 +72,12 @@ export const connectionService = {
   watchAccess: (
     update: (state: PairingState) => void,
     clear: () => void
-  ) => watchLanAccess(client, lanAccess, update, clear),
+  ) => watchLanAccess(client, lanAccess, update, clear, () => {
+    if (!isHubClient()) return false
+    const endpoint = resolveHubEndpointConfig()
+    return !endpoint.inviteId && listStoredHubTargets().some(target =>
+      target.nodeId === endpoint.targetNodeId && target.hubWsUrl === endpoint.hubWsUrl)
+  }),
   autostart: (action: 'status' | 'enable' | 'disable', host = '') =>
     host
       ? client.callHost<RequestResults['daemon.autostart']>(host, 'daemon.autostart', { action })
