@@ -2120,12 +2120,26 @@
 }
 
 .task-sync-log__check {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: flex-start;
   gap: 8px;
   font-size: var(--font-size-body);
   color: var(--text-primary);
   cursor: pointer;
+}
+
+/* Extend the sibling label over the row while keeping the checkbox a direct hit target. */
+.task-sync-log__check > label::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+.task-sync-log__check:has(> v-checkbox[disabled]) {
+  cursor: not-allowed;
 }
 
 /* ---------- Explicit Task Launch & Send Controls ---------- */

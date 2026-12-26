@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { TaskSyncLogResponse, TaskUnmergePreview, TaskUnmergeRequest } from '@harbor/contracts'
 import { Banner, Modal, useI18n } from '../../design-system/index.js'
 import { tasks as taskApi } from '../../state-tasks/index.js'
@@ -19,6 +19,8 @@ export function TaskSyncLogDrawer({
   const [busy, setBusy] = useState(false)
   const [previewReq, setPreviewReq] = useState<TaskUnmergeRequest | null>(null)
   const [preview, setPreview] = useState<TaskUnmergePreview | null>(null)
+  const keepDirtyId = useId()
+  const stopSessionsId = useId()
   const [keepDirty, setKeepDirty] = useState(true)
   const [stopSessions, setStopSessions] = useState(false)
 
@@ -202,32 +204,36 @@ export function TaskSyncLogDrawer({
               )}
             </p>
             {preview.dirtyLocally.length > 0 ? (
-              <label className="task-sync-log__check">
+              <div className="task-sync-log__check">
                 <v-checkbox
+                  id={keepDirtyId}
+                  disabled={busy}
                   checked={keepDirty}
                   onchange={(e) => setKeepDirty(e.detail.checked)}
                 />
-                <span>
+                <label htmlFor={keepDirtyId}>
                   {l(
                     `保留我在本机后续编辑过的 ${preview.dirtyLocally.length} 条任务（转为本机独立任务）`,
                     `Keep ${preview.dirtyLocally.length} task(s) I edited locally afterwards`
                   )}
-                </span>
-              </label>
+                </label>
+              </div>
             ) : null}
             {preview.activeLocalSessions.length > 0 ? (
-              <label className="task-sync-log__check">
+              <div className="task-sync-log__check">
                 <v-checkbox
+                  id={stopSessionsId}
+                  disabled={busy}
                   checked={stopSessions}
                   onchange={(e) => setStopSessions(e.detail.checked)}
                 />
-                <span>
+                <label htmlFor={stopSessionsId}>
                   {l(
                     `同时停止并归档由被剥离任务在本机拉起的 ${preview.activeLocalSessions.length} 条会话`,
                     `Also stop and archive ${preview.activeLocalSessions.length} local session(s) launched by affected tasks`
                   )}
-                </span>
-              </label>
+                </label>
+              </div>
             ) : null}
           </div>
         </Modal>
