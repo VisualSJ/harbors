@@ -306,6 +306,7 @@ export interface HubStatus {
   readonly lanInviteUrl?: string
   readonly lanInviteExpiresAtMs?: number
   readonly allowOfficial: boolean
+  readonly directEnabled?: boolean
   readonly officialUrl: string
   readonly officialCanonicalHubKey?: string
   readonly officialWebUrl: string
@@ -355,6 +356,7 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       host: z.string().trim().min(1).max(256).optional()
     })
     .strict(),
+  z.object({ action: z.literal('setDirect'), enabled: z.boolean() }).strict(),
   z
     .object({
       action: z.literal('setOfficial'),

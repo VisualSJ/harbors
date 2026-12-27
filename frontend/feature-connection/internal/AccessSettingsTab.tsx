@@ -439,6 +439,15 @@ export function AccessSettingsTab({
         <p className="hb-pref-card__desc">{t('hub.officialDesc')}</p>
         <div className="hb-pref-card__meta">{status?.officialUrl ?? 'wss://relay.itharbors.com/ws'}</div>
 
+        {browserEnabled && status?.allowOfficial && status.directEnabled !== undefined && (
+          <div className="hb-pref-card__meta">
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy}
+              onClick={() => void runManage({ action: 'setDirect', enabled: !status.directEnabled })}>
+              {t(status.directEnabled ? 'hub.directOff' : 'hub.directOn')}
+            </v-button>
+            <p className="hb-pref-card__desc">{t('hub.directHint')}</p>
+          </div>
+        )}
         {browserEnabled && status?.allowOfficial && status.officialWebUrl && (
           <div className="hb-pref-card__meta">
             {t('hub.browserAddress')} <span style={{ overflowWrap: 'anywhere' }}>{status.officialWebUrl}</span>

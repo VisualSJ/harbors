@@ -101,6 +101,7 @@ interface StoredNodesState {
   accessEnabled?: Record<'node' | 'device', boolean>
   inviteHosts?: Partial<Record<'node' | 'device', string>>
   allowOfficial?: boolean
+  directEnabled?: boolean
   pairWebBaseUrl?: string
   discovery: boolean
   port: number
@@ -1230,6 +1231,7 @@ export function createNodes(options: CreateNodesOptions) {
     }
   })
 
+  let directRevision = 0
   let browserE2ee: ReturnType<typeof createBrowserE2eeManager> | undefined
 
   function getBrowserE2ee(): ReturnType<typeof createBrowserE2eeManager> | undefined {
@@ -1237,6 +1239,10 @@ export function createNodes(options: CreateNodesOptions) {
     const bridge = options.getBrowserBridge?.()
     if (!options.devices || !bridge || !options.authz) return undefined
     browserE2ee = createBrowserE2eeManager({
+      directFactory: async events => (await import('./direct-host.js')).hostDirect(events),
+      allowDirect: hubId => hubId === OFFICIAL_HUB_ID && state.directEnabled === true &&
+        !!state.allowOfficial && accessAllowed('device') && connectors.get(hubId)?.url === OFFICIAL_HUB_URL &&
+        !!connectors.get(hubId)?.isOnline(),
       identity: ensureIdentity(),
       devices: options.devices,
       bridge,
@@ -2103,6 +2109,7 @@ export function createNodes(options: CreateNodesOptions) {
       hasLanSecret: Boolean(secrets.lanSecret),
       ...(embeddedLanHub && autoLanInvite ? { lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
       allowOfficial: Boolean(state.allowOfficial),
+      ...(resolveOfficialEndpoints().wsUrl === OFFICIAL_HUB_URL ? { directEnabled: !!state.directEnabled } : {}),
       officialUrl: officialEndpoints.wsUrl,
       officialCanonicalHubKey: canonicalHubKeyForHub(OFFICIAL_HUB_ID),
       officialWebUrl,
@@ -2266,6 +2273,28 @@ export function createNodes(options: CreateNodesOptions) {
             )
           }
         }
+        case 'setDirect': {
+          const revision = ++directRevision
+          if (input.enabled) {
+            if (!state.allowOfficial || resolveOfficialEndpoints().wsUrl !== OFFICIAL_HUB_URL) {
+              return err(createHarborError('CONFLICT','Official relay required'))
+            }
+            const audit = await recordManagedAudit({
+              actionClass: 'privilege_increase', category: 'hub', action: 'hub.direct.enable',
+              outcome: 'allowed', subject: 'local:admin', target: 'switch:directEnabled'
+            })
+            if ((audit && !audit.ok) || !state.allowOfficial || revision !== directRevision) return err(createHarborError('UNAVAILABLE','Direct access unavailable'))
+          }
+          const previous = state.directEnabled
+          state.directEnabled = input.enabled
+          if (!input.enabled) browserE2ee?.updateDirect(false)
+          try { saveState() } catch (error) {
+            if (input.enabled) state.directEnabled = previous
+            throw error
+          }
+          if (input.enabled) browserE2ee?.updateDirect(true)
+          return ok(buildHubStatus())
+        }
         case 'setOfficial': {
           if (input.enabled) {
             const auditRes = await recordManagedAudit({
@@ -2292,6 +2321,9 @@ export function createNodes(options: CreateNodesOptions) {
             return ok(buildHubStatus())
           }
           options.securityAudit?.markSwitchDisabled('allowOfficial')
+          directRevision++
+          state.directEnabled = false
+          browserE2ee?.updateDirect(false)
           state.allowOfficial = false
           autoOfficialInvite = undefined
           for (const [invId, inv] of [...invites]) {
@@ -3297,6 +3329,7 @@ export function createNodes(options: CreateNodesOptions) {
       state = stripSecretsForState({
         ...saved,
         allowOfficial: Boolean(saved.allowOfficial),
+        directEnabled: saved.directEnabled === true && !!saved.allowOfficial,
         upstreams: legacyUpstreams
       })
 

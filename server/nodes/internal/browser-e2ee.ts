@@ -4,6 +4,7 @@ import {
   encodeRelayRpc,
   unpackAttachment,
   encodeHistoryResponse,
+  DIRECT, createDirectPath, type DirectFactory,
   BINARY_RELAY,
   canonicalizeE2eeCapabilities,
   checkCompatChainRange,
@@ -138,6 +139,8 @@ export interface E2eeChannelNegotiation {
 }
 
 export interface BrowserE2eeManagerDeps {
+  readonly directFactory?: DirectFactory
+  readonly allowDirect?: (hubId: string) => boolean
   readonly identity: NodeIdentity
   readonly devices: HubDeviceStorePort
   readonly bridge: RemoteBrowserDispatcherBridge
@@ -189,6 +192,7 @@ interface PendingBrowserHandshake {
 }
 
 interface ActiveBrowserSession {
+  direct?: ReturnType<typeof createDirectPath>
   flush(): boolean
   sendWireBytes(bytes: Uint8Array): boolean
   readonly hubId: string
@@ -231,7 +235,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const keyOf = (hubId: string, deviceId: string, channelId: string) => `${hubId}:${deviceId}:${channelId}`
 
   const localVersion = deps.protocolVersion ?? COMPAT_PROTOCOL_VERSION
-  const localCapabilities = deps.capabilities ?? SERVER_CAPABILITIES
+  const localCapabilities = deps.capabilities ??
+    (deps.directFactory ? [...SERVER_CAPABILITIES, DIRECT] : SERVER_CAPABILITIES)
   const localMaxFrameBytes = Math.min(deps.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
   const compatSteps = deps.compatSteps ?? COMPAT_STEPS
 
@@ -316,13 +321,18 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         return false
       }
       if (!fitsRelayFrame(rawFrame.length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes, binary)) return false
+      if (session.direct) {
+        const sent = session.direct.send(e2ee.sealBytes(rawFrame))
+        if (!sent) session.destroy(true, 4002, 'Relay backpressure')
+        return sent
+      }
       const sealed = binary ? e2ee.sealBytes(rawFrame) : e2ee.seal(rawFrame)
       const sent = deps.sendRelay(hubId, deviceId, channelId, { kind: 'e2ee.frame', ...sealed })
       if (!sent) session.destroy(true, 4002, 'Relay backpressure')
       return sent
     }
 
-    const conn: BrowserVirtualConnection = {
+    const conn: BrowserVirtualConnection & Required<Pick<BrowserVirtualConnection, 'recheckAuthorization'>> = {
       id: connId,
       transport: 'ws',
       clientKind: 'remote',
@@ -399,6 +409,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       destroy(notifyRemote: boolean, code = 1000, reason = 'Closed', compatError?: ProtocolCompatError) {
         if (session.closed) return
         session.closed = true
+        session.direct?.stop(false)
         batch.clear()
         session.conn.trusted = false
         activeSessions.delete(mapKey)
@@ -416,6 +427,21 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       }
     }
 
+    if (binary && negotiation.effectiveCapabilities.includes(DIRECT) && deps.directFactory) {
+      session.direct = createDirectPath({
+        host: true, channel: e2ee, factory: deps.directFactory, maxBytes: negotiation.maxFrameBytes,
+        allowed: () => !session.closed && session.helloCompleted && !!deps.allowDirect?.(hubId) && !conn.recheckAuthorization(),
+        relay: packet => !session.closed && !conn.recheckAuthorization() &&
+          deps.sendRelay(hubId, deviceId, channelId, { kind: 'e2ee.frame', ...packet }),
+        fatal: () => session.destroy(true, 4002, 'Relay backpressure'),
+        receive(packet) {
+          const opened = e2ee.open(packet.seq, packet.data)
+          if (!opened.ok) return false
+          void processDecryptedBrowserFrame(session, opened.value).catch(() => session.destroy(true, 4002, 'Invalid direct frame'))
+          return true
+        }
+      })
+    }
     activeSessions.set(mapKey, session)
     return session
   }
@@ -592,6 +618,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
                 serverTimeMs: now()
               }
             })
+            if (session.conn.capabilities.includes(DIRECT)) session.direct?.start()
             continue
           }
 
@@ -728,6 +755,12 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   }
 
   return {
+    updateDirect(enabled: boolean) {
+      for (const s of activeSessions.values()) {
+        if (enabled && s.conn.capabilities.includes(DIRECT)) s.direct?.start()
+        else s.direct?.disable()
+      }
+    },
     handleRelay(
       hubId: string,
       fromId: string,
@@ -1162,11 +1195,13 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           session.destroy(true, 4002, 'Binary not negotiated')
           return true
         }
+        if (session.direct?.duplicate(payload.seq)) return true
         const opened = session.e2ee.open(payload.seq, payload.data)
         if (!opened.ok) {
           session.destroy(true, 4002, opened.error.message)
           return true
         }
+        if (session.direct?.control(opened.value)) return true
         void processDecryptedBrowserFrame(session, opened.value).catch((error) => {
           if (!session.closed) {
             session.destroy(

@@ -350,7 +350,7 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
       if (!rpc1.ok) throw new Error('rpc1 failed: ' + rpc1.error.message)
       const hub1 = await rpc1.value.call('hub.status', {})
       if (!hub1.ok) throw new Error('hub1 failed')
-      if (hub1.value.allowOfficial !== false || hub1.value.allowLan !== false) {
+      if (hub1.value.directEnabled !== false || hub1.value.allowOfficial !== false || hub1.value.allowLan !== false) {
         throw new Error('Unexpected default hub config on cold start: ' + JSON.stringify(hub1.value))
       }
 
@@ -443,7 +443,7 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
       })
       if (!rpc2.ok) throw new Error('rpc2 failed: ' + rpc2.error.message)
       const hub2 = await rpc2.value.call('hub.status', {})
-      if (!hub2.ok || hub2.value.allowOfficial !== false || hub2.value.allowLan !== false) {
+      if (!hub2.ok || hub2.value.directEnabled !== false || hub2.value.allowOfficial !== false || hub2.value.allowLan !== false) {
         throw new Error('Unexpected default hub config on restart: ' + JSON.stringify(hub2))
       }
       await rpc2.value.close()

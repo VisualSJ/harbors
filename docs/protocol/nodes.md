@@ -113,3 +113,24 @@
 - **任务启动**。目标主机按目标 Bot 默认权限启动。跨主机启动拒绝旧任务传入的权限覆盖，来源端须先在详情改用 Bot 默认权限。日历循环的任务派发携带可选 `automated: true`，目标端保留该标记用于会话分组和 Worker 审批超时。普通 Bot 委派不允许设置此标记。纯计算节点与账本节点遵循同一规则，目标无需启用任务扩展。
 - **去重与核实**。任务扩展预留 `reservedSessionId = sess_task_<taskUid>`。接收方按预留编号去重，不重复发送首条消息。来源端在发往纯计算节点前将执行授权 ID、目标 Bot 和带主机前缀的预留号持久写入本机 `task_meta`。响应丢失或重启后，同一意图只用 `delegate.status` 退避核实。明确的启动前拒绝（错误响应可选 `rejectedBeforeStart: true`）才记为派发失败。旧端无标记的错误按未知处理。
 - **状态兼容**。保留原 `status`，可选 `sessionState` 区分 `missing`（继续核实）、`archived`（关联已关闭会话）、`present`（按执行状态关联）。旧端单独返回 `failed` 不足以判断是否创建。预留号复用核对来源、父会话和 Bot，复用与带游标查询使用相同状态判定。
+
+## 官方中继的可选 WebRTC 数据通道
+
+### 浏览器到主机
+
+- 仅内置官方端点支持主机设置 `hub.manage {action:"setDirect",enabled:boolean}`。状态为可选 `hub.status.directEnabled`，缺失时隐藏入口。默认关闭，关闭官方中继会重置。沿用完整设备信任与管理审计。主机开关适用于该主机已授权的浏览器。
+- 仅专属 HTTPS 来源、同源 WSS、支持 WebRTC 的浏览器提议 `direct-data-v1`。E2EE 握手签名绑定设备、主机、通道和协商结果。须同时通过二进制中继协商、授权和 RPC hello。Relay 保持在线，继续认证、心跳、撤权、传递信令及接管数据。旧端没有完整交集，继续原路径。Hub 无需理解新信令。
+- 只在已协商的通道内使用密封明文前缀 0xff（普通帧长度最高字节不会取此值），后接 UTF-8 JSON，最多 4096 字节。主机发送 `{token,expires,sdp}`，浏览器原样回显 128 位随机 token 和毫秒截止时间并返回 answer。仅当前尝试、15 秒内的一次应答有效。关闭用 `{token,stop:true}`。信令不跨密钥、通道或重连复用。时钟偏差、失败或超时保留 Relay。
+- 主机使用被动 ICE Lite。显式禁用库默认 STUN、外部 ICE 服务器和 TCP 候选。浏览器不配置服务器，只进行与主机的 ICE 检查。两端按白名单重建单个 SCTP 描述，使用固定占位地址、ICE 凭据、角色与 SHA-256 DTLS 指纹。仅主机发送至多四个公网单播 UDP host 候选。排除私网、环回、链路本地、特殊用途地址、mDNS、相关地址及扩展。浏览器不回传候选，不 trickle，不输出 SDP 和 ICE 诊断。公网地址对通信双方可见。只在开启且有授权会话时惰性加载纯 JS 主机实现，Hub 包不依赖该库。
+- 有序可靠 DataChannel（协商 ID 0）传输原 E2EE 密文。每片为大端 uint32 序号、uint32 完整密文长度、最多 12 KiB 数据。长度 0 表示本通道已验收相应序号的 ACK。每方向只重组下一帧，使用原帧限额，最多缓存 128 个未确认帧及 1 MiB 密文。超过窗口、序号范围、发送缓冲阈值、1.8 秒无确认或断开时，停止直连并依序通过 Relay 重放未确认的同一份密文。接收方丢弃已直连接收的重复序号，继续使用原 E2EE 连续序列。ACK 不代表 RPC 已执行成功。
+- 同一会话中切换不重新执行业务请求。丢失 Relay、撤权或会话销毁会清理队列和通道，按原规则重新认证，不跨会话重试有副作用请求。路径失败后默认留在 Relay，重新连接或重新开启可再次协商。关闭开关再回退前端和守护端即可，无密钥或授权迁移。
+
+### 验证与主机互联评估
+
+构建完整包后，具有本机可达公网单播接口和 Chrome 的环境可设置 `PLAYWRIGHT_CORE` 指向本地 playwright-core，再运行 `node scripts/check-direct.mjs`。HTTP 和 WS 由测试拦截，使用临时身份、模拟 Hub 和内存附件处理器，Chrome、主机 E2EE 管理器与 DataChannel 为真实实现。检查 RPC 顺序、附件逐字节一致、直连期间中继业务量、上传中断及主动关闭。该实验不能预测公网速度。
+
+现有主机互联已经支持官方 Hub 的节点邀请与双向批准。公共路由仅向获准节点暴露目录，首条邀请与后续授权通道由 Hub 校验。`tryDialPairedPeersOnHub` 只对可信、可见、未撤权的节点按 ID 拨号。`peer-e2ee.ts` 需要独立的加密 hello，再应用 workbench、syncTasks 等权限。`selectOptimalRoute` 优先工作台能力与 LAN，之后按 RTT 和滞回择路。`tests/e2e/multi-hub-failover.test.ts` 覆盖模拟官方与 LAN 的故障切换。
+
+`tests/unit/contracts/wire/direct.test.ts` 用节点请求形状验证了密文分片与打开，可以在单条已授权 PeerRouteLink 内复用序列、分片和确认。双方都是守护端时需要额外的主动 ICE 角色、双向策略协商及路由销毁联动，不能把两端均设为被动 ICE Lite。还需单独验证跨路由权限变更、任务同步、终端流与撤权。当前节点能力列表不声明该扩展，没有新增主机间直连、官方路由或权限。
+
+本地还可执行 `node scripts/check-direct-peers.mjs`。该脚本在同机建立两个独立 Node WebRTC 端点，主动端只存在于脚本中。使用临时双向密钥和内存信令，断言仅 offer 与 answer 经过模拟中继，请求和 64 KiB 响应完整地经过真实 DataChannel。它验证传输可行性，不包含跨机 NAT、真实配对、持久授权或节点 RPC 调度。

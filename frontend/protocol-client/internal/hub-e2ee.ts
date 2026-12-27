@@ -1,4 +1,6 @@
+import { browserDirect } from './direct-browser.js'
 import {
+  DIRECT, createDirectPath, officialBrowserOrigin,
   BINARY_RELAY,
   OFFICIAL_HUB_NAME,
   relayHostNodeId,
@@ -1152,7 +1154,10 @@ export async function hubBrowserAccess(
     }
 
     const localVersion = compatOptions.protocolVersion ?? COMPAT_PROTOCOL_VERSION
-    const localCapabilities = compatOptions.capabilities ?? CLIENT_CAPABILITIES
+    const directCapable = typeof RTCPeerConnection !== 'undefined' &&
+      safeOriginKey() === officialBrowserOrigin(targetNodeId) && hubWsUrl === defaultHubWsUrl()
+    const localCapabilities = compatOptions.capabilities ??
+      (directCapable ? [...CLIENT_CAPABILITIES, DIRECT] : CLIENT_CAPABILITIES)
     const compatSteps = compatOptions.compatSteps ?? COMPAT_STEPS
     const relayCapabilityRequirements =
       { ...compatOptions.relayCapabilityRequirements, ...CAPABILITY_RELAY_REQUIREMENTS }
@@ -1705,6 +1710,36 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     session.adopted = true
     const { ws, e2ee, targetNodeId, channelId } = session
     const binary = session.effectiveCapabilities.includes(BINARY_RELAY)
+    const direct = binary && session.effectiveCapabilities.includes(DIRECT) &&
+      safeOriginKey() === officialBrowserOrigin(targetNodeId) && session.hubWsUrl === defaultHubWsUrl() && typeof RTCPeerConnection !== 'undefined'
+      ? createDirectPath({
+          host: false, channel: e2ee, factory: browserDirect, maxBytes: session.maxFrameBytes,
+          allowed: () => !session.closed && readyState === 1 && ws.readyState === WebSocket.OPEN,
+          relay(packet) {
+            if (session.closed || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) return false
+            try {
+              ws.send(encodeBinaryRelay(targetNodeId, channelId, { kind: 'e2ee.frame', ...packet }))
+              return true
+            } catch { return false }
+          },
+          fatal() {
+            if (session.closed) return
+            virtualSocket.close(4002, 'Relay write failed')
+            virtualSocket.onclose?.({ code: 4002, reason: 'Relay write failed' })
+          },
+          receive(packet) {
+            const opened = e2ee.open(packet.seq, packet.data)
+            if (!opened.ok) return false
+            try {
+              const data = transformIncomingControlFrames(opened.value, session.localVersion, session.wireVersion, session.compatSteps)
+              virtualSocket.onmessage?.({data})
+            } catch {
+              virtualSocket.close(4002, 'Invalid direct frame')
+              virtualSocket.onclose?.({ code: 4002, reason: 'Invalid direct frame' })
+            }
+            return true
+          }
+        }) : undefined
     let pingSeq = 1
     let missedPongs = 0
     let lastTickMs = Date.now()
@@ -1728,6 +1763,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
 
     const stopHeartbeat = () => {
+      if (session.closed || readyState === 3) direct?.stop(false)
       if (pingTimer !== undefined) {
         clearInterval(pingTimer)
         pingTimer = undefined
@@ -1832,7 +1868,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       }
       if (ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) throw new RangeError('Relay backpressure')
       try {
-        if (binary) {
+        if (direct) {
+          if (!direct.send(e2ee.sealBytes(outboundBytes))) throw Error('Relay write failed')
+        } else if (binary) {
           ws.send(encodeBinaryRelay(targetNodeId, channelId, { kind: 'e2ee.frame', ...e2ee.sealBytes(outboundBytes) }))
         } else {
           ws.send(JSON.stringify({
@@ -1924,6 +1962,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         resolveProbes(true)
         const payload = msg.payload
         if (payload.kind === 'e2ee.frame') {
+          if (direct?.duplicate(payload.seq)) return
           const opened = e2ee.open(payload.seq, payload.data)
           if (!opened.ok) {
             readyState = 3
@@ -1939,6 +1978,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
             virtualSocket.onclose?.({ code: 4002, reason: opened.error.message })
             return
           }
+          if (direct?.control(opened.value)) return
           let inboundBytes: Uint8Array
           try {
             inboundBytes = transformIncomingControlFrames(
