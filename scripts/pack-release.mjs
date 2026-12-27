@@ -198,7 +198,14 @@ function writeSha256Sums(outDir) {
     }
     const bytes = readFileSync(join(outDir, entry))
     const digest = createHash('sha256').update(bytes).digest('hex')
-    files.push(`${digest}  ${entry}`)
+    const line = `${digest}  ${entry}`
+    if (entry === 'harbor-bootstrap.tar.gz') {
+      // A gateway or host build must not bless a changed bootstrap archive.
+      const prior = readFileSync(join(outDir, 'SHA256SUMS'), 'utf8')
+        .split('\n').filter(row => row.endsWith('  ' + entry))
+      if (prior.length !== 1 || prior[0] !== line) throw Error('Bootstrap checksum mismatch')
+    }
+    files.push(line)
   }
   writeFileSync(join(outDir, 'SHA256SUMS'), files.join('\n') + '\n', 'utf8')
 }
