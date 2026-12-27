@@ -1,4 +1,3 @@
-import { CHAT_ATTACHMENT_LIMITS, randomUuid, resourceHost } from '@harbor/contracts'
 import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import {
   consumeLastHubCompatError,
@@ -12,6 +11,13 @@ import {
 } from './hub-e2ee.js'
 import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
 import {
+  attachmentMethod,
+  encodeRelayRpc,
+  unpackAttachment,
+  decodeHistoryResponse,
+  CHAT_ATTACHMENT_LIMITS,
+  randomUuid,
+  resourceHost,
   checkCompatChainRange,
   CLIENT_CAPABILITIES, validateHelloResult, requiredRpcCapability, intersectCapabilities,
   COMPAT_PROTOCOL_TAG,
@@ -32,7 +38,6 @@ import {
   decodeJsonPayload,
   decodePtyDataPayload,
   encodeFrame,
-  encodeJsonFrame,
   encodePtyFencedWritePayload,
   encodePtyFlowPayload,
   encodePtyWritePayload,
@@ -169,6 +174,7 @@ export interface RpcCallOptions {
 }
 
 interface PendingRpc {
+  method: unknown
   finish(result: Result<unknown>, lost?: boolean, responseTrace?: TraceContext): void
 }
 
@@ -621,7 +627,8 @@ export class HarborProtocolClient {
         const localBuildId = normalizeBuildId(this.config.localBuildId) ?? readLocalBuildId()
         const sameOriginDeployment = isSameOriginDeploymentWs(this.config.wsUrl, hubMode)
         const offered = ws.negotiated
-          ? intersectCapabilities(CLIENT_CAPABILITIES, ws.negotiated.capabilities)
+          ? intersectCapabilities(CLIENT_CAPABILITIES, ws.negotiated.capabilities).filter(cap =>
+            ws.negotiated?.wireVersion === this.localVersion || (cap !== 'attachment-bytes-v1' && cap !== 'history-keys-v1'))
           : [...CLIENT_CAPABILITIES]
         void this.sendRpcInternal<Record<string, unknown>>(
           RPC_METHOD.HELLO,
@@ -867,7 +874,7 @@ export class HarborProtocolClient {
           const bytes = new Uint8Array(await file.slice(offset,offset+chunk).arrayBuffer())
           options?.signal?.throwIfAborted()
           const reply = await this.call<ChatAttachmentMeta | null>('attachment.upload', {
-            sessionId, id, offset, data:ptyBase64(bytes), final:offset+chunk >= file.size,
+            sessionId, id, offset, data: this.hubModeActive && this.capabilities.includes('attachment-bytes-v1') ? bytes : ptyBase64(bytes), final:offset+chunk >= file.size,
             name:file.name, mimeType:file.type
           }, undefined, {signal:options?.signal})
           if (!reply.ok) return reply
@@ -899,11 +906,11 @@ export class HarborProtocolClient {
         let offset = 0
         while (offset < CHAT_ATTACHMENT_LIMITS.file) {
           options?.signal?.throwIfAborted()
-          const reply = await this.call<{meta:ChatAttachmentMeta;data:string}>('attachment.read',
+          const reply = await this.call<{meta:ChatAttachmentMeta;data:string | Uint8Array}>('attachment.read',
             {sessionId,id:attachmentId,offset},undefined,{signal:options?.signal})
           if (!reply.ok) return reply
           const {meta,data} = reply.value
-          const bytes = Uint8Array.from(atob(data), c=>c.charCodeAt(0))
+          const bytes = typeof data === 'string' ? Uint8Array.from(atob(data), c=>c.charCodeAt(0)) : new Uint8Array(data)
           if (!bytes.length || meta.id!==attachmentId || meta.size>CHAT_ATTACHMENT_LIMITS.file) throw Error()
           chunks.push(bytes)
           offset += bytes.length
@@ -1149,7 +1156,8 @@ export class HarborProtocolClient {
     }
     let encoded
     try {
-      encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, wirePayload)
+      encoded = encodeRelayRpc(wirePayload, false, this.hubModeActive &&
+        this.capabilities.includes('attachment-bytes-v1') && attachmentMethod(request) === 'attachment.upload')
     } catch {
       return reject(createHarborError('INVALID_ARGUMENT', 'RPC request is not serializable'))
     }
@@ -1171,7 +1179,7 @@ export class HarborProtocolClient {
       }
       const abort = () => finish(err(createHarborError('CANCELLED', 'Read cancelled')))
       const timer = setTimeout(() => finish(err(createHarborError('TIMEOUT', `RPC ${method} timed out`)), true), timeoutMs)
-      this.pending.set(id, { finish })
+      this.pending.set(id, { finish, method: attachmentMethod(request) })
       cancel?.addEventListener('abort', abort, { once: true })
       if (cancel?.aborted) return abort()
 
@@ -1213,6 +1221,25 @@ export class HarborProtocolClient {
     for (const frame of decoded.value) {
       if (this.socket !== source) break
       switch (frame.kind) {
+        case FRAME_KIND.ATTACHMENT_RES:
+        case FRAME_KIND.HISTORY_KEYS: {
+          const attachment = frame.kind === FRAME_KIND.ATTACHMENT_RES
+          try {
+            if (!this.hubModeActive || !this.capabilities.includes(attachment ? 'attachment-bytes-v1' : 'history-keys-v1')) throw Error()
+            const response = (attachment ? unpackAttachment(frame.payload, true, true)
+              : decodeHistoryResponse(frame.payload, source.negotiated?.maxFrameBytes ?? 0)) as unknown as RpcResponse
+            const pending = this.pending.get(response.id)
+            if (!pending) break
+            if (attachment ? pending.method !== 'attachment.read' :
+                pending.method !== RPC_METHOD.AGENT_HISTORY && pending.method !== RPC_METHOD.AGENT_SUBSCRIBE) throw Error()
+            pending.finish(ok(response.result), false, response.trace)
+          } catch {
+            this.closeSocket(false, createHarborError('INVALID_ARGUMENT', 'Invalid compact response'))
+            this.updateSnapshot({ state: 'error', wsUrl: this.config.wsUrl, error: 'Invalid compact response', serverInfo: null })
+            return
+          }
+          break
+        }
         case FRAME_KIND.CTRL_RPC_RES: {
           const parsed = decodeJsonPayload<unknown>(frame.payload)
           if (!parsed.ok || !parsed.value) continue

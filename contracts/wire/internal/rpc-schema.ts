@@ -9,8 +9,12 @@ export const PROTOCOL_VERSION = COMPAT_PROTOCOL_VERSION
 export const WORKBENCH_MANAGEMENT = 'workbench-management-v1'
 export const CLIENT_CAPABILITIES = [
   WORKBENCH_MANAGEMENT,
+  'binary-relay-v1',
+  'attachment-bytes-v1',
   'binary-frames',
   'agent-events-v1',
+  'history-keys-v1',
+  'delta-batch-v1',
   'agent-usage-v1',
   'fenced-write',
   'chat-attachments'
@@ -22,7 +26,10 @@ export const SERVER_CAPABILITIES = CLIENT_CAPABILITIES
 
 export const NODE_CAPABILITIES = [
   WORKBENCH_MANAGEMENT,
+  'binary-relay-v1',
+  'attachment-bytes-v1',
   'workbench',
+  'delta-batch-v1',
   'agent-usage-v1',
   'terminal-control',
   'chat-attachments',
@@ -31,6 +38,7 @@ export const NODE_CAPABILITIES = [
 
 export const HUB_CAPABILITIES = [
   'e2ee-relay',
+  'binary-relay-v1',
   'directory-query',
   'policy-sync'
 ] as const

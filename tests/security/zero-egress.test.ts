@@ -14,6 +14,9 @@ import { runWorkbench } from '../../cli/cmd-daemon/internal/workbench.js'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
 import { AgentAdaptersPage } from '../../frontend/feature-agent/internal/AgentAdaptersPage.js'
 import {
+  BINARY_RELAY,
+  decodeBinaryRelay,
+  encodeBinaryRelay,
   CLIENT_CAPABILITIES,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
@@ -142,8 +145,8 @@ async function openE2eeBrowserClient(input: {
   let e2ee: ReturnType<typeof createE2eeChannel> | undefined
   let sasCode = ''
 
-  ws.on('message', (raw: Buffer) => {
-    const msg = JSON.parse(raw.toString('utf8')) as HubServerMessage
+  ws.on('message', (raw: Buffer, binary) => {
+    const msg = binary ? decodeBinaryRelay(raw, true, 4194304) : JSON.parse(raw.toString('utf8')) as HubServerMessage
     if (msg.type === 'hub.challenge') {
       ws.send(
         JSON.stringify({
@@ -187,6 +190,7 @@ async function openE2eeBrowserClient(input: {
     if (msg.type === 'hub.relay' && msg.fromId === input.targetNodeId && msg.channelId === channelId) {
       const p = msg.payload
       if (p.kind === 'e2ee.resp') {
+        expect(p.capabilities).toContain(BINARY_RELAY)
         expect(nodeIdFromPublicKey(p.responderPublicKey)).toBe(input.targetNodeId)
         const transcriptHash = computeE2eeTranscriptHash({
           version: 2,
@@ -236,6 +240,7 @@ async function openE2eeBrowserClient(input: {
         return
       }
       if (p.kind === 'e2ee.frame' && e2ee) {
+        expect(binary).toBe(true)
         const plain = unwrap(e2ee.open(p.seq, p.data))
         for (const frame of unwrap(decoder.push(plain))) {
           if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
@@ -257,15 +262,7 @@ async function openE2eeBrowserClient(input: {
     const id = String(++rpcSeq)
     const waitReply = once(replies, id, { signal: AbortSignal.timeout(5000) })
     const frameBytes = unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, { id, method, params }))
-    const sealed = e2ee.seal(frameBytes)
-    ws.send(
-      JSON.stringify({
-        type: 'hub.relay',
-        toId: input.targetNodeId,
-        channelId,
-        payload: { kind: 'e2ee.frame', seq: sealed.seq, data: sealed.data }
-      })
-    )
+    ws.send(encodeBinaryRelay(input.targetNodeId, channelId, { kind: 'e2ee.frame', ...e2ee.sealBytes(frameBytes) }))
     return (await waitReply)[0]
   }
 

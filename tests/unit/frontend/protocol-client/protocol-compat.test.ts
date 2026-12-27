@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  decodeBinaryRelay,
+  encodeBinaryRelay,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   HUB_CAPABILITIES,
@@ -283,6 +285,11 @@ describe('frontend protocol-client compat & buildId behavior', () => {
 
       const receivedOnHost: Array<{ method: string; params: unknown }> = []
       const storedV2Item = { label: 'init', priority: 'high' }
+      const history = Array.from({ length: 96 }, (_, seq) => ({
+        seq, timestampMs: 10000 + seq, sessionId: 's', workspaceId: 'w',
+        event: { type: 'message.delta', turnId: 't', messageId: 'm', role: 'assistant', delta: 'x' }
+      }))
+      const chunks: Uint8Array[] = []
       let hostConn: BrowserVirtualConnection | undefined
       let browserWsRef: BridgeHubWs | undefined
 
@@ -316,7 +323,18 @@ describe('frontend protocol-client compat & buildId behavior', () => {
             hostConn = conn
           },
           onDisconnect() {},
+          transferAttachment(_id, method, params, native) {
+            expect(native).toBe(true)
+            const meta = { id: 'file', size: 4, name: 'a.txt', mimeType: 'text/plain' }
+            if (method === 'attachment.upload') {
+              expect(params.data).toBeInstanceOf(Uint8Array)
+              chunks.push(params.data as Uint8Array)
+              return meta
+            }
+            return { meta, data: chunks[0] }
+          },
           async onRpcRequest(_conn, req) {
+            if (req.method === RPC_METHOD.AGENT_HISTORY) return { id: req.id, result: { events: history } }
             receivedOnHost.push({ method: req.method, params: req.params })
             if (req.method === 'item.update') {
               const p = req.params as Record<string, unknown>
@@ -340,7 +358,9 @@ describe('frontend protocol-client compat & buildId behavior', () => {
         sendRelay(_h, toId, channelId, payload: HubEnvelopePayload) {
           queueMicrotask(() => {
             browserWsRef?.onmessage?.({
-              data: JSON.stringify({
+              data: payload.kind === 'e2ee.frame' && typeof payload.data !== 'string'
+                ? encodeBinaryRelay(toId, channelId, { ...payload, data: payload.data }, hostId).buffer
+                : JSON.stringify({
                 type: 'hub.relay',
                 fromId: hostId,
                 toId,
@@ -384,8 +404,8 @@ describe('frontend protocol-client compat & buildId behavior', () => {
           })
         }
 
-        send(raw: string) {
-          const msg = JSON.parse(raw) as Record<string, unknown>
+        send(raw: string | Uint8Array) {
+          const msg = (typeof raw === 'string' ? JSON.parse(raw) : decodeBinaryRelay(raw, false, 4194304)) as Record<string, unknown>
           if (msg.type === 'hub.auth_client') {
             queueMicrotask(() => {
               this.onmessage?.({
@@ -458,6 +478,20 @@ describe('frontend protocol-client compat & buildId behavior', () => {
             : { kind: 'notice', payload: { summary: 'evt-renamed' } }) as never
         )
         await vi.waitFor(() => expect(events.length).toBeGreaterThan(0), { timeout: 2000 })
+        if (config.browserVersion === 1 && config.hostVersion === 1) {
+          const uploaded = await client.uploadChatAttachment('s', new File(['test'], 'a.txt', { type: 'text/plain' }))
+          expect(uploaded.ok).toBe(true)
+          const read = await client.fetchChatAttachment('s', 'file')
+          expect(read.ok && await read.value.blob.text()).toBe('test')
+          const page = await client.call(RPC_METHOD.AGENT_HISTORY, { sessionId: 's' })
+          expect(page.ok && page.value).toEqual({ events: history })
+          for (const payload of history.slice(0, 5)) hostConn?.sendEvent({ kind: 'agent', payload } as never)
+          const end = { kind: 'agent.historyGap', payload: { sessionId: 's', seq: 5 } }
+          hostConn?.sendEvent(end as never)
+          await vi.waitFor(() => expect(events.slice(1)).toEqual([
+            ...history.slice(0, 5).map(payload => ({ kind: 'agent', payload })), end
+          ]))
+        }
         return {
           connected,
           rpcRes,

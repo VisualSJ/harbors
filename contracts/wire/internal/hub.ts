@@ -94,7 +94,7 @@ export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
     .strict()
 ])
 
-export type HubEnvelopePayload = z.infer<typeof HubEnvelopePayloadSchema>
+export type HubEnvelopePayload = z.infer<typeof HubEnvelopePayloadSchema> | BinaryPayload
 
 export const HubClientMessageSchema = z.discriminatedUnion('type', [
   z
@@ -443,11 +443,42 @@ export function matchesHubWelcome(
 
 /** Size the forwarded envelope before seal() consumes a sequence number.
  * IDs are ASCII, both endpoint identities are 64 hex characters. */
-export function fitsRelayFrame(bytes: number, channelId: string, seq: number, limit: number): boolean {
+export function fitsRelayFrame(bytes: number, channelId: string, seq: number, limit: number, binary = false): boolean {
+  if (binary) return 140 + channelId.length + bytes + 16 <= Math.min(limit, MAX_HUB_FRAME_BYTES)
   const id = '0'.repeat(64)
   const overhead = JSON.stringify({
     type: 'hub.relay', fromId: id, toId: id, channelId,
     payload: { kind: 'e2ee.frame', seq, data: '' }
   }).length
   return overhead + 4 * Math.ceil((bytes + 16) / 3) <= limit
+}
+
+export const BINARY_RELAY = 'binary-relay-v1'
+type BinaryPayload = { kind: 'e2ee.frame'; seq: number; data: Uint8Array }
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+/** H R 1, channel length, big endian sequence, hex destination, optional Hub-stamped source, channel, ciphertext. */
+export function encodeBinaryRelay(toId: string, channelId: string, payload: BinaryPayload, fromId?: string): Uint8Array<ArrayBuffer> {
+  const ids = toId + (fromId ?? '') + channelId
+  const out = new Uint8Array(12 + ids.length + payload.data.length)
+  out.set([72, 82, 1, channelId.length])
+  new DataView(out.buffer).setBigUint64(4, BigInt(payload.seq))
+  out.set(encoder.encode(ids), 12)
+  out.set(payload.data, 12 + ids.length)
+  return out
+}
+
+export function decodeBinaryRelay(bytes: Uint8Array, forwarded: boolean, limit: number) {
+  const start = forwarded ? 140 : 76
+  const end = start + (bytes[3] ?? 0)
+  if (bytes.length > Math.min(limit, MAX_HUB_FRAME_BYTES) || bytes.length < end + 16 ||
+      bytes[0] !== 72 || bytes[1] !== 82 || bytes[2] !== 1) throw Error('Invalid binary relay')
+  const seq = Number(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(4))
+  if (!Number.isSafeInteger(seq) || seq < 1) throw Error('Invalid relay sequence')
+  const toId = hex64.parse(decoder.decode(bytes.subarray(12, 76)))
+  const fromId = forwarded ? hex64.parse(decoder.decode(bytes.subarray(76, start))) : ''
+  const channelId = safeId.parse(decoder.decode(bytes.subarray(start, end)))
+  return { type: 'hub.relay' as const, fromId, toId, channelId,
+    payload: { kind: 'e2ee.frame' as const, seq, data: bytes.subarray(end) } }
 }

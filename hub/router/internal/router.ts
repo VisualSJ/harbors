@@ -1,4 +1,6 @@
 import {
+  BINARY_RELAY,
+  encodeBinaryRelay,
   COMPAT_PROTOCOL_VERSION,
   createProtocolCompatError,
   MAX_HUB_FRAME_BYTES,
@@ -17,7 +19,7 @@ export interface HubRouteNegotiation {
 
 export interface HubSocketPeer {
   readonly connectionId: string
-  send(message: HubServerMessage): void
+  send(message: HubServerMessage, encoded?: string | Uint8Array): void
   close(code?: number, reason?: string): void
 }
 
@@ -165,9 +167,11 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
     senderNeg: HubRouteNegotiation,
     targetNeg: HubRouteNegotiation,
     channelId: string,
-    rawByteLength: number | undefined
+    rawByteLength: number | undefined,
+    binary: boolean
   ): boolean {
-    if (!senderNeg.effectiveCapabilities.includes('e2ee-relay') ||
+    if ((binary && (!senderNeg.effectiveCapabilities.includes(BINARY_RELAY) || !targetNeg.effectiveCapabilities.includes(BINARY_RELAY))) ||
+        !senderNeg.effectiveCapabilities.includes('e2ee-relay') ||
         !targetNeg.effectiveCapabilities.includes('e2ee-relay')) {
       senderPeer.send({
         type: 'hub.error', code: 'CAPABILITY_PATH_UNSUPPORTED', message: 'Relay not negotiated on both connections',
@@ -301,7 +305,11 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
       const fromId = senderNode?.nodeId ?? clientsByConn.get(fromConnectionId)?.clientId
       if (!fromId) return
       // Forwarding adds fromId. Check both serialized envelopes, including their JSON overhead.
-      const forwarded = JSON.stringify({ type: 'hub.relay', fromId, toId, channelId, payload })
+      const message = { type: 'hub.relay' as const, fromId, toId, channelId, payload }
+      const forwarded = payload.kind === 'e2ee.frame' && typeof payload.data !== 'string'
+        ? encodeBinaryRelay(toId, channelId, { ...payload, data: payload.data }, fromId)
+        : JSON.stringify(message)
+      const binary = typeof forwarded !== 'string'
       rawByteLength = Math.max(rawByteLength ?? 0, Buffer.byteLength(forwarded))
       if (senderNode) {
         const directKey = clientChannelKey(senderNode.nodeId, toId, channelId)
@@ -309,16 +317,10 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
         if (targetClientConnId) {
           const targetClient = clientsByConn.get(targetClientConnId)
           if (targetClient && targetClient.clientId === toId) {
-            if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, targetClient.negotiation, channelId, rawByteLength)) {
+            if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, targetClient.negotiation, channelId, rawByteLength, binary)) {
               return
             }
-            targetClient.peer.send({
-              type: 'hub.relay',
-              fromId: senderNode.nodeId,
-              toId,
-              channelId,
-              payload
-            })
+            targetClient.peer.send(message, forwarded)
             if (payload.kind === 'e2ee.close') {
               channelToClientConn.delete(directKey)
               if (
@@ -339,17 +341,11 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           let delivered = false
           for (const client of clientGroup) {
             if (client.targetNodeId !== senderNode.nodeId) continue
-            if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, client.negotiation, channelId, rawByteLength)) {
+            if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, client.negotiation, channelId, rawByteLength, binary)) {
               delivered = true
               continue
             }
-            client.peer.send({
-              type: 'hub.relay',
-              fromId: senderNode.nodeId,
-              toId,
-              channelId,
-              payload
-            })
+            client.peer.send(message, forwarded)
             delivered = true
             if (
               payload.kind === 'e2ee.close' &&
@@ -382,7 +378,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           })
           return
         }
-        if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, targetNode.negotiation, channelId, rawByteLength)) {
+        if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, targetNode.negotiation, channelId, rawByteLength, binary)) {
           return
         }
         if (payload.kind === 'e2ee.init') {
@@ -390,13 +386,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
         } else if (payload.kind === 'e2ee.close') {
           authorizedNodePairChannels.delete(pairChannelKey)
         }
-        targetNode.peer.send({
-          type: 'hub.relay',
-          fromId: senderNode.nodeId,
-          toId,
-          channelId,
-          payload
-        })
+        targetNode.peer.send(message, forwarded)
         return
       }
 
@@ -419,20 +409,14 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           })
           return
         }
-        if (!checkRelayFrameLimit(senderClient.peer, senderClient.negotiation, targetNode.negotiation, channelId, rawByteLength)) {
+        if (!checkRelayFrameLimit(senderClient.peer, senderClient.negotiation, targetNode.negotiation, channelId, rawByteLength, binary)) {
           return
         }
         channelToClientConn.set(
           clientChannelKey(targetNode.nodeId, senderClient.clientId, channelId),
           senderClient.connectionId
         )
-        targetNode.peer.send({
-          type: 'hub.relay',
-          fromId: senderClient.clientId,
-          toId,
-          channelId,
-          payload
-        })
+        targetNode.peer.send(message, forwarded)
       }
     },
 

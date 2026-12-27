@@ -22,7 +22,8 @@ export function transferAttachmentChunk(
   attachments: ChatAttachmentStore,
   uploads: Map<string, AttachmentUploadState>,
   method: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  native = false
 ) {
   const { sessionId, id, offset, data, name, mimeType } = params
   if (
@@ -37,16 +38,21 @@ export function transferAttachmentChunk(
   if (method === 'attachment.read') {
     const file = attachments.read(sessionId, id)
     if (!file || offset >= file.bytes.length) throw Error()
-    return { meta: file.meta, data: file.bytes.subarray(offset, offset + 256 * 1024).toString('base64') }
+    const bytes = file.bytes.subarray(offset, offset + 256 * 1024)
+    return { meta: file.meta, data: native ? bytes : bytes.toString('base64') }
   }
-  if (!attachments.isActive(sessionId) || typeof data !== 'string' || !data || data.length > 360000)
+  if (!attachments.isActive(sessionId)) throw Error()
+  if (typeof data === 'string') {
+    if (!data || data.length > 360000) throw Error()
+  } else if (!native || !(data instanceof Uint8Array) || !data.length || data.length > 256 * 1024) {
     throw Error()
+  }
   for (const [key, item] of uploads) if (Date.now() - item.updated > 60000) uploads.delete(key)
   if (offset === 0 && uploads.size < 8)
     uploads.set(id, { sessionId, chunks: [], size: 0, updated: Date.now() })
   const item = uploads.get(id)
   if (!item || item.sessionId !== sessionId || item.size !== offset) throw Error()
-  const chunk = Buffer.from(data, 'base64')
+  const chunk = typeof data === 'string' ? Buffer.from(data, 'base64') : Buffer.from(data)
   if (!chunk.length || chunk.length + offset > CHAT_ATTACHMENT_LIMITS.file || item.chunks.length >= 128) {
     uploads.delete(id)
     throw Error()
