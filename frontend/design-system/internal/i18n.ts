@@ -276,6 +276,9 @@ export const EN_MESSAGES = {
   'lan.expired': 'This request expired. Request access again.',
   'lan.stopped': 'LAN access is off. Once enabled, open the address shown on your computer.',
   'lan.ended': 'This browser no longer has access. Request access again to reconnect.',
+  'lan.identityUnavailable': 'Cannot securely load or save this browser’s device key. Pairing is paused. Allow site storage or update your browser, then reload. Do not clear site data.',
+  'hub.currentBrowser': 'This browser',
+  'hub.lastSeen': 'Last access: {time}',
   'lan.unavailable': 'Could not verify access. Check your network and LAN access on the computer. Retrying…',
   'lan.reconnecting': 'Reconnecting to the computer…',
 
@@ -1605,6 +1608,9 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'lan.expired': '本次申请已过期，请重新申请。',
   'lan.stopped': '电脑已关闭局域网访问。重新开启后，请用手机打开电脑上显示的地址。',
   'lan.ended': '此浏览器的授权已失效。如需重新连接，请再次申请。',
+  'lan.identityUnavailable': '无法安全读取或保存此浏览器的设备密钥，已暂停配对。请允许网站存储或升级浏览器后刷新。请勿清除网站数据。',
+  'hub.currentBrowser': '当前浏览器',
+  'hub.lastSeen': '最近访问：{time}',
   'lan.unavailable': '暂时无法验证授权，正在重试。请检查网络和电脑的局域网访问设置。',
   'lan.reconnecting': '正在重新连接电脑…',
 

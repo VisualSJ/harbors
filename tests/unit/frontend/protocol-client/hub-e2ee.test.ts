@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   parsePairUrl,
   decodeBinaryRelay,
@@ -28,6 +29,10 @@ import {
   type RpcRequest
 } from '@harbor/contracts'
 import { getOrCreateBrowserDeviceSigner, buildLocalImagePreviewUrl, consumePairFragmentFromLocation, createProtocolClient, fetchLocalImageBlobUrl, isHubClient, isLanClient, listStoredHubTargets, readInitialConnectionConfig, readStoredHubTarget, removeStoredHubTarget, requestHubHostPicker, resetHubClientMemoryForTests, resolveHubEndpointConfig, saveStoredHubTarget, selectHubTarget } from '../../../../frontend/protocol-client/index.js'
+
+beforeEach(() => {
+  vi.stubGlobal('indexedDB', new IDBFactory())
+})
 
 afterEach(() => {
   resetHubClientMemoryForTests()
@@ -475,6 +480,7 @@ it('binds invitations, cached targets and browser identities to a single officia
   saveStoredHubTarget({ nodeId: a, hubWsUrl: 'wss://' + loc.host + '/ws', pairedAtMs: 1 })
   saveStoredHubTarget({ nodeId: b, hubWsUrl: 'wss://' + loc.host + '/ws', pairedAtMs: 2 })
   expect(listStoredHubTargets().map(t => t.nodeId)).toEqual([a])
+  vi.stubGlobal('indexedDB', new IDBFactory())
   loc.href = officialBrowserOrigin(b)
   expect(listStoredHubTargets()).toEqual([])
   expect(consumePairFragmentFromLocation()).toBeNull()

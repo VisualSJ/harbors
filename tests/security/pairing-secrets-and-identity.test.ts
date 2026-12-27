@@ -1,3 +1,4 @@
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
 import {
   chmodSync,
   existsSync,
@@ -1025,46 +1026,25 @@ describe('M4 secrets.json split storage, migration, and credential hygiene', () 
 
 describe('M4 Browser WebCrypto non-extractable identity & same-origin PKCS#8 migration', () => {
   function installFakeIdb() {
-    const store = new Map<string, unknown>()
-    const fakeIdb = {
-      open: () => {
-        const req: Record<string, unknown> = {}
-        queueMicrotask(() => {
-          const db = {
-            objectStoreNames: { contains: () => true },
-            createObjectStore: () => ({}),
-            close: () => {},
-            transaction: () => {
-              const tx: Record<string, unknown> = {}
-              return Object.assign(tx, {
-                objectStore: () => ({
-                  get: (k: string) => {
-                    const r: Record<string, unknown> = {}
-                    queueMicrotask(() => {
-                      r.result = store.get(k)
-                      ;(r.onsuccess as (() => void) | undefined)?.()
-                    })
-                    return r
-                  },
-                  put: (v: unknown, k: string) => {
-                    store.set(k, v)
-                    queueMicrotask(() => {
-                      ;(tx.oncomplete as (() => void) | undefined)?.()
-                    })
-                  }
-                })
-              })
-            }
-          }
-          req.result = db
-          ;(req.onupgradeneeded as (() => void) | undefined)?.()
-          ;(req.onsuccess as (() => void) | undefined)?.()
-        })
-        return req
-      }
+    const factory = new IDBFactory()
+    vi.stubGlobal('indexedDB', factory)
+    return async () => {
+      const req = factory.open('harbor-hub-identity-v1')
+      return new Promise<IDBDatabase>((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+      })
     }
-    vi.stubGlobal('indexedDB', fakeIdb)
-    return store
+  }
+
+  async function storedIdentity(open: () => Promise<IDBDatabase>) {
+    const db = await open()
+    const req = db.transaction('keys').objectStore('keys').get('device-identity-v1')
+    db.close()
+    return new Promise<{ privateKey: CryptoKey; deviceId: string; wrapped?: unknown }>((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error)
+    })
   }
 
   it('generates non-extractable CryptoKey in secure context and migrates legacy localStorage via PKCS#8 preserving deviceId', async () => {
@@ -1091,7 +1071,7 @@ describe('M4 Browser WebCrypto non-extractable identity & same-origin PKCS#8 mig
     expect(localData.has('harbor.hub.deviceIdentity.v1')).toBe(false)
 
     // Verify stored CryptoKey is strictly non-extractable!
-    const stored = idbStore.get('device-identity-v1') as { privateKey: CryptoKey }
+    const stored = await storedIdentity(idbStore)
     expect(stored.privateKey.extractable).toBe(false)
     await expect(globalThis.crypto.subtle.exportKey('pkcs8', stored.privateKey)).rejects.toThrow()
 
@@ -1115,12 +1095,83 @@ describe('M4 Browser WebCrypto non-extractable identity & same-origin PKCS#8 mig
 
     // Fresh generation path also produces non-extractable CryptoKey
     resetHubClientMemoryForTests()
-    idbStore.clear()
+    const freshDb = installFakeIdb()
     const fresh = await getOrCreateBrowserDeviceSigner()
     expect(fresh.storage).toBe('webcrypto-idb')
     expect(fresh.migratedFromLocalStorage).toBeUndefined()
-    const freshStored = idbStore.get('device-identity-v1') as { privateKey: CryptoKey }
+    const freshStored = await storedIdentity(freshDb)
     expect(freshStored.privateKey.extractable).toBe(false)
+  })
+
+  function secureBrowser() {
+    vi.stubGlobal('location', new URL('https://shared.example.test/'))
+    vi.stubGlobal('window', { isSecureContext: true })
+    vi.stubGlobal('localStorage', { getItem: () => null })
+    return installFakeIdb()
+  }
+
+  it('shares first use, converges independent page initializers and reuses the winner after reload', async () => {
+    const db = secureBrowser()
+    const callers = Array.from({ length: 16 }, () => getOrCreateBrowserDeviceSigner())
+    // Simulate a second JS realm without the first page's in-flight promise.
+    resetHubClientMemoryForTests()
+    const second = getOrCreateBrowserDeviceSigner()
+    const first = await Promise.all(callers)
+    expect(new Set(first).size).toBe(1)
+    const winner = (await storedIdentity(db)).deviceId
+    expect(first[0]?.deviceId).toBe(winner)
+    expect((await second).deviceId).toBe(winner)
+    resetHubClientMemoryForTests()
+    expect((await getOrCreateBrowserDeviceSigner()).deviceId).toBe(winner)
+  })
+
+  it('keeps a protected compatible identity across reload and native Ed25519 upgrades', async () => {
+    const db = secureBrowser()
+    const probe = vi.spyOn(crypto.subtle, 'generateKey').mockRejectedValueOnce(
+      new DOMException('Unsupported', 'NotSupportedError')
+    )
+    const signer = await getOrCreateBrowserDeviceSigner()
+    probe.mockRestore()
+    const record = await storedIdentity(db)
+    expect(record.privateKey.algorithm.name).toBe('AES-GCM')
+    expect(record.privateKey.extractable).toBe(false)
+    expect(record.wrapped).toBeDefined()
+    expect(record).not.toHaveProperty('secretKey')
+    resetHubClientMemoryForTests()
+    expect((await getOrCreateBrowserDeviceSigner()).deviceId).toBe(signer.deviceId)
+  })
+
+  it('never replaces an unreadable or malformed identity and retries a transient read failure', async () => {
+    const open = secureBrowser()
+    const signer = await getOrCreateBrowserDeviceSigner()
+    resetHubClientMemoryForTests()
+    vi.spyOn(IDBObjectStore.prototype, 'openCursor').mockImplementationOnce(() => { throw new Error('read failed') })
+    await expect(getOrCreateBrowserDeviceSigner()).rejects.toThrow('read failed')
+    expect((await getOrCreateBrowserDeviceSigner()).deviceId).toBe(signer.deviceId)
+    resetHubClientMemoryForTests()
+    const db = await open()
+    const broken = { deviceId: signer.deviceId }
+    db.transaction('keys', 'readwrite').objectStore('keys').put(broken, 'device-identity-v1')
+    db.close()
+    await expect(getOrCreateBrowserDeviceSigner()).rejects.toThrow()
+    expect(await storedIdentity(open)).toEqual(broken)
+  })
+
+  it('fails closed without IDB or on commit abort and preserves the legacy seed', async () => {
+    secureBrowser()
+    const legacy = generateEd25519KeyPair()
+    const removeItem = vi.fn()
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify(legacy), removeItem })
+    const add = IDBObjectStore.prototype.add
+    vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(function (this: IDBObjectStore, value, key) {
+      const req = add.call(this, value, key)
+      this.transaction.abort()
+      return req
+    })
+    await expect(getOrCreateBrowserDeviceSigner()).rejects.toThrow()
+    vi.stubGlobal('indexedDB', undefined)
+    await expect(getOrCreateBrowserDeviceSigner()).rejects.toThrow()
+    expect(removeItem).not.toHaveBeenCalled()
   })
 
   it('marks plain http:// LAN non-secure context explicitly as insecure-lan', async () => {

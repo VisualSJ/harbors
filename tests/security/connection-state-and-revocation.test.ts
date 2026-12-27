@@ -550,6 +550,8 @@ describe('Hub router close codes, syncNodePolicy live kick, and no 4001 -> 4003 
   })
 
   it('never synthesizes 4003 revoked from Hub 4001 and preserves stored pairing', async () => {
+    vi.stubGlobal('location', new URL('http://192.168.1.2/'))
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
     const targetNodeId = hexId('2')
     saveStoredHubTarget({
       nodeId: targetNodeId,

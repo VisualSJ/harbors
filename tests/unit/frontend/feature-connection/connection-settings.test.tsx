@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as connection from '../../../../frontend/state-connection/index.js'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -107,14 +108,25 @@ it('warns at actual expiry, uses v-input with 1..3650 validation, and requires C
   const runManage = vi.fn().mockResolvedValue(true)
   const now = Date.now()
   const deviceId = 'd'.repeat(64)
+  vi.spyOn(connection, 'getBrowserIdentityStorageInfo').mockReturnValue({
+    deviceId, storage: 'webcrypto-idb', unavailable: false, migratedFromLocalStorage: false
+  })
   const status = makeHubStatus(now, {
     devices: [
       {
         deviceId,
         name: 'Personal Phone',
+        lastSeenAtMs: now - 1000,
         hubName: 'LAN',
         approvedAtMs: now,
         expiresAtMs: now + 86_400_000
+      },
+      {
+        deviceId: deviceId.slice(0, 63) + 'e',
+        name: 'Personal Phone',
+        hubName: 'LAN',
+        approvedAtMs: now,
+        expiresAtMs: Number.MAX_SAFE_INTEGER
       }
     ]
   })
@@ -134,6 +146,11 @@ it('warns at actual expiry, uses v-input with 1..3650 validation, and requires C
       )
     )
     expect(container.querySelector('[data-testid="device-expiry-warn-badge"]')).not.toBeNull()
+
+    const cards = container.querySelectorAll('article')
+    expect(cards[0]?.textContent).toContain(new Date(now - 1000).toLocaleString())
+    expect(cards[0]?.textContent).toMatch(/当前浏览器|This browser/)
+    expect(cards[1]?.textContent).not.toMatch(/当前浏览器|This browser/)
 
     // Uses design-system <v-input inputmode="numeric"> (.hb-input) and validates 1..3650 range
     const expiryInput = container.querySelector<HTMLInputElement>('v-input[inputmode="numeric"]')!

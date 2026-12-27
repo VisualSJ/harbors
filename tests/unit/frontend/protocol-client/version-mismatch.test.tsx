@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { IDBFactory } from 'fake-indexeddb'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -171,6 +172,7 @@ describe('HarborProtocolClient & hubBrowserAccess version mismatch propagation',
   })
 
   it('surfaces transcriptVersion mismatch and close code 4002 detail in hubBrowserAccess', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
     const hostKey = generateEd25519KeyPair()
     const hostId = nodeIdFromPublicKey(hostKey.publicKey)
     const pairUrl = buildPairUrl({
@@ -306,6 +308,37 @@ describe('Version mismatch friendly UI banners (zh & en)', () => {
       expect(enBanner).not.toBeNull()
       expect(enBanner!.textContent).toContain('incompatible protocol versions')
       expect(enBanner!.textContent).toContain('Unsupported protocolVersion 2; expected 1')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('explains unavailable secure storage before any pairing request', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('indexedDB', undefined)
+    vi.stubGlobal('isSecureContext', true)
+    const ws = vi.fn()
+    vi.stubGlobal('WebSocket', ws)
+    const url = buildPairUrl({
+      baseUrl: 'https://hub.example.com',
+      nodeId: nodeIdFromPublicKey(generateEd25519KeyPair().publicKey),
+      inviteId: 'inv_storage',
+      oneTimeSecret: randomHex(32),
+      hubWsUrl: 'wss://hub.example.com/ws'
+    })
+    window.history.replaceState(null, '', new URL(url).hash)
+    document.head.innerHTML = '<meta name="harbor-access" content="hub">'
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      setLocale('zh')
+      await act(async () => { root.render(<LanGate><div /></LanGate>) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+      expect(container.textContent).toContain('已暂停配对')
+      act(() => setLocale('en'))
+      expect(container.textContent).toContain('Pairing is paused')
+      expect(ws).not.toHaveBeenCalled()
     } finally {
       act(() => root.unmount())
     }

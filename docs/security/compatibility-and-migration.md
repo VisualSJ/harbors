@@ -65,8 +65,9 @@
 - 在同一浏览器 Origin（如 `https://app.itharbors.com` 等安全上下文）下，`BrowserDeviceSigner`（`storage: 'webcrypto-idb' | 'insecure-lan' | 'memory'`）在 `isSecureContext` + WebCrypto Ed25519 + IndexedDB 可用时使用 `extractable: false` 不可导出私钥存入 IndexedDB：
   1. 若检测到旧 `localStorage['harbor.hub.deviceIdentity.v1']` 明文 Ed25519 种子，同源首次加载时以 16B PKCS#8 前缀（`302e020100300506032b657004220420` + 32B seed）调用 `crypto.subtle.importKey(..., false, ['sign'])` 导入为不可导出 `CryptoKey` 并写入 IndexedDB（保持原 `deviceId` 不变），随后**立即删除**明文 `localStorage`；
   2. 在明文 `http://<lan-ip>` 非安全上下文下显式标记 `storage: 'insecure-lan'` 并在 `LanGate` 清晰提示仅建议可信私网使用；
-  3. 安全上下文缺少 IndexedDB 或 Ed25519 WebCrypto 支持时标记 `storage: 'memory'`；
-  4. `sessionStorage['harbor.hub.activePair.v1']` 在 `denied` / `expired` 时立即清理。
+  3. 同页共享初始化，同源跨页在 IndexedDB 读写事务内复查并仅用 `add` 首次插入，提交后读回并签名验签。读取错误、损坏、写入失败或不支持安全存储时暂停配对。仅在验证持久身份与旧种子匹配后删除该种子。`memory` 只表示缺少能力，不再签发临时身份；
+  4. 仅在新建或迁移时遇到原生 Ed25519 的 NotSupportedError，使用不可导出的 AES-256-GCM CryptoKey 加密 32 字节种子，随机 96 位 IV，附加认证数据绑定版本、来源与公钥。IndexedDB 只存保护密钥、密文及公开参数。兼容签名沿用现有 Ed25519 实现，签名时种子短暂进入 JS 内存，同源恶意脚本也能调用解密，保护范围限于静态存储。已有原生密钥不降级，浏览器升级后继续复用原身份；
+  5. `sessionStorage['harbor.hub.activePair.v1']` 在 `denied` / `expired` 时立即清理。
 
 ### 5.2 跨域重授权边界（Cross-Origin Isolation）
 

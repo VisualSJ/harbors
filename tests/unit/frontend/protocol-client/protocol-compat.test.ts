@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   decodeBinaryRelay,
   encodeBinaryRelay,
@@ -73,7 +74,13 @@ describe('frontend protocol-client compat & buildId behavior', () => {
   const origLocation = globalThis.location
   const origBuildId = (globalThis as { __HARBOR_BUILD_ID__?: string }).__HARBOR_BUILD_ID__
 
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('localStorage', { getItem: () => null })
+  })
+
   afterEach(() => {
+    vi.unstubAllGlobals()
     FakeDirectWs.instances = []
     FakeDirectWs.handler = undefined
     globalThis.WebSocket = origWs

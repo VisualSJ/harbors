@@ -40,6 +40,7 @@ import {
   runCompatDown,
   runCompatUp,
   signEd25519,
+  verifyEd25519,
   verifyE2eeTranscript,
   WS_CLOSE_CODES,
   type CompatStep,
@@ -219,6 +220,7 @@ interface StoredIdbIdentityRecord {
   readonly publicKey: string
   readonly deviceId: string
   readonly privateKey: CryptoKey
+  readonly wrapped?: { readonly iv: Uint8Array<ArrayBuffer>; readonly ciphertext: ArrayBuffer }
 }
 
 export interface SocketLike {
@@ -262,19 +264,8 @@ interface LiveHubE2eeSession {
   closeCode?: number
 }
 
-let inMemoryIdentity: Ed25519KeyPair | null = null
-let memoryIdentityOrigin = ''
-function memoryIdentity(): Ed25519KeyPair {
-  const origin = safeOriginKey()
-  if (!inMemoryIdentity || memoryIdentityOrigin !== origin) {
-    inMemoryIdentity = generateEd25519KeyPair()
-    memoryIdentityOrigin = origin
-  }
-  return inMemoryIdentity
-}
 let inMemorySigner: BrowserDeviceSigner | null = null
 let inMemorySignerOrigin: string | null = null
-let cachedStorageKind: BrowserIdentityStorageKind | null = null
 let inMemoryPairPayload: PairLinkPayload | null = null
 let inMemoryTargetBindings: StoredTargetBinding[] = []
 let inMemorySelectedNodeId: string | null = null
@@ -460,17 +451,6 @@ function hasSubtleCrypto(): boolean {
   }
 }
 
-async function isWebCryptoEd25519Available(): Promise<boolean> {
-  if (!isSecureBrowserContext() || !hasSubtleCrypto() || !hasIndexedDb()) return false
-  try {
-    const subtle = globalThis.crypto.subtle
-    const probe = await subtle.generateKey({ name: 'Ed25519' } as AlgorithmIdentifier, false, ['sign', 'verify'])
-    return Boolean((probe as CryptoKeyPair)?.privateKey && (probe as CryptoKeyPair)?.publicKey)
-  } catch {
-    return false
-  }
-}
-
 function openIdentityDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(IDENTITY_IDB_NAME, 1)
@@ -480,53 +460,43 @@ function openIdentityDb(): Promise<IDBDatabase> {
         db.createObjectStore(IDENTITY_IDB_STORE)
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    let blocked = false
+    req.onblocked = () => {
+      blocked = true
+      reject(new Error('Identity database blocked'))
+    }
+    req.onsuccess = () => blocked ? req.result.close() : resolve(req.result)
     req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'))
   })
 }
 
-async function idbGetIdentity(): Promise<StoredIdbIdentityRecord | null> {
+// Prepare keys outside IDB. Serialize the final existence check and insert
+// across tabs, without awaiting crypto while the transaction is active.
+async function readOrInsertIdentity(candidate?: StoredIdbIdentityRecord): Promise<StoredIdbIdentityRecord | undefined> {
   const db = await openIdentityDb()
   try {
-    return await new Promise<StoredIdbIdentityRecord | null>((resolve, reject) => {
-      const tx = db.transaction(IDENTITY_IDB_STORE, 'readonly')
-      const req = tx.objectStore(IDENTITY_IDB_STORE).get(IDENTITY_IDB_RECORD_KEY)
-      req.onsuccess = () => {
-        const val = req.result as Partial<StoredIdbIdentityRecord> | undefined
-        if (
-          val &&
-          typeof val.publicKey === 'string' &&
-          isValidHex64(val.publicKey) &&
-          typeof val.deviceId === 'string' &&
-          val.deviceId === nodeIdFromPublicKey(val.publicKey) &&
-          val.privateKey &&
-          typeof val.privateKey === 'object'
-        ) {
-          resolve({
-            publicKey: val.publicKey,
-            deviceId: val.deviceId,
-            privateKey: val.privateKey as CryptoKey
-          })
-          return
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDENTITY_IDB_STORE, candidate ? 'readwrite' : 'readonly')
+      const store = tx.objectStore(IDENTITY_IDB_STORE)
+      const request = store.openCursor(IDENTITY_IDB_RECORD_KEY)
+      let record: StoredIdbIdentityRecord | undefined
+      tx.oncomplete = () => resolve(record)
+      tx.onabort = () => reject(tx.error ?? new Error('Identity transaction aborted'))
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (cursor) {
+          record = cursor.value
+          if (!record || typeof record !== 'object') tx.abort()
+        } else if (candidate) {
+          try {
+            store.add(candidate, IDENTITY_IDB_RECORD_KEY)
+            record = candidate
+          } catch {
+            // Some browsers cannot structured-clone CryptoKey into IDB.
+            tx.abort()
+          }
         }
-        resolve(null)
       }
-      req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'))
-    })
-  } finally {
-    db.close()
-  }
-}
-
-async function idbPutIdentity(record: StoredIdbIdentityRecord): Promise<void> {
-  const db = await openIdentityDb()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(IDENTITY_IDB_STORE, 'readwrite')
-      tx.objectStore(IDENTITY_IDB_STORE).put(record, IDENTITY_IDB_RECORD_KEY)
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'))
-      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'))
     })
   } finally {
     db.close()
@@ -534,21 +504,72 @@ async function idbPutIdentity(record: StoredIdbIdentityRecord): Promise<void> {
 }
 
 function readLegacyLocalStorageIdentity(): Ed25519KeyPair | null {
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(deviceIdentityKey()) : null
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<Ed25519KeyPair>
-    if (
-      isValidHex64(parsed.secretKey) &&
-      isValidHex64(parsed.publicKey) &&
-      publicKeyFromEd25519Secret(parsed.secretKey) === parsed.publicKey
-    ) {
-      return { publicKey: parsed.publicKey, secretKey: parsed.secretKey }
-    }
-  } catch {
-    // Ignore storage access errors
+  const raw = localStorage.getItem(deviceIdentityKey())
+  if (raw === null) return null
+  const pair = JSON.parse(raw) as Ed25519KeyPair
+  if (!isValidHex64(pair?.secretKey) || !isValidHex64(pair.publicKey) ||
+      publicKeyFromEd25519Secret(pair.secretKey) !== pair.publicKey) {
+    throw new Error('Invalid legacy device identity')
   }
-  return null
+  return { secretKey: pair.secretKey, publicKey: pair.publicKey }
+}
+
+function wrappingParams(publicKey: string, iv: Uint8Array<ArrayBuffer>) {
+  return { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(
+    JSON.stringify([IDENTITY_IDB_RECORD_KEY, safeOriginKey(), publicKey])
+  ) }
+}
+
+async function prepareIdentity(legacy: Ed25519KeyPair | null): Promise<StoredIdbIdentityRecord> {
+  const subtle = crypto.subtle
+  try {
+    if (legacy) {
+      const bytes = hexToUint8(ED25519_PKCS8_PREFIX_HEX + legacy.secretKey)
+      const privateKey = await subtle.importKey('pkcs8', bytes.buffer as ArrayBuffer, 'Ed25519', false, ['sign'])
+      return { publicKey: legacy.publicKey, deviceId: nodeIdFromPublicKey(legacy.publicKey), privateKey }
+    }
+    const keys = await subtle.generateKey('Ed25519', false, ['sign', 'verify']) as CryptoKeyPair
+    const publicKey = uint8ToHex(new Uint8Array(await subtle.exportKey('raw', keys.publicKey)))
+    return { publicKey, deviceId: nodeIdFromPublicKey(publicKey), privateKey: keys.privateKey }
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'NotSupportedError')) throw error
+  }
+
+  // Older browsers support AES-GCM CryptoKey persistence but not Ed25519.
+  const pair = legacy ?? generateEd25519KeyPair()
+  const privateKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const seed = hexToUint8(pair.secretKey)
+  try {
+    const ciphertext = await subtle.encrypt(wrappingParams(pair.publicKey, iv), privateKey, seed.buffer as ArrayBuffer)
+    return { publicKey: pair.publicKey, deviceId: nodeIdFromPublicKey(pair.publicKey), privateKey, wrapped: { iv, ciphertext } }
+  } finally {
+    seed.fill(0)
+  }
+}
+
+async function checkedSigner(record: StoredIdbIdentityRecord, migrated = false): Promise<BrowserDeviceSigner> {
+  const { publicKey, deviceId, privateKey, wrapped } = record
+  if (!isValidHex64(publicKey) || deviceId !== nodeIdFromPublicKey(publicKey) ||
+      privateKey.extractable !== false || privateKey.algorithm.name !== (wrapped ? 'AES-GCM' : 'Ed25519')) {
+    throw new Error('Invalid stored device identity')
+  }
+  const signer: BrowserDeviceSigner = wrapped ? {
+    publicKey, deviceId, storage: 'webcrypto-idb', migratedFromLocalStorage: migrated,
+    async sign(message) {
+      const seed = new Uint8Array(await crypto.subtle.decrypt(
+        wrappingParams(publicKey, wrapped.iv), privateKey, wrapped.ciphertext
+      ))
+      try {
+        return signEd25519(message, uint8ToHex(seed))
+      } finally {
+        seed.fill(0)
+      }
+    }
+  } : createWebCryptoSigner(record, migrated)
+  const challenge = randomHex(32)
+  if (!verifyEd25519(await signer.sign(challenge), challenge, publicKey)) throw new Error('Device key mismatch')
+  return signer
 }
 
 function createNobleSigner(
@@ -585,7 +606,7 @@ function createWebCryptoSigner(
 }
 
 export function detectBrowserIdentityStorageKind(): BrowserIdentityStorageKind {
-  if (cachedStorageKind) return cachedStorageKind
+  if (inMemorySignerOrigin === safeOriginKey() && inMemorySigner) return inMemorySigner.storage
   if (!isSecureBrowserContext()) {
     try {
       if (typeof location !== 'undefined' && location.protocol === 'http:') {
@@ -600,153 +621,79 @@ export function detectBrowserIdentityStorageKind(): BrowserIdentityStorageKind {
   return 'memory'
 }
 
-export function getBrowserIdentityStorageInfo(): {
-  readonly storage: BrowserIdentityStorageKind
-  readonly migratedFromLocalStorage: boolean
-} {
+let initializing: { origin: string; promise: Promise<BrowserDeviceSigner> } | undefined
+let failedOrigin: string | undefined
+
+export function getBrowserIdentityStorageInfo() {
+  const origin = safeOriginKey()
+  const signer = inMemorySignerOrigin === origin ? inMemorySigner : null
   return {
-    storage: inMemorySigner?.storage ?? detectBrowserIdentityStorageKind(),
-    migratedFromLocalStorage: Boolean(inMemorySigner?.migratedFromLocalStorage)
+    storage: signer?.storage ?? detectBrowserIdentityStorageKind(),
+    deviceId: signer?.deviceId,
+    unavailable: failedOrigin === origin,
+    migratedFromLocalStorage: Boolean(signer?.migratedFromLocalStorage)
   }
+}
+
+async function initializeSigner(): Promise<BrowserDeviceSigner> {
+  if (!isSecureBrowserContext()) {
+    if (typeof location !== 'undefined' && location.protocol === 'http:') {
+      return createNobleSigner(getOrCreateBrowserDeviceIdentity(), 'insecure-lan')
+    }
+    throw new Error('Secure context required')
+  }
+  if (!hasIndexedDb() || !hasSubtleCrypto()) throw new Error('Secure storage unavailable')
+  let record = await readOrInsertIdentity()
+  let migrated = false
+  if (!record) {
+    const legacy = readLegacyLocalStorageIdentity()
+    const candidate = await prepareIdentity(legacy)
+    await checkedSigner(candidate)
+    const winner = await readOrInsertIdentity(candidate)
+    // Verify the persisted clone before use or removing any legacy seed.
+    record = await readOrInsertIdentity()
+    if (!record || record.deviceId !== winner?.deviceId) throw new Error('Identity persistence failed')
+    migrated = legacy?.publicKey === record.publicKey
+  }
+  const signer = await checkedSigner(record, migrated)
+  try {
+    if (readLegacyLocalStorageIdentity()?.publicKey === signer.publicKey) localStorage.removeItem(deviceIdentityKey())
+  } catch {
+    // A verified IDB key remains usable when legacy storage is inaccessible.
+  }
+  return signer
 }
 
 export async function getOrCreateBrowserDeviceSigner(): Promise<BrowserDeviceSigner> {
   const origin = safeOriginKey()
-  if (inMemorySigner && inMemorySignerOrigin === origin) {
-    return inMemorySigner
-  }
-
-  // 1. Secure context + WebCrypto Ed25519 + IndexedDB -> non-extractable CryptoKey!
-  if (await isWebCryptoEd25519Available()) {
-    const subtle = globalThis.crypto.subtle
-    const existing = await idbGetIdentity().catch(() => null)
-    if (existing) {
-      const signer = createWebCryptoSigner(existing, false)
+  if (inMemorySigner && inMemorySignerOrigin === origin) return inMemorySigner
+  if (initializing?.origin === origin) return initializing.promise
+  const promise = initializeSigner()
+  initializing = { origin, promise }
+  try {
+    const signer = await promise
+    if (initializing?.promise === promise) {
       inMemorySigner = signer
       inMemorySignerOrigin = origin
-      cachedStorageKind = 'webcrypto-idb'
-      // Clean up any leftover plaintext localStorage copy if present.
-      try {
-        localStorage?.removeItem(deviceIdentityKey())
-      } catch {
-        // Ignore
-      }
-      return signer
+      failedOrigin = undefined
     }
-
-    // Same-origin smooth upgrade from legacy localStorage plaintext Ed25519 seed:
-    // Wrap 32B seed with 16B PKCS#8 prefix and import with extractable: false.
-    const legacy = readLegacyLocalStorageIdentity()
-    if (legacy) {
-      const pkcs8 = hexToUint8(ED25519_PKCS8_PREFIX_HEX + legacy.secretKey)
-      const pkcs8Ab = pkcs8.buffer.slice(pkcs8.byteOffset, pkcs8.byteOffset + pkcs8.byteLength) as ArrayBuffer
-      const privateKey = await subtle.importKey(
-        'pkcs8',
-        pkcs8Ab,
-        { name: 'Ed25519' } as AlgorithmIdentifier,
-        false,
-        ['sign']
-      )
-      const record: StoredIdbIdentityRecord = {
-        publicKey: legacy.publicKey,
-        deviceId: nodeIdFromPublicKey(legacy.publicKey),
-        privateKey
-      }
-      await idbPutIdentity(record)
-      try {
-        localStorage?.removeItem(deviceIdentityKey())
-      } catch {
-        // Ignore
-      }
-      const signer = createWebCryptoSigner(record, true)
-      inMemorySigner = signer
-      inMemorySignerOrigin = origin
-      cachedStorageKind = 'webcrypto-idb'
-      return signer
-    }
-
-    // Fresh non-extractable Ed25519 keypair in IndexedDB.
-    const keyPair = (await subtle.generateKey(
-      { name: 'Ed25519' } as AlgorithmIdentifier,
-      false,
-      ['sign', 'verify']
-    )) as CryptoKeyPair
-    const rawPub = new Uint8Array(await subtle.exportKey('raw', keyPair.publicKey))
-    const publicKey = uint8ToHex(rawPub)
-    const record: StoredIdbIdentityRecord = {
-      publicKey,
-      deviceId: nodeIdFromPublicKey(publicKey),
-      privateKey: keyPair.privateKey
-    }
-    await idbPutIdentity(record)
-    const signer = createWebCryptoSigner(record, false)
-    inMemorySigner = signer
-    inMemorySignerOrigin = origin
-    cachedStorageKind = 'webcrypto-idb'
     return signer
+  } catch (error) {
+    failedOrigin = origin
+    throw error
+  } finally {
+    if (initializing?.promise === promise) initializing = undefined
   }
-
-  // 2. Non-secure plain HTTP LAN context: explicit insecure-lan degradation (never silent!).
-  const isPlainHttp = (() => {
-    try {
-      return typeof location !== 'undefined' && location.protocol === 'http:' && !isSecureBrowserContext()
-    } catch {
-      return false
-    }
-  })()
-
-  if (isPlainHttp) {
-    const pair = getOrCreateBrowserDeviceIdentity()
-    const signer = createNobleSigner(
-      { publicKey: pair.publicKey, secretKey: pair.secretKey },
-      'insecure-lan'
-    )
-    inMemorySigner = signer
-    inMemorySignerOrigin = origin
-    cachedStorageKind = 'insecure-lan'
-    return signer
-  }
-
-  // 3. Fallback (no IndexedDB / no WebCrypto Ed25519 support): ephemeral memory signer.
-  const pair = readLegacyLocalStorageIdentity() ?? memoryIdentity()
-  const signer = createNobleSigner(pair, 'memory')
-  inMemorySigner = signer
-  inMemorySignerOrigin = origin
-  cachedStorageKind = 'memory'
-  return signer
 }
 
 export function getOrCreateBrowserDeviceIdentity(): Ed25519KeyPair & { readonly deviceId: string } {
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(deviceIdentityKey()) : null
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<Ed25519KeyPair>
-      if (
-        isValidHex64(parsed.secretKey) &&
-        isValidHex64(parsed.publicKey) &&
-        publicKeyFromEd25519Secret(parsed.secretKey) === parsed.publicKey
-      ) {
-        return {
-          publicKey: parsed.publicKey,
-          secretKey: parsed.secretKey,
-          deviceId: nodeIdFromPublicKey(parsed.publicKey)
-        }
-      }
-    }
-  } catch {
-    // Fallback below
+  if (isSecureBrowserContext() || typeof location === 'undefined' || location.protocol !== 'http:') {
+    throw new Error('Plaintext device identity is restricted to insecure LAN access')
   }
-
-  const identity = memoryIdentity()
-  try {
-    localStorage?.setItem(deviceIdentityKey(), JSON.stringify(identity))
-  } catch {
-    // Ignore private mode quota errors
-  }
-  return {
-    ...identity,
-    deviceId: nodeIdFromPublicKey(identity.publicKey)
-  }
+  const legacy = readLegacyLocalStorageIdentity()
+  const pair = legacy ?? generateEd25519KeyPair()
+  if (!legacy) localStorage.setItem(deviceIdentityKey(), JSON.stringify(pair))
+  return { ...pair, deviceId: nodeIdFromPublicKey(pair.publicKey) }
 }
 
 function normalizeTargetBinding(raw: unknown): StoredTargetBinding | null {
@@ -1044,11 +991,11 @@ export function resolveHubEndpointConfig(): {
 }
 
 export function resetHubClientMemoryForTests(): void {
+  initializing = undefined
+  failedOrigin = undefined
   invalidRelayInvite = false
-  inMemoryIdentity = null
   inMemorySigner = null
   inMemorySignerOrigin = null
-  cachedStorageKind = null
   inMemoryPairPayload = null
   inMemoryTargetBindings = []
   inMemorySelectedNodeId = null
