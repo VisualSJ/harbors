@@ -141,6 +141,7 @@ export interface E2eeChannelNegotiation {
 }
 
 export interface BrowserE2eeManagerDeps {
+  readonly workbenchEnabled?: () => boolean
   readonly directFactory?: DirectFactory
   readonly allowDirect?: (hubId: string) => boolean
   readonly identity: NodeIdentity
@@ -649,7 +650,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
           if (req.method === 'workbench.resource') {
             session.assetRequests = (session.assetRequests ?? 0) + 1
-            if (packed || session.hubId !== 'official' || !session.conn.capabilities.includes('host-workbench-v1') ||
+            if (packed || !deps.workbenchEnabled?.() || session.hubId !== 'official' || !session.conn.capabilities.includes('host-workbench-v1') ||
                 session.assetRequests > 180 || session.conn.recheckAuthorization?.()) {
               session.destroy(true, 4003, 'Resource access denied')
               return
@@ -847,7 +848,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
 
         const relayNeg = deps.getRelayNegotiation?.(hubId)
-        const localCapabilities = [...supported, ...(hubId === 'official' && !deps.capabilities ? ['host-workbench-v1'] : [])].filter(cap => cap !== DIRECT_FULL ||
+        const localCapabilities = [...supported, ...(hubId === 'official' && deps.workbenchEnabled?.() && !deps.capabilities ? ['host-workbench-v1'] : [])].filter(cap => cap !== DIRECT_FULL ||
           (hubId === 'official' && relayNeg?.effectiveCapabilities?.includes(DIRECT_FULL)))
         const neg = negotiateProtocol({
           layer: 'e2ee',

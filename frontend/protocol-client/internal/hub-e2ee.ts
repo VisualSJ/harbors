@@ -27,7 +27,7 @@ import {
   FrameDecoder,
   generateEd25519KeyPair,
   generateX25519KeyPair,
-  HUB_CAPABILITIES, matchesHubWelcome,
+  GATEWAY_WIRE_VERSION, HUB_CAPABILITIES, matchesHubWelcome,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
   isPrivateOrLoopbackHostname,
   isValidHex64,
@@ -1157,6 +1157,7 @@ export async function hubBrowserAccess(
     const officialTarget = isValidHex64(targetNodeId) &&
       safeOriginKey() === officialBrowserOrigin(targetNodeId) && hubWsUrl === defaultHubWsUrl()
     // Workbench delivery also works over Relay when WebRTC is disabled by policy.
+    const outerVersion = officialTarget ? GATEWAY_WIRE_VERSION : localVersion
     const directCapabilities = officialTarget && typeof RTCPeerConnection === 'function'
       ? [DIRECT, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
       : []
@@ -1243,7 +1244,7 @@ export async function hubBrowserAccess(
             capabilities: msg.capabilities ?? [],
             ...(msg.maxFrameBytes !== undefined ? { maxFrameBytes: msg.maxFrameBytes } : {})
           },
-          { layer: 'hub', localVersion }
+          { layer: 'hub', localVersion: outerVersion }
         )
         if (!parsedChallenge.ok) {
           fail(parsedChallenge.error.message, {
@@ -1254,7 +1255,7 @@ export async function hubBrowserAccess(
         }
         const hubNeg = negotiateProtocol({
           layer: 'hub',
-          localVersion,
+          localVersion: outerVersion,
           remoteVersion: parsedChallenge.value.protocolVersion,
           localCapabilities: HUB_CAPABILITIES,
           remoteCapabilities: parsedChallenge.value.capabilities
@@ -1285,7 +1286,7 @@ export async function hubBrowserAccess(
                 targetNodeId,
                 ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {}),
                 compatTag: COMPAT_PROTOCOL_TAG,
-                protocolVersion: localVersion,
+                protocolVersion: outerVersion,
                 capabilities: [...HUB_CAPABILITIES],
                 maxFrameBytes: MAX_HUB_FRAME_BYTES
               })
@@ -1301,17 +1302,17 @@ export async function hubBrowserAccess(
         if (welcomed || !challengeVersion || !relayCapabilities || !relayMaxFrameBytes ||
             !matchesHubWelcome(msg, {
               effectiveCapabilities: relayCapabilities, maxFrameBytes: relayMaxFrameBytes,
-              wireVersion: Math.min(localVersion, challengeVersion)
+              wireVersion: Math.min(outerVersion, challengeVersion)
             }, 'client', signer.deviceId, challengeVersion)) {
           const error = createProtocolCompatError({
-            code: 'INVALID_NEGOTIATION', layer: 'hub', localVersion, upgradeTarget: 'hub',
+            code: 'INVALID_NEGOTIATION', layer: 'hub', localVersion: outerVersion, upgradeTarget: 'hub',
             message: 'Hub welcome does not match the negotiated connection'
           })
           return fail(error.message, error)
         }
         if (!relayCapabilities.includes('e2ee-relay')) {
           const error = createProtocolCompatError({
-            code: 'CAPABILITY_PATH_UNSUPPORTED', layer: 'hub', localVersion, upgradeTarget: 'hub',
+            code: 'CAPABILITY_PATH_UNSUPPORTED', layer: 'hub', localVersion: outerVersion, upgradeTarget: 'hub',
             message: 'Hub cannot forward encrypted channels'
           })
           return fail(error.message, error)

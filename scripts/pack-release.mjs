@@ -365,8 +365,24 @@ async function packTarget({
       const web = join(stageDir, 'frontend/dist')
       cpSync(frontendDistSrc, web, { recursive: true })
       const manifest = join(web, 'workbench/manifest.json')
-      if (targetKey === 'full' && existsSync(manifest)) {
-        writeFileSync(manifest, JSON.stringify({ ...readJson(manifest), version }))
+      if (targetKey === 'full') {
+        if (!existsSync(manifest)) throw Error('Missing isolated workbench. Run pnpm build:full first.')
+        const metadata = readJson(manifest)
+        // Bind the executable itself to the release, including prerelease builds.
+        const script = join(web, 'workbench/app.js')
+        const source = readFileSync(script)
+        const entry = metadata.files[0]
+        if (entry.name !== 'app.js' || entry.digest !== sha256Hex(source) || entry.size !== source.length)
+          throw Error('Workbench build mismatch')
+        const stamped = Buffer.concat([
+          Buffer.from(`document.documentElement.dataset.harborRelease = ${JSON.stringify(version)};\n`),
+          source
+        ])
+        if (stamped.length > 8 * 1024 * 1024) throw Error('Workbench size')
+        writeFileSync(script, stamped)
+        entry.size = stamped.length
+        entry.digest = sha256Hex(stamped)
+        writeFileSync(manifest, JSON.stringify({ ...metadata, version }))
       }
     }
 

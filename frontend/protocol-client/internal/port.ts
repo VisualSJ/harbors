@@ -12,7 +12,12 @@ export function portSocket(): SocketLike | undefined {
   const { port, negotiated } = session
   let seq = 0
   const socket: SocketLike = {
-    readyState: 0, negotiated, onopen: null, onerror: null, onmessage: null, onclose: null,
+    readyState: 0,
+    negotiated,
+    onopen: null,
+    onerror: null,
+    onmessage: null,
+    onclose: null,
     send(data) {
       if (socket.readyState !== 1) throw Error('Closed')
       port.postMessage({ seq: ++seq, bytes: data instanceof Uint8Array ? data : new Uint8Array(data) })
@@ -23,7 +28,7 @@ export function portSocket(): SocketLike | undefined {
       port.close()
     }
   }
-  port.onmessage = event => socket.onmessage?.({ data: event.data })
+  port.onmessage = (event) => socket.onmessage?.({ data: event.data })
   queueMicrotask(() => {
     if (socket.readyState === 0) {
       socket.readyState = 1

@@ -5,7 +5,7 @@ import {
   decodeBinaryRelay,
   encodeBinaryRelay,
   COMPAT_PROTOCOL_TAG,
-  COMPAT_PROTOCOL_VERSION,
+  COMPAT_PROTOCOL_VERSION, GATEWAY_WIRE_VERSION,
   computeHubAuthHmac,
   DIRECT_FULL, OFFICIAL_HUB_URL, OFFICIAL_HUB_ID, HUB_CAPABILITIES, matchesHubWelcome, createProtocolCompatError,
   MAX_HUB_FRAME_BYTES,
@@ -104,7 +104,8 @@ function validateHubWsUrl(rawUrl: string): string | null {
 export function createHubConnector(options: HubConnectorOptions): HubConnectorHandle {
   const pingIntervalMs = options.pingIntervalMs ?? PING_INTERVAL_MS
   const maxMissedPongs = options.maxMissedPongs ?? DEFAULT_MAX_MISSED_PONGS
-  const localVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const localVersion = options.protocolVersion ?? (options.hubId === OFFICIAL_HUB_ID && options.url === OFFICIAL_HUB_URL
+    ? GATEWAY_WIRE_VERSION : COMPAT_PROTOCOL_VERSION)
   const localMaxFrameBytes = Math.min(options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
   const localCapabilities = options.capabilities ?? (
     options.hubId === OFFICIAL_HUB_ID && options.url === OFFICIAL_HUB_URL

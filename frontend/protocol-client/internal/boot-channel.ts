@@ -1,5 +1,14 @@
-import { COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, FRAME_KIND, FrameDecoder, OFFICIAL_HUB_NAME,
-  encodeJsonFrame, officialBrowserOrigin, relayHostNodeId } from '@harbor/contracts'
+import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  FRAME_KIND,
+  FrameDecoder,
+  OFFICIAL_HUB_NAME,
+  encodeJsonFrame,
+  officialBrowserOrigin,
+  validateHelloResult,
+  relayHostNodeId
+} from '@harbor/contracts'
 import { createHubE2eeSocket, hubBrowserAccess, resolveHubEndpointConfig, type SocketLike } from './hub-e2ee.js'
 
 export const capability = 'host-workbench-v1'
@@ -12,12 +21,17 @@ export function frame(kind: typeof FRAME_KIND.CTRL_RPC_REQ | typeof FRAME_KIND.C
 export async function authenticate(status: HTMLElement) {
   const id = relayHostNodeId(location.hostname, OFFICIAL_HUB_NAME)
   const endpoint = resolveHubEndpointConfig()
-  if (!id || location.origin !== officialBrowserOrigin(id) || endpoint.targetNodeId !== id ||
-      endpoint.hubWsUrl !== 'wss://' + location.host + '/ws') throw Error('target')
+  if (
+    !id ||
+    location.origin !== officialBrowserOrigin(id) ||
+    endpoint.targetNodeId !== id ||
+    endpoint.hubWsUrl !== 'wss://' + location.host + '/ws'
+  )
+    throw Error('target')
   let access = await hubBrowserAccess(endpoint.mode === 'pair' ? 'request' : 'status', 'Browser')
   while (access.state === 'pending') {
     status.textContent = '请在主机核对短码 · Verify on host  ' + access.code
-    await new Promise(resolve => setTimeout(resolve, 800))
+    await new Promise((resolve) => setTimeout(resolve, 800))
     access = await hubBrowserAccess('status')
   }
   if (access.state !== 'authorized') throw Error(access.hostOffline ? 'offline' : 'access')
@@ -48,7 +62,9 @@ export function session(socket: SocketLike, destroyed: () => void) {
       try {
         const reply = JSON.parse(new TextDecoder().decode(f.payload))
         if (reply.id === pending.id) pending.finish(reply.result)
-      } catch { close() }
+      } catch {
+        close()
+      }
     }
   }
   function request(method: string, params: unknown) {
@@ -56,29 +72,50 @@ export function session(socket: SocketLike, destroyed: () => void) {
       if (pending || closed || receive) return reject(Error('session'))
       const id = 'boot-' + ++serial
       const timer = setTimeout(() => pending?.finish(), 15000)
-      pending = { id, finish(value) {
-        clearTimeout(timer)
-        pending = undefined
-        if (value === undefined) reject(Error('transfer'))
-        else resolve(value)
-      } }
-      try { socket.send(frame(FRAME_KIND.CTRL_RPC_REQ, { id, method, params })) }
-      catch { pending.finish() }
+      pending = {
+        id,
+        finish(value) {
+          clearTimeout(timer)
+          pending = undefined
+          if (value === undefined) reject(Error('transfer'))
+          else resolve(value)
+        }
+      }
+      try {
+        socket.send(frame(FRAME_KIND.CTRL_RPC_REQ, { id, method, params }))
+      } catch {
+        pending.finish()
+      }
     })
   }
   return {
     close,
     async hello() {
-      if (socket.readyState !== 1) await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(Error('offline')), 12000)
-        socket.onopen = () => { clearTimeout(timer); resolve() }
-      })
+      if (socket.readyState !== 1)
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(Error('offline')), 12000)
+          socket.onopen = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
       const capabilities = socket.negotiated?.capabilities
       if (!capabilities?.includes(capability)) throw Error('legacy')
-      const result = await request('hello', { token: 'e2ee', clientKind: 'frontend',
-        compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, capabilities }) as
-        { authenticated: boolean; capabilities: string[] }
-      if (!result.authenticated || !result.capabilities.includes(capability)) throw Error('access')
+      const result = (await request('hello', {
+        token: 'e2ee',
+        clientKind: 'frontend',
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities
+      })) as { authenticated: boolean; capabilities: string[] }
+      const checked = validateHelloResult(result, COMPAT_PROTOCOL_VERSION, capabilities)
+      if (
+        !checked.ok ||
+        checked.value.wireVersion !== socket.negotiated?.wireVersion ||
+        !result.authenticated ||
+        !result.capabilities.includes(capability)
+      )
+        throw Error('access')
       return result
     },
     resource: (params: unknown) => request('workbench.resource', params),

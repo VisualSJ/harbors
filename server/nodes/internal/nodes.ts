@@ -1255,6 +1255,8 @@ export function createNodes(options: CreateNodesOptions) {
     const bridge = options.getBrowserBridge?.()
     if (!options.devices || !bridge || !options.authz) return undefined
     browserE2ee = createBrowserE2eeManager({
+      workbenchEnabled: () => !!state.allowOfficial && accessAllowed('device') &&
+        connectors.get(OFFICIAL_HUB_ID)?.url === OFFICIAL_HUB_URL && !!connectors.get(OFFICIAL_HUB_ID)?.isOnline(),
       directFactory: async events => (await import('./direct-host.js')).hostDirect(events),
       allowDirect: hubId => hubId === OFFICIAL_HUB_ID && state.directEnabled === true &&
         !!state.allowOfficial && accessAllowed('device') && connectors.get(hubId)?.url === OFFICIAL_HUB_URL &&

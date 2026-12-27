@@ -6,6 +6,8 @@ import {
 } from '../../compat/index.js'
 import type { HubLinkState } from '../../events/index.js'
 
+// Official outer routing handshake evolves independently of the business RPC version.
+export const GATEWAY_WIRE_VERSION = 1
 export const MAX_HUB_FRAME_BYTES = 4 * 1024 * 1024
 export const HUB_SECRET_MIN_LENGTH = 24
 export const INVITE_TTL_MS = 120_000

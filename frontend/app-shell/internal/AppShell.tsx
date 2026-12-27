@@ -1059,7 +1059,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     navModeRef.current = 'replace'
     lastSyncedHashRef.current = nextHash
     if (mode === 'pop') return
-    const nextUrl = window.location.pathname + window.location.search + nextHash
+    const nextUrl = (window.location.protocol === 'about:' ? 'about:srcdoc' :
+      window.location.pathname + window.location.search) + nextHash
     if (mode === 'push') {
       if (claimOverlayFrameForNavigation()) {
         window.history.replaceState({ hbRoute: nextHash }, '', nextUrl)

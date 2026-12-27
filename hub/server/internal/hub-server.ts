@@ -7,7 +7,7 @@ import {
   BINARY_RELAY,
   decodeBinaryRelay,
   COMPAT_PROTOCOL_TAG,
-  COMPAT_PROTOCOL_VERSION,
+  COMPAT_PROTOCOL_VERSION, GATEWAY_WIRE_VERSION,
   extractWorkbenchHtmlBuildId,
   HUB_CAPABILITIES, DIRECT_FULL, OFFICIAL_HUB_NAME,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
@@ -158,7 +158,8 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     publicMode: isPublic,
     maxChannelsPerNode: options.maxChannelsPerNode ?? (isPublic ? 16 : 256)
   })
-  const hubProtocolVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const hubProtocolVersion = options.protocolVersion ??
+    (domain === OFFICIAL_HUB_NAME ? GATEWAY_WIRE_VERSION : COMPAT_PROTOCOL_VERSION)
   const hubMaxFrameBytes = Math.min(options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
   const hubCapabilities = options.capabilities ?? (
     isPublic && domain === OFFICIAL_HUB_NAME && process.env.HARBOR_DIRECT_STUN === '1'
