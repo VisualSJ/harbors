@@ -1818,9 +1818,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
           if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) return
           missedPongs += 1
           if (missedPongs >= HUB_MAX_MISSED_PONGS) {
-            stopHeartbeat()
             readyState = 3
             session.closed = true
+            stopHeartbeat()
             if (liveAuthorizedSession === session) liveAuthorizedSession = null
             try {
               ws.close(1000, 'Hub heartbeat timeout')

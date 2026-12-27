@@ -4,6 +4,7 @@ import {
   RPC_METHOD,
   createHarborError
 } from '@harbor/contracts'
+import { localAdmin } from './requests.js'
 import { rpcOk, rpcErr, rpcTry, type DispatcherContext, type RpcMethodTable } from './rpc-helpers.js'
 
 export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
@@ -27,18 +28,19 @@ export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
       return rpcTry(id, 'INVALID_ARGUMENT', 'Plugin update failed', () => plugins(params))
     },
 
-    [RPC_METHOD.DAEMON_STATUS]: async ({ id }) => {
+    [RPC_METHOD.DAEMON_STATUS]: async ({ id, conn }) => {
       const metadata = getMetadata()
-      const processHost = getProcessHostStatus ? await getProcessHostStatus().catch(() => undefined) : undefined
-      return rpcOk(id, {
+      const status = {
         running: true,
-        ...metadata,
-        activeSessions: sessionService
-          .listSessions()
-          .filter((s) => s.management === 'active').length,
-        activePtySessions: ptyRuntime.listSessionIds().length,
-        ...(processHost ? { processHost } : {})
-      })
+        protocolVersion: metadata.protocolVersion,
+        startedAtMs: metadata.startedAtMs,
+        activeSessions: sessionService.listSessions().filter((s) => s.management === 'active').length,
+        activePtySessions: ptyRuntime.listSessionIds().length
+      }
+      // Never expose listener URLs, local paths or process details to a remote workbench.
+      if (!localAdmin(conn)) return rpcOk(id, status)
+      const processHost = getProcessHostStatus ? await getProcessHostStatus().catch(() => undefined) : undefined
+      return rpcOk(id, { ...metadata, ...status, ...(processHost ? { processHost } : {}) })
     },
 
     [RPC_METHOD.DAEMON_AUTOSTART]: async ({ id, conn, params }) => {

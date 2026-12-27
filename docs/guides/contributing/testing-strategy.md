@@ -58,6 +58,21 @@ CI 作业失败与远端仓库的合并保护分别核实。原厂 CLI、真实�
 - 模块单测和专用夹具放在 `tests/unit/<层>/<模块>/`，保持与源码相同的目录层次。生产代码不引用测试。端到端测试及配套环境、真实 CLI 探测分别放在 `tests/e2e/` 和 `tests/real-cli/`。
 - 全量回归执行 `pnpm check`，覆盖其余 UI、服务编排和真实进程。macOS 上的 TLS 用例需要 PATH 中优先使用 OpenSSL 3。
 
+### 远程工作台浏览器回归
+
+使用 Node 24 和本机 Chrome，在临时目录安装与 CI 一致的 `playwright-core@1.61.1`。将 `PLAYWRIGHT_CORE` 设为该目录下 `node_modules/playwright-core` 的绝对路径，必要时用 `CHROME_PATH` 指定 Chrome。准备好依赖后在仓库根目录按顺序执行下列命令。
+
+```sh
+pnpm release:gateway
+pnpm release:bootstrap
+pnpm verify:bootstrap
+pnpm build:full
+node scripts/check-workbench.mjs
+node scripts/check-workbench.mjs --direct
+```
+
+第一轮核对中继、审批、下载、重连、冻结后撤权和损坏资源拒绝。第二轮还需具备直连条件，确认 DataChannel 确实收到数据，中途断开后工作台仍能继续加载。测试使用独立临时身份和回环网关。切换标签后后台页应真实进入隐藏状态。在 macOS 和 Chrome 159 组合上，Playwright 1.66.1 的焦点模拟会使两个标签都报告可见。升级驱动时先复核这一条件，保留冻结与撤权断言。
+
 ### 实例：从产品承诺到独立回归
 
 修改[Worker 配置继承](../../design/features/worker.md)或[派发重试](../../protocol/wire-protocol.md)时，从仓库根目录运行以下定向验证，再执行全量门禁。

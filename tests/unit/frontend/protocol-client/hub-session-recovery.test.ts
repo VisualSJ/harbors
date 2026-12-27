@@ -16,8 +16,11 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), probes via hub.ping/pong, and times out on missed heartbeats', async () => {
-  vi.stubGlobal('RTCPeerConnection', undefined)
+it.each([false, true])('preserves the adopted session, probes and releases all resources on missed heartbeats (RTC %s)', async (rtc) => {
+  vi.stubGlobal('RTCPeerConnection', rtc ? class {} : undefined)
+  vi.stubGlobal('navigator', { userAgent: 'fixture', onLine: true })
+  const add = vi.fn()
+  const remove = vi.fn()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
@@ -26,7 +29,7 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
   const sessionData = new Map<string, string>()
 
   vi.stubGlobal('location', loc)
-  vi.stubGlobal('window', { isSecureContext: true, location: loc })
+  vi.stubGlobal('window', { isSecureContext: true, location: loc, addEventListener: add, removeEventListener: remove })
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => localData.get(k) ?? null,
     setItem: (k: string, v: string) => localData.set(k, v),
@@ -38,6 +41,7 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
     removeItem: (k: string) => sessionData.delete(k)
   })
   vi.stubGlobal('document', {
+    addEventListener: add, removeEventListener: remove,
     querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
   })
 
@@ -102,7 +106,10 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
           const initiatorPublicKey = payload.initiatorPublicKey as string
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
           const effectiveCaps = canonicalizeE2eeCapabilities(
-            SERVER_CAPABILITIES.filter((c) => CLIENT_CAPABILITIES.includes(c as (typeof CLIENT_CAPABILITIES)[number]))
+            [
+              ...SERVER_CAPABILITIES.filter((c) => CLIENT_CAPABILITIES.includes(c as (typeof CLIENT_CAPABILITIES)[number])),
+              ...(rtc ? [DIRECT, DIRECT_FULL, DIRECT_ROAM] : [])
+            ]
           )
           const canonicalHubKey = 'wss://relay.itharbors.com/ws'
           const transcriptHash = computeE2eeTranscriptHash({
@@ -208,7 +215,8 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
       .find(payload => payload?.kind === 'e2ee.init')
     expect(init?.capabilities).toContain('host-workbench-v1')
     for (const feature of [DIRECT, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS]) {
-      expect(init?.capabilities).not.toContain(feature)
+      if (rtc && feature !== DIRECT_MDNS) expect(init?.capabilities).toContain(feature)
+      else expect(init?.capabilities).not.toContain(feature)
     }
 
     // 2. Adopt into virtual E2EE socket
@@ -248,6 +256,14 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
     // 3rd missed pong triggers heartbeat timeout close
     await vi.advanceTimersByTimeAsync(25_000 + 10_000)
     expect(onClose).toHaveBeenCalledWith({ code: 1006, reason: 'Hub heartbeat timeout' })
+    expect(add.mock.calls.map(([key]) => key)).toEqual(rtc ? ['online', 'offline', 'pageshow', 'visibilitychange'] : [])
+    expect(remove.mock.calls).toEqual(add.mock.calls)
+    const sent = primaryWs.sent.length
+    vSocket.close()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(primaryWs.sent).toHaveLength(sent)
+    expect(vi.getTimerCount()).toBe(0)
   } finally {
     vi.useRealTimers()
   }

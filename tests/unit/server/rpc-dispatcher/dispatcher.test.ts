@@ -799,15 +799,26 @@ it('requires transport provenance to enable direct and strips nested network dat
     peers: [{ address: '192.168.1.5', nested: { relatedAddress: '192.168.1.5' } }]
   }
   const onHubRequest = vi.fn(async () => ok(status))
+  const metadata = {
+    pid: 9, bootId: 'boot-9', protocolVersion: 1, startedAtMs: 123,
+    wsUrl: 'ws://192.168.1.5:4311/ws', socketPath: '/private/fixture.sock'
+  }
   const dispatcher = createRpcDispatcher({
     ptyRuntime, workspaceService: {} as IWorkspaceService, sessionService, agentSupervisor: {} as IAgentSupervisor,
     botService: createBotService({ storage: createMemoryStorage(), eventBus, sessionService, botsRootDir: '/unused' }),
     eventBus, onHubRequest, onNodeRequest: async () => status,
-    getMetadata: () => { throw Error('unexpected metadata') }, onShutdown() {}
+    getMetadata: () => metadata, onShutdown() {}
   })
   onTestFinished(() => dispatcher.dispose())
   const local = { ...createConnection('local'), localAdminSource: true }
   const remote = { ...local, trusted: true, deviceId: 'device' }
+  const daemon = (conn: DispatcherConnection) => dispatcher.handler.onRpcRequest(conn, {
+    id: 'daemon', method: RPC_METHOD.DAEMON_STATUS, params: {}
+  })
+  expect((await daemon(local)).result).toMatchObject(metadata)
+  expect((await daemon(remote)).result).toEqual({
+    running: true, protocolVersion: 1, startedAtMs: 123, activeSessions: 0, activePtySessions: 0
+  })
   const set = (conn: DispatcherConnection, enabled: boolean) => dispatcher.handler.onRpcRequest(conn, {
     id: 'direct', method: RPC_METHOD.HUB_MANAGE, params: { action: 'setDirect', enabled }
   })
