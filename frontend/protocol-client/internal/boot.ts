@@ -1,6 +1,6 @@
 import { validWorkbenchBootId } from './host.js'
 import { foreground, onWake } from './retry.js'
-import { review, reloadDeadline, recover, resetRecovery, offer } from './boot-controls.js'
+import { manualRetryGate, review, reloadDeadline, recover, resetRecovery, offer } from './boot-controls.js'
 import { bridgePolicy } from './bridge-policy.js'
 import { forgetDrafts, quarantineDrafts, tabDrafts } from './boot-drafts.js'
 import {
@@ -36,7 +36,10 @@ function reload(manual = false) {
   if (manual) resetRecovery()
   location.reload()
 }
-retry.onclick = () => reload(true)
+const acceptRetry = manualRetryGate()
+retry.onclick = () => {
+  if (!navigating && acceptRetry()) reload(true)
+}
 window.addEventListener('hashchange', () => {
   if (location.hash.includes('pair=')) reload(true)
 })

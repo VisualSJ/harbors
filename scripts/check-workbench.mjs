@@ -1,5 +1,5 @@
 // Isolated package experiment. Patch only temporary extracted fixtures, replacing the dial and
-// the first two host startup IDs. Keep the real authenticated HELLO and channel in the
+// selected host startup IDs. Keep the real authenticated HELLO and channel in the
 // extracted transport, retaining the official origin and transcript bindings.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -151,18 +151,19 @@ try {
       connector,
       original.replace('new WebSocket(options.url,', 'new WebSocket(' + JSON.stringify(hub.wsUrl) + ',')
     )
-    // Count actual server-side HELLO requests, omitting the first startup ID
-    // and corrupting the second. Keep the third response and all later ones intact.
+    // Only change the startup IDs queued by this isolated test host.
     let identityProbe
     if (name === 'A' && !existing) {
       const host = join(full, 'server/dist/nodes/internal/browser-e2ee.js')
       const source = readFileSync(host, 'utf8')
       const branch = 'if (req.method === RPC_METHOD.HELLO) {'
       const field = 'bootId: deps.bridge.bootId,'
-      assert.ok(source.includes(branch) && source.includes(field))
+      const resource = "if (req.method === 'workbench.resource') {"
+      assert.ok(source.includes(branch) && source.includes(field) && source.includes(resource))
       writeFileSync(host, source.replace(branch, branch + ' fixtureHellos++;')
-        .replace(field, 'bootId: fixtureHellos === 1 ? undefined : fixtureHellos === 2 ? "invalid" : deps.bridge.bootId,')
-        + '\nexport let fixtureHellos = 0;\n')
+        .replace(resource, resource + ' fixtureResources++;')
+        .replace(field, 'bootId: fixtureIds.length ? fixtureIds.shift() : deps.bridge.bootId,')
+        + '\nexport let fixtureHellos = 0, fixtureResources = 0; export const fixtureIds = [undefined, "invalid", "invalid"];\n')
       identityProbe = await import(host)
     }
     const { startHarborDaemon } = await import(full + '/server/dist/index.js')
@@ -366,23 +367,52 @@ try {
       return
     }
     if (identityProbe) {
-      for (const count of [1, 2]) {
+      const start = Date.now()
+      let point
+      for (const [offset, expected] of [[0, 1], [275, 2], [1100, 2], [1750, 3], [2200, 3]]) {
         await until(async () => (await page.locator('output').innerText()).includes('Invalid host startup identity'))
         assert.equal(page.frames().length, 1)
-        assert.equal(identityProbe.fixtureHellos, count)
-        const navigation = page.waitForEvent('load')
-        await page.locator('button').first().evaluate(button => { button.click(); button.click() })
-        await navigation
+        assert.equal(identityProbe.fixtureHellos, expected)
+        assert.equal(identityProbe.fixtureResources, 0)
+        assert.equal(page.dials, expected)
+        const button = page.locator('button').first()
+        const box = await button.boundingBox()
+        point ??= { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        // Control only the clock seen by this click. Chrome still performs
+        // real mouse hit testing and navigation on the packaged page.
+        await button.evaluate((el, { point, now }) => {
+          if (document.elementFromPoint(point.x, point.y) !== el) throw Error('Retry moved')
+          el.addEventListener('click', e => {
+            if (!e.isTrusted) throw Error('Expected mouse input')
+            const original = Date.now
+            Date.now = () => now
+            window.clickTime = Date.now()
+            setTimeout(() => { Date.now = original }, 0)
+          }, { capture: true, once: true })
+        }, { point, now: start + offset })
+        const blocked = offset === 275 || offset === 1750
+        const navigation = blocked ? null : page.waitForEvent('load')
+        await page.mouse.click(point.x, point.y)
+        if (blocked) {
+          assert.equal(await page.evaluate(() => window.clickTime), start + offset)
+          assert.equal(await page.evaluate(() => sessionStorage.getItem('harbor.boot.manual')), null)
+          assert.equal(page.dials, expected)
+          assert.equal(identityProbe.fixtureHellos, expected)
+        } else await navigation
+        console.log('Mouse retry offset ms', offset, blocked ? 'coalesced' : 'reloaded')
       }
     }
     const bytes = await ready()
     if (identityProbe) {
-      assert.equal(identityProbe.fixtureHellos, 3)
-      console.log('Host HELLO counts 1 missing, 2 malformed, 3 valid. Only valid identity received a frame.')
+      assert.ok(identityProbe.fixtureResources > 0)
+      assert.equal(identityProbe.fixtureHellos, 4)
+      assert.equal(page.dials, 4)
+      console.log('4 dials and 4 HELLOs including initial. Only valid identity received a frame.')
     }
     assert.ok(rollback ? bytes === 0 : bytes > 0)
     return {
       page,
+      identityProbe,
       bytes,
       origin,
       rpc,
@@ -623,9 +653,23 @@ try {
     assert.ok(box.x >= 0 && box.x + box.width <= 390)
     console.log('narrow composer restored')
   }
+  const savedDraft = () => page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1'))
+  const originalDraft = await savedDraft()
+  const initialHellos = a.identityProbe.fixtureHellos
+  const initialResources = a.identityProbe.fixtureResources
+  a.identityProbe.fixtureIds.push('', null, 'x'.repeat(129))
+  for (let i = 1; i <= 3; i++) {
+    await page.reload()
+    await until(async () => (await page.locator('output').innerText()).includes('Invalid host startup identity'))
+    assert.equal(a.identityProbe.fixtureHellos, initialHellos + i)
+    assert.equal(page.frames().length, 1)
+    assert.equal(a.identityProbe.fixtureResources, initialResources)
+    assert.equal(await savedDraft(), originalDraft)
+  }
   await page.reload()
   assert.equal(await ready(), 0)
   await restored()
+  console.log('Empty, null and oversized startup IDs isolated, zero resource requests; original draft and deadlines preserved')
   const reconnect = page.waitForEvent('load')
   await page.interrupt()
   await until(() => page.frames().length === 1)

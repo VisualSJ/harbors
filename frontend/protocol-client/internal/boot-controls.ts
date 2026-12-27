@@ -1,4 +1,4 @@
-import { RetryBudget, foreground, onWake } from './retry.js'
+import { RECONNECT_TRIGGER_COOLDOWN_MS, RetryBudget, foreground, onWake } from './retry.js'
 import type { AgentHistoryPage } from '@harbor/contracts'
 
 export async function review(
@@ -75,6 +75,25 @@ export async function review(
     return (await current()).key === first.key
   } catch {
     return false
+  }
+}
+
+// Only the next document in this host tab needs the preceding click.
+export function manualRetryGate() {
+  const key = 'harbor.boot.manual'
+  let previous = NaN
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (raw) sessionStorage.removeItem(key)
+    const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+    if (raw && navigation?.type !== 'navigate' && !location.hash.includes('pair=')) previous = Number(raw)
+  } catch { /* Manual recovery must remain available without storage. */ }
+  return () => {
+    const now = Date.now()
+    const elapsed = now - previous
+    if (Number.isSafeInteger(previous) && elapsed >= 0 && elapsed < RECONNECT_TRIGGER_COOLDOWN_MS) return false
+    try { sessionStorage.setItem(key, String(now)) } catch {}
+    return true
   }
 }
 

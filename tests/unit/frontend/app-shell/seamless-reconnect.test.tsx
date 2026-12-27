@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHarborError, err, hostKey, ok, RPC_METHOD } from '@harbor/contracts'
 import { AppShell, type ShellPlugin } from '../../../../frontend/app-shell/index.js'
 import { RemoteReconnectContext } from '../../../../frontend/state-connection/index.js'
-import { ShellBanners } from '../../../../frontend/app-shell/internal/ShellChrome.js'
+import { WorkspaceEmptyState, ShellBanners } from '../../../../frontend/app-shell/internal/ShellChrome.js'
 import { DeveloperTools } from '../../../../frontend/feature-developer/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore, useAgentUsage, useSessionQueue } from '../../../../frontend/state-agents/index.js'
@@ -15,7 +15,7 @@ import { useBotsStore } from '../../../../frontend/state-bots/index.js'
 import { useTerminalsStore } from '../../../../frontend/state-terminals/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
 
-import { LOCAL_SESSION, BOOT_1, BOOT_2, setupShellFixture } from './shell-fixture.js'
+import { LOCAL_WS, LOCAL_SESSION, BOOT_1, BOOT_2, setupShellFixture } from './shell-fixture.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -865,5 +865,32 @@ it.each([undefined, 'bad'])('retains projects but blocks stale icon edits until 
     await reconnect(BOOT_2)
     await act(async () => stale.click())
     expect(writes()).toHaveLength(1)
+  } finally { act(() => root.unmount()) }
+})
+
+it('requires an explicit new edit after project detail loses write access', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const change = vi.fn()
+  const show = (writable: boolean) => act(async () => root.render(<WorkspaceEmptyState
+    activeWorkspace={LOCAL_WS} onChangeIcon={change} hasWorkspaces connected={writable}
+    hostOffline={!writable} hasConnectionKey={false} onOpenProject={() => {}} />))
+  const open = () => act(async () => document.querySelector<HTMLElement>('.hb-project-home header v-button')!.click())
+  const options = () => document.querySelectorAll<HTMLElement>('.hb-scope-icon-picker__option')
+  try {
+    await show(true)
+    await open()
+    expect(options()).toHaveLength(24)
+    const stale = options()[0]!
+    await show(false)
+    expect(options()).toHaveLength(0)
+    await act(async () => stale.click())
+    await show(true)
+    expect(options()).toHaveLength(0)
+    await act(async () => stale.click())
+    expect(change).not.toHaveBeenCalled()
+    await open()
+    await act(async () => options()[0]!.click())
+    expect(change).toHaveBeenCalledOnce()
   } finally { act(() => root.unmount()) }
 })

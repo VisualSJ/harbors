@@ -89,8 +89,8 @@ async function launch(mode = '') {
         : ({
         capabilities: ['a'],
         deviceId: 'id',
-        bootId: mode === 'missing' ? undefined : mode === 'invalid' ? 'bad' : '11111111-1111-4111-8111-111111111111',
-        expiresAtMs: mode === 'expired' ? 1 : mode === 'finite' ? Date.now() + 200 : undefined
+        bootId: mode === 'expired-invalid' ? null : mode === 'missing' ? undefined : mode === 'invalid' ? 'bad' : '11111111-1111-4111-8111-111111111111',
+        expiresAtMs: mode.startsWith('expired') ? 1 : mode === 'finite' ? Date.now() + 200 : undefined
       })
     }
   })
@@ -99,7 +99,7 @@ async function launch(mode = '') {
     if (mode === 'disconnect') socket.readyState = 3
     return { saved: mode !== 'memory', version: 'v1' }
   })
-  if (mode === 'hidden') {
+  if (mode === 'hidden' || mode === 'invalid') {
     location.hash = ''
   }
   await import('../../../../frontend/protocol-client/internal/boot.js')
@@ -230,7 +230,7 @@ it('isolates ambiguous admission until original expiry and clears a definite rej
   const storage = { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() }
   vi.stubGlobal('sessionStorage', storage)
   const until = Date.now() + 5000
-  storage.getItem.mockImplementation((key: string) => key === 'harbor.boot.retry' ? null : JSON.stringify({ entries: [{ until }, { until: 0 }] }))
+  storage.getItem.mockImplementation((key: string) => key !== 'harbor.boot.resume.v1' ? null : JSON.stringify({ entries: [{ until }, { until: 0 }] }))
   const x = await launch('admission')
   expect(x.post).not.toHaveBeenCalled()
   expect(x.status.textContent).toContain('Host or authorization unavailable')
@@ -238,10 +238,10 @@ it('isolates ambiguous admission until original expiry and clears a definite rej
   expect(storage.removeItem).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(5100)
   expect(storage.removeItem).toHaveBeenCalledOnce()
-  storage.getItem.mockImplementation((key: string) => key === 'harbor.boot.retry' ? null : 'invalid')
+  storage.getItem.mockImplementation((key: string) => key !== 'harbor.boot.resume.v1' ? null : 'invalid')
   await launch('admission')
   expect(storage.removeItem).toHaveBeenCalledTimes(2)
-  storage.getItem.mockImplementation((key: string) => key === 'harbor.boot.retry' ? null :
+  storage.getItem.mockImplementation((key: string) => key !== 'harbor.boot.resume.v1' ? null :
     JSON.stringify({ entries: [{ until: Date.now() + 5000 }] }))
   await launch('access')
   expect(storage.removeItem).toHaveBeenCalledTimes(3)
@@ -372,4 +372,35 @@ it.each(['missing', 'invalid'])('stops before resources or draft handoff on %s b
   x.retry.onclick()
   x.retry.onclick()
   expect(x.reload).toHaveBeenCalledOnce()
+})
+
+it('preserves the first retry time across documents and allows the next deliberate click', async () => {
+  const values = new Map<string, string>()
+  vi.stubGlobal('sessionStorage', {
+    getItem: (k: string) => values.get(k) ?? null,
+    setItem: (k: string, v: string) => values.set(k, v),
+    removeItem: (k: string) => values.delete(k)
+  })
+  const initial = await launch('invalid')
+  initial.retry.onclick()
+  expect(initial.reload).toHaveBeenCalledOnce()
+  const next = await launch('invalid')
+  for (const delta of [275, 375]) {
+    await vi.advanceTimersByTimeAsync(delta)
+    next.retry.onclick()
+    expect(next.reload).not.toHaveBeenCalled()
+  }
+  await vi.advanceTimersByTimeAsync(450)
+  next.retry.onclick()
+  expect(next.reload).toHaveBeenCalledOnce()
+  expect(download).not.toHaveBeenCalled()
+})
+
+it('clears an expired grant even if the startup id is malformed', async () => {
+  const removeItem = vi.fn()
+  vi.stubGlobal('sessionStorage', { getItem: () => null, removeItem })
+  const x = await launch('expired-invalid')
+  expect(removeItem).toHaveBeenCalledWith('harbor.boot.resume.v1')
+  expect(download).not.toHaveBeenCalled()
+  expect(x.post).not.toHaveBeenCalled()
 })

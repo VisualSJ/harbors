@@ -142,9 +142,11 @@ export function session(socket: SocketLike, destroyed: (code?: number) => void) 
         approvedAtMs: number
         expiresAtMs: number
         deviceId: string
-        bootId: string
+        bootId?: unknown
       }
-      const checked = validateHelloResult(result, COMPAT_PROTOCOL_VERSION, capabilities)
+      // Validate the grant and negotiation independently. The bootstrap checks
+      // the original bootId after expiry and before any resource or draft access.
+      const checked = validateHelloResult({ ...result, bootId: undefined }, COMPAT_PROTOCOL_VERSION, capabilities)
       if (
         !checked.ok ||
         checked.value.wireVersion !== socket.negotiated?.wireVersion ||

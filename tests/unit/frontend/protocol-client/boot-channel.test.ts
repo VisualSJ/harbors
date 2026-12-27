@@ -172,3 +172,15 @@ it('reports interrupted approval and never resubmits the pairing', async () => {
   await pending
   expect(access.mock.calls.map(([action]) => action)).toEqual(['status', 'status'])
 })
+
+it.each(['', null, 'x'.repeat(129)])('separates malformed boot ID %# from other handshake failures', async bootId => {
+  for (const override of [{}, { authenticated: false }, { deviceId: 'other' }, { wireVersion: 99 }, { capabilities: [] }]) {
+    const { s, ch } = setup()
+    const hello = ch.hello()
+    const result = { deviceId: 'me', authenticated: true, clientKind: 'remote', capabilities: [capability],
+      maxFrameBytes: 4194304, protocolVersion: v, wireVersion: v, compatTag: COMPAT_PROTOCOL_TAG, bootId, ...override }
+    s.onmessage!({ data: frame(K.CTRL_RPC_RES, { id: 'boot-1', result }).buffer })
+    if (Object.keys(override).length) await expect(hello).rejects.toThrow('access')
+    else expect((await hello).bootId).toBe(bootId)
+  }
+})
