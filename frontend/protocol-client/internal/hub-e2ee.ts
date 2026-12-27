@@ -1157,7 +1157,7 @@ export async function hubBrowserAccess(
     const directCapable = typeof RTCPeerConnection !== 'undefined' &&
       safeOriginKey() === officialBrowserOrigin(targetNodeId) && hubWsUrl === defaultHubWsUrl()
     const localCapabilities = compatOptions.capabilities ??
-      (directCapable ? [...CLIENT_CAPABILITIES, DIRECT, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])] : CLIENT_CAPABILITIES)
+      (directCapable ? [...CLIENT_CAPABILITIES, 'host-workbench-v1', DIRECT, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])] : CLIENT_CAPABILITIES)
     const compatSteps = compatOptions.compatSteps ?? COMPAT_STEPS
     const relayCapabilityRequirements =
       { ...compatOptions.relayCapabilityRequirements, ...CAPABILITY_RELAY_REQUIREMENTS }
