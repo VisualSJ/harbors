@@ -496,3 +496,40 @@ it('preserves session:<id> history authors, logs old -> new rename trails, and g
     tasks.close()
   }
 })
+
+it('checks stored, edited, scheduled and indirectly released targets before any workbench commit', () => {
+  const tasks = createTaskService(':memory:', { now: () => 1000, nodeId: 'a'.repeat(64) })
+  const local = { kind: 'user', localOnly: true } as const
+  const remote = '@' + 'b'.repeat(64) + '/bot'
+  const create = (title: string, fields = {}) => tasks.command({ action: 'create', fields: { title, ...fields } })
+  try {
+    const dep = create('dependency')
+    const other = create('other')
+    const target = create('remote', { assigneeBotId: remote, depends: [other.id, dep.id] })
+    const parent = create('parent')
+    create('child', { parent: parent.id, assigneeBotId: remote })
+    const child = create('local child', { parent: target.id })
+    const ready = create('ready', { assigneeBotId: remote })
+    const before = tasks.list()
+    for (const cmd of [
+      { action: 'start', id: ready.id, version: ready.version },
+      { action: 'schedule', id: ready.id, at: 2000 },
+      { action: 'edit', id: ready.id, fields: { title: 'changed' } },
+      { action: 'edit', id: child.id, fields: { parent: null } },
+      { action: 'complete', id: dep.id },
+      { action: 'archive', id: parent.id },
+      { action: 'create', fields: { title: 'new', assigneeBotId: remote } }
+    ] as const) {
+      expect(() => tasks.command(cmd, local)).toThrow('Remote task')
+      expect(tasks.list()).toEqual(before)
+      expect(tasks.readyForBot()).toEqual([])
+    }
+    tasks.tick(3000)
+    expect(tasks.readyForBot()).toEqual([])
+    const own = create('own', { assigneeBotId: '@' + 'a'.repeat(64) + '/bot' })
+    tasks.command({ action: 'start', id: own.id }, local)
+    expect(tasks.readyForBot().map(t => t.id)).toEqual([own.id])
+    tasks.command({ action: 'start', id: ready.id })
+    expect(tasks.readyForBot().map(t => t.id)).toContain(ready.id)
+  } finally { tasks.close() }
+})

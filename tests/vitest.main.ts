@@ -37,6 +37,7 @@ const sources = [
   'frontend/state-agents/internal/history-projection.ts',
   'server/bootstrap/internal/bot-sync.ts',
   'core/worker/internal/outbox.ts',
+  'core/task/internal/local-target.ts',
   'core/task/internal/domain.ts',
   'core/task/internal/record.ts'
 ]

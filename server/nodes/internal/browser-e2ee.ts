@@ -87,6 +87,7 @@ export interface HubDeviceStorePort {
 }
 
 export interface BrowserVirtualConnection {
+  hostWorkbench?: true
   readonly id: string
   readonly transport: 'ws'
   readonly clientKind: 'remote'
@@ -660,6 +661,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               return
             }
             try {
+              // Only this authorized official resource path can mark a session.
+              session.conn.hostWorkbench = true
               assets ??= loadWorkbench(deps.identity.nodeId)
               sendReply({ id: req.id, result: assets(req.params) })
             } catch {
