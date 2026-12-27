@@ -509,3 +509,31 @@
 @media (prefers-reduced-motion: reduce) {
   .hb-agent-shop__spin { animation: none; }
 }
+
+.hb-agent-preview .hb-agent-shop { margin-top: 20px; }
+.hb-agent-shop__bar, .hb-agent-shop__notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.hb-agent-shop__bar [aria-pressed="true"] {
+  background: var(--bg-panel);
+  color: var(--accent-fg);
+}
+.hb-agent-shop__check { margin-inline-start: auto; }
+.hb-agent-shop__notice {
+  justify-content: space-between;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--font-size-meta);
+  overflow-wrap: anywhere;
+}
+.hb-agent-shop__notice summary { cursor: pointer; }
+.hb-agent-shop__row > .hb-agent-shop__status { max-width: 9rem; }
+.hb-agent-shop { container-type: inline-size; }
+@container (max-width: 420px) {
+  .hb-agent-shop__row { grid-template-columns: auto minmax(0, 1fr); }
+  .hb-agent-shop__row > :nth-child(3) { grid-column: 2; justify-self: start; }
+}
