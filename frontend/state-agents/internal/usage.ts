@@ -50,7 +50,7 @@ export function useAgentUsage(host: string, startDay: number, days: number, dayS
       setSnapshot(undefined)
       load()
     })
-    const stopWake = onWake(load)
+    const stopWake = onWake(load, () => client.getConnectionSnapshot().state === 'connected')
     return () => {
       mountedRef.current = false
       seqRef.current++

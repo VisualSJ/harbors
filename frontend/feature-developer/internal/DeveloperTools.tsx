@@ -1,3 +1,4 @@
+import { onWake } from '../../state-connection/index.js'
 import type { DiagnosticPage, DiagnosticsSnapshot, Result } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Badge, Banner, ListItem, useOverlayHistory, useT } from '../../design-system/index.js'
@@ -160,11 +161,9 @@ export function DeveloperTools(props: Props) {
       }
     }
     void refresh()
-    document.addEventListener('visibilitychange', refresh)
-    window.addEventListener('online', refresh)
+    const stopWake = onWake(refresh)
     return () => {
-      document.removeEventListener('visibilitychange', refresh)
-      window.removeEventListener('online', refresh)
+      stopWake()
       controller.abort()
       clearTimeout(timer)
     }

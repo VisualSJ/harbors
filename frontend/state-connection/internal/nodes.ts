@@ -131,7 +131,7 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
         if (dirty) void update()
       }, 500)
     })
-    const stopWake = onWake(() => void update())
+    const stopWake = onWake(() => void update(), () => client.getConnectionSnapshot().state === 'connected')
     const calibration = setInterval(() => void update(), 120_000)
     return () => {
       disposed = true

@@ -179,7 +179,6 @@ export const RECONNECT_INITIAL_DELAY_MS = 1_000
 export const RECONNECT_MAX_DELAY_MS = 30_000
 export const RECONNECT_JITTER_RATIO = 0.2
 export const RECONNECT_STABLE_RESET_MS = 3_000
-export const RECONNECT_TRIGGER_COOLDOWN_MS = 1_000
 
 export function computeReconnectBackoffMs(
   attempt: number,

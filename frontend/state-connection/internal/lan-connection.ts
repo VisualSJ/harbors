@@ -1,6 +1,9 @@
 import { createContext } from 'react'
 import { RPC_METHOD, type LanAccess } from '@harbor/contracts'
-import { RetryBudget, foreground, isProtocolVersionMismatchError, type HarborProtocolClient, type lanAccess } from '../../protocol-client/index.js'
+import {
+  RECONNECT_TRIGGER_COOLDOWN_MS, RetryBudget, foreground, wakeGate,
+  isProtocolVersionMismatchError, type HarborProtocolClient, type lanAccess
+} from '../../protocol-client/index.js'
 
 export const RemotePausedContext = createContext(false)
 export const RemoteReconnectContext = createContext<(() => void) | null>(null)
@@ -35,6 +38,7 @@ export function watchLanAccess(
   let revision = 0
   const budget = new RetryBudget()
   let paused = false
+  let manualUntil = 0
   let stable: ReturnType<typeof setTimeout> | undefined
   let retryMs = 500
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -84,6 +88,11 @@ export function watchLanAccess(
   async function check(name?: string, manual = false) {
     if (stopped || checking || (name && (current?.state === 'pending' || current?.state === 'authorized'))) return
     if (manual) {
+      // A fast successful retry resets the budget before the second click.
+      // Arm only for a reconnect, not an explicit pairing action or health check.
+      if (!name && Date.now() < manualUntil) return
+      if (budget.since >= 0) manualUntil = Date.now() + RECONNECT_TRIGGER_COOLDOWN_MS
+      hints.mark()
       paused = false
       budget.reset()
       retryMs = 500
@@ -187,11 +196,13 @@ export function watchLanAccess(
     }
   })
 
+  const hints = wakeGate(() => void check())
   schedule(0)
   return {
     request: (name: string) => void check(name.trim(), true),
     resume: () => void check(undefined, true),
-    wake: () => void check(),
+    wake: hints.wake,
+    sleep: hints.reset,
     dispose() {
       stopped = true
       clearTimeout(stable)

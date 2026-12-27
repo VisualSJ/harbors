@@ -107,7 +107,7 @@ export function useTaskList(
       })
     }
     trigger(true)
-    const stopWake = onWake(() => { if (!pending) trigger(true) })
+    const stopWake = onWake(() => { if (!pending) trigger(true) }, () => client.getConnectionSnapshot().state === 'connected')
     const timer = setInterval(() => trigger(false), 120_000)
     const unsubscribe = client.onServerEvent((event) => {
       if (event.kind === 'settings') {

@@ -436,3 +436,79 @@ it('rejects queued status and transport timeouts belonging to a previous control
     expect(x.client.disconnect).toHaveBeenCalledOnce()
   } finally { timers.mockRestore() }
 })
+
+it('coalesces ten completed wake checks without delaying backoff or manual recovery', async () => {
+  const { session, access, update } = fixture(true)
+  access.mockResolvedValue({ state: 'unpaired', ambiguousAdmission: true })
+  await vi.advanceTimersByTimeAsync(0)
+  for (let n = 0; n < 10; n++) {
+    session.wake()
+    await vi.advanceTimersByTimeAsync(25)
+  }
+  expect(access).toHaveBeenCalledTimes(2)
+  expect(update.mock.lastCall?.[0].paused).toBeFalsy()
+  await vi.advanceTimersByTimeAsync(749)
+  expect(access).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(access).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(access).toHaveBeenCalledTimes(6)
+  expect(update.mock.lastCall?.[0].paused).toBe(true)
+  session.sleep()
+  session.wake()
+  await vi.advanceTimersByTimeAsync(1800000)
+  expect(access).toHaveBeenCalledTimes(6)
+  session.resume()
+  expect(access).toHaveBeenCalledTimes(7)
+  await vi.advanceTimersByTimeAsync(25)
+  session.resume()
+  session.wake()
+  await vi.advanceTimersByTimeAsync(25)
+  expect(access.mock.calls).toEqual(Array(7).fill(['status']))
+  session.dispose()
+})
+
+it('starts a fresh wake after actual sleep even inside the cooldown and drops old owners', async () => {
+  const { session, access } = fixture(true)
+  access.mockResolvedValue({ state: 'unpaired', hostOffline: true })
+  const doc = { hidden: false }
+  vi.stubGlobal('document', doc)
+  try {
+    session.wake()
+    await vi.advanceTimersByTimeAsync(25)
+    doc.hidden = true
+    session.wake()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(access).toHaveBeenCalledOnce()
+    doc.hidden = false
+    session.wake()
+    expect(access).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(25)
+    session.sleep()
+    session.wake()
+    expect(access).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(25)
+    session.dispose()
+    session.sleep()
+    session.wake()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(access).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.unstubAllGlobals()
+    session.dispose()
+  }
+})
+
+it('coalesces a second manual click even when the first recovered before the next turn', async () => {
+  const { session, access, client } = fixture(true)
+  access.mockResolvedValue({ state: 'unpaired', hostOffline: true })
+  await vi.advanceTimersByTimeAsync(60000)
+  access.mockClear().mockResolvedValue({ state: 'authorized' })
+  session.resume()
+  await vi.advanceTimersByTimeAsync(25)
+  session.resume()
+  await vi.advanceTimersByTimeAsync(25)
+  expect(client.connect).toHaveBeenCalledOnce()
+  expect(access).toHaveBeenCalledOnce()
+  session.dispose()
+})

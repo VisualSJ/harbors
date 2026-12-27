@@ -1,3 +1,4 @@
+export { onWake } from '../protocol-client/index.js'
 export {
   RemotePausedContext, RemoteReconnectContext,
   watchLanAccess,

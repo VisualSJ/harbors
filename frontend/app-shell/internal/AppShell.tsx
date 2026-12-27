@@ -67,6 +67,8 @@ import {
   saveStoredHubTarget,
   foreground,
   RetryBudget,
+  RECONNECT_TRIGGER_COOLDOWN_MS,
+  wakeGate,
   workbenchGrantKey,
   sharedProtocolClient,
   type ConnectionSnapshot
@@ -99,7 +101,6 @@ import { useSidebarOrder } from './sidebar-order.js'
 import {
   RECONNECT_NOTICE_DELAY_MS,
   RECONNECT_STABLE_RESET_MS,
-  RECONNECT_TRIGGER_COOLDOWN_MS,
   computeReconnectBackoffMs,
   computeTotalAttentionCount,
   delegationOrigin,
@@ -1735,11 +1736,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   useEffect(() => {
     if (remote) return
     let probing = false
-    const wake = () => {
-      if (!foreground()) {
-        clearReconnectTimer()
-        return
-      }
+    const hints = wakeGate(() => {
       const snap = sharedProtocolClient.getConnectionSnapshot()
       if (deferredStart.current) {
         deferredStart.current = false
@@ -1761,14 +1758,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           }
         })
       }
+    })
+    const sleep = () => {
+      hints.reset()
+      lastReconnectTriggerAtRef.current = null
+      clearReconnectTimer()
     }
+    const wake = () => foreground() ? hints.wake() : sleep()
     document.addEventListener('visibilitychange', wake)
     window.addEventListener('online', wake)
-    window.addEventListener('offline', wake)
+    window.addEventListener('offline', sleep)
     return () => {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', wake)
-      window.removeEventListener('offline', wake)
+      window.removeEventListener('offline', sleep)
     }
   }, [remote, clearReconnectTimer, triggerImmediateReconnect])
 

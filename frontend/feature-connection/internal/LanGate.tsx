@@ -274,9 +274,12 @@ function DevicePairing({
         bumpHubTargets(n => n + 1)
         return
       }
-      if (!document.hidden) session.wake()
+      session.wake()
     }
-    const offline = () => connectionService.disconnect()
+    const offline = () => {
+      session.sleep()
+      connectionService.disconnect()
+    }
     window.addEventListener('online', resume)
     window.addEventListener('offline', offline)
     window.addEventListener('pageshow', resume)
