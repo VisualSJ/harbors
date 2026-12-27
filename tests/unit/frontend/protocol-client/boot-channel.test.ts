@@ -45,6 +45,10 @@ it('binds origin endpoint and fresh random pairing label', async () => {
   resolve.mockReturnValue({ ...resolve(), mode: 'status' })
   access.mockResolvedValueOnce({ state: 'unpaired', ambiguousAdmission: true, authFailed: true })
   await expect(authenticate(status)).rejects.toThrow('admission')
+  for (const state of ['expired', 'denied', 'unpaired']) {
+    access.mockResolvedValueOnce({ state, revoked: state === 'unpaired', hostOffline: true })
+    await expect(authenticate(status)).rejects.toThrow('access')
+  }
   for (const hostOffline of [true, false]) {
     access.mockResolvedValueOnce({ state: 'unpaired', hostOffline })
     await expect(authenticate(status)).rejects.toThrow(hostOffline ? 'offline' : 'access')

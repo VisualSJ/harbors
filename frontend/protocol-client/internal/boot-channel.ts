@@ -43,6 +43,7 @@ export async function authenticate(status: HTMLElement) {
     access = await hubBrowserAccess('status')
   }
   if (access.state !== 'authorized') {
+    if (access.revoked || access.state === 'denied' || access.state === 'expired') throw Error('access')
     if (access.ambiguousAdmission) throw Error('admission')
     throw Error(access.hostOffline ? 'offline' : 'access')
   }
