@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { QueuedMessage } from '@harbor/contracts'
-import { Banner, useI18n } from '../../design-system/index.js'
+import { Banner, DropdownMenu, MoreIcon, useI18n, type DropdownMenuItemSpec } from '../../design-system/index.js'
 import type { OptimisticSubmission, useSessionQueue } from '../../state-agents/index.js'
 
 export type QueueControl = ReturnType<typeof useSessionQueue>
@@ -126,6 +126,34 @@ export function QueueStrip({
             const actualIndex = rawItems.findIndex((raw) => raw.id === item.id)
             const displayIndex = items.indexOf(item)
             const isSendingThis = item.id === queue?.sending
+            const actions: DropdownMenuItemSpec[] = []
+            if (insert && !paused) actions.push({
+              id: 'insert', label: l('立即发送', 'Send now'), disabled: locked,
+              description: l('中断当前任务并发送这条消息', 'Interrupt the current turn and send this message'),
+              onSelect: () => void update('insert', { id: item.id })
+            })
+            if (actualIndex > (queue?.sending ? 1 : 0)) actions.push({
+              id: 'move', label: l('上移', 'Move up'), disabled: busy || !!edit,
+              onSelect: () => void update('move', { id: item.id, to: actualIndex - 1 })
+            })
+            if (onWithdrawServerItem) actions.push({
+              id: 'withdraw', label: l('撤回', 'To input'), disabled: busy || !!edit,
+              description: l('撤回至输入框', 'Withdraw to input'),
+              onSelect: async () => {
+                if (await update('delete', { id: item.id })) onWithdrawServerItem(item)
+              }
+            })
+            actions.push({
+              id: 'edit', label: l('编辑', 'Edit'), disabled: locked || !!edit,
+              onSelect: async () => {
+                const wasPaused = Boolean(paused)
+                if (!wasPaused && !(await update('pause'))) return
+                setEdit({ id: item.id, content: item.content, wasPausedBeforeEdit: wasPaused })
+              }
+            }, {
+              id: 'delete', label: l('移除消息', 'Remove message'), danger: true, disabled: busy || !!edit,
+              onSelect: () => void update('delete', { id: item.id })
+            })
             return (
               <div
                 className="hb-queue-line"
@@ -181,65 +209,21 @@ export function QueueStrip({
                       <span>{l('发送中…', 'Sending…')}</span>
                     ) : (
                       <>
-                        {insert && !paused && (
-                          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                            size="sm"
-                            disabled={locked}
-                            onClick={() => void update('insert', { id: item.id })}
-                          >
-                            {l('中断并继续', 'Interrupt & send')}
+                        {actions.map(action => (
+                          <v-button key={action.id} className="hb-btn hb-btn--ghost hb-btn--sm hb-queue-action"
+                            size="sm" disabled={action.disabled} aria-label={action.label}
+                            title={action.description ?? action.label} onClick={action.onSelect}>
+                            {action.id === 'move' ? '↑' : action.id === 'delete' ? '×' : action.label}
                           </v-button>
-                        )}
-                        {actualIndex > (queue?.sending ? 1 : 0) && (
-                          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                            size="sm"
-                            disabled={busy || !!edit}
-                            aria-label={l('上移', 'Move up')}
-                            onClick={() =>
-                              void update('move', { id: item.id, to: actualIndex - 1 })
-                            }
-                          >
-                            ↑
-                          </v-button>
-                        )}
-                        {onWithdrawServerItem && (
-                          <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                            size="sm"
-                            disabled={busy || !!edit}
-                            aria-label={l('撤回至输入框', 'Withdraw to input')}
-                            title={l('撤回至输入框', 'Withdraw to input')}
-                            onClick={async () => {
-                              if (await update('delete', { id: item.id })) {
-                                onWithdrawServerItem(item)
-                              }
-                            }}
-                          >
-                            {l('撤回', 'To input')}
-                          </v-button>
-                        )}
-                        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                          size="sm"
-                          disabled={locked || !!edit}
-                          onClick={async () => {
-                            const wasPaused = Boolean(paused)
-                            if (!wasPaused && !(await update('pause'))) return
-                            setEdit({
-                              id: item.id,
-                              content: item.content,
-                              wasPausedBeforeEdit: wasPaused
-                            })
-                          }}
-                        >
-                          {l('编辑', 'Edit')}
-                        </v-button>
-                        <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                          size="sm"
-                          disabled={busy || !!edit}
-                          aria-label={l('移除消息', 'Remove message')}
-                          onClick={() => void update('delete', { id: item.id })}
-                        >
-                          ×
-                        </v-button>
+                        ))}
+                        <span className="hb-queue-more">
+                          <DropdownMenu side="top" items={actions} trigger={
+                            <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
+                              aria-label={l('更多操作', 'More actions')} title={l('更多操作', 'More actions')}>
+                              <MoreIcon size={16} aria-hidden />
+                            </v-button>
+                          } />
+                        </span>
                       </>
                     )}
                   </>
