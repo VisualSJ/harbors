@@ -534,6 +534,7 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     queueActions.length = 0
     const itemRows = () => Array.from(document.querySelectorAll('.hb-turn-queue .hb-queue-line')).slice(1)
     const firstRow = itemRows()[0]!
+    await act(async () => firstRow.querySelector<HTMLElement>('.hb-queue-more v-button')!.click())
     const editBtn = Array.from(firstRow.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')).find(
       (b) => b.textContent?.includes('Edit') || b.textContent?.includes('编辑')
     )!
@@ -564,6 +565,7 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
       setTextarea('Draft in progress')
     })
     const secondRow = itemRows()[1]!
+    await act(async () => secondRow.querySelector<HTMLElement>('.hb-queue-more v-button')!.click())
     const toInputBtn = Array.from(secondRow.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')).find(
       (b) => b.textContent?.includes('To input') || b.textContent?.includes('撤回')
     )!

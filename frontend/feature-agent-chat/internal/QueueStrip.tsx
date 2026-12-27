@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useLayoutEffect, useState } from 'react'
 import type { QueuedMessage } from '@harbor/contracts'
 import { Banner, DropdownMenu, MoreIcon, useI18n, type DropdownMenuItemSpec } from '../../design-system/index.js'
 import type { OptimisticSubmission, useSessionQueue } from '../../state-agents/index.js'
@@ -51,6 +51,19 @@ export function QueueStrip({
   )
   const totalCount = items.length + pendingOptimistic.length
 
+  const queueRef = useRef<HTMLElement>(null)
+  const [compact, setCompact] = useState(false)
+  const hasItems = totalCount > 0
+  useLayoutEffect(() => {
+    const node = queueRef.current
+    if (!node) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setCompact(entry.contentRect.width <= 440)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [hasItems])
+
   const locked = busy || Boolean(queue?.sending)
   const paused = queue?.paused
   const pauseLabel =
@@ -92,8 +105,8 @@ export function QueueStrip({
           {error}
         </Banner>
       )}
-      {totalCount > 0 && (
-        <section className="hb-turn-queue" aria-label={l('待发送消息', 'Message queue')}>
+      {hasItems && (
+        <section ref={queueRef} className="hb-turn-queue" aria-label={l('待发送消息', 'Message queue')}>
           <div className="hb-queue-line">
             <strong>
               {l('待发送', 'Queued')} · {totalCount}
@@ -127,11 +140,12 @@ export function QueueStrip({
             const displayIndex = items.indexOf(item)
             const isSendingThis = item.id === queue?.sending
             const actions: DropdownMenuItemSpec[] = []
-            if (insert && !paused) actions.push({
+            const sendNow = insert && !paused ? {
               id: 'insert', label: l('立即发送', 'Send now'), disabled: locked,
               description: l('中断当前任务并发送这条消息', 'Interrupt the current turn and send this message'),
               onSelect: () => void update('insert', { id: item.id })
-            })
+            } : null
+            if (compact && sendNow) actions.push(sendNow)
             if (actualIndex > (queue?.sending ? 1 : 0)) actions.push({
               id: 'move', label: l('上移', 'Move up'), disabled: busy || !!edit,
               onSelect: () => void update('move', { id: item.id, to: actualIndex - 1 })
@@ -209,13 +223,13 @@ export function QueueStrip({
                       <span>{l('发送中…', 'Sending…')}</span>
                     ) : (
                       <>
-                        {actions.map(action => (
-                          <v-button key={action.id} className="hb-btn hb-btn--ghost hb-btn--sm hb-queue-action"
-                            size="sm" disabled={action.disabled} aria-label={action.label}
-                            title={action.description ?? action.label} onClick={action.onSelect}>
-                            {action.id === 'move' ? '↑' : action.id === 'delete' ? '×' : action.label}
+                        {!compact && sendNow && (
+                          <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-queue-action"
+                            size="sm" disabled={sendNow.disabled} title={sendNow.description}
+                            onClick={sendNow.onSelect}>
+                            {sendNow.label}
                           </v-button>
-                        ))}
+                        )}
                         <span className="hb-queue-more">
                           <DropdownMenu side="top" items={actions} trigger={
                             <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"

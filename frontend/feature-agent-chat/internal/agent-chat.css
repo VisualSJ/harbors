@@ -1443,7 +1443,6 @@
 }
 
 .hb-turn-queue {
-  container-type: inline-size;
   max-height: min(28vh, 240px);
   overflow: auto;
   overscroll-behavior-y: contain;
@@ -1460,11 +1459,7 @@
   align-items: center;
   min-height: 28px;
 }
-.hb-queue-more { display: none; }
-@container (max-width: 440px) {
-  .hb-queue-line > .hb-queue-action { display: none; }
-  .hb-queue-more { display: inline-flex; }
-}
+.hb-queue-more { display: inline-flex; }
 .hb-queue-line strong { margin-right: auto; }
 .hb-queue-line [role="status"] { color: var(--warning-fg); }
 .hb-queue-line--failed { color: var(--danger-fg); }
