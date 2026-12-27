@@ -29,6 +29,8 @@
   "scripts": {
     "pack:agents": "pnpm --filter @harbor/agent-adapters... build && node scripts/pack-online-agents.mjs",
     "build": "pnpm build:full",
+    "build:bootstrap": "pnpm --filter @harbor/contracts build && node scripts/build-bootstrap.mjs",
+    "release:bootstrap": "pnpm build:bootstrap && tar -czf dist-release/harbor-bootstrap.tar.gz -C dist-release/bootstrap index.html boot.js",
     "build:gateway": "pnpm --filter @harbor/hub... build",
     "release:gateway": "pnpm build:gateway && node scripts/pack-release.mjs --target hub --gateway --smoke",
     "build:hub": "pnpm --filter @harbor/hub... --filter @harbor/frontend... build",

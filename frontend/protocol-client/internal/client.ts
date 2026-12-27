@@ -1,3 +1,4 @@
+import { portSocket } from './port.js'
 import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import {
   consumeLastHubCompatError,
@@ -570,7 +571,7 @@ export class HarborProtocolClient {
     let ws: SocketLike
     try {
       ws = hubMode
-        ? createHubE2eeSocket(hubCompatOptions)
+        ? portSocket() ?? createHubE2eeSocket(hubCompatOptions)
         : (new WebSocket(this.config.wsUrl) as unknown as SocketLike)
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Failed to open WebSocket'

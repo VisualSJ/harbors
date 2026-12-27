@@ -362,7 +362,12 @@ async function packTarget({
         throw new Error(`Missing built output "frontend/dist/index.html". Run pnpm build:${targetKey} first.`)
       }
       mkdirSync(join(stageDir, 'frontend'), { recursive: true })
-      cpSync(frontendDistSrc, join(stageDir, 'frontend/dist'), { recursive: true })
+      const web = join(stageDir, 'frontend/dist')
+      cpSync(frontendDistSrc, web, { recursive: true })
+      const manifest = join(web, 'workbench/manifest.json')
+      if (targetKey === 'full' && existsSync(manifest)) {
+        writeFileSync(manifest, JSON.stringify({ ...readJson(manifest), version }))
+      }
     }
 
     // 2. Populate zero-symlink third-party production node_modules + @harbor/* shims
