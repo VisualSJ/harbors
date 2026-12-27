@@ -10,6 +10,7 @@ import {
   officialBrowserOrigin, OFFICIAL_HUB_URL, parsePairUrl, relayHostLabel, relayHostNodeId, signHubChallenge
 } from '@harbor/contracts'
 import { createNodes } from '../../../../server/nodes/index.js'
+import * as secrets from '../../../../server/nodes/internal/secrets.js'
 import * as connector from '../../../../server/nodes/internal/hub-connector.js'
 import { createHubServer, runHubCli, type HubServerHandle } from '../../../../hub/index.js'
 
@@ -104,10 +105,11 @@ it('rotates official browser invitations on a stable address and keeps peer invi
     getNegotiation: () => undefined, syncPolicy() {}, queryDirectory() {}, sendRelay: () => false,
     measureRttNow() {}, close() {}
   }))
-  const nodes = createNodes({
+  const makeNodes = () => createNodes({
     dataDir, loopbackOnly: true, pairWebBaseUrl: 'https://shared.example.test', changed() {}, execute: async () => ({}),
     openWorkbench: () => ({ call: async () => ({}), close() {} })
   })
+  let nodes = makeNodes()
   try {
     await nodes.restore()
     expect((await nodes.manageHub({ action: 'setOfficial', enabled: true })).ok).toBe(true)
@@ -136,10 +138,52 @@ it('rotates official browser invitations on a stable address and keeps peer invi
     expect(first.oneTimeSecret).not.toBe(next.oneTimeSecret)
     expect((await invite('node')).hubWsUrl).toBe(OFFICIAL_HUB_URL)
     expect(nodes.hubStatus().officialInviteUrl).toBeUndefined()
+
+    const enabling = nodes.manageHub({ action: 'setDirect', enabled: true })
+    await nodes.manageHub({ action: 'setDirect', enabled: false })
+    expect((await enabling).ok).toBe(false)
+    expect(nodes.hubStatus().directEnabled).toBe(false)
+    expect((await nodes.manageHub({ action: 'setDirect', enabled: true })).ok).toBe(true)
+    await nodes.close()
+    nodes = makeNodes()
+    await nodes.restore()
+    expect(nodes.hubStatus().directEnabled).toBe(true)
+
+    const write = secrets.writePrivateJsonAtomic
+    const failState = vi.spyOn(secrets, 'writePrivateJsonAtomic').mockImplementation((path, data, mode) => {
+      if (path.endsWith('state.json')) throw Error('disk full')
+      write(path, data, mode)
+    })
+    try {
+      expect((await nodes.manageHub({ action: 'setDirect', enabled: false })).ok).toBe(false)
+      expect(nodes.hubStatus().directEnabled).toBe(false)
+    } finally { failState.mockRestore() }
+    await nodes.close()
+    nodes = makeNodes()
+    await nodes.restore()
+    expect(nodes.hubStatus().directEnabled).toBe(false)
   } finally {
     await nodes.close()
     mock.mockRestore()
     vi.unstubAllEnvs()
     await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+it('advertises full ICE only on the explicitly configured official public Hub', async () => {
+  for (const [domain, enabled, advertised] of [
+    ['relay.example.test', '1', false], ['relay.itharbors.com', '', false], ['relay.itharbors.com', '1', true]
+  ] as const) {
+    vi.stubEnv('HARBOR_DIRECT_STUN', enabled)
+    const hub = await createHubServer({ host: '127.0.0.1', port: 0, publicMode: true, hostDomain: domain })
+    const socket = new WebSocket(hub.wsUrl, { headers: { Host: domain } })
+    try {
+      const challenge = JSON.parse(String((await once(socket, 'message'))[0]))
+      expect(challenge.capabilities.includes('direct-full-v1')).toBe(advertised)
+    } finally {
+      socket.terminate()
+      await hub.close()
+      vi.unstubAllEnvs()
+    }
   }
 })

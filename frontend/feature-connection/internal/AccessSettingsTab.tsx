@@ -254,8 +254,10 @@ export function AccessSettingsTab({
   const t = useT()
   const { status, activeInvite, error, busy, runManage, refreshInvite } = controller
   const browserEnabled = showAccess && (status?.accessEnabled?.device ?? true)
+  const [directFailure, setDirectFailure] = useState(false)
   const deviceIp = status?.inviteHosts?.device
   const missingIp = Boolean(deviceIp && !status?.lanInterfaces?.some(i => i.address === deviceIp))
+  const directSeq = useRef(0)
   const [addingHub, setAddingHub] = useState(false)
   const [hubName, setHubName] = useState('')
   const [hubUrl, setHubUrl] = useState('')
@@ -276,6 +278,8 @@ export function AccessSettingsTab({
   }, [])
 
   useEffect(() => {
+    directSeq.current++
+    setDirectFailure(false)
     setPairWebSaved(false)
     setConfirmRemoveHub(null)
   }, [host])
@@ -441,11 +445,19 @@ export function AccessSettingsTab({
 
         {browserEnabled && status?.allowOfficial && status.directEnabled !== undefined && (
           <div className="hb-pref-card__meta">
-            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy}
-              onClick={() => void runManage({ action: 'setDirect', enabled: !status.directEnabled })}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy || (!status.directEnabled && status.canEnableDirect !== true)}
+              onClick={() => {
+                const target = host
+                const seq = ++directSeq.current
+                setDirectFailure(false)
+                void runManage({ action: 'setDirect', enabled: !status.directEnabled }).then(ok => {
+                  if (mountedRef.current && directSeq.current === seq && hostRef.current === target) setDirectFailure(!ok)
+                })
+              }}>
               {t(status.directEnabled ? 'hub.directOff' : 'hub.directOn')}
             </v-button>
             <p className="hb-pref-card__desc">{t('hub.directHint')}</p>
+            {directFailure && <Banner variant="danger">{t('hub.directFailed')}</Banner>}
           </div>
         )}
         {browserEnabled && status?.allowOfficial && status.officialWebUrl && (

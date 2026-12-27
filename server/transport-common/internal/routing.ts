@@ -9,6 +9,7 @@ import {
 import { dispatchRpcRequest, type RpcDeliveryObserver, type RpcReceiver } from './response.js'
 
 export interface TransportConnection {
+  readonly localAdminSource?: boolean
   /** Assigned by the authenticated gateway, never copied from HELLO. */
   readonly deviceId?: string
   readonly trusted?: boolean

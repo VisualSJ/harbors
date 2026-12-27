@@ -1,6 +1,6 @@
-import { browserDirect, supportsLocalIce } from './direct-browser.js'
+import { browserDirect, supportsLocalIce, watchNetwork } from './direct-browser.js'
 import {
-  DIRECT_MDNS, DIRECT, createDirectPath, officialBrowserOrigin,
+  DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, officialBrowserOrigin,
   BINARY_RELAY,
   OFFICIAL_HUB_NAME,
   relayHostNodeId,
@@ -1157,7 +1157,7 @@ export async function hubBrowserAccess(
     const directCapable = typeof RTCPeerConnection !== 'undefined' &&
       safeOriginKey() === officialBrowserOrigin(targetNodeId) && hubWsUrl === defaultHubWsUrl()
     const localCapabilities = compatOptions.capabilities ??
-      (directCapable ? [...CLIENT_CAPABILITIES, DIRECT, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])] : CLIENT_CAPABILITIES)
+      (directCapable ? [...CLIENT_CAPABILITIES, DIRECT, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])] : CLIENT_CAPABILITIES)
     const compatSteps = compatOptions.compatSteps ?? COMPAT_STEPS
     const relayCapabilityRequirements =
       { ...compatOptions.relayCapabilityRequirements, ...CAPABILITY_RELAY_REQUIREMENTS }
@@ -1713,6 +1713,8 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     const direct = binary && session.effectiveCapabilities.includes(DIRECT) &&
       safeOriginKey() === officialBrowserOrigin(targetNodeId) && session.hubWsUrl === defaultHubWsUrl() && typeof RTCPeerConnection !== 'undefined'
       ? createDirectPath({
+          fullIce: () => session.effectiveCapabilities.includes(DIRECT_FULL),
+          roam: () => session.effectiveCapabilities.includes(DIRECT_ROAM),
           mdns: () => session.effectiveCapabilities.includes(DIRECT_MDNS) && supportsLocalIce(),
           host: false, channel: e2ee, factory: browserDirect, maxBytes: session.maxFrameBytes,
           allowed: () => !session.closed && readyState === 1 && ws.readyState === WebSocket.OPEN,
@@ -1741,6 +1743,8 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
             return true
           }
         }) : undefined
+    const unwatch = direct && session.effectiveCapabilities.includes(DIRECT_ROAM)
+      ? watchNetwork(() => direct.retry()) : undefined
     let pingSeq = 1
     let missedPongs = 0
     let lastTickMs = Date.now()
@@ -1764,7 +1768,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
 
     const stopHeartbeat = () => {
-      if (session.closed || readyState === 3) direct?.stop(false)
+      if (session.closed || readyState === 3) { unwatch?.(); direct?.stop(false) }
       if (pingTimer !== undefined) {
         clearInterval(pingTimer)
         pingTimer = undefined

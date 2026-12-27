@@ -788,3 +788,37 @@ it('projects updatedAt from the latest history timestamp before compact task.lis
   expect(projectedNewer.history).not.toEqual([])
   expect(projectedNewer.updatedAt).toBe(5_000)
 })
+
+it('requires transport provenance to enable direct and strips nested network data at RPC egress', async () => {
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage: createMemoryStorage(), eventBus, ptyRuntime })
+  const status = {
+    directEnabled: false, lanUrls: ['http://192.168.1.5'], lanInterfaces: [{ name: 'en4', address: '192.168.1.5' }],
+    devices: [{ ip: 'fd00::1' }], upstreams: [{ url: 'wss://private.local', lastError: 'failed on en4' }],
+    peers: [{ address: '192.168.1.5', nested: { relatedAddress: '192.168.1.5' } }]
+  }
+  const onHubRequest = vi.fn(async () => ok(status))
+  const dispatcher = createRpcDispatcher({
+    ptyRuntime, workspaceService: {} as IWorkspaceService, sessionService, agentSupervisor: {} as IAgentSupervisor,
+    botService: createBotService({ storage: createMemoryStorage(), eventBus, sessionService, botsRootDir: '/unused' }),
+    eventBus, onHubRequest, onNodeRequest: async () => status,
+    getMetadata: () => { throw Error('unexpected metadata') }, onShutdown() {}
+  })
+  onTestFinished(() => dispatcher.dispose())
+  const local = { ...createConnection('local'), localAdminSource: true }
+  const remote = { ...local, trusted: true, deviceId: 'device' }
+  const set = (conn: DispatcherConnection, enabled: boolean) => dispatcher.handler.onRpcRequest(conn, {
+    id: 'direct', method: RPC_METHOD.HUB_MANAGE, params: { action: 'setDirect', enabled }
+  })
+  for (const conn of [remote, { ...remote, deviceId: 'peer-host' }, { ...local, managedAgent: true }, createConnection('unknown')]) {
+    expect((await set(conn, true)).error?.code).toBe('UNAUTHORIZED')
+  }
+  expect(onHubRequest).not.toHaveBeenCalled()
+  expect((await set(local, true)).result).toMatchObject({ ...status, canEnableDirect: true })
+  for (const reply of [await set(remote, false), ...await Promise.all([RPC_METHOD.HUB_STATUS, RPC_METHOD.NODE_STATUS]
+    .map(method => dispatcher.handler.onRpcRequest(remote, { id: 'status', method, params: {} })))]) {
+    expect(reply.result).toMatchObject({ canEnableDirect: false, lanUrls: [] })
+    expect(JSON.stringify(reply)).not.toMatch(/192\.168|fd00|en4|private\.local/)
+  }
+})

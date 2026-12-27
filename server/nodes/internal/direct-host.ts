@@ -1,17 +1,20 @@
 import { listenLocal } from './direct-mdns.js'
-import type { DirectFactory } from '@harbor/contracts'
+import { DIRECT_STUN, type DirectFactory } from '@harbor/contracts'
 import { RTCPeerConnection, debug } from 'werift'
 
-// Passive ICE Lite. werift has a separate default STUN switch even with an
+// Full ICE requires signed capability agreement and explicit host rollout. werift has a separate default STUN switch even with an
 // empty server list. No TURN, external STUN, TCP candidates or media.
-export const hostDirect: DirectFactory = async (events) => {
+export const hostDirect: DirectFactory = events => createHostPeer(events)
+
+export async function createHostPeer(events: Parameters<DirectFactory>[0], testPort?: number): ReturnType<DirectFactory> {
   if (!events.current()) throw Error('Direct attempt cancelled')
   debug.disable()
   let responder: ReturnType<typeof listenLocal>
   const pc = new RTCPeerConnection({
-    iceServers: [],
+    iceServers: events.fullIce ? [{ urls: testPort ? 'stun:127.0.0.1:' + testPort : DIRECT_STUN }] : [],
+    iceStunGatherTimeout: 1.5,
     iceUseDefaultStunServer: false,
-    iceLite: true,
+    iceLite: !events.fullIce,
     iceUseTcp: false,
     iceUseLinkLocalAddress: false,
     bundlePolicy: 'max-bundle'

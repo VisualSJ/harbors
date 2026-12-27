@@ -307,6 +307,7 @@ export interface HubStatus {
   readonly lanInviteExpiresAtMs?: number
   readonly allowOfficial: boolean
   readonly directEnabled?: boolean
+  readonly canEnableDirect?: boolean
   readonly officialUrl: string
   readonly officialCanonicalHubKey?: string
   readonly officialWebUrl: string

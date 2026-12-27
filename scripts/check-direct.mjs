@@ -4,7 +4,8 @@ import { build } from 'esbuild'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
-import { hostDirect } from '../server/dist/nodes/internal/direct-host.js'
+import { createSocket } from 'node:dgram'
+import { createHostPeer } from '../server/dist/nodes/internal/direct-host.js'
 import { createBrowserE2eeManager } from '../server/dist/nodes/internal/browser-e2ee.js'
 import {
   generateEd25519KeyPair,
@@ -15,7 +16,7 @@ import {
   encodeBinaryRelay,
   decodeBinaryRelay,
   randomHex,
-  HUB_CAPABILITIES,
+  DIRECT_FULL, HUB_CAPABILITIES,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   MAX_HUB_FRAME_BYTES
@@ -32,6 +33,29 @@ const bundle = await build({
 const key = generateEd25519KeyPair()
 const nodeId = nodeIdFromPublicKey(key.publicKey)
 const origin = officialBrowserOrigin(nodeId)
+const drop = process.argv.includes('--stun-drop')
+const mapped = process.argv.includes('--synthetic-srflx')
+const fullIce = process.argv.includes('--stun') || drop || mapped
+const { methods, classes, Message, parseMessage } = createRequire(new URL('../server/package.json', import.meta.url))('werift')
+async function bindingServer() {
+  if (!fullIce) return
+  let count = 0
+  const socket = createSocket('udp4')
+  socket.on('message', (bytes, source) => {
+    const req = parseMessage(bytes)
+    if (req?.messageMethod !== methods.BINDING || req.messageClass !== classes.REQUEST) return
+    count++
+    if (drop) return
+    const res = new Message(methods.BINDING, classes.RESPONSE, req.transactionId)
+    res.setAttribute('XOR-MAPPED-ADDRESS', [source.address, source.port])
+    socket.send(res.bytes, source.port, source.address)
+  })
+  await new Promise(resolve => socket.bind(0, '127.0.0.1', resolve))
+  socket.unref()
+  return { port: socket.address().port, count: () => count, close: () => socket.close() }
+}
+const hostStun = await bindingServer()
+const browserStun = await bindingServer()
 const blocked = process.argv.includes('--mdns-blocked')
 const localOnly = process.argv.includes('--mdns-only') || blocked
 // With --mdns-public the resolver blocks mDNS but the public candidates remain.
@@ -63,7 +87,7 @@ const manager = createBrowserE2eeManager({
   identity: { ...key, nodeId },
   authz: { authorize: () => ({ allowed: true, code: 'ALLOWED', reason: 'fixture' }) },
   getCanonicalHubKey: () => deriveCanonicalHubKey({ url: OFFICIAL_HUB_URL }),
-  getRelayNegotiation: () => ({ effectiveCapabilities: caps.capabilities, maxFrameBytes: caps.maxFrameBytes }),
+  getRelayNegotiation: () => ({ effectiveCapabilities: fullIce ? [...caps.capabilities, DIRECT_FULL] : caps.capabilities, maxFrameBytes: caps.maxFrameBytes }),
   devices: {
     authorizePublicKey: (publicKey) =>
       nodeIdFromPublicKey(publicKey) === clientId
@@ -100,7 +124,9 @@ const manager = createBrowserE2eeManager({
   },
   allowDirect: () => enabled,
   directFactory: async (events) => {
-    rtc = await hostDirect({
+    assert.equal(events.fullIce, fullIce)
+    rtc = await createHostPeer({
+      fullIce,
       localName: withAlias ? events.localName : undefined,
       current: events.current,
       open(pipe) {
@@ -120,7 +146,18 @@ const manager = createBrowserE2eeManager({
         }
         events.message(b)
       }
-    })
+    }, hostStun?.port)
+    if (mapped) {
+      // Exercise Chrome's parser with ONLY srflx candidates on the offer.
+      // Simulated identity mapping, no assertion of actual NAT traversal.
+      const describe = rtc.describe
+      rtc.describe = async () => (await describe()).replace(/ typ host/g, ' typ srflx raddr 10.0.0.1 rport 9999')
+      const accept = rtc.accept
+      rtc.accept = async sdp => {
+        if (/raddr|rport|network-id|network-cost|\.local|ice-lite/.test(sdp)) throw Error('Unsafe answer')
+        return accept(sdp)
+      }
+    }
     if (withAlias) {
       const original = rtc.describe
       rtc.describe = async () => {
@@ -166,6 +203,22 @@ try {
     })
     ws.send(JSON.stringify({ ...caps, type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() }))
   })
+  await page.addInitScript(({ port, mapped }) => {
+    const Native = window.RTCPeerConnection
+    window.RTCPeerConnection = class extends Native {
+      async setRemoteDescription(description) {
+        if (mapped && (!description.sdp.includes(' typ srflx') ||
+          / typ host|raddr|rport|network-id|network-cost|10\.0\.0\.1|ice-lite/.test(description.sdp)))
+          throw Error('Expected sanitized srflx offer')
+        return super.setRemoteDescription(description)
+      }
+      constructor(config) {
+        const expected = port ? [{ urls: 'stun:relay.itharbors.com:3478' }] : []
+        if (JSON.stringify(config.iceServers) !== JSON.stringify(expected)) throw Error('Unexpected ICE service')
+        super({ ...config, iceServers: port ? [{ urls: 'stun:127.0.0.1:' + port }] : [] })
+      }
+    }
+  }, { port: browserStun?.port, mapped })
   await page.goto(origin)
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
   const result = await page.evaluate(async (nodeId) => {
@@ -195,6 +248,7 @@ try {
   console.log(browser.version())
   await round('relay')
   assert.equal(rtc, undefined)
+  if (fullIce) assert.equal(browserStun.count() + hostStun.count(), 0)
   enabled = true
   manager.updateDirect(true)
   for (let i = 0; i < 160 && !active; i++) await delay(100)
@@ -219,17 +273,29 @@ try {
     await round('fallback')
     assert.ok(relay > before)
     assert.equal(interrupt, false)
-    manager.updateDirect(true)
+    await page.evaluate(() => {
+      for (let i = 0; i < 5; i++) window.dispatchEvent(new Event('online'))
+    })
     for (let i = 0; i < 160 && !active; i++) await delay(100)
     assert.ok(active)
+    if (fullIce) {
+      console.log('Local STUN binding requests', hostStun.count(), browserStun.count())
+      assert.ok(hostStun.count() && browserStun.count())
+    }
     enabled = false
     manager.updateDirect(false)
     await round('disabled')
+    const beforeRetry = (hostStun?.count() ?? 0) + (browserStun?.count() ?? 0)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await delay(1200)
+    assert.equal((hostStun?.count() ?? 0) + (browserStun?.count() ?? 0), beforeRetry)
     assert.deepEqual(requests, ['relay', 'direct', 'cut-mid-upload', 'fallback', 'disabled'])
     if (withAlias) assert.equal(aliases.size, 2)
   }
   await page.evaluate(() => client.disconnect())
 } finally {
+  hostStun?.close()
+  browserStun?.close()
   manager.closeAll()
   await browser.close()
 }

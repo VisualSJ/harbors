@@ -7,7 +7,7 @@ import {
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   computeHubAuthHmac,
-  HUB_CAPABILITIES, matchesHubWelcome, createProtocolCompatError,
+  DIRECT_FULL, OFFICIAL_HUB_URL, OFFICIAL_HUB_ID, HUB_CAPABILITIES, matchesHubWelcome, createProtocolCompatError,
   MAX_HUB_FRAME_BYTES,
   negotiateProtocol,
   parseCompatHello,
@@ -106,7 +106,10 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
   const maxMissedPongs = options.maxMissedPongs ?? DEFAULT_MAX_MISSED_PONGS
   const localVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
   const localMaxFrameBytes = Math.min(options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
-  const localCapabilities = options.capabilities ?? HUB_CAPABILITIES
+  const localCapabilities = options.capabilities ?? (
+    options.hubId === OFFICIAL_HUB_ID && options.url === OFFICIAL_HUB_URL
+      ? [...HUB_CAPABILITIES, DIRECT_FULL] : HUB_CAPABILITIES
+  )
   let ws: WebSocket | null = null
   let closed = false
   let authenticated = false

@@ -64,7 +64,7 @@ it('rebuilds data-only SDP without related, private, reserved, transition or mDN
 })
 
 type Packet = { seq: number; data: Uint8Array }
-function pair(mdns = false) {
+function pair(mdns = false, roam = false) {
   const paths: ReturnType<typeof createDirectPath>[] = []
   const events: DirectEvents[] = []
   const delivered: number[] = []
@@ -88,7 +88,7 @@ function pair(mdns = false) {
   }
   const factory = vi.fn<DirectFactory>(async (e) => {
     const i = events.push(e) - 1
-    return { describe: async () => (i === 0 ? offer : answer), accept: vi.fn(async () => {}), close: vi.fn() }
+    return { describe: async () => (i % 2 === 0 ? offer : answer), accept: vi.fn(async () => {}), close: vi.fn() }
   })
   channels.forEach((channel, i) =>
     paths.push(
@@ -96,6 +96,7 @@ function pair(mdns = false) {
         channel,
         host: i === 0,
         mdns: () => mdns,
+        roam: () => roam,
         maxBytes: 4194304,
         factory,
         allowed: () => enabled,
@@ -321,4 +322,49 @@ it('keeps LAN, interface and related addresses out of the decrypted relay offer 
   expect(x.factory).toHaveBeenCalledTimes(2)
   x.host.stop(false)
   x.client.stop(false)
+})
+
+it('requires negotiated Full ICE and reconstructs both directions without related or interface fields', () => {
+  const lines = ['10.0.0.4', 'fd00::7', '100.64.0.1', 'fe80::aa', '2606:4700::21f:ff:fe21:33', '8.8.4.4']
+    .map(ip => candidate(ip).replace('typ host', 'typ srflx raddr 192.168.1.4 rport 4000 network-id 9'))
+  for (const isOffer of [false, true]) {
+    const raw = [isOffer ? offer : answer, ...lines].join('\r\n')
+    const clean = directDescription(raw, isOffer, undefined, true)
+    expect(clean).toContain('8.8.4.4 3456 typ srflx')
+    expect(clean).not.toMatch(/ice-lite|raddr|rport|network-id|192\.168|10\.0|fd00|fe80|fe21|100\.64/)
+    expect(directDescription(clean, isOffer, undefined, true)).toEqual(clean)
+    expect(directDescription(raw, isOffer)).not.toContain('srflx')
+  }
+})
+
+it('requires an authenticated readiness signal, debounces retries and stops on disable', async () => {
+  vi.useFakeTimers()
+  const x = pair(true, true)
+  x.client.retry()
+  expect(x.relay).toHaveLength(0)
+  x.host.start()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(x.receive(1, x.relay.shift()!)).toBe(true)
+  expect(x.receive(1, x.relay.shift()!)).toBe(true)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(x.receive(0, x.relay.shift()!)).toBe(true)
+  for (const e of x.events) e.open({ send: b => x.chunks.push(b), buffered: () => 0 })
+  x.send(7)
+  x.client.retry()
+  x.client.retry()
+  expect(x.relay).toHaveLength(1)
+  expect(x.receive(0, x.relay.shift()!)).toBe(true)
+  expect(x.receive(1, x.relay.shift()!)).toBe(true)
+  expect(x.delivered).toEqual([7])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(x.receive(1, x.relay.shift()!)).toBe(true)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(x.receive(0, x.relay.shift()!)).toBe(true)
+  expect(x.events[0]!.localName).not.toBe(x.events[2]!.localName)
+  x.host.disable()
+  expect(x.receive(1, x.relay.shift()!)).toBe(true)
+  await vi.advanceTimersByTimeAsync(16000)
+  x.client.retry()
+  expect(x.relay).toHaveLength(0)
+  expect(x.factory).toHaveBeenCalledTimes(4)
 })

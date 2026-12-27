@@ -3,6 +3,9 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { fitsRelayFrame } from './hub.js'
 import { randomHex, type E2eeChannel } from './e2ee.js'
 
+export const DIRECT_FULL = 'direct-full-v1'
+export const DIRECT_ROAM = 'direct-roam-v1'
+export const DIRECT_STUN = 'stun:relay.itharbors.com:3478'
 export const DIRECT = 'direct-data-v1'
 export const DIRECT_MDNS = 'direct-mdns-v1'
 
@@ -26,6 +29,7 @@ export interface DirectPipe {
 export interface DirectEvents {
   open(pipe: DirectPipe): void
   message(bytes: Uint8Array): void
+  readonly fullIce?: boolean
   readonly localName?: string
   current(): boolean
   failed(): void
@@ -38,7 +42,7 @@ export interface DirectPeer {
 export type DirectFactory = (events: DirectEvents) => Promise<DirectPeer>
 
 // Never forward SDP. Reconstruct the single SCTP media section from a
-// restricted tuple. Only the listening host needs a routable candidate.
+// restricted tuple. Only Full ICE answers may carry public candidates.
 function routable(ip: string): boolean {
   if (/^[23][0-9a-f]{3}:[0-9a-f:]+$/i.test(ip)) {
     if (/^(2001:([0-1]?[0-9a-f]{1,2}|db8):|2002:|3fff:|2001::)/i.test(ip)) return false
@@ -70,7 +74,7 @@ function routable(ip: string): boolean {
   )
 }
 
-export function directDescription(sdp: string, offer: boolean, token?: string): string {
+export function directDescription(sdp: string, offer: boolean, token?: string, fullIce = false): string {
   if (sdp.length > 65536) throw Error('Invalid description')
   const lines = sdp.split(/\r?\n/)
   function field(prefix: string, pattern: RegExp) {
@@ -85,17 +89,19 @@ export function directDescription(sdp: string, offer: boolean, token?: string): 
   const local = offer && token ? directLocalName(token) : undefined
   let localAddress: string | undefined
   const addresses: string[] = []
-  if (offer)
+  if (offer || fullIce)
     for (const line of lines) {
-      const match = /^a=candidate:\S+ 1 udp \d+ (\S+) (\d{1,5}) typ host(?: |$)/i.exec(line)
+      const match = /^a=candidate:\S+ 1 udp \d+ (\S+) (\d{1,5}) typ (host|srflx)(?: |$)/i.exec(line)
       if (!match || Number(match[2]) < 1024 || Number(match[2]) > 65535) continue
-      if (local && match[1] === local) {
+      const reflected = match[3]!.toLowerCase() === 'srflx'
+      if (reflected && !fullIce) continue
+      if (local && !reflected && match[1] === local) {
         localAddress = 'a=candidate:5 1 udp 2130706431 ' + local + ' ' + match[2] + ' typ host'
         continue
       }
       if (!routable(match[1]!) || addresses.length >= 4) continue
       addresses.push(
-        'a=candidate:' + (addresses.length + 1) + ' 1 udp 2130706431 ' + match[1] + ' ' + match[2] + ' typ host'
+        'a=candidate:' + (addresses.length + 1) + ' 1 udp 2130706431 ' + match[1] + ' ' + match[2] + (reflected ? ' typ srflx' : ' typ host')
       )
     }
   if (localAddress) addresses.unshift(localAddress)
@@ -105,7 +111,7 @@ export function directDescription(sdp: string, offer: boolean, token?: string): 
     'o=- 1 1 IN IP4 0.0.0.0',
     's=-',
     't=0 0',
-    ...(offer ? ['a=ice-lite'] : []),
+    ...(offer && !fullIce ? ['a=ice-lite'] : []),
     'a=group:BUNDLE 0',
     'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
     'c=IN IP4 0.0.0.0',
@@ -128,6 +134,9 @@ const TTL = 15000
 // One instance per authenticated E2EE channel. ACKs travel only over the
 // fingerprint-bound reliable ordered DataChannel. Replay uses original seals.
 export function createDirectPath(options: {
+  safeNetwork?: () => boolean
+  fullIce?: () => boolean
+  roam?: () => boolean
   mdns?: () => boolean
   host: boolean
   channel: E2eeChannel
@@ -146,6 +155,9 @@ export function createDirectPath(options: {
   let pipe: DirectPipe | undefined
   let token = ''
   let expires = 0
+  let attemptFull = false
+  let ready = false
+  let lastRetry = -Infinity
   let answered = false
   let negotiating = false
   let timeout: ReturnType<typeof setTimeout> | undefined
@@ -217,8 +229,8 @@ export function createDirectPath(options: {
   function fitsSignal(bytes: number) {
     return fitsRelayFrame(bytes, channel.channelId, channel.lastSentSeq() + 1, options.maxBytes, true)
   }
-  function signal(sdp: string) {
-    const body = new TextEncoder().encode(JSON.stringify({ token, expires, sdp }))
+  function signal(fields: object) {
+    const body = new TextEncoder().encode(JSON.stringify(fields))
     const raw = new Uint8Array(body.length + 1)
     raw[0] = 255
     raw.set(body, 1)
@@ -227,6 +239,11 @@ export function createDirectPath(options: {
   }
   async function begin(id: string, until: number, offer?: string) {
     if (token || !options.allowed()) return
+    let fullIce = !!options.fullIce?.() && !offer?.includes('a=ice-lite')
+    if (host && fullIce) {
+      try { fullIce = options.safeNetwork?.() ?? true } catch { fullIce = false }
+    }
+    attemptFull = fullIce
     const local = options.mdns?.() ? id : undefined
     token = id
     expires = until
@@ -237,6 +254,7 @@ export function createDirectPath(options: {
     }
     try {
       const created = await options.factory({
+        fullIce,
         localName: local && directLocalName(local),
         open(p) {
           if (token !== id || !options.allowed() || !answered || Date.now() > expires) return fail()
@@ -263,14 +281,22 @@ export function createDirectPath(options: {
       if (token !== id || !options.allowed() || Date.now() > expires) return fail()
       negotiating = false
       answered = !host
-      signal(directDescription(description, host, local))
+      signal({ token, expires, sdp: directDescription(description, host, local, fullIce) })
     } catch {
       fail()
     }
   }
   return {
     start() {
-      if (host) void begin(randomHex(16), Date.now() + TTL)
+      if (!host || token || !options.allowed()) return
+      if (options.roam?.()) signal({ ready: true })
+      void begin(randomHex(16), Date.now() + TTL)
+    },
+    retry() {
+      if (host || !ready || !options.allowed() || Date.now() - lastRetry < 10000) return
+      lastRetry = Date.now()
+      stop()
+      signal({ retry: lastRetry })
     },
     stop,
     // A delayed relay replay may follow delivery over the DataChannel.
@@ -285,6 +311,20 @@ export function createDirectPath(options: {
       if (raw.length > 4096 || !options.allowed()) return true
       try {
         const msg = JSON.parse(new TextDecoder().decode(raw.subarray(1)))
+        if (options.roam?.()) {
+          if (!host && typeof msg.ready === 'boolean') {
+            ready = msg.ready
+            if (!ready) stop()
+            return true
+          }
+          if (host && Number.isSafeInteger(msg.retry) && Math.abs(Date.now() - msg.retry) < TTL &&
+              Date.now() - lastRetry >= 10000) {
+            lastRetry = Date.now()
+            stop()
+            void begin(randomHex(16), Date.now() + TTL)
+            return true
+          }
+        }
         if (msg.stop === true && token && msg.token === token) {
           stop()
           return true
@@ -296,10 +336,14 @@ export function createDirectPath(options: {
           typeof msg.token !== 'string' ||
           !/^[a-f0-9]{32}$/.test(msg.token) ||
           typeof msg.sdp !== 'string' ||
-          directDescription(msg.sdp, !host, options.mdns?.() ? msg.token : undefined) !== msg.sdp
+          directDescription(msg.sdp, !host, options.mdns?.() ? msg.token : undefined,
+            host ? attemptFull : !!options.fullIce?.() && !msg.sdp.includes('a=ice-lite')) !== msg.sdp
         )
           return true
-        if (!host) void begin(msg.token, msg.expires, msg.sdp)
+        if (!host) {
+          if (ready && token && token !== msg.token) stop()
+          void begin(msg.token, msg.expires, msg.sdp)
+        }
         else if (peer && msg.token === token && msg.expires === expires && !answered && !negotiating) {
           answered = true
           void peer.accept(msg.sdp).catch(() => {
@@ -314,6 +358,7 @@ export function createDirectPath(options: {
     disable() {
       const id = token
       stop()
+      if (host && options.roam?.()) return signal({ ready: false })
       if (id) {
         const bytes = new TextEncoder().encode(JSON.stringify({ stop: true, token: id }))
         const raw = new Uint8Array(bytes.length + 1)

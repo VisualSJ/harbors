@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vitest'
 import { directLocalName } from '@harbor/contracts'
-import { listenLocal, localAnswer, localIceEndpoint } from '../../../../server/nodes/internal/direct-mdns.js'
+import { listenLocal, localAnswer, localIceEndpoint, singleIceNetwork } from '../../../../server/nodes/internal/direct-mdns.js'
 import { createSocket } from 'node:dgram'
 import type { NetworkInterfaceInfo } from 'node:os'
 
@@ -99,4 +99,12 @@ it('does not announce, limits replies to the subnet and expires or closes on can
   send()
   expect(socket.close).toHaveBeenCalledTimes(2)
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('skips active host probing with multiple links, VPN or unknown network provenance', () => {
+  expect(singleIceNetwork({ en0: [info] })).toBe(true)
+  expect(singleIceNetwork({ en0: [info], utun2: [info] })).toBe(false)
+  expect(singleIceNetwork({ en0: [info], en1: [info] })).toBe(false)
+  expect(singleIceNetwork({ wg0: [info] })).toBe(false)
+  expect(singleIceNetwork({})).toBe(false)
 })

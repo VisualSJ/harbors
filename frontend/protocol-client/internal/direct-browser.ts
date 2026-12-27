@@ -1,17 +1,17 @@
-import type { DirectFactory } from '@harbor/contracts'
+import { DIRECT_STUN, type DirectFactory } from '@harbor/contracts'
 
 // Keep unverified platforms on the public path. In addition to this
 // eligibility check require native mDNS host candidates at runtime.
 export function supportsLocalIce(): boolean {
   return (
     typeof navigator !== 'undefined' &&
-    /Macintosh/.test(navigator.userAgent) &&
+    /(?:Macintosh|Android)/.test(navigator.userAgent) &&
     /(?:Headless)?Chrome\/\d+/.test(navigator.userAgent)
   )
 }
 
 export const browserDirect: DirectFactory = async (events) => {
-  const pc = new RTCPeerConnection({ iceServers: [], iceCandidatePoolSize: 0 })
+  const pc = new RTCPeerConnection({ iceServers: events.fullIce ? [{ urls: DIRECT_STUN }] : [], iceCandidatePoolSize: 0 })
   pc.onconnectionstatechange = () => {
     if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) events.failed()
   }
@@ -24,6 +24,7 @@ export const browserDirect: DirectFactory = async (events) => {
     })
   dc.onmessage = (ev) => events.message(new Uint8Array(ev.data))
   dc.onerror = dc.onclose = events.failed
+  let finishGather: (() => void) | undefined
   let fallback: ReturnType<typeof setTimeout> | undefined
   return {
     async describe(sdp) {
@@ -52,15 +53,69 @@ export const browserDirect: DirectFactory = async (events) => {
       await pc.setRemoteDescription({ type: 'offer', sdp })
       const answer = await pc.createAnswer()
       await pc.setLocalDescription(answer)
-      return answer.sdp!
+      if (!events.fullIce) return answer.sdp!
+      // Bound STUN gathering even on networks silently dropping UDP.
+      if (pc.iceGatheringState !== 'complete' && events.current()) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(done, 1500)
+          function done() {
+            clearTimeout(timer)
+            pc.onicegatheringstatechange = null
+            finishGather = undefined
+            resolve()
+          }
+          finishGather = done
+          pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') done() }
+        })
+      }
+      return pc.localDescription?.sdp ?? answer.sdp!
     },
     async accept() {
       throw Error('Unexpected answer')
     },
     close() {
+      finishGather?.()
       clearTimeout(fallback)
       pc.onicecandidate = null
       pc.close()
     }
+  }
+}
+
+// No polling or permission requests. Safari may only report returning to
+// the foreground. A network transition without any events needs reconnect.
+export function watchNetwork(retry: () => void) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  const connection = (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let next = 0
+  let networkType = connection?.type
+  function networkChanged() {
+    // Effective bandwidth or RTT changes on the same link need no restart.
+    if (connection?.type && networkType === connection.type) return
+    networkType = connection?.type
+    changed()
+  }
+  function changed() {
+    clearTimeout(timer)
+    if (document.hidden || navigator.onLine === false) return
+    timer = setTimeout(() => {
+      if (document.hidden || navigator.onLine === false) return
+      next = Date.now() + 11000
+      retry()
+    }, Math.max(850, next - Date.now()))
+  }
+  window.addEventListener('online', changed)
+  window.addEventListener('offline', changed)
+  window.addEventListener('pageshow', changed)
+  document.addEventListener('visibilitychange', changed)
+  connection?.addEventListener('change', networkChanged)
+  return () => {
+    clearTimeout(timer)
+    window.removeEventListener('online', changed)
+    window.removeEventListener('offline', changed)
+    window.removeEventListener('pageshow', changed)
+    document.removeEventListener('visibilitychange', changed)
+    connection?.removeEventListener('change', networkChanged)
   }
 }

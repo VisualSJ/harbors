@@ -1,6 +1,7 @@
 import type { ServerEvent } from '@harbor/contracts'
 import { eventMetadata, type RuntimeDiagnostics } from '@harbor/core'
-import { endpoint, type Peer } from './requests.js'
+import { remoteView } from './management-view.js'
+import { localAdmin, endpoint, type Peer } from './requests.js'
 
 interface Destination extends Peer {
   sendEvent(event: ServerEvent): boolean
@@ -47,7 +48,9 @@ export function createDelivery(diagnostics: Readonly<RuntimeDiagnostics>) {
       }
     }
     if (oversized) return done(false)
-    enqueue(() => conn.sendEvent(event), done)
+    const outgoing = (event.kind === 'hub' || event.kind === 'node') && !localAdmin(conn)
+      ? remoteView(event) as ServerEvent : event
+    enqueue(() => conn.sendEvent(outgoing), done)
   }
   return {
     send,

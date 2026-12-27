@@ -1,10 +1,11 @@
+import { singleIceNetwork } from './direct-mdns.js'
 import { createDeltaBatch, deltaKey } from './delta-batch.js'
 import {
   attachmentMethod,
   encodeRelayRpc,
   unpackAttachment,
   encodeHistoryResponse,
-  DIRECT_MDNS, DIRECT, createDirectPath, type DirectFactory,
+  DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, type DirectFactory,
   BINARY_RELAY,
   canonicalizeE2eeCapabilities,
   checkCompatChainRange,
@@ -235,8 +236,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const keyOf = (hubId: string, deviceId: string, channelId: string) => `${hubId}:${deviceId}:${channelId}`
 
   const localVersion = deps.protocolVersion ?? COMPAT_PROTOCOL_VERSION
-  const localCapabilities = deps.capabilities ??
-    (deps.directFactory ? [...SERVER_CAPABILITIES, DIRECT, DIRECT_MDNS] : SERVER_CAPABILITIES)
+  const supported = deps.capabilities ??
+    (deps.directFactory ? [...SERVER_CAPABILITIES, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] : SERVER_CAPABILITIES)
   const localMaxFrameBytes = Math.min(deps.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
   const compatSteps = deps.compatSteps ?? COMPAT_STEPS
 
@@ -429,6 +430,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
     if (binary && negotiation.effectiveCapabilities.includes(DIRECT) && deps.directFactory) {
       session.direct = createDirectPath({
+        safeNetwork: singleIceNetwork,
+        fullIce: () => negotiation.effectiveCapabilities.includes(DIRECT_FULL) && conn.capabilities.includes(DIRECT_FULL),
+        roam: () => negotiation.effectiveCapabilities.includes(DIRECT_ROAM) && conn.capabilities.includes(DIRECT_ROAM),
         mdns: () => negotiation.effectiveCapabilities.includes(DIRECT_MDNS) && conn.capabilities.includes(DIRECT_MDNS),
         host: true, channel: e2ee, factory: deps.directFactory, maxBytes: negotiation.maxFrameBytes,
         allowed: () => !session.closed && session.helloCompleted && !!deps.allowDirect?.(hubId) && !conn.recheckAuthorization(),
@@ -824,6 +828,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           return true
         }
 
+        const relayNeg = deps.getRelayNegotiation?.(hubId)
+        const localCapabilities = supported.filter(cap => cap !== DIRECT_FULL ||
+          (hubId === 'official' && relayNeg?.effectiveCapabilities?.includes(DIRECT_FULL)))
         const neg = negotiateProtocol({
           layer: 'e2ee',
           localVersion,
@@ -851,7 +858,6 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           return true
         }
 
-        const relayNeg = deps.getRelayNegotiation?.(hubId)
         const pathRes = computePathEffectiveCapabilities({
           layer: 'e2ee',
           localVersion,

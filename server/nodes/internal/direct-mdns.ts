@@ -10,12 +10,28 @@ function numeric(ip: string) {
   return ip.split('.').reduce((value, part) => (value << 8) | Number(part), 0)
 }
 
+const physical = /^(?:en\d+|eth\d+|en[opsx][a-z0-9]+|wl[a-z0-9]+|Wi-Fi|Ethernet)(?: \d+)?$/i
+
+// werift may probe every interface, including tunnels. Fail back to passive
+// ICE when STUN could send checks over more than one physical network.
+export function singleIceNetwork(interfaces = networkInterfaces()) {
+  const links = new Set<string>()
+  for (const [name, entries] of Object.entries(interfaces)) {
+    for (const entry of entries ?? []) {
+      if (entry.internal || /^(fe[89ab][a-f0-9]:|169\.254\.)/i.test(entry.address)) continue
+      if (!physical.test(name)) return false
+      links.add(name)
+    }
+  }
+  return links.size === 1
+}
+
 // Only answer on a single unambiguous physical LAN. Exclude tunnels,
 // virtual bridges, loopback, public and link-local addresses.
 export function localIceEndpoint(sdp: string, interfaces = networkInterfaces()) {
   const eligible: { address: string; mask: number; port: number }[] = []
   for (const [name, entries] of Object.entries(interfaces)) {
-    if (!/^(?:en\d+|eth\d+|en[opsx][a-z0-9]+|wl[a-z0-9]+|Wi-Fi|Ethernet)(?: \d+)?$/i.test(name)) continue
+    if (!physical.test(name)) continue
     for (const info of entries ?? []) {
       if (!eligibleAddress(info)) continue
       for (const line of sdp.split(/\r?\n/)) {
