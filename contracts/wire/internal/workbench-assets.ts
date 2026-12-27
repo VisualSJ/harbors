@@ -35,3 +35,9 @@ export const WorkbenchManifest = z.object({
   version: z.string().regex(/^[a-zA-Z0-9._+-]{1,80}$/),
   files: z.tuple([asset('app.js'), asset('app.css')])
 }).strict()
+
+// The same strict read shapes are checked by the shell and by the dispatcher.
+export const WorkbenchModuleStatus = z.object({
+  action: z.literal('status'), businessVersion: z.literal(1)
+}).strict()
+export const WorkbenchAdapterList = z.object({ action: z.literal('list') }).strict()

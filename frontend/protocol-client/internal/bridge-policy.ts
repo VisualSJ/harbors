@@ -1,4 +1,4 @@
-import { resourceHost, type RpcMethod } from '@harbor/contracts'
+import { WorkbenchModuleStatus, WorkbenchAdapterList, resourceHost, type RpcMethod } from '@harbor/contracts'
 
 // Deliberately independent of registration. New methods need a bridge review.
 const local = new Set<string>([
@@ -96,6 +96,8 @@ export function bridgePolicy(method: unknown, params: unknown): 'allow' | 'confi
   if (typeof method !== 'string') return 'deny'
   const decision = inspectParams(params)
   if (decision === 'deny') return 'deny'
+  if (method === 'daemon.plugins') return WorkbenchModuleStatus.safeParse(params).success ? 'allow' : 'deny'
+  if (method === 'agent.plugins') return WorkbenchAdapterList.safeParse(params).success ? 'allow' : 'deny'
   if (method === 'hub.manage') {
     const p = params as Record<string, unknown>
     return p?.action === 'setDirect' && p.enabled === false && Object.keys(p).length === 2 ? 'allow' : 'deny'

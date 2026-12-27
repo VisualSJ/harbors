@@ -1,3 +1,4 @@
+import { moduleStatus } from './workbench-reads.js'
 import {
   WorkbenchReleaseRequest,
   DaemonAutostartParamsSchema,
@@ -22,6 +23,7 @@ export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
       if (!ctx.deps.plugins || conn.managedAgent || conn.managedSessionId || (!cli && !trusted)) {
         return rpcErr(id, createHarborError('UNAUTHORIZED', 'Trusted workbench or local CLI required'))
       }
+      if (conn.hostWorkbench) return moduleStatus(id, params, ctx.deps.plugins)
       if (!cli && !WorkbenchReleaseRequest.safeParse(params).success)
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid workbench plugin operation'))
       const plugins = ctx.deps.plugins

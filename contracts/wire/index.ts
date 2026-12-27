@@ -107,4 +107,4 @@ export {
   type SecurityAuditStatus
 } from './internal/security-audit.js'
 export * from './internal/host-origin.js'
-export { WORKBENCH_CHUNK, WorkbenchManifest } from './internal/workbench-assets.js'
+export { WorkbenchModuleStatus, WorkbenchAdapterList, WORKBENCH_CHUNK, WorkbenchManifest } from './internal/workbench-assets.js'

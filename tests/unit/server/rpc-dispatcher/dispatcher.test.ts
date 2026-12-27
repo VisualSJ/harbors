@@ -833,3 +833,45 @@ it('requires transport provenance to enable direct and strips nested network dat
     expect(JSON.stringify(reply)).not.toMatch(/192\.168|fd00|en4|private\.local/)
   }
 })
+
+it('binds task and module restrictions to the authenticated workbench connection only', async () => {
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage: createMemoryStorage(), eventBus, ptyRuntime })
+  const tasks = createTaskService(':memory:')
+  const onTasksChanged = vi.fn()
+  const plugins = vi.fn(async () => [{ id: 'task', revision: 'private' }])
+  const manageAgentPlugins = vi.fn()
+  const dispatcher = createRpcDispatcher({
+    tasks, onTasksChanged, plugins, manageAgentPlugins, eventBus, ptyRuntime, sessionService,
+    agentSupervisor: {} as IAgentSupervisor, workspaceService: {} as IWorkspaceService,
+    getMetadata: () => { throw Error('unexpected') }, onShutdown: () => {}
+  })
+  onTestFinished(() => { dispatcher.dispose(); tasks.close(); sessionService.dispose() })
+  const shell: DispatcherConnection = {
+    ...createConnection('shell'), deviceId: 'device', trusted: true, clientKind: 'remote', hostWorkbench: true
+  }
+  const cli: DispatcherConnection = { ...createConnection('local'), transport: 'unix', clientKind: 'cli' }
+  dispatcher.handler.onConnect(shell)
+  dispatcher.handler.onConnect(cli)
+  const call = (conn: DispatcherConnection, method: string, params: Record<string, unknown>) =>
+    dispatcher.handler.onRpcRequest(conn, { id: 'read', method, params })
+  const task = tasks.command({
+    action: 'create', fields: { title: 'assigned', assigneeBotId: '@' + 'c'.repeat(64) + '/worker' }
+  })
+  const start = { action: 'start', id: task.id, version: task.version }
+  expect((await call(shell, 'task.change', { ...start, hostWorkbench: false })).error).toBeDefined()
+  expect((await call(shell, 'task.change', start)).error?.message).toContain('Remote task')
+  expect(tasks.list()).toEqual([task])
+  expect(tasks.readyForBot()).toEqual([])
+  expect(onTasksChanged).not.toHaveBeenCalled()
+  expect((await call(cli, 'task.change', start)).error).toBeUndefined()
+  expect(tasks.readyForBot().map(row => row.id)).toEqual([task.id])
+  expect(onTasksChanged).toHaveBeenCalledOnce()
+  expect((await call(shell, 'daemon.plugins', { action: 'status', businessVersion: 1, dir: '/private' })).error).toBeDefined()
+  expect((await call(shell, 'agent.plugins', { action: 'reload' })).error).toBeDefined()
+  expect((await call(shell, 'agent.plugins', { action: 'list' })).result).toMatchObject({ canManageLocal: false })
+  expect(manageAgentPlugins).not.toHaveBeenCalled()
+  expect(plugins).not.toHaveBeenCalled()
+  expect((await call(cli, 'daemon.plugins', { action: 'status' })).result).toEqual([{ id: 'task', revision: 'private' }])
+})

@@ -73,3 +73,14 @@ it('limits tab recovery to this host, device and approval, with bounded retentio
   vi.advanceTimersByTime(1800001)
   expect(saved).toBe('')
 })
+
+it('accepts only the two startup reads without optional paths, progress or refresh flags', () => {
+  for (const [method, params] of [
+    ['daemon.plugins', { action: 'status', businessVersion: 1 }],
+    ['agent.plugins', { action: 'list' }]
+  ] as const) {
+    expect(bridgePolicy(method, params)).toBe('allow')
+    for (const extra of [{ path: '/tmp' }, { progressOnly: true }, { registryUrl: 'https://invalid.test' }])
+      expect(bridgePolicy(method, { ...params, ...extra })).toBe('deny')
+  }
+})

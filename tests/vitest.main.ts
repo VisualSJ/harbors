@@ -24,6 +24,7 @@ const sources = [
   'server/nodes/internal/direct-host.ts',
   'server/nodes/internal/workbench.ts',
   'server/rpc-dispatcher/internal/management-view.ts',
+  'server/rpc-dispatcher/internal/workbench-reads.ts',
   'frontend/protocol-client/internal/direct-browser.ts',
   'server/auth/internal/auth.ts',
   'frontend/state-connection/internal/lan-connection.ts',

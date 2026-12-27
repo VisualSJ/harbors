@@ -316,7 +316,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [batchBusy, setBatchBusy] = useState(false)
-  const [hostModules, setHostModules] = useState<HostBusinessModules>(DEFAULT_HOST_BUSINESS_MODULES)
+  const [hostModules, setHostModules] = useState<HostBusinessModules>(
+    window.__harborSession ? { task: false, bot: false } : DEFAULT_HOST_BUSINESS_MODULES
+  )
   const hostModulesSeqRef = useRef(0)
 
   const refreshLocalHostModules = useCallback(async () => {
@@ -329,6 +331,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     if (seq !== hostModulesSeqRef.current) return
     if (res.ok) {
       setHostModules(projectHostBusinessModules(res.value))
+    } else if (window.__harborSession) {
+      setHostModules({ task: false, bot: false })
     }
   }, [])
 
