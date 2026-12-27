@@ -95,8 +95,7 @@ it('offers the local package install inside the Bot draft modal without losing t
   expect(document.querySelector('.hb-modal .hb-adapters-file-input')).toBeTruthy()
   expect(detect).toHaveBeenCalled()
   const local = document.querySelector<HTMLElement>('.hb-modal .hb-adapters-toolbar')!
-  expect(local.hidden).toBe(true)
-  await act(async () => document.querySelector<HTMLElement>('.hb-agent-shop__footer v-button')!.click())
+  expect(local.querySelectorAll('v-button')).toHaveLength(3)
   expect(local.hidden).toBe(false)
   const search = document.querySelector<HTMLInputElement>('.hb-agent-shop input[type="search"]')!
   async function filter(value: string) {
@@ -116,6 +115,6 @@ it('offers the local package install inside the Bot draft modal without losing t
     pluginsByHost: { [host]: { snapshot: { ...snapshot, catalog: [] }, loading: false, error: null } }
   }))
   expect(document.querySelector('.hb-agent-shop input[type="search"]')).toBeNull()
-  expect(document.querySelector('.hb-agent-shop a')?.getAttribute('href')).toContain('github.com/itharbors/harbors/releases')
+  expect(local.querySelector('a')?.getAttribute('href')).toContain('github.com/itharbors/harbors/releases')
   expect(local.hidden).toBe(false)
 })

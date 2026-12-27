@@ -435,8 +435,7 @@
 
 .hb-adapters-toolbar[hidden] { display: none; }
 .hb-agent-shop { min-width: 0; }
-.hb-agent-shop__search,
-.hb-agent-shop__footer {
+.hb-agent-shop__search {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -480,15 +479,7 @@
   overflow-wrap: anywhere;
 }
 .hb-agent-shop__dev summary { cursor: pointer; }
-.hb-agent-shop__footer a { color: var(--accent-fg); }
-.hb-agent-shop__footer {
-  flex-wrap: wrap;
-  justify-content: space-between;
-  margin-top: 10px;
-  border-top: 1px solid var(--border-subtle);
-  padding-top: 10px;
-}
-.hb-agent-shop + .hb-adapters-toolbar { margin-top: 12px; }
+.hb-agent-shop__releases { color: var(--accent-fg); font-size: var(--font-size-meta); }
 .hb-agent-shop__dev { width: 100%; order: 1; }
 
 .hb-agent-shop__status {
@@ -510,7 +501,7 @@
   .hb-agent-shop__spin { animation: none; }
 }
 
-.hb-agent-preview .hb-agent-shop { margin-top: 20px; }
+.hb-agent-preview .hb-adapters-toolbar { margin-top: 18px; }
 .hb-agent-shop__bar, .hb-agent-shop__notice {
   display: flex;
   align-items: center;

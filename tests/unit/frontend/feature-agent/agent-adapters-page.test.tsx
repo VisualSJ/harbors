@@ -178,6 +178,10 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       await act(async () => document.querySelector<HTMLElement>('v-button[aria-label="Install agent"],v-button[aria-label="安装 Agent"]')!.click())
       expect(document.querySelector('.hb-agent-preview .hb-agent-shop')).toBeTruthy()
       expect(document.querySelector('.hb-modal')).toBeNull()
+      const toolbar = document.querySelector('.hb-agent-preview .hb-adapters-toolbar__actions')!
+      expect(toolbar.querySelectorAll('v-button')).toHaveLength(3)
+      expect(toolbar.closest('details')).toBeNull()
+      expect(toolbar.compareDocumentPosition(document.querySelector('.hb-agent-shop')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(check).toHaveBeenCalledTimes(1)
       expect(document.querySelectorAll('.hb-agent-shop__row')).toHaveLength(3)
       expect(document.querySelector('.hb-agent-shop__row')?.textContent).toContain('v0.1.6 → v1.0.0')

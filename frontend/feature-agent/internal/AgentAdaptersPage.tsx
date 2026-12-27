@@ -189,7 +189,6 @@ export function AgentAdaptersPage({
   const listDirectories = useWorkspacesStore((s) => s.listDirectories)
 
   const [query, setQuery] = useState('')
-  const [localOpen, setLocalOpen] = useState(false)
   const zh = locale === 'zh'
   const [showAddFolder, setShowAddFolder] = useState(false)
   const [folderPath, setFolderPath] = useState('')
@@ -248,7 +247,6 @@ export function AgentAdaptersPage({
     setExpandedCompatKinds(new Set())
     setFormStatuses({})
     setQuery('')
-    setLocalOpen(false)
     setInstallNotice('')
     setActionError('')
     setShowAddFolder(false)
@@ -582,7 +580,6 @@ export function AgentAdaptersPage({
     return [id, local?.displayName, local?.description, local?.descriptionZh, item?.displayName,
       item?.description, item?.descriptionZh].join(' ').toLowerCase().includes(search)
   })
-  const showLocal = !installOnly || localOpen || (!marketplace && !localById.size)
   const checked = snapshot?.checkedAt && new Date(snapshot.checkedAt).toLocaleString(locale)
   const busy = actionBusy || loading || scanning || (marketplace && scannedHost !== host)
   const filters = [
@@ -595,104 +592,14 @@ export function AgentAdaptersPage({
   return (
     <div className="hb-pref-form hb-adapters-page">
       {!detailKind && <>
-      {installOnly && <div className="hb-agent-shop">
-        {(marketplace || allIds.size > 0) && <label className="hb-agent-shop__search">
-          <SearchIcon size={15} aria-hidden />
-          <input type="search" value={query} onChange={event => setQuery(event.currentTarget.value)}
-            aria-label={zh ? '搜索 Agent' : 'Search agents'} placeholder={zh ? '搜索 Agent' : 'Search agents'} />
-        </label>}
-        <div className="hb-agent-shop__bar">
-          {filters.map(([key, label, count]) => <v-button key={key} type="button" size="sm"
-            className="hb-btn hb-btn--ghost hb-btn--sm" aria-pressed={filter === key}
-            onClick={() => setFilter(key)}>{label} {count}</v-button>)}
-          {canManageLocal && <v-button type="button" className="hb-btn hb-btn--secondary hb-btn--sm hb-agent-shop__check"
-            size="sm" disabled={busy} onClick={() => loadError ? void refreshShop(true) : void runOnline()}>
-            <RefreshIcon className={scanning ? 'hb-agent-shop__spin' : undefined} size={14} aria-hidden />
-            {scanning ? (zh ? '检查中…' : 'Checking…') : loadError || checking?.error ? (zh ? '重试' : 'Retry') : (zh ? '检查更新' : 'Check for updates')}
-          </v-button>}
-          {canManageLocal && updates.length > 0 && <v-button type="button" className="hb-btn hb-btn--primary hb-btn--sm"
-            size="sm" disabled={busy || updates.every(item => isActive(tasks.get(item.id)))}
-            onClick={() => { for (const item of updates) void runOnline(item) }}>
-            {zh ? '全部更新' : 'Update all'}
-          </v-button>}
-        </div>
-        <div className="hb-agent-shop__notice" role="status">
-          {loading || (!snapshot && !loadError) ? <span className="hb-agent-shop__status">
-            <RefreshIcon className="hb-agent-shop__spin" size={15} aria-hidden />
-            {zh ? '正在扫描本地插件…' : 'Scanning local plugins…'}
-          </span> : scanning ? slow
-            ? (zh ? 'GitHub 响应较慢，仍在检查线上更新…' : 'GitHub is responding slowly. Still checking for updates…')
-            : (zh ? '正在获取线上目录并检查更新…' : 'Fetching the catalog and checking for updates…')
-            : loadError ? (zh ? '本地扫描失败，请重新扫描。' : 'Local scan failed. Rescan to retry.')
-            : checking?.error ? <details>
-              <summary>{zh ? '线上检查失败，当前显示本地和缓存数据。查看详情' : 'Check failed. Showing local and cached data. Details'}</summary>
-              {checking.error}
-            </details> : snapshot?.updates
-              ? (zh ? `检查完成，${updates.length} 个插件可更新` : `Check complete · ${updates.length} updates available`)
-              : (zh ? '尚未获取线上版本信息' : 'Online versions not yet available')}
-          {checked && <span>{zh ? '上次成功检查 ' : 'Last successful check '}{checked}</span>}
-        </div>
-        {!loading && !loadError && !ids.length && !scanning &&
-          <p role="status">{zh ? '没有匹配的 Agent' : 'No matching agents'}</p>}
-        {ids.map(id => {
-          const local = localById.get(id)
-          const item = remote.get(id)
-          const info = local ?? item!
-          const Icon = SCOPE_ICONS[resolveSafeAdapterIconKey(info.icon, id)]
-          const task = tasks.get(id)
-          const update = item?.status === 'update_available'
-          const version = local?.version ?? item?.localVersion ?? item?.remoteVersion
-          return <article className="hb-agent-shop__row" key={id}>
-            <span className="hb-adapter-card__icon"><Icon size={18} aria-hidden /></span>
-            <div>
-              <strong>{info.displayName}</strong>
-              <p>{zh ? info.descriptionZh || info.description : info.description}</p>
-              <small>{version && 'v' + version}{update && ' → v' + item.remoteVersion}
-                {local && ' · ' + (local.installed ? (zh ? 'CLI 已就绪' : 'CLI ready') : t(id === 'acp' ? 'agent.configure' : 'agent.missing'))}
-              </small>
-              {local && !local.installed && <details className="hb-agent-shop__dev" open={missingCli?.kind === id}>
-                <summary>{zh ? '配置 CLI' : 'Set up CLI'}</summary>
-                <AgentInstall mode="cli" host={host} entry={local} onReady={onInstalled} />
-              </details>}
-              {item?.message && <small>{item.message}</small>}
-              {task?.error && <details className="hb-agent-shop__dev">
-                <summary>{/timeout|timed out|超时/i.test(task.error)
-                  ? (zh ? '下载超时，请检查网络。查看详情' : 'Download timed out. Check your connection. Details')
-                  : (zh ? '操作失败。查看详情' : 'Operation failed. Details')}</summary>
-                {task.error}
-              </details>}
-            </div>
-            {task && isActive(task) ? <TransferStatus task={task} zh={zh} />
-              : canManageLocal && item && (update || item.status === 'available_install') ?
-                <v-button type="button" size="sm" className="hb-btn hb-btn--primary hb-btn--sm"
-                  disabled={busy} onClick={() => void runOnline(item)}>
-                  {task?.error ? (zh ? '重试' : 'Retry') : update ? (zh ? '更新' : 'Update') : (zh ? '安装' : 'Install')}
-                </v-button> : local && <Badge variant="neutral">{t('agentModal.installedBadge')}</Badge>}
-          </article>
-        })}
-        {canManageLocal && <details className="hb-agent-shop__dev">
-          <summary>{zh ? '更多安装方式' : 'More installation options'}</summary>
-          <div className="hb-agent-shop__footer">
-            <a href="https://github.com/itharbors/harbors/releases?q=plugin-" target="_blank" rel="noopener noreferrer">
-              {zh ? '前往 GitHub Releases 下载' : 'Download from GitHub Releases'} ↗
-            </a>
-            {(marketplace || !!localById.size) && <v-button type="button" className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
-              aria-expanded={String(localOpen)} onClick={() => setLocalOpen(prev => !prev)}>
-              {zh ? '从本地安装' : 'Install locally'} {localOpen ? '▴' : '▾'}
-            </v-button>}
-            <v-button type="button" className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
-              disabled={busy} onClick={() => void refreshShop(true)}>{zh ? '重新扫描本地插件' : 'Rescan local plugins'}</v-button>
-          </div>
-        </details>}
-      </div>}
       {!installOnly && <p>{t('prefs.adaptersDesc')}</p>}
 
-      <div className="hb-adapters-toolbar" hidden={!showLocal}>
-        {installOnly && snapshot && <details className="hb-agent-shop__dev">
+      <div className="hb-adapters-toolbar" hidden={installOnly && !canManageLocal}>
+        {installOnly && showAddFolder && snapshot && <details className="hb-agent-shop__dev">
           <summary>{zh ? '开发者信息' : 'Developer information'}</summary>
           {t('prefs.adaptersContract', { harborVersion: snapshot.harborVersion, apiVersion: snapshot.hostApiVersion })}
         </details>}
-        <div className="hb-adapters-toolbar__meta">
+        {(!installOnly || showAddFolder) && <div className="hb-adapters-toolbar__meta">
           {snapshot && !installOnly ? (
             <Badge variant="neutral">
               {t('prefs.adaptersContract', {
@@ -709,7 +616,7 @@ export function AgentAdaptersPage({
               <CopyButton size="sm" variant="ghost" text={snapshot.agentsDir} />
             </div>
           ) : null}
-        </div>
+        </div>}
 
         <div className="hb-adapters-toolbar__actions">
           {canManageLocal ? (
@@ -722,7 +629,7 @@ export function AgentAdaptersPage({
                 aria-label={t('prefs.adaptersInstallPackage')}
                 onChange={(e) => void handlePackageFileSelected(e)}
               />
-              <v-button className="hb-btn hb-btn--primary hb-btn--sm"
+              <v-button className={installOnly ? 'hb-btn hb-btn--secondary hb-btn--sm' : 'hb-btn hb-btn--primary hb-btn--sm'}
                 size="sm"
                 disabled={actionBusy}
                 onClick={() => {
@@ -749,17 +656,22 @@ export function AgentAdaptersPage({
               </v-button>
             </>
           ) : null}
-          {!installOnly && <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
             size="sm"
-            disabled={loading || actionBusy}
+            disabled={installOnly ? busy : loading || actionBusy}
             onClick={() => {
               setActionError('')
-              void loadPlugins(host, { reload: true })
+              if (installOnly) void refreshShop(true)
+              else void loadPlugins(host, { reload: true })
             }}
           >
             <RefreshIcon size={14} aria-hidden />
             {loading ? t('prefs.adaptersRescanning') : t('prefs.adaptersRescan')}
-          </v-button>}
+          </v-button>
+          {installOnly && canManageLocal && <a className="hb-agent-shop__releases"
+            href="https://github.com/itharbors/harbors/releases?q=plugin-" target="_blank" rel="noopener noreferrer">
+            {zh ? 'GitHub 下载' : 'GitHub Releases'} ↗
+          </a>}
         </div>
       </div>
 
@@ -769,7 +681,7 @@ export function AgentAdaptersPage({
         </Banner>
       ) : null}
 
-      {canManageLocal && showAddFolder && showLocal ? (
+      {canManageLocal && showAddFolder ? (
         <form ref={connectForm} className="hb-adapters-mount-box" onSubmit={(e) => void handleMountFolder(e)}>
           <div className="hb-adapters-mount-box__row">
             <v-input className="hb-input"
@@ -858,6 +770,82 @@ export function AgentAdaptersPage({
         </form>
       ) : null}
 
+      {installOnly && <div className="hb-agent-shop">
+        {(marketplace || allIds.size > 0) && <label className="hb-agent-shop__search">
+          <SearchIcon size={15} aria-hidden />
+          <input type="search" value={query} onChange={event => setQuery(event.currentTarget.value)}
+            aria-label={zh ? '搜索 Agent' : 'Search agents'} placeholder={zh ? '搜索 Agent' : 'Search agents'} />
+        </label>}
+        <div className="hb-agent-shop__bar">
+          {filters.map(([key, label, count]) => <v-button key={key} type="button" size="sm"
+            className="hb-btn hb-btn--ghost hb-btn--sm" aria-pressed={filter === key}
+            onClick={() => setFilter(key)}>{label} {count}</v-button>)}
+          {canManageLocal && <v-button type="button" className="hb-btn hb-btn--secondary hb-btn--sm hb-agent-shop__check"
+            size="sm" disabled={busy} onClick={() => loadError ? void refreshShop(true) : void runOnline()}>
+            <RefreshIcon className={scanning ? 'hb-agent-shop__spin' : undefined} size={14} aria-hidden />
+            {scanning ? (zh ? '检查中…' : 'Checking…') : loadError || checking?.error ? (zh ? '重试' : 'Retry') : (zh ? '检查更新' : 'Check for updates')}
+          </v-button>}
+          {canManageLocal && updates.length > 0 && <v-button type="button" className="hb-btn hb-btn--primary hb-btn--sm"
+            size="sm" disabled={busy || updates.every(item => isActive(tasks.get(item.id)))}
+            onClick={() => { for (const item of updates) void runOnline(item) }}>
+            {zh ? '全部更新' : 'Update all'}
+          </v-button>}
+        </div>
+        <div className="hb-agent-shop__notice" role="status">
+          {loading || (!snapshot && !loadError) ? <span className="hb-agent-shop__status">
+            <RefreshIcon className="hb-agent-shop__spin" size={15} aria-hidden />
+            {zh ? '正在扫描本地插件…' : 'Scanning local plugins…'}
+          </span> : scanning ? slow
+            ? (zh ? 'GitHub 响应较慢，仍在检查线上更新…' : 'GitHub is responding slowly. Still checking for updates…')
+            : (zh ? '正在获取线上目录并检查更新…' : 'Fetching the catalog and checking for updates…')
+            : loadError ? (zh ? '本地扫描失败，请重新扫描。' : 'Local scan failed. Rescan to retry.')
+            : checking?.error ? <details>
+              <summary>{zh ? '线上检查失败，当前显示本地和缓存数据。查看详情' : 'Check failed. Showing local and cached data. Details'}</summary>
+              {checking.error}
+            </details> : snapshot?.updates
+              ? (zh ? `检查完成，${updates.length} 个插件可更新` : `Check complete · ${updates.length} updates available`)
+              : (zh ? '尚未获取线上版本信息' : 'Online versions not yet available')}
+          {checked && <span>{zh ? '上次成功检查 ' : 'Last successful check '}{checked}</span>}
+        </div>
+        {!loading && !loadError && !ids.length && !scanning &&
+          <p role="status">{zh ? '没有匹配的 Agent' : 'No matching agents'}</p>}
+        {ids.map(id => {
+          const local = localById.get(id)
+          const item = remote.get(id)
+          const info = local ?? item!
+          const Icon = SCOPE_ICONS[resolveSafeAdapterIconKey(info.icon, id)]
+          const task = tasks.get(id)
+          const update = item?.status === 'update_available'
+          const version = local?.version ?? item?.localVersion ?? item?.remoteVersion
+          return <article className="hb-agent-shop__row" key={id}>
+            <span className="hb-adapter-card__icon"><Icon size={18} aria-hidden /></span>
+            <div>
+              <strong>{info.displayName}</strong>
+              <p>{zh ? info.descriptionZh || info.description : info.description}</p>
+              <small>{version && 'v' + version}{update && ' → v' + item.remoteVersion}
+                {local && ' · ' + (local.installed ? (zh ? 'CLI 已就绪' : 'CLI ready') : t(id === 'acp' ? 'agent.configure' : 'agent.missing'))}
+              </small>
+              {local && !local.installed && <details className="hb-agent-shop__dev" open={missingCli?.kind === id}>
+                <summary>{zh ? '配置 CLI' : 'Set up CLI'}</summary>
+                <AgentInstall mode="cli" host={host} entry={local} onReady={onInstalled} />
+              </details>}
+              {item?.message && <small>{item.message}</small>}
+              {task?.error && <details className="hb-agent-shop__dev">
+                <summary>{/timeout|timed out|超时/i.test(task.error)
+                  ? (zh ? '下载超时，请检查网络。查看详情' : 'Download timed out. Check your connection. Details')
+                  : (zh ? '操作失败。查看详情' : 'Operation failed. Details')}</summary>
+                {task.error}
+              </details>}
+            </div>
+            {task && isActive(task) ? <TransferStatus task={task} zh={zh} />
+              : canManageLocal && item && (update || item.status === 'available_install') ?
+                <v-button type="button" size="sm" className="hb-btn hb-btn--primary hb-btn--sm"
+                  disabled={busy} onClick={() => void runOnline(item)}>
+                  {task?.error ? (zh ? '重试' : 'Retry') : update ? (zh ? '更新' : 'Update') : (zh ? '安装' : 'Install')}
+                </v-button> : local && <Badge variant="neutral">{t('agentModal.installedBadge')}</Badge>}
+          </article>
+        })}
+      </div>}
       </>}
       {installNotice && !actionError && !loadError && <p role="status">{installNotice}</p>}
       {actionError || loadError ? (
