@@ -75,7 +75,7 @@ describe('ScopeRail and clickable scope row icons', () => {
     expect(onSelectWorkspace).toHaveBeenCalledTimes(1)
 
     const logo = rail.querySelector<HTMLElement>('.hb-rail-brand[aria-label="Harbors"]')!
-    expect(logo.querySelector('svg')).not.toBeNull()
+    expect(logo.querySelector('img')?.getAttribute('src')).toBe('./favicon.svg')
     expect(logo.getAttribute('role')).toBe('img')
     expect(logo.hasAttribute('aria-current')).toBe(false)
     expect(logo.closest('button, v-button, a, [role="button"], [tabindex="0"]')).toBeNull()
