@@ -60,7 +60,10 @@ function routable(ip: string): boolean {
     !octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)
   )
     return false
-  const [a = 0, b = 0, c] = octets
+  // Length was checked above. All three components are present.
+  const a = octets[0]!
+  const b = octets[1]!
+  const c = octets[2]!
   return (
     a > 0 &&
     a < 224 &&
@@ -130,6 +133,9 @@ export function directDescription(sdp: string, offer: boolean, token?: string, f
 const CHUNK = 12 * 1024
 const WINDOW = 1024 * 1024
 const TTL = 15000
+// A proposal is dated by the host. Do not require the clocks at the two ends
+// to agree to within one hop of latency. Replies still echo the exact deadline.
+const MAX_HOST_LEAD = 5000
 
 // One instance per authenticated E2EE channel. ACKs travel only over the
 // fingerprint-bound reliable ordered DataChannel. Replay uses original seals.
@@ -248,7 +254,8 @@ export function createDirectPath(options: {
     token = id
     expires = until
     negotiating = true
-    timeout = setTimeout(() => stop(), Math.min(TTL, until - Date.now()))
+    const localDeadline = Math.min(Date.now() + TTL, until)
+    timeout = setTimeout(() => stop(), localDeadline - Date.now())
     const fail = () => {
       if (token === id) stop()
     }
@@ -257,7 +264,7 @@ export function createDirectPath(options: {
         fullIce,
         localName: local && directLocalName(local),
         open(p) {
-          if (token !== id || !options.allowed() || !answered || Date.now() > expires) return fail()
+          if (token !== id || !options.allowed() || !answered || Date.now() >= localDeadline) return fail()
           clearTimeout(timeout)
           pipe = p
         },
@@ -269,16 +276,16 @@ export function createDirectPath(options: {
               fail()
             }
         },
-        current: () => token === id && options.allowed() && Date.now() < expires,
+        current: () => token === id && options.allowed() && Date.now() < localDeadline,
         failed: fail
       })
-      if (token !== id || !options.allowed() || Date.now() >= expires) {
+      if (token !== id || !options.allowed() || Date.now() >= localDeadline) {
         created.close()
         return fail()
       }
       peer = created
       const description = await created.describe(offer)
-      if (token !== id || !options.allowed() || Date.now() > expires) return fail()
+      if (token !== id || !options.allowed() || Date.now() >= localDeadline) return fail()
       negotiating = false
       answered = !host
       signal({ token, expires, sdp: directDescription(description, host, local, fullIce) })
@@ -332,7 +339,7 @@ export function createDirectPath(options: {
         if (
           !Number.isSafeInteger(msg.expires) ||
           msg.expires <= Date.now() ||
-          msg.expires > Date.now() + TTL ||
+          msg.expires > Date.now() + TTL + (host ? 0 : MAX_HOST_LEAD) ||
           typeof msg.token !== 'string' ||
           !/^[a-f0-9]{32}$/.test(msg.token) ||
           typeof msg.sdp !== 'string' ||

@@ -64,7 +64,17 @@ it('rebuilds data-only SDP without related, private, reserved, transition or mDN
 })
 
 type Packet = { seq: number; data: Uint8Array }
-function pair(mdns = false, roam = false) {
+function pair(
+  mdns = false,
+  roam = false,
+  options: {
+    fullIce?: boolean
+    safeNetwork?: () => boolean
+    maxBytes?: number
+    relayAvailable?: () => boolean
+    fatal?: () => void
+  } = {}
+) {
   const paths: ReturnType<typeof createDirectPath>[] = []
   const events: DirectEvents[] = []
   const delivered: number[] = []
@@ -87,8 +97,12 @@ function pair(mdns = false, roam = false) {
     return true
   }
   const factory = vi.fn<DirectFactory>(async (e) => {
-    const i = events.push(e) - 1
-    return { describe: async () => (i % 2 === 0 ? offer : answer), accept: vi.fn(async () => {}), close: vi.fn() }
+    events.push(e)
+    return {
+      describe: async (remote) => (remote ? answer : offer),
+      accept: vi.fn(async () => {}),
+      close: vi.fn()
+    }
   })
   channels.forEach((channel, i) =>
     paths.push(
@@ -97,14 +111,18 @@ function pair(mdns = false, roam = false) {
         host: i === 0,
         mdns: () => mdns,
         roam: () => roam,
-        maxBytes: 4194304,
+        fullIce: () => !!options.fullIce,
+        safeNetwork: options.safeNetwork,
+        maxBytes: options.maxBytes ?? 4194304,
         factory,
         allowed: () => enabled,
         fatal: () => {
+          if (options.fatal) return options.fatal()
           throw Error('fatal')
         },
         receive: (p) => receive(i, p),
         relay: (p) => {
+          if (options.relayAvailable?.() === false) return false
           relay.push(p)
           return true
         }
@@ -325,8 +343,9 @@ it('keeps LAN, interface and related addresses out of the decrypted relay offer 
 })
 
 it('requires negotiated Full ICE and reconstructs both directions without related or interface fields', () => {
-  const lines = ['10.0.0.4', 'fd00::7', '100.64.0.1', 'fe80::aa', '2606:4700::21f:ff:fe21:33', '8.8.4.4']
-    .map(ip => candidate(ip).replace('typ host', 'typ srflx raddr 192.168.1.4 rport 4000 network-id 9'))
+  const lines = ['10.0.0.4', 'fd00::7', '100.64.0.1', 'fe80::aa', '2606:4700::21f:ff:fe21:33', '8.8.4.4'].map(
+    (ip) => candidate(ip).replace('typ host', 'typ srflx raddr 192.168.1.4 rport 4000 network-id 9')
+  )
   for (const isOffer of [false, true]) {
     const raw = [isOffer ? offer : answer, ...lines].join('\r\n')
     const clean = directDescription(raw, isOffer, undefined, true)
@@ -348,7 +367,7 @@ it('requires an authenticated readiness signal, debounces retries and stops on d
   expect(x.receive(1, x.relay.shift()!)).toBe(true)
   await vi.advanceTimersByTimeAsync(1)
   expect(x.receive(0, x.relay.shift()!)).toBe(true)
-  for (const e of x.events) e.open({ send: b => x.chunks.push(b), buffered: () => 0 })
+  for (const e of x.events) e.open({ send: (b) => x.chunks.push(b), buffered: () => 0 })
   x.send(7)
   x.client.retry()
   x.client.retry()
@@ -367,4 +386,244 @@ it('requires an authenticated readiness signal, debounces retries and stops on d
   x.client.retry()
   expect(x.relay).toHaveLength(0)
   expect(x.factory).toHaveBeenCalledTimes(4)
+})
+
+function controlMessage(value: unknown) {
+  return Uint8Array.of(255, ...new TextEncoder().encode(JSON.stringify(value)))
+}
+
+it('tolerates a small host clock lead without extending the local attempt or accepting expired offers', async () => {
+  vi.useFakeTimers()
+  const now = Date.now()
+  for (const lead of [1000, 5000]) {
+    const x = pair()
+    const proposal = {
+      token: 'e'.repeat(32),
+      expires: now + lead + 15000 - 100,
+      sdp: directDescription(offer, true)
+    }
+    vi.setSystemTime(now)
+    x.client.control(controlMessage(proposal))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(x.factory).toHaveBeenCalledOnce()
+    const answerPacket = x.relay.shift()!
+    const opened = x.channels[0]!.open(answerPacket.seq, answerPacket.data)
+    if (!opened.ok) throw Error('missing reply')
+    expect(JSON.parse(new TextDecoder().decode(opened.value.slice(1)))).toMatchObject({
+      token: proposal.token,
+      expires: proposal.expires
+    })
+    await vi.advanceTimersByTimeAsync(14999)
+    expect(x.events[0]!.current()).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+  const y = pair()
+  for (const remaining of [-1, 0, 20001]) {
+    y.client.control(
+      controlMessage({
+        token: 'c'.repeat(32),
+        expires: Date.now() + remaining,
+        sdp: directDescription(offer, true)
+      })
+    )
+  }
+  expect(y.factory).not.toHaveBeenCalled()
+  expect(y.relay).toHaveLength(0)
+})
+
+it('validates the protocol fields and excludes reserved networks and malformed addresses', () => {
+  expect(() => directLocalName('invalid')).toThrow('Invalid direct token')
+  expect(() => directDescription(offer.repeat(800), true)).toThrow('Invalid description')
+  expect(() => directDescription('a=ice-ufrag:short', true)).toThrow('Invalid attribute')
+  expect(() => directDescription(offer.replace('abcd', 'x'), true)).toThrow('Invalid attribute')
+  for (const ip of ['198.51.100.4', '203.0.113.7', '2003::::1', '10.1.1.12']) {
+    expect(() => directDescription(offer.replace('8.8.8.8', ip), true)).toThrow('No eligible candidate')
+  }
+})
+
+it('keeps Full ICE passive when the local network changes or cannot be inspected', async () => {
+  vi.useFakeTimers()
+  for (const [safeNetwork, expected] of [
+    [undefined, true],
+    [() => true, true],
+    [() => false, false],
+    [
+      () => {
+        throw Error('offline')
+      },
+      false
+    ]
+  ] as const) {
+    const x = pair(false, false, { fullIce: true, safeNetwork })
+    await x.connect()
+    expect(x.events.map((e) => e.fullIce)).toEqual([expected, expected])
+    x.host.stop(false)
+    x.client.stop(false)
+  }
+})
+
+it('closes invalid data and acknowledgement streams without delivering a partial packet', async () => {
+  vi.useFakeTimers()
+  for (const failure of ['small', 'ack', 'gap', 'overlap', 'revoked', 'corrupt', 'closed-ack']) {
+    const x = pair()
+    await x.connect()
+    x.send(1, 50000)
+    const [packet, next] = x.chunks
+    const listener = x.events[1]!
+    if (failure === 'small') listener.message(new Uint8Array(1))
+    if (failure === 'ack') listener.message(new Uint8Array(8))
+    if (failure === 'gap') {
+      new DataView(packet!.buffer).setUint32(0, 100)
+      listener.message(packet!)
+    }
+    if (failure === 'overlap') {
+      listener.message(packet!)
+      new DataView(next!.buffer).setUint32(4, 40000)
+      listener.message(next!)
+    }
+    if (failure === 'revoked' || failure === 'corrupt' || failure === 'closed-ack') {
+      if (failure === 'revoked') x.deny()
+      if (failure === 'corrupt') packet![8] = packet![8]! ^ 1
+      if (failure === 'closed-ack')
+        listener.open({
+          send() {
+            throw Error('closed')
+          },
+          buffered: () => 0
+        })
+      for (const chunk of x.chunks.splice(0)) listener.message(chunk)
+    }
+    expect(x.client.active).toBe(false)
+    expect(x.delivered).toEqual(failure === 'closed-ack' ? [1] : [])
+    x.host.stop(false)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+})
+
+it('falls back to Relay after a failed send and fails closed if Relay cannot drain or signal', async () => {
+  vi.useFakeTimers()
+  let online = true
+  const fatal = vi.fn()
+  const options = { fatal, relayAvailable: () => online }
+  const x = pair(false, false, options)
+  await x.connect()
+  x.events[0]!.open({
+    send() {
+      throw Error('closed')
+    },
+    buffered: () => 0
+  })
+  x.send(42)
+  expect(x.host.active).toBe(false)
+  expect(x.receive(1, x.relay.shift()!)).toBe(true)
+  expect(x.delivered).toEqual([42])
+  x.client.stop(false)
+  const y = pair(false, false, options)
+  await y.connect()
+  y.send(1)
+  y.send(2)
+  online = false
+  y.host.stop()
+  expect(fatal).toHaveBeenCalledOnce()
+  expect(y.relay).toHaveLength(0)
+  y.client.stop(false)
+  y.host.disable()
+  expect(fatal).toHaveBeenCalledOnce()
+  const z = pair(false, false, options)
+  z.host.start()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fatal).toHaveBeenCalledTimes(2)
+  z.host.disable()
+  expect(fatal).toHaveBeenCalledTimes(3)
+  const tiny = pair(false, false, { maxBytes: 20 })
+  tiny.host.start()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(tiny.relay).toHaveLength(0)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('disposes late peers and ignores old callbacks after cancellation or a rejected offer', async () => {
+  vi.useFakeTimers()
+  const x = pair()
+  const close = vi.fn()
+  x.factory.mockResolvedValueOnce({ describe: vi.fn(), accept: vi.fn(), close })
+  x.host.start()
+  x.host.stop(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(close).toHaveBeenCalledOnce()
+  const y = pair()
+  y.factory.mockResolvedValueOnce({
+    describe: async () => {
+      y.deny()
+      return offer
+    },
+    accept: vi.fn(),
+    close
+  })
+  y.host.start()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(y.relay).toHaveLength(0)
+  expect(close).toHaveBeenCalledTimes(2)
+  const z = pair()
+  z.factory.mockRejectedValueOnce(Error('unavailable'))
+  z.host.start()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(z.relay).toHaveLength(0)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('ignores stale acceptance failures but tears down the matching attempt', async () => {
+  vi.useFakeTimers()
+  for (const cancel of [true, false]) {
+    const x = pair()
+    const close = vi.fn()
+    x.factory.mockResolvedValueOnce({
+      describe: async () => offer,
+      accept: async () => {
+        throw Error('closed')
+      },
+      close
+    })
+    x.host.start()
+    await vi.advanceTimersByTimeAsync(1)
+    x.receive(1, x.relay.shift()!)
+    await vi.advanceTimersByTimeAsync(1)
+    x.receive(0, x.relay.shift()!)
+    if (cancel) x.host.stop(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(close).toHaveBeenCalledOnce()
+    expect(x.host.active).toBe(false)
+    x.client.stop(false)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+})
+
+it('changes attempts only after readiness, without letting superseded events end the new attempt', async () => {
+  vi.useFakeTimers()
+  const x = pair(true, true)
+  const proposal = (token: string) =>
+    controlMessage({
+      token,
+      sdp: directDescription(offer, true),
+      expires: Date.now() + 10000
+    })
+  const first = proposal('a'.repeat(32))
+  x.client.control(Uint8Array.of(255, ...new Uint8Array(4096)))
+  expect(x.factory).not.toHaveBeenCalled()
+  x.client.control(first)
+  x.client.control(first)
+  expect(x.factory).toHaveBeenCalledOnce()
+  const initial = x.events[0]!
+  expect(initial.current()).toBe(true)
+  x.client.control(controlMessage({ ready: true }))
+  x.client.control(proposal('b'.repeat(32)))
+  expect(x.factory).toHaveBeenCalledTimes(2)
+  initial.failed()
+  initial.message(new Uint8Array(2))
+  expect(initial.current()).toBe(false)
+  expect(x.events[1]!.current()).toBe(true)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(x.relay).toHaveLength(1)
+  x.client.stop(false)
+  expect(vi.getTimerCount()).toBe(0)
 })
