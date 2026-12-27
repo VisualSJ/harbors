@@ -54,6 +54,8 @@ const errors: Record<string, string> = {
   transfer: '工作台下载中断 · Transfer interrupted'
 }
 
+// Even hidden, offline or paused tabs must keep the original draft deadlines.
+quarantineDrafts()
 const retryDeadline = reloadDeadline()
 async function start() {
   if (Date.now() >= retryDeadline) throw Error('Retry deadline')
@@ -228,7 +230,6 @@ async function start() {
 function launch() {
   void start().catch((error) => {
     const reason = error?.message
-    if (['admission', 'offline'].includes(reason)) quarantineDrafts()
     if (reason === 'access') forgetDrafts()
     retry.hidden = false
     if (reason === 'Retry deadline') return pause()

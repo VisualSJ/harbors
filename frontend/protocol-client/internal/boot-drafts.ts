@@ -1,15 +1,23 @@
 // Tab lifetime only. A re-pair of the same device must not inherit the old grant.
 const slot = 'harbor.boot.resume.v1'
 const lifetime = 30 * 60_000
+let quarantineTimer: ReturnType<typeof setTimeout> | undefined
 type Entry = { key: string; value: string; until: number }
 
+function cancelQuarantine() {
+  clearTimeout(quarantineTimer)
+  quarantineTimer = undefined
+}
+
 export function forgetDrafts() {
+  cancelQuarantine()
   try {
     sessionStorage.removeItem(slot)
   } catch {}
 }
 
 export function tabDrafts(host: string, device: string, approved: number, boot: string, expires: number) {
+  cancelQuarantine()
   const scope = JSON.stringify([host, device, approved])
   const layout = 'harbor.layout.' + boot
   const enabled =
@@ -78,18 +86,22 @@ export function tabDrafts(host: string, device: string, approved: number, boot: 
   }
 }
 
-// No identity lookup or delivery while the gateway hides admission status.
-// Preserve the original per-entry deadlines, including the grant deadline.
+// A reload loses the previous document's timers. Expire the stored entries
+// without looking up identity or delivering them until tabDrafts takes over.
 export function quarantineDrafts() {
+  cancelQuarantine()
   try {
-    const record = JSON.parse(sessionStorage.getItem(slot) || 'null')
+    const raw = sessionStorage.getItem(slot)
+    if (!raw) return
+    const record = JSON.parse(raw)
     const now = Date.now()
+    const originalCount = record.entries.length
     record.entries = record.entries.filter(({ until }: Entry) =>
       Number.isSafeInteger(until) && until > now && until <= now + lifetime
     )
     if (!record.entries.length) return forgetDrafts()
-    sessionStorage.setItem(slot, JSON.stringify(record))
-    setTimeout(quarantineDrafts, Math.min(...record.entries.map((e: Entry) => e.until)) - now)
+    if (record.entries.length !== originalCount) sessionStorage.setItem(slot, JSON.stringify(record))
+    quarantineTimer = setTimeout(quarantineDrafts, Math.min(...record.entries.map((e: Entry) => e.until)) - now)
   } catch {
     forgetDrafts()
   }

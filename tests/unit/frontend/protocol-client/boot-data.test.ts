@@ -2,7 +2,7 @@ import { it, expect, vi, afterEach } from 'vitest'
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
 import { createHash } from 'node:crypto'
 import { download } from '../../../../frontend/protocol-client/internal/boot-cache.js'
-import { tabDrafts } from '../../../../frontend/protocol-client/internal/boot-drafts.js'
+import { forgetDrafts, quarantineDrafts, tabDrafts } from '../../../../frontend/protocol-client/internal/boot-drafts.js'
 import { bridgePolicy } from '../../../../frontend/protocol-client/internal/bridge-policy.js'
 import { portSocket } from '../../../../frontend/protocol-client/internal/port.js'
 afterEach(() => {
@@ -133,4 +133,38 @@ it('treats denied cache access as optional, never as verified content', async ()
     return manifest ? { nodeId: id, version: '1', files } : { index, offset: 0, data: 'YWJj' }
   })
   expect(result).toMatchObject({ saved: false, transferred: 6 })
+})
+
+it('hands expiry from the unauthenticated page to the active grant without extending or duplicating timers', () => {
+  vi.useFakeTimers()
+  let raw: string | null = null
+  const write = vi.fn((_: string, value: string) => { raw = value })
+  vi.stubGlobal('sessionStorage', {
+    getItem: () => raw,
+    setItem: write,
+    removeItem: () => { raw = null }
+  })
+  const open = () => tabDrafts('host', 'b'.repeat(64), 1, 'boot', Date.now() + 60000)
+  const before = open()
+  before.update('harbor.draft.a', 'text')
+  before.stop()
+  write.mockClear()
+  quarantineDrafts()
+  vi.advanceTimersByTime(20000)
+  expect(write).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(1)
+  const after = open()
+  expect(after.initial()).toEqual([['harbor.draft.a', 'text']])
+  expect(vi.getTimerCount()).toBe(1)
+  vi.advanceTimersByTime(40001)
+  expect(after.initial()).toEqual([])
+  expect(raw).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
+  after.update('harbor.draft.b', 'unsent')
+  after.stop()
+  quarantineDrafts()
+  expect(vi.getTimerCount()).toBe(1)
+  forgetDrafts()
+  expect(vi.getTimerCount()).toBe(0)
+  expect(raw).toBeNull()
 })

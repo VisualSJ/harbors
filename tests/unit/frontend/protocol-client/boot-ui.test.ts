@@ -237,9 +237,11 @@ it('isolates ambiguous admission until original expiry and clears a definite rej
   expect(storage.removeItem).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(5100)
   expect(storage.removeItem).toHaveBeenCalledOnce()
-  storage.getItem.mockReturnValue(null)
+  storage.getItem.mockImplementation((key: string) => key === 'harbor.boot.retry' ? null : 'invalid')
   await launch('admission')
   expect(storage.removeItem).toHaveBeenCalledTimes(2)
+  storage.getItem.mockImplementation((key: string) => key === 'harbor.boot.retry' ? null :
+    JSON.stringify({ entries: [{ until: Date.now() + 5000 }] }))
   await launch('access')
   expect(storage.removeItem).toHaveBeenCalledTimes(3)
 })
@@ -307,4 +309,31 @@ it.each(['resume', 'pageshow'])('restores a frozen page via %s independently of 
   x.events.freeze!()
   x.events[event]!({ persisted: true })
   expect(x.reload).toHaveBeenCalledOnce()
+})
+
+it('keeps original draft expiry while a hidden automatic reload times out and remains paused', async () => {
+  const slot = 'harbor.boot.resume.v1'
+  const now = Date.now()
+  const entries = [50000, 130000].map((ms, i) => ({ key: 'harbor.draft.' + i, value: 'unsent', until: now + ms }))
+  const values = new Map([
+    ['harbor.boot.retry', JSON.stringify([now - 1500, 1])],
+    [slot, JSON.stringify({ scope: 'previous', entries })]
+  ])
+  vi.stubGlobal('sessionStorage', {
+    getItem: (k: string) => values.get(k) ?? null,
+    setItem: (k: string, v: string) => values.set(k, v),
+    removeItem: (k: string) => values.delete(k)
+  })
+  const x = await launch('hidden')
+  await vi.advanceTimersByTimeAsync(120000)
+  Object.assign(document, { hidden: false })
+  x.events.visibilitychange!()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(x.status.textContent).toContain('paused')
+  expect(auth).not.toHaveBeenCalled()
+  expect(x.post).not.toHaveBeenCalled()
+  expect(JSON.parse(values.get(slot)!).entries).toEqual([entries[1]])
+  await vi.advanceTimersByTimeAsync(11000)
+  expect(values.has(slot)).toBe(false)
+  expect(x.reload).not.toHaveBeenCalled()
 })
