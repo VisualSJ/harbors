@@ -44,6 +44,25 @@ jobs:
       - name: Check documentation links, indexes and records
         run: pnpm check:docs
 
+      - name: Check standalone bootstrap, gateway and checksum completeness
+        if: matrix.node-version == 24
+        run: |
+          pnpm release:bootstrap
+          pnpm verify:bootstrap
+          cp dist-release/SHA256SUMS "$RUNNER_TEMP/verified"
+          : > dist-release/SHA256SUMS
+          if pnpm verify:bootstrap; then exit 1; fi
+          mv "$RUNNER_TEMP/verified" dist-release/SHA256SUMS
+          echo damaged >> dist-release/harbor-bootstrap.tar.gz
+          if pnpm verify:bootstrap; then exit 1; fi
+          mv dist-release "$RUNNER_TEMP/standalone"
+          pnpm release:gateway
+          test ! -e frontend/dist
+          pnpm release:bootstrap
+          pnpm verify:bootstrap
+          pnpm release:gateway
+          pnpm verify:bootstrap
+
       - name: Build all packages (hub + full)
         run: pnpm build:full
 
