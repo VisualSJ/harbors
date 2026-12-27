@@ -1,7 +1,7 @@
 import { createContext } from 'react'
 import { RPC_METHOD, type LanAccess } from '@harbor/contracts'
 import {
-  RECONNECT_TRIGGER_COOLDOWN_MS, RetryBudget, foreground, wakeGate,
+  DIAL_DEFERRED, RECONNECT_TRIGGER_COOLDOWN_MS, RetryBudget, foreground, wakeGate,
   isProtocolVersionMismatchError, type HarborProtocolClient, lanAccess
 } from '../../protocol-client/index.js'
 
@@ -58,8 +58,18 @@ export function watchLanAccess(
     update({ access: current, failed: true, paused: true })
   }
 
+  let recovering = false
+  function markHealthy() {
+    recovering = false
+    clearTimeout(timer)
+    clearTimeout(stable)
+    stable = setTimeout(() => { budget.reset(); retryMs = 500 }, 3000)
+  }
+
   function retry() {
     if (paused) return
+    clearTimeout(stable)
+    recovering = true
     const remaining = budget.remaining()
     if (!remaining) return pause()
     schedule(Math.min(remaining, retryMs))
@@ -70,6 +80,7 @@ export function watchLanAccess(
     const wasAuthorized = current?.state === 'authorized'
     // The short-lived cookie can expire before the browser receives "expired".
     current = current?.state === 'pending' && next.state === 'unpaired' ? { state: 'expired' } : next
+    recovering = false
     paused = next.state !== 'pending'
     clearTimeout(stable)
     budget.reset()
@@ -88,18 +99,22 @@ export function watchLanAccess(
 
   async function check(name?: string, manual = false) {
     if (stopped || checking || (name && (current?.state === 'pending' || current?.state === 'authorized'))) return
+    let charged = false
     if (manual) {
       // A fast successful retry resets the budget before the second click.
       // Arm only for a reconnect, not an explicit pairing action or health check.
       if (!name && Date.now() < manualUntil) return
-      if (budget.since >= 0) manualUntil = Date.now() + RECONNECT_TRIGGER_COOLDOWN_MS
+      if (!name && (paused || budget.since >= 0 || client.getConnectionSnapshot().state !== 'connected')) {
+        manualUntil = Date.now() + RECONNECT_TRIGGER_COOLDOWN_MS
+      }
       hints.mark()
       paused = false
       budget.reset()
       retryMs = 500
     } else {
       if (paused || !foreground()) return
-      if (client.getConnectionSnapshot().state !== 'connected' && budget.since >= 0 && !budget.take()) return pause()
+      charged = budget.since >= 0 && (recovering || client.getConnectionSnapshot().state !== 'connected')
+      if (charged && !budget.take()) return pause()
     }
     clearTimeout(timer)
     checking = true
@@ -107,7 +122,7 @@ export function watchLanAccess(
     if (name) update({ access: current, requesting: true })
     try {
       const deadline = budget.since < 0 ? Infinity : budget.since + 60_000
-      const read = access ?? ((action, label) => lanAccess(action, label, { signal: controller.signal, deadline }))
+      const read = access ?? ((action, label) => lanAccess(action, label, { signal: controller.signal, deadline, manual }))
       const next = name ? await read('request', name) : await read('status')
       if (revision !== version) return
       // Keep the mounted workbench read-only. Only a successful status check
@@ -137,14 +152,20 @@ export function watchLanAccess(
         const alive = client.probe
           ? await client.probe(5000)
           : (await client.call(RPC_METHOD.WORKSPACE_LIST, undefined, 5000)).ok
-        if (!alive && revision === version && snapshot === client.getConnectionSnapshot()) {
-          client.disconnect()
+        if (revision === version && snapshot === client.getConnectionSnapshot()) {
+          if (!alive) client.disconnect()
+          else if (recovering) markHealthy()
         }
       }
     } catch (cause) {
       if (revision !== version) return
       // A temporary network loss must keep the mounted Workbench and its drafts.
       const error = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : undefined
+      if (cause === DIAL_DEFERRED) {
+        if (charged) budget.attempts--
+        hints.reset()
+        return
+      }
       const versionMismatch = isProtocolVersionMismatchError(error) ||
         (cause instanceof Error && cause.name === 'HubCompatFailureError') ||
         error?.startsWith('Hub connection closed (4002)')
@@ -188,8 +209,7 @@ export function watchLanAccess(
       clearTimeout(timer)
       update({ access: current, failed: true, versionMismatch: true })
     } else if (snapshot.state === 'connected') {
-      clearTimeout(timer)
-      stable = setTimeout(() => { budget.reset(); retryMs = 500 }, 3000)
+      markHealthy()
     } else if (snapshot.state === 'disconnected' || snapshot.state === 'error') {
       retry()
     } else {

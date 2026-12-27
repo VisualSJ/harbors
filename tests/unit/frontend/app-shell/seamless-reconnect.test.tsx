@@ -740,7 +740,7 @@ it('resumes a dropped shell when a second offline transition canceled its schedu
   } finally { act(() => root.unmount()) }
 })
 
-it.each(['failed', 'successful', 'sync'] as const)('recovers a %s initial read on the original transport', async mode => {
+it.each(['failed', 'successful', 'sync', 'changed'] as const)('recovers a %s initial read on the original transport', async mode => {
   const { emitSnapshot, connectSpy } = setupShellFixture()
   const calls = vi.mocked(sharedProtocolClient.call)
   const original = calls.getMockImplementation()!
@@ -759,6 +759,11 @@ it.each(['failed', 'successful', 'sync'] as const)('recovers a %s initial read o
   vi.spyOn(sharedProtocolClient, 'callHost').mockImplementation(async (_, method) => {
     if (method === 'task.list' && ++taskReads === 1 && mode !== 'sync') return delayed([]) as never
     return ok([])
+  })
+  const listeners = new Set<Parameters<typeof sharedProtocolClient.onServerEvent>[0]>()
+  vi.mocked(sharedProtocolClient.onServerEvent).mockImplementation(listener => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
   })
   const history = vi.spyOn(useAgentsStore.getState(), 'setHistoryConnected')
   const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -786,14 +791,44 @@ it.each(['failed', 'successful', 'sync'] as const)('recovers a %s initial read o
     } else {
       act(() => visible(true))
       await advance(9000)
+      if (mode === 'changed') {
+        for (const listener of listeners) listener({ kind: 'node', payload: { type: 'node.changed', topic: 'tasks' } })
+        expect(taskReads).toBe(1)
+      }
       act(() => visible(false))
       await advance(109500)
       const expected = mode === 'failed' ? 2 : 1
-      expect(taskReads).toBe(expected)
+      expect(taskReads).toBe(mode === 'changed' ? 2 : expected)
       expect(calls.mock.calls.filter(([method]) => method === 'node.status')).toHaveLength(expected)
     }
   } finally {
     act(() => root.unmount())
     visible(false)
   }
+})
+
+it.each([undefined, 'invalid'])('repeats HELLO once without accepting an invalid layout key %s', async bootId => {
+  const { emitSnapshot, connectSpy } = setupShellFixture()
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  try {
+    act(() => root.render(<AppShell plugins={[taskPlugin]} />))
+    await act(async () => emitSnapshot({ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId } }))
+    expect(document.body.textContent).toMatch(/启动标识|Host identity unavailable/)
+    const retry = [...document.querySelectorAll<HTMLElement>('v-button')].find(el => /重连|重新连接|Reconnect/i.test(el.textContent ?? ''))!
+    connectSpy.mockClear()
+    await act(async () => { retry.click(); retry.click() })
+    expect(connectSpy).toHaveBeenCalledOnce()
+    expect(connectSpy).toHaveBeenCalledWith({ reconnecting: true, manual: true })
+    await act(async () => {
+      emitSnapshot({ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+        serverInfo: { authenticated: true, bootId } })
+      await vi.advanceTimersByTimeAsync(275)
+    })
+    const again = [...document.querySelectorAll<HTMLElement>('v-button')].find(el => /重连|重新连接|Reconnect/i.test(el.textContent ?? ''))!
+    act(() => again.click())
+    expect(connectSpy).toHaveBeenCalledOnce()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); again.click() })
+    expect(connectSpy).toHaveBeenCalledTimes(2)
+  } finally { act(() => root.unmount()) }
 })

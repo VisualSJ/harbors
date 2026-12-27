@@ -1,3 +1,6 @@
+import { connectionService } from '../../../../frontend/state-connection/index.js'
+import { authenticate } from '../../../../frontend/protocol-client/internal/boot-channel.js'
+import { getOrCreateBrowserDeviceSigner } from '../../../../frontend/protocol-client/internal/hub-e2ee.js'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DIRECT, DIRECT_FULL, DIRECT_MDNS, DIRECT_ROAM, officialBrowserOrigin, buildPairUrl, canonicalizeE2eeCapabilities, CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, computeE2eeTranscriptHash, createE2eeChannel, deriveE2eeSessionKeys, generateEd25519KeyPair, generateX25519KeyPair, HUB_CAPABILITIES, nodeIdFromPublicKey, randomHex, SERVER_CAPABILITIES, signE2eeTranscript } from '@harbor/contracts'
@@ -16,9 +19,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it.each([false, true, 'switch', 'pending', 'same', 'forget', 'abort', 'adopted'] as const)('isolates handshake owners and releases stale sessions (scenario or RTC %s)', async (scenario) => {
+it.each([false, true, 'switch', 'pending', 'same', 'forget', 'abort', 'adopted', 'handoff', 'official', 'transport', 'hidden', 'offline', 'standalone-wake'] as const)('isolates handshake owners and releases stale sessions (scenario or RTC %s)', async (scenario) => {
   const rtc = scenario === true
-  const shared = typeof scenario === 'string'
+  const official = scenario === 'official' || scenario === 'transport'
+  const shared = typeof scenario === 'string' && !official
   const second = generateEd25519KeyPair()
   const b = nodeIdFromPublicKey(second.publicKey)
   let deliver!: (state: string) => void
@@ -185,7 +189,7 @@ it.each([false, true, 'switch', 'pending', 'same', 'forget', 'abort', 'adopted']
             })
           })
         } else if (payload.kind === 'e2ee.auth') {
-          if (shared && this === createdSockets[0]) {
+          if ((shared || official) && this === createdSockets[0]) {
             const receive = this.onmessage!
             deliver = state => receive({ data: JSON.stringify({ type: 'hub.relay', fromId: targetNodeId,
               channelId: msg.channelId, payload: { kind: 'e2ee.state', state, expiresAtMs: Date.now() + 120000 } }) })
@@ -224,6 +228,68 @@ it.each([false, true, 'switch', 'pending', 'same', 'forget', 'abort', 'adopted']
   vi.stubGlobal('WebSocket', FakeHubWs)
 
   try {
+    if (scenario === 'standalone-wake') {
+      const events = new Map<string, () => void>()
+      add.mockImplementation((name: string, fn: () => void) => events.set(name, fn))
+      const opening = hubBrowserAccess('status')
+      Object.assign(document, { hidden: true })
+      await getOrCreateBrowserDeviceSigner()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(createdSockets).toHaveLength(0)
+      Object.assign(document, { hidden: false })
+      events.get('visibilitychange')!()
+      await delayed
+      deliver('authorized')
+      expect(await opening).toMatchObject({ state: 'authorized' })
+      expect(createdSockets).toHaveLength(1)
+      return
+    }
+    if (scenario === 'hidden' || scenario === 'offline') {
+      const watcher = connectionService.watchAccess(vi.fn(), vi.fn())
+      vi.advanceTimersByTime(0)
+      Object.assign(document, { hidden: scenario === 'hidden' })
+      Object.assign(navigator, { onLine: scenario !== 'offline' })
+      await getOrCreateBrowserDeviceSigner()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(createdSockets).toHaveLength(0)
+      Object.assign(document, { hidden: false })
+      Object.assign(navigator, { onLine: true })
+      watcher.wake()
+      watcher.wake()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(createdSockets).toHaveLength(1)
+      watcher.dispose()
+      return
+    }
+    if (official || scenario === 'handoff') {
+      const key = 'harbor.boot.resume.v1'
+      sessionData.set(key, 'draft')
+      const result = official ? authenticate({} as HTMLElement).catch(e => e.message) : hubBrowserAccess('status')
+      await delayed
+      deliver('pending')
+      await vi.advanceTimersByTimeAsync(1)
+      deliver('authorized')
+      const ws = createdSockets[0]!
+      const channelId = ws.sent.find(frame => frame.type === 'hub.relay')!.channelId
+      const end = (fromId: string, channel: unknown) => ws.onmessage?.({ data: JSON.stringify({
+        type: 'hub.relay', fromId, channelId: channel, payload: { kind: 'e2ee.close', code: 4003 }
+      }) })
+      end(b, channelId)
+      end(targetNodeId, 'wrong')
+      expect(ws.closed).toBe(false)
+      Object.assign(document, { hidden: true })
+      if (scenario === 'transport') ws.close(4003)
+      else end(targetNodeId, channelId)
+      expect(ws.closed).toBe(true)
+      expect(sessionData.has(key)).toBe(scenario !== 'official')
+      expect(resolveHubEndpointConfig().targetNodeId === targetNodeId).toBe(scenario === 'transport')
+      Object.assign(document, { hidden: false })
+      await vi.advanceTimersByTimeAsync(800)
+      if (official) expect(await result).toBe(scenario === 'transport' ? 'admission' : 'access')
+      else expect(await hubBrowserAccess('status')).toMatchObject({ revoked: true })
+      expect(createdSockets).toHaveLength(1)
+      return
+    }
     if (shared) {
       const controller = new AbortController()
       const old = hubBrowserAccess('status', undefined, { signal: controller.signal }).catch(() => null)

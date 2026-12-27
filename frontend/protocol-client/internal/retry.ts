@@ -20,6 +20,9 @@ export class RetryBudget {
   }
 }
 
+// Local control signal. A remote close reason must never refund an attempt.
+export const DIAL_DEFERRED = Symbol('dial deferred')
+
 export function foreground() {
   return !globalThis.document?.hidden && globalThis.navigator?.onLine !== false
 }

@@ -1,3 +1,5 @@
+import { DIAL_DEFERRED, foreground, onWake } from './retry.js'
+import { forgetDrafts } from './boot-drafts.js'
 import { browserDirect, supportsLocalIce, watchNetwork } from './direct-browser.js'
 import {
   DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, officialBrowserOrigin,
@@ -62,6 +64,7 @@ import {
 export interface HubCompatRuntimeOptions {
   readonly signal?: AbortSignal
   readonly deadline?: number
+  readonly manual?: boolean
   readonly protocolVersion?: number
   readonly capabilities?: readonly string[]
   readonly compatSteps?: readonly CompatStep<any, any>[]
@@ -1039,7 +1042,7 @@ export async function hubBrowserAccess(
   // If a live pending socket already received a decision from the host, surface it immediately!
   if (action === 'status' && pendingStateOverride) {
     const current = pendingStateOverride
-    if (current.state === 'authorized' || current.state === 'denied' || current.state === 'expired') {
+    if (current.state !== 'pending') {
       pendingStateOverride = null
     }
     if (current.state === 'pending' && current.expiresAtMs && current.expiresAtMs <= Date.now()) {
@@ -1092,6 +1095,17 @@ export async function hubBrowserAccess(
   attempt = owner
   const signer = await getOrCreateBrowserDeviceSigner()
   if (attempt !== owner || signal?.aborted) throw Error('Access cancelled')
+  while (action === 'status' && !compatOptions.manual && !foreground()) {
+    // The access monitor owns its wake events. The standalone bootstrap
+    // waits here without scheduling another reload or pairing request.
+    if (signal) throw DIAL_DEFERRED
+    await new Promise<void>((resolve, reject) => {
+      const stop = onWake(() => { stop(); resolve() })
+      owner.cancel = () => { stop(); reject(Error('Access cancelled')) }
+    })
+    if (attempt !== owner) throw Error('Access cancelled')
+    owner.cancel = undefined
+  }
   if (deadline !== undefined && Date.now() >= deadline) throw Error('Retry deadline')
 
   const useInvite =
@@ -1618,6 +1632,31 @@ export async function hubBrowserAccess(
               closed: false
             }
             liveAuthorizedSession = session
+            // Approval can arrive between status polls. Keep ownership of the
+            // channel until bindToSession replaces these handlers.
+            const endHandoff = (revoked: boolean) => {
+              if (attempt !== owner || liveAuthorizedSession !== session || session.adopted) return
+              session.closed = true
+              liveAuthorizedSession = null
+              if (revoked) {
+                if (officialTarget) forgetDrafts()
+                removeStoredHubTarget(targetNodeId)
+                if (!attempt && !getSelectedHubTargetId()) pendingStateOverride = { state: 'denied', revoked: true }
+              } else {
+                pendingStateOverride = { state: 'unpaired', ambiguousAdmission: true }
+              }
+              ws.close()
+            }
+            ws.onclose = ws.onerror = () => endHandoff(false)
+            ws.onmessage = event => {
+              if (typeof event.data !== 'string') return
+              let message: HubServerMessage
+              try { message = JSON.parse(event.data) } catch { return }
+              if (message?.type !== 'hub.relay' || message.fromId !== targetNodeId ||
+                  (message.toId !== undefined && message.toId !== session.deviceId) ||
+                  message.channelId !== channelId || message.payload?.kind !== 'e2ee.close') return
+              endHandoff(message.payload.code === WS_CLOSE_CODES.REVOKED)
+            }
             clearConsumedPairTicket()
             saveStoredHubTarget({
               nodeId: targetNodeId,
@@ -1909,7 +1948,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
 
     session.release = () => virtualSocket.close()
     ws.onmessage = (ev) => {
-      if (liveAuthorizedSession !== session || readyState !== 1) return
+      if (liveAuthorizedSession !== session || readyState === 3) return
       let msg: HubServerMessage
       try {
         if (typeof ev.data === 'string') msg = JSON.parse(ev.data) as HubServerMessage
@@ -1924,6 +1963,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         return
       }
 
+      if (readyState !== 1 && !(msg.type === 'hub.relay' && msg.payload?.kind === 'e2ee.close')) return
       missedPongs = 0
       clearPongTimer()
 

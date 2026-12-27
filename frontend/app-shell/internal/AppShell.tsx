@@ -383,6 +383,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   // Wire protocol client events and auto-connect on mount
   useEffect(() => {
     let currentIdentity: string | null = null
+    let identityRetryUntil = 0
     let disposed = false
     const clearTransientShellUi = () => {
       setSyncFailed(false)
@@ -411,9 +412,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       }
       const identity = layoutStorageKey(snapshot)
       if (!identity) {
+        retrySync.current = () => {
+          if (disposed || snapshot !== sharedProtocolClient.getConnectionSnapshot() || Date.now() < identityRetryUntil) return
+          identityRetryUntil = Date.now() + RECONNECT_TRIGGER_COOLDOWN_MS
+          retrySync.current = null
+          void sharedProtocolClient.connect({ manual: true, reconnecting: true })
+        }
         setSyncFailed(true)
         return
       }
+      identityRetryUntil = 0
       const switchedDaemon = Boolean(currentIdentity && currentIdentity !== identity)
       if (switchedDaemon) {
         clientDiagnostics.reset()

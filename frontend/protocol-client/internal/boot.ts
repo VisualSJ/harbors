@@ -95,15 +95,14 @@ async function start() {
   }
   window.addEventListener('pagehide', suspend, { once: true })
   document.addEventListener('freeze', suspend, { once: true })
-  document.addEventListener(
-    'resume',
-    () => {
-      if (suspended) reload()
-    },
-    { once: true }
-  )
+  const resume = () => {
+    if (!suspended) return
+    suspended = false
+    cancelRecovery = recover(1006, pause, reload, true)
+  }
+  document.addEventListener('resume', resume, { once: true })
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted && suspended) reload()
+    if (e.persisted) resume()
   })
   const active = () => !ended && socket.readyState === 1 && Date.now() < deadline
   try {

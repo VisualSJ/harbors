@@ -104,11 +104,13 @@ export function reloadDeadline() {
   }
 }
 
-export function recover(code: number | undefined, pause: () => void = () => {}, reload = () => location.reload()) {
+export function recover(code: number | undefined, pause: () => void = () => {}, reload = () => location.reload(), thaw = false) {
   if (![1006, 1012, 1013, 4005].includes(Number(code))) return
   let budget: RetryBudget
   try {
+    if (thaw && !globalThis.sessionStorage) return reload()
     const raw = sessionStorage.getItem(retryKey)
+    if (thaw && !raw) return reload()
     const [since, count] = raw ? JSON.parse(raw) : [Date.now(), 0]
     if (!Number.isSafeInteger(since) || since < 0 || since > Date.now() ||
         !Number.isSafeInteger(count) || count < 0) throw Error('retry')
@@ -139,6 +141,7 @@ export function recover(code: number | undefined, pause: () => void = () => {}, 
   }
   const unlisten = onWake(retry)
   let timer = setTimeout(retry, Math.min(remaining, 1500 * 2 ** budget.attempts))
+  if (thaw) retry()
   return cancel
 }
 

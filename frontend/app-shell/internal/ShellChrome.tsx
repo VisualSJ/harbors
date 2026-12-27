@@ -1,3 +1,4 @@
+import { layoutStorageKey } from '../../workbench/index.js'
 import { useContext, type ReactNode } from 'react'
 import { RemotePausedContext, RemoteReconnectContext } from '../../state-connection/index.js'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
@@ -238,7 +239,7 @@ export function ShellBanners({
             </v-button>
           }
         >
-          {t('layout.syncFailed')}
+          {t(layoutStorageKey(conn) ? 'layout.syncFailed' : 'layout.invalidIdentity')}
         </Banner>
       )}
       {connectionKey && terminalError && (

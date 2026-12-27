@@ -91,6 +91,8 @@ export function useTaskList(
     let dirty = false
     let woke = false
     const trigger = (allowWhenDisabled = false) => {
+      // A task event may overtake a read started before the tab was hidden.
+      if (pending && allowWhenDisabled) dirty = true
       if (!foreground() || disposed || (disabledOnHost.current && !allowWhenDisabled)) return
       if (pending) {
         dirty = true

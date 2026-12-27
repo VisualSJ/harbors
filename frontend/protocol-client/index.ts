@@ -76,4 +76,4 @@ export {
 export { isProtocolVersionMismatchError } from './internal/version-mismatch.js'
 export { clientDiagnostics, clientTrace, notify as notifyListener, recordClientDiagnostic } from './internal/diagnostics.js'
 export { sessionFromReply } from './internal/session-reply.js'
-export { RetryBudget, foreground, onWake, wakeGate, RECONNECT_TRIGGER_COOLDOWN_MS } from './internal/retry.js'
+export { DIAL_DEFERRED, RetryBudget, foreground, onWake, wakeGate, RECONNECT_TRIGGER_COOLDOWN_MS } from './internal/retry.js'

@@ -337,3 +337,26 @@ it('keeps original draft expiry while a hidden automatic reload times out and re
   expect(values.has(slot)).toBe(false)
   expect(x.reload).not.toHaveBeenCalled()
 })
+
+it.each([0, 4, 5, 'expired'] as const)('shares the reload allowance across freeze and page restore (%s)', async count => {
+  const key = 'harbor.boot.retry'
+  const values = new Map<string, string>()
+  vi.stubGlobal('sessionStorage', {
+    getItem: (k: string) => values.get(k), setItem: (k: string, v: string) => values.set(k, v),
+    removeItem: (k: string) => values.delete(k)
+  })
+  const x = await launch()
+  x.iframe.onload()
+  await x.rpc('hello')
+  if (count) values.set(key, JSON.stringify([Date.now(), count === 'expired' ? 3 : count]))
+  await vi.advanceTimersByTimeAsync(1400)
+  x.events.freeze!()
+  if (count === 'expired') await vi.advanceTimersByTimeAsync(60000)
+  x.events.resume!()
+  x.events.pageshow!({ persisted: true })
+  await vi.advanceTimersByTimeAsync(60000)
+  const paused = count === 5 || count === 'expired'
+  expect(x.reload).toHaveBeenCalledTimes(paused ? 0 : 1)
+  if (paused) expect(x.status.textContent).toContain('paused')
+  if (count === 4) expect(JSON.parse(values.get(key)!)[1]).toBe(5)
+})

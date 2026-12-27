@@ -1,6 +1,6 @@
 import { RPC_METHOD, type LanAccess, type Result } from '@harbor/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ConnectionSnapshot, lanAccess } from '../../../../frontend/protocol-client/index.js'
+import { DIAL_DEFERRED, type ConnectionSnapshot, type lanAccess } from '../../../../frontend/protocol-client/index.js'
 import { watchLanAccess, type PairingState } from '../../../../frontend/state-connection/internal/lan-connection.js'
 
 function fixture(saved = false) {
@@ -542,5 +542,71 @@ it('stops before dialing when the grant arrives at second 61', async () => {
   await vi.advanceTimersByTimeAsync(2000)
   expect(client.connect).not.toHaveBeenCalled()
   expect(update.mock.lastCall?.[0].paused).toBe(true)
+  session.dispose()
+})
+
+it.each([false, true])('limits status failures on a live socket and resets only after recovery (%s)', async recovered => {
+  const { session, client, setConnection, access, update } = fixture()
+  const unavailable = Error('Access status unavailable (503)')
+  access.mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(3100)
+  access.mockClear().mockRejectedValueOnce(unavailable)
+  if (!recovered) access.mockRejectedValue(unavailable)
+  session.wake()
+  await vi.advanceTimersByTimeAsync(65000)
+  expect(client.call).toHaveBeenCalledTimes(recovered ? 1 : 0)
+  expect(access).toHaveBeenCalledTimes(recovered ? 2 : 6)
+  if (recovered) {
+    access.mockClear().mockRejectedValue(unavailable)
+    setConnection('disconnected')
+  }
+  await vi.advanceTimersByTimeAsync(1800000)
+  expect(access).toHaveBeenCalledTimes(recovered ? 5 : 6)
+  expect(update.mock.lastCall?.[0].paused).toBe(true)
+  access.mockResolvedValue({ state: 'authorized' })
+  session.resume()
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(update.mock.lastCall?.[0].paused).toBeFalsy()
+  session.dispose()
+})
+
+it('debounces manual compatibility retries without a previous incident', async () => {
+  const { session, access } = fixture()
+  access.mockRejectedValue(Error('Hub connection closed (4002)'))
+  await vi.advanceTimersByTimeAsync(0)
+  session.resume()
+  await vi.advanceTimersByTimeAsync(275)
+  session.resume()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(access).toHaveBeenCalledTimes(2)
+  session.resume()
+  expect(access).toHaveBeenCalledTimes(3)
+  session.dispose()
+})
+
+it('does not spend a retry when identity preparation outlasts foreground access', async () => {
+  const { session, access } = fixture()
+  access.mockRejectedValueOnce(Error('offline')).mockRejectedValueOnce(DIAL_DEFERRED)
+    .mockRejectedValue(Error('offline'))
+  await vi.advanceTimersByTimeAsync(500)
+  expect(access).toHaveBeenCalledTimes(2)
+  session.wake()
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(access).toHaveBeenCalledTimes(7)
+  session.dispose()
+})
+
+it('ignores a probe that settles after the watcher loses ownership', async () => {
+  const { session, client, access, setConnection } = fixture()
+  access.mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(0)
+  client.call.mockImplementationOnce(async () => {
+    setConnection('connected')
+    return { ok: false, error: { code: 'TIMEOUT', message: 'late' } }
+  })
+  session.wake()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(client.call).toHaveBeenCalledOnce()
+  expect(client.disconnect).not.toHaveBeenCalled()
   session.dispose()
 })

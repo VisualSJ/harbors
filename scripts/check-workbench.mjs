@@ -629,6 +629,28 @@ try {
   await page.bringToFront()
   assert.equal(await ready(), 0)
   await restored()
+  // Model a just-approved fifth attempt with real Chrome lifecycle events.
+  // The existing fixture above exercises the stable, uncharged restore.
+  const beforeFreeze = page.dials
+  await page.evaluate(() => document.addEventListener('freeze', () => {
+    sessionStorage.setItem('harbor.boot.retry', JSON.stringify([Date.now() - 15000, 5]))
+  }, { once: true }))
+  await b.page.bringToFront()
+  await until(() => page.evaluate(() => document.hidden))
+  await cdp.send('Page.setWebLifecycleState', { state: 'frozen' })
+  await delay(300)
+  await cdp.send('Page.setWebLifecycleState', { state: 'active' })
+  await page.bringToFront()
+  await until(async () => (await page.locator('output').innerText()).includes('Automatic reconnect paused'))
+  assert.equal(page.dials, beforeFreeze)
+  assert.equal(page.frames().length, 1)
+  const manualThaw = page.waitForEvent('load')
+  await page.locator('button').first().click()
+  await manualThaw
+  assert.equal(await ready(), 0)
+  assert.equal(page.dials, beforeFreeze + 1)
+  await restored()
+  console.log('seeded fifth attempt frozen: zero automatic dials, one manual, draft restored')
   await page.evaluate(async () => {
     const db = await new Promise((resolve) => {
       const open = indexedDB.open('harbor-workbench-v1')
