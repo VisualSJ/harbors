@@ -3,7 +3,8 @@ import {
   encodeJsonFrame, encodePtyDataPayload, type Result, type RpcRequest, type RpcResponse
 } from '@harbor/contracts'
 import { afterEach, expect, it, vi } from 'vitest'
-import { clientDiagnostics, createProtocolClient } from '../../../../frontend/protocol-client/index.js'
+import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
+import { clientDiagnostics, createProtocolClient, sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 
 function unwrap<T>(result: Result<T>) {
   if (!result.ok) throw new Error(result.error.message)
@@ -368,4 +369,87 @@ it('emits reconnecting state during automatic reconnect and deduplicates concurr
   expect((await slow).ok).toBe(false)
   expect((await forced).ok).toBe(true)
   client.disconnect()
+})
+
+it('preserves routed history cancellation and bounded recovery without trusting raw or nested calls', async () => {
+  Socket.helloOverride = { capabilities: ['binary-frames', 'fenced-write', 'chat-attachments', 'agent-events-v1'] }
+  vi.useFakeTimers()
+  const { client, ws } = await connected()
+  const host = 'e'.repeat(64)
+  const sessionId = '@' + host + '/s'
+  const controller = new AbortController()
+  const local = client.call('agent.subscribe', { sessionId: 'local' }, 100)
+  const remote = client.call('agent.subscribe', { sessionId, paged: true }, 100)
+  const history = client.callHost(host, 'agent.history', { sessionId }, 100, { signal: controller.signal })
+  const retry = client.call('agent.history', { sessionId, afterSeq: 1 }, 50, { retry: true })
+  controller.abort()
+  expect(await history).toMatchObject({ error: { code: 'CANCELLED' } })
+  await vi.advanceTimersByTimeAsync(50)
+  expect(ws.requests.map(r => r.method)).toEqual(['agent.subscribe', ...Array(4).fill('node.call')])
+  ws.reply(ws.requests[4]!, { result: { sessionId: 's' } })
+  expect(await retry).toMatchObject({ ok: true, value: { sessionId } })
+  await vi.advanceTimersByTimeAsync(50)
+  for (const result of await Promise.all([local, remote])) expect(result).toMatchObject({ error: { code: 'TIMEOUT' } })
+
+  const raw = { nodeId: host, input: { op: 'workbench', method: 'agent.history', params: { sessionId: 's' } } }
+  const options = { retry: true, signal: controller.signal }
+  const unsafe = [
+    client.call('node.call', raw, 100, options),
+    client.callHost(host, 'node.call', raw, 100, options),
+    client.callHost(host, 'agent.approve', { sessionId }, 100, options),
+    client.callHost(host, 'agent.sendTurn', { sessionId }, 100, options),
+    client.callHost(host, 'unknown', { sessionId }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, input: raw }, 100, options),
+    client.callHost(host, 'agent.subscribe', { sessionId, paged: 'yes' }, 100, options),
+    client.callHost(host, 'agent.subscribe', { sessionId, throughSeq: 1 }, 100, options),
+    client.callHost(host, 'agent.subscribe', { sessionId, beforeSeq: 1 }, 100, options),
+    client.callHost(host, 'agent.subscribe', { sessionId: '@' + host + '/all' }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, beforeSeq: 1, afterSeq: 0 }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, maxBytes: 0 }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, limit: 0 }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, limit: 0.5 }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, limit: '1' }, 100, options),
+    client.callHost(host, 'agent.history', {}, 100, options),
+    client.callHost(host, 'agent.history', { sessionId: '' }, 100, options),
+    client.callHost('invalid', 'agent.history', {}, 100, options)
+  ]
+  await vi.advanceTimersByTimeAsync(500)
+  for (const result of await Promise.all(unsafe)) expect(result).toMatchObject({ error: { code: 'OUTCOME_UNKNOWN' } })
+  expect(ws.requests).toHaveLength(5 + unsafe.length)
+  client.disconnect()
+})
+
+it('recovers retained routed and local subscriptions independently and stops on release', async () => {
+  Socket.helloOverride = { capabilities: ['binary-frames', 'fenced-write', 'chat-attachments', 'agent-events-v1'] }
+  vi.useFakeTimers()
+  const { client, ws } = await connected()
+  vi.spyOn(sharedProtocolClient, 'call').mockImplementation(client.call.bind(client))
+  vi.spyOn(sharedProtocolClient, 'getConnectionSnapshot').mockImplementation(() => client.getConnectionSnapshot())
+  const state = useAgentsStore.getState
+  const remote = '@' + 'd'.repeat(64) + '/s'
+  state().setHistoryConnected(true)
+  const leave = state().retainHistory(remote, 'live')
+  const local = state().retainHistory('local', 'live')
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ws.requests.map(r => r.method)).toEqual(['node.call', 'agent.subscribe'])
+    await vi.advanceTimersToNextTimerAsync()
+    await vi.advanceTimersToNextTimerAsync()
+    expect(ws.requests.slice(2).map(r => r.method)).toEqual(['node.call', 'agent.subscribe'])
+    leave()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ws.requests[4]).toMatchObject({ method: 'node.call', params: { input: { method: 'agent.unsubscribe' } } })
+    const empty = { events: [], fromSeq: 0, toSeq: 0, throughSeq: 0, gaps: [], hasNewer: false,
+      hasOlder: false, partialStart: false, partialEnd: false }
+    ws.reply(ws.requests[2]!, { result: { ...empty, sessionId: 's' } })
+    ws.reply(ws.requests[3]!, { ...empty, sessionId: 'local' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(state().historyBySession.local?.configReady).toBe(true)
+    expect(state().historyBySession[remote]?.configReady).not.toBe(true)
+    expect(ws.requests).toHaveLength(5)
+  } finally {
+    local()
+    state().reset()
+    client.disconnect()
+  }
 })

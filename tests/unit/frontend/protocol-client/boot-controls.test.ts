@@ -148,3 +148,21 @@ it('ignores a timer callback already queued when online reloads', () => {
   queued()
   expect(reload).toHaveBeenCalledOnce()
 })
+
+it('keeps the deadline through repeated automatic reloads, separates fresh navigation and rejects future clocks', async () => {
+  const { reloadDeadline } = await import('../../../../frontend/protocol-client/internal/boot-controls.js')
+  const key = 'harbor.boot.retry'
+  const nav = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([])
+  sessionStorage.clear()
+  expect(reloadDeadline()).toBe(Infinity)
+  sessionStorage.setItem(key, JSON.stringify([Date.now() + 100000, 1]))
+  expect(reloadDeadline()).toBe(0)
+  sessionStorage.setItem(key, JSON.stringify([Date.now() - 100000, 1]))
+  const deadline = reloadDeadline()
+  expect(deadline).toBeLessThan(Date.now())
+  expect(reloadDeadline()).toBe(deadline)
+  nav.mockReturnValue([{ type: 'navigate' } as PerformanceNavigationTiming])
+  sessionStorage.setItem(key, JSON.stringify([0, 5]))
+  expect(reloadDeadline()).toBe(Infinity)
+  expect(sessionStorage.getItem(key)).toBeNull()
+})

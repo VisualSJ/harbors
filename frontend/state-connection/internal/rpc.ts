@@ -72,7 +72,7 @@ export const connectionService = {
   watchAccess: (
     update: (state: PairingState) => void,
     clear: () => void
-  ) => watchLanAccess(client, lanAccess, update, clear, () => {
+  ) => watchLanAccess(client, undefined, update, clear, () => {
     if (!isHubClient()) return false
     const endpoint = resolveHubEndpointConfig()
     return !endpoint.inviteId && listStoredHubTargets().some(target =>

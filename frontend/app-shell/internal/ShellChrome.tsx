@@ -74,6 +74,7 @@ export interface ShellBannersProps {
   readonly paused?: boolean
   readonly showReconnectNotice?: boolean
   readonly syncFailed: boolean
+  readonly onRetrySync?: () => void
   readonly terminalError: string | null
   readonly bulkFailure: number
   readonly onOpenConnection: () => void
@@ -87,7 +88,7 @@ export function ShellBanners({
   conn,
   connectionKey,
   paused, showReconnectNotice = false,
-  syncFailed,
+  syncFailed, onRetrySync,
   terminalError,
   bulkFailure,
   onOpenConnection,
@@ -228,7 +229,8 @@ export function ShellBanners({
             <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"
               onClick={() => {
-                if (remote) sharedProtocolClient.disconnect()
+                if (onRetrySync) onRetrySync()
+                else if (remote) sharedProtocolClient.disconnect()
                 else triggerReconnect()
               }}
             >

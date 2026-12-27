@@ -259,6 +259,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const hasConfiguredPeers = network.peerHosts.length > 0
   const resourceLabel = hasConfiguredPeers ? hostLabel : undefined
   const resourceHostBadge = hasConfiguredPeers ? hostBadge : undefined
+  const retrySync = useRef<(() => void) | null>(null)
   const [syncFailed, setSyncFailed] = useState(false)
   const cancelPendingSessionRef = useRef<
     (matchSessionId?: string, notifyReason?: OpenSessionUnavailableReason) => void
@@ -392,6 +393,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       setBulkFailure(0)
     }
     const unsubConn = sharedProtocolClient.onConnectionState((snapshot) => {
+      retrySync.current = null
+      setSyncFailed(false)
       useAgentsStore.getState().setHistoryConnected(false)
       setConn(snapshot)
       if (snapshot.state !== 'connected') {
@@ -406,7 +409,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
         return
       }
-      setSyncFailed(false)
       const identity = layoutStorageKey(snapshot)
       if (!identity) {
         setSyncFailed(true)
@@ -428,22 +430,29 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setWorkspaceToRemove(null)
       }
       currentIdentity = identity
-      void Promise.all([
-        useWorkspacesStore.getState().loadWorkspaces(),
-        useBotsStore.getState().loadBots(),
-        useTerminalsStore.getState().loadSessions()
-      ]).then((results) => {
+      const synchronize = () => {
         if (disposed || snapshot !== sharedProtocolClient.getConnectionSnapshot()) return
-        if (!results.every(Boolean)) {
-          setSyncFailed(true)
-          return
-        }
-        reconcileAgentSessions()
-        useAgentsStore.getState().setHistoryConnected(true)
-        setSessionServerInfo(snapshot.serverInfo)
-        setDaemonIdentity(identity)
-        setReconnectEpoch((n) => n + 1)
-      })
+        retrySync.current = null
+        setSyncFailed(false)
+        void Promise.all([
+          useWorkspacesStore.getState().loadWorkspaces(),
+          useBotsStore.getState().loadBots(),
+          useTerminalsStore.getState().loadSessions()
+        ]).then((results) => {
+          if (disposed || snapshot !== sharedProtocolClient.getConnectionSnapshot()) return
+          if (!results.every(Boolean)) {
+            retrySync.current = synchronize
+            setSyncFailed(true)
+            return
+          }
+          reconcileAgentSessions()
+          useAgentsStore.getState().setHistoryConnected(true)
+          setSessionServerInfo(snapshot.serverInfo)
+          setDaemonIdentity(identity)
+          setReconnectEpoch((n) => n + 1)
+        })
+      }
+      synchronize()
       void useAgentsStore.getState().loadCatalog()
       void useAgentsStore.getState().loadPlugins()
       void refreshLocalHostModules()
@@ -549,6 +558,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       }
       peerPluginRefreshTimers.clear()
       useAgentsStore.getState().setHistoryConnected(false)
+      retrySync.current = null
       unsubConn()
       unsubEvents()
       unsubPty()
@@ -2175,6 +2185,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           paused={paused}
           showReconnectNotice={showReconnectNotice}
           syncFailed={syncFailed}
+          onRetrySync={() => retrySync.current?.()}
           terminalError={terminalError}
           bulkFailure={bulkFailure}
           onOpenConnection={openConnection}

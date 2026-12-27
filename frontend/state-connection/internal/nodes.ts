@@ -98,6 +98,7 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
     let disposed = false
     let dirty = true
     let running = false
+    let woke = false
 
     let timer: ReturnType<typeof setTimeout> | undefined
     async function update() {
@@ -112,6 +113,7 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
           setError('')
         }
       } catch (e) {
+        if (woke) dirty = true
         if (!disposed && client.getConnectionSnapshot().state === 'connected') {
           // Do not keep serving stale "N online" counts when node.status fails.
           setStatus(undefined)
@@ -119,6 +121,7 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
         }
       } finally {
         running = false
+        woke = false
         if (dirty && timer === undefined) void update()
       }
     }
@@ -131,7 +134,7 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
         if (dirty) void update()
       }, 500)
     })
-    const stopWake = onWake(() => void update(), () => client.getConnectionSnapshot().state === 'connected')
+    const stopWake = onWake(() => { if (running) woke = true; else void update() }, () => client.getConnectionSnapshot().state === 'connected')
     const calibration = setInterval(() => void update(), 120_000)
     return () => {
       disposed = true

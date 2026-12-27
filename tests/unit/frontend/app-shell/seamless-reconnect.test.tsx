@@ -739,3 +739,61 @@ it('resumes a dropped shell when a second offline transition canceled its schedu
     expect(connectSpy).toHaveBeenCalledTimes(5)
   } finally { act(() => root.unmount()) }
 })
+
+it.each(['failed', 'successful', 'sync'] as const)('recovers a %s initial read on the original transport', async mode => {
+  const { emitSnapshot, connectSpy } = setupShellFixture()
+  const calls = vi.mocked(sharedProtocolClient.call)
+  const original = calls.getMockImplementation()!
+  const delayed = (value: unknown) => new Promise(resolve => setTimeout(() => resolve(
+    mode === 'failed' ? err(createHarborError('TIMEOUT', 'late')) : ok(value)), 10000))
+  let initial = true
+  calls.mockImplementation(async (method, ...args) => {
+    if (initial && method === (mode === 'sync' ? 'workspace.list' : 'node.status')) {
+      initial = false
+      if (mode === 'sync') return err(createHarborError('TIMEOUT', 'late'))
+      return delayed({ peers: [] }) as never
+    }
+    return original(method, ...args)
+  })
+  let taskReads = 0
+  vi.spyOn(sharedProtocolClient, 'callHost').mockImplementation(async (_, method) => {
+    if (method === 'task.list' && ++taskReads === 1 && mode !== 'sync') return delayed([]) as never
+    return ok([])
+  })
+  const history = vi.spyOn(useAgentsStore.getState(), 'setHistoryConnected')
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const visible = (hidden: boolean) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  try {
+    act(() => root.render(<AppShell plugins={[taskPlugin]} />))
+    await act(async () => emitSnapshot({ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 } }))
+    await advance(500)
+    if (mode === 'sync') {
+      const button = [...document.querySelectorAll<HTMLElement>('v-button')].find(el => /重连|重新连接|Reconnect/i.test(el.textContent ?? ''))!
+      expect(history).not.toHaveBeenCalledWith(true)
+      connectSpy.mockClear()
+      calls.mockClear()
+      await act(async () => { button.click(); button.click() })
+      await advance(1000)
+      expect(connectSpy).not.toHaveBeenCalled()
+      expect(history.mock.calls.filter(([connected]) => connected)).toHaveLength(1)
+      expect(calls.mock.calls.filter(([method]) => method === 'session.list')).toHaveLength(1)
+      expect(calls.mock.calls.some(([method]) => method === 'agent.sendTurn' || method === 'agent.approve')).toBe(false)
+    } else {
+      act(() => visible(true))
+      await advance(9000)
+      act(() => visible(false))
+      await advance(109500)
+      const expected = mode === 'failed' ? 2 : 1
+      expect(taskReads).toBe(expected)
+      expect(calls.mock.calls.filter(([method]) => method === 'node.status')).toHaveLength(expected)
+    }
+  } finally {
+    act(() => root.unmount())
+    visible(false)
+  }
+})

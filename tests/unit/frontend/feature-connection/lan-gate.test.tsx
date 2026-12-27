@@ -647,3 +647,23 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
     vi.useRealTimers()
   }
 })
+
+it.each(['paused', 'protocol'])('keeps a single remove action without implying revocation on %s', async mode => {
+  const { root, container } = setupHubDom()
+  const { connectionService } = await import('../../../../frontend/state-connection/index.js')
+  vi.stubGlobal('isSecureContext', true)
+  saveStoredHubTarget({ nodeId: 'e'.repeat(64), hubWsUrl: 'wss://' + location.host + '/ws', pairedAtMs: 1 })
+  const watch = vi.spyOn(connectionService, 'watchAccess').mockImplementation(update => {
+    update(mode === 'paused' ? { paused: true, failed: true } :
+      { failed: true, versionMismatch: true, access: { state: 'authorized' } })
+    return { dispose: vi.fn(), wake: vi.fn(), sleep: vi.fn(), request: vi.fn(), resume: vi.fn() }
+  })
+  try {
+    await act(async () => root.render(<LanGate><div>workbench</div></LanGate>))
+    expect(container.textContent).not.toMatch(/授权已失效|no longer has access/)
+    const remove = [...container.querySelectorAll('v-button')].filter(el => /移除|Remove/.test(el.textContent ?? ''))
+    expect(remove).toHaveLength(1)
+    act(() => (remove[0] as HTMLElement).click())
+    expect(resolveHubEndpointConfig().targetNodeId).toBeNull()
+  } finally { act(() => root.unmount()); watch.mockRestore() }
+})

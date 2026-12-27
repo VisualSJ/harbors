@@ -1,5 +1,5 @@
 import { foreground, onWake } from './retry.js'
-import { review, recover, resetRecovery, offer } from './boot-controls.js'
+import { review, reloadDeadline, recover, resetRecovery, offer } from './boot-controls.js'
 import { bridgePolicy } from './bridge-policy.js'
 import { forgetDrafts, quarantineDrafts, tabDrafts } from './boot-drafts.js'
 import {
@@ -48,13 +48,16 @@ const errors: Record<string, string> = {
   legacy: '请升级主机或使用原有局域网入口 · Update host or use LAN',
   integrity: '资源验证失败，已阻止启动 · Verification failed',
   access: '请核对主机授权 · Check device authorization',
+  interrupted: '配对已中断，请重新扫码申请 · Pairing interrupted. Scan a new code to apply again.',
   admission: '暂时无法确认主机或授权 · Host or authorization unavailable',
   offline: '主机离线 · Host offline',
   transfer: '工作台下载中断 · Transfer interrupted'
 }
 
+const retryDeadline = reloadDeadline()
 async function start() {
-  const { id, socket } = await authenticate(status)
+  if (Date.now() >= retryDeadline) throw Error('Retry deadline')
+  const { id, socket } = await authenticate(status, retryDeadline)
   let child: HTMLIFrameElement | undefined
   const { port1, port2 } = new MessageChannel()
   let ended = false
@@ -228,6 +231,7 @@ function launch() {
     if (['admission', 'offline'].includes(reason)) quarantineDrafts()
     if (reason === 'access') forgetDrafts()
     retry.hidden = false
+    if (reason === 'Retry deadline') return pause()
     const incompatible = error?.name === 'HubCompatFailureError' || /^Hub connection closed \(4002\)/.test(reason)
     status.textContent = incompatible ? errors.legacy! : errors[reason] ?? '连接失败 · Connection failed'
     if (!incompatible && (['admission', 'offline', 'Hub WebSocket unavailable', 'Hub connection timed out'].includes(reason) ||

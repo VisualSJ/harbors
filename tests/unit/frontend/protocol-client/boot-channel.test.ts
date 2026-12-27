@@ -159,3 +159,16 @@ it('fails closed on malformed wire data, failed send and timeouts', async () => 
   vi.advanceTimersByTime(12000)
   await offline
 })
+
+it('reports interrupted approval and never resubmits the pairing', async () => {
+  vi.useFakeTimers()
+  const id = 'a'.repeat(64)
+  const url = new URL(officialBrowserOrigin(id))
+  vi.stubGlobal('location', url)
+  resolve.mockReturnValue({ targetNodeId: id, hubWsUrl: 'wss://' + url.host + '/ws', mode: 'pair' })
+  access.mockClear().mockResolvedValueOnce({ state: 'pending' }).mockResolvedValueOnce({ state: 'expired' })
+  const pending = expect(authenticate({} as HTMLElement, Date.now() + 5000)).rejects.toThrow('interrupted')
+  await vi.advanceTimersByTimeAsync(800)
+  await pending
+  expect(access.mock.calls.map(([action]) => action)).toEqual(['status', 'status'])
+})

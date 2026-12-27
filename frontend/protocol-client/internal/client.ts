@@ -1,5 +1,5 @@
 import { portSocket } from './port.js'
-import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
+import { isRoutedHistoryRead, targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import {
   consumeLastHubCompatError,
   createHubE2eeSocket,
@@ -292,9 +292,9 @@ function isAllowedQueryWsEndpoint(url: string): boolean {
   }
 }
 
-export async function lanAccess(action: 'status' | 'request', name?: string): Promise<LanAccess> {
+export async function lanAccess(action: 'status' | 'request', name?: string, options?: HubCompatRuntimeOptions): Promise<LanAccess> {
   if (isHubClient()) {
-    return hubBrowserAccess(action, name)
+    return hubBrowserAccess(action, name, options)
   }
   if (!isLanClient() || !window.isSecureContext || location.protocol !== 'https:') {
     throw new Error('Trusted HTTPS required')
@@ -968,7 +968,11 @@ export class HarborProtocolClient {
     } catch {
       return err(createHarborError('INVALID_ARGUMENT','不能跨主机操作资源'))
     }
-    const reply = await this.callDirect<RpcResponse>('node.call',{nodeId:host,input},timeoutMs??policy(method)?.timeoutMs, options)
+    // Only this wrapper knows the actual method. Raw node.call (including nested
+    // calls) never inherits read semantics from caller-controlled payloads.
+    const historyRead = isRoutedHistoryRead(host, method, input.params)
+    const reply = await this.callDirect<RpcResponse>('node.call', { nodeId: host, input },
+      timeoutMs ?? policy(method)?.timeoutMs, options, historyRead)
     if(!reply.ok)return reply
     if(reply.value?.error)return err(reply.value.error)
     if(!reply.value || !('result' in reply.value))return err(createHarborError('UNAVAILABLE','无效的主机响应'))
@@ -990,12 +994,13 @@ export class HarborProtocolClient {
     method: RpcMethod | string,
     params?: unknown,
     timeoutMs = policy(method)?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
-    options?: RpcCallOptions
+    options?: RpcCallOptions,
+    routedRead = false
   ): Promise<Result<TResult>> {
     const socket = this.socket
-    const retry = options?.retry && policy(method)?.readonly && method !== RPC_METHOD.DIAGNOSTICS_READ
+    const retry = options?.retry && (routedRead || policy(method)?.readonly) && method !== RPC_METHOD.DIAGNOSTICS_READ
     const parent = options?.parent ?? (retry ? clientTrace() : undefined)
-    const send = () => this.sendRpcInternal<TResult>(method, params, timeoutMs, false, parent, options?.signal)
+    const send = () => this.sendRpcInternal<TResult>(method, params, timeoutMs, false, parent, options?.signal, routedRead)
     const first = await send()
     if (!first.ok && retry && !options?.signal?.aborted && this.socket === socket && this.isSocketWritable() &&
         (first.error.code === 'TIMEOUT' || first.error.code === 'UNAVAILABLE')) return send()
@@ -1091,13 +1096,14 @@ export class HarborProtocolClient {
     timeoutMs: number,
     allowDuringAuth: boolean,
     parent?: TraceContext,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    routedRead = false
   ): Promise<Result<TResult>> {
     const required = requiredRpcCapability(method, params)
     if (required && !this.capabilities.includes(required)) {
       return Promise.resolve(err(createHarborError('UNAVAILABLE', 'RPC capability not negotiated')))
     }
-    const read = policy(method)?.readonly === true
+    const read = routedRead || policy(method)?.readonly === true
     const cancel = read ? signal : undefined
     const id = `rpc-${this.nextRpcId++}`
     const trace = method === RPC_METHOD.DIAGNOSTICS_READ ? undefined : clientTrace(parent)

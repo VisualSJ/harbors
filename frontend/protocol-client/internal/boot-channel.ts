@@ -24,7 +24,7 @@ export function frame(kind: typeof FRAME_KIND.CTRL_RPC_REQ | typeof FRAME_KIND.C
   return result.value
 }
 
-export async function authenticate(status: HTMLElement) {
+export async function authenticate(status: HTMLElement, deadline = Infinity) {
   // Only a freshly opened invitation may submit a pairing request. A cached
   // ticket after a network failure authorizes a status check only.
   const freshPair = location.hash.includes('pair=')
@@ -39,7 +39,8 @@ export async function authenticate(status: HTMLElement) {
     throw Error('target')
   let access = await hubBrowserAccess(
     freshPair && endpoint.mode === 'pair' ? 'request' : 'status',
-    'Browser-' + crypto.randomUUID().slice(0, 8)
+    'Browser-' + crypto.randomUUID().slice(0, 8),
+    ...Number.isFinite(deadline) ? [{ deadline }] as const : [] as const
   )
   while (access.state === 'pending') {
     status.textContent = '请在主机核对短码 · Verify on host  ' + access.code
@@ -47,14 +48,15 @@ export async function authenticate(status: HTMLElement) {
     if (!foreground()) await new Promise<void>(resolve => {
       const stop = onWake(() => { stop(); resolve() })
     })
-    access = await hubBrowserAccess('status')
+    access = await hubBrowserAccess('status', undefined, { deadline })
+    if (access.state === 'expired') throw Error('interrupted')
   }
   if (access.state !== 'authorized') {
     if (access.revoked || access.state === 'denied' || access.state === 'expired') throw Error('access')
     if (access.ambiguousAdmission) throw Error('admission')
     throw Error(access.hostOffline ? 'offline' : 'access')
   }
-  return { id, socket: createHubE2eeSocket() }
+  return { id, socket: createHubE2eeSocket({ deadline }) }
 }
 
 export function session(socket: SocketLike, destroyed: (code?: number) => void) {

@@ -1,4 +1,4 @@
-import { hostKey, onHostId, resourceHost } from '@harbor/contracts'
+import { RPC_METHOD, RPC_POLICIES, hostKey, onHostId, resourceHost } from '@harbor/contracts'
 
 const references = [
   'workspaceId',
@@ -33,6 +33,24 @@ export function targetHost(params: unknown, method = '') {
     if (typeof id === 'string' && resourceHost(id)) return resourceHost(id)
   }
   return ''
+}
+
+// Only called on the normalized inner parameters from callHost. Keep the
+// cursor and size constraints aligned with the server's agent-history parser.
+export function isRoutedHistoryRead(host: string, method: string, params: Record<string, unknown>) {
+  if (method !== RPC_METHOD.AGENT_HISTORY && method !== RPC_METHOD.AGENT_SUBSCRIBE) return false
+  if (!RPC_POLICIES[method].readonly || !/^[a-f0-9]{64}$/.test(host)) return false
+  const { sessionId, beforeSeq, afterSeq, throughSeq } = params
+  if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId === 'all' || sessionId.startsWith('@')) return false
+  if (beforeSeq !== undefined && afterSeq !== undefined) return false
+  if (method === RPC_METHOD.AGENT_SUBSCRIBE && (beforeSeq !== undefined || throughSeq !== undefined)) return false
+  return Object.entries(params).every(([key, value]) => {
+    if (key === 'sessionId') return true
+    if (key === 'paged') return typeof value === 'boolean'
+    if (!['beforeSeq', 'afterSeq', 'throughSeq', 'limit', 'maxBytes'].includes(key)) return false
+    const min = key === 'limit' || key === 'maxBytes' ? 1 : 0
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= min
+  })
 }
 
 export function hostParams(host: string, params: unknown, method = '') {

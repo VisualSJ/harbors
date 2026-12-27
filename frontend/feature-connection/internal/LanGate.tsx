@@ -485,7 +485,7 @@ function DevicePairing({
           <strong>Harbors</strong>
           <span>{location.host}</span>
         </header>
-        <h1>{t(pending ? 'lan.waiting' : 'lan.pair')}</h1>
+        <h1>{t(pending ? 'lan.waiting' : failed && hubEndpoint?.mode === 'connect' ? 'hub.connectHost' : 'lan.pair')}</h1>
         {hubMode && targetDisplay && (
           <div className="hb-pair__target">
             <ServerIcon size={14} aria-hidden />
@@ -521,6 +521,12 @@ function DevicePairing({
           <Banner variant="danger">{t('lan.insecure')}</Banner>
         ) : (
           <>
+            {failed && !canPickSavedHosts && hubEndpoint?.targetNodeId && savedTargets.length === 1 && (
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
+                onClick={() => removeStoredHubTarget(hubEndpoint.targetNodeId!)}>
+                {t('hub.forgetHost')}
+              </v-button>
+            )}
             {paused && <RetryNotice retry={() => connection.current?.resume()} />}
             {failed && !paused && (
               <Banner
@@ -528,18 +534,6 @@ function DevicePairing({
                 data-testid={versionMismatch ? 'lan-version-mismatch-banner' : undefined}
                 action={
                   <div className="hb-pair__host-actions">
-                    {canPickSavedHosts ? (
-                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => requestHubHostPicker()}>
-                        {t('hub.switchHost')}
-                      </v-button>
-                    ) : hubMode && hubEndpoint?.targetNodeId && savedTargets.length === 1 ? (
-                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                        size="sm"
-                        onClick={() => removeStoredHubTarget(hubEndpoint.targetNodeId!)}
-                      >
-                        {t('hub.forgetHost')}
-                      </v-button>
-                    ) : null}
                     <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => connection.current?.resume()}>
                       {t('workbench.retry')}
                     </v-button>
@@ -571,7 +565,7 @@ function DevicePairing({
                 )}
               </div>
             )}
-            {access && !pending && hubMode && hubEndpoint?.mode === 'connect' ? (
+            {failed ? null : access && !pending && hubMode && hubEndpoint?.mode === 'connect' ? (
               <div className="hb-pair__form">
                 <Banner variant="warning">{t('lan.ended')}</Banner>
                 <div className="hb-pair__host-actions">

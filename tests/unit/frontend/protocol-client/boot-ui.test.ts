@@ -98,6 +98,9 @@ async function launch(mode = '') {
     if (mode === 'disconnect') socket.readyState = 3
     return { saved: mode !== 'memory', version: 'v1' }
   })
+  if (mode === 'hidden') {
+    location.hash = ''
+  }
   await import('../../../../frontend/protocol-client/internal/boot.js')
   await vi.advanceTimersByTimeAsync(0)
   let seq = 0
@@ -284,4 +287,24 @@ it('keeps compatibility and authentication failures distinct from transient clos
   expect(old.status.textContent).toContain('Update host')
   const restart = await launch('restart')
   expect(restart.status.textContent).toContain('paused')
+})
+
+it('does not start an automatic authentication after the hidden document outlives its deadline', async () => {
+  const values = new Map([['harbor.boot.retry', JSON.stringify([Date.now() - 1500, 1])]])
+  vi.stubGlobal('sessionStorage', { getItem: (k: string) => values.get(k), setItem: (k: string, v: string) => values.set(k, v) })
+  const x = await launch('hidden')
+  await vi.advanceTimersByTimeAsync(120000)
+  Object.assign(document, { hidden: false })
+  x.events.visibilitychange!()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(auth).not.toHaveBeenCalled()
+  expect(x.status.textContent).toContain('paused')
+  x.retry.onclick()
+  expect(x.reload).toHaveBeenCalledOnce()
+})
+it.each(['resume', 'pageshow'])('restores a frozen page via %s independently of manual retry', async event => {
+  const x = await launch()
+  x.events.freeze!()
+  x.events[event]!({ persisted: true })
+  expect(x.reload).toHaveBeenCalledOnce()
 })

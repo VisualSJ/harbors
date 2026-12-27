@@ -84,6 +84,26 @@ export function resetRecovery() {
   try { sessionStorage.removeItem(retryKey) } catch {}
 }
 
+// Freeze/resume may reload an unstable document again. Keep its absolute
+// deadline until a fresh visit, an explicit retry, or a stable connection.
+export function reloadDeadline() {
+  try {
+    const raw = sessionStorage.getItem(retryKey)
+    if (!raw) return Infinity
+    const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+    if (navigation?.type === 'navigate' || location.hash.includes('pair=')) {
+      resetRecovery()
+      return Infinity
+    }
+    const [since] = JSON.parse(raw)
+    if (!Number.isSafeInteger(since) || since > Date.now()) return 0
+    return since + 60_000
+  } catch {
+    // First visits can lack storage. recover() requires verified persistence.
+    return Infinity
+  }
+}
+
 export function recover(code: number | undefined, pause: () => void = () => {}, reload = () => location.reload()) {
   if (![1006, 1012, 1013, 4005].includes(Number(code))) return
   let budget: RetryBudget

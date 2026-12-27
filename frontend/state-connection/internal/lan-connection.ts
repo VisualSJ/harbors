@@ -2,7 +2,7 @@ import { createContext } from 'react'
 import { RPC_METHOD, type LanAccess } from '@harbor/contracts'
 import {
   RECONNECT_TRIGGER_COOLDOWN_MS, RetryBudget, foreground, wakeGate,
-  isProtocolVersionMismatchError, type HarborProtocolClient, type lanAccess
+  isProtocolVersionMismatchError, type HarborProtocolClient, lanAccess
 } from '../../protocol-client/index.js'
 
 export const RemotePausedContext = createContext(false)
@@ -27,11 +27,12 @@ export interface PairingState {
 // check the existing browser grant, including after an ambiguous POST failure.
 export function watchLanAccess(
   client: Client,
-  access: typeof lanAccess,
+  access: typeof lanAccess | undefined,
   update: (state: PairingState) => void,
   clear: () => void,
   hasSavedTarget: () => boolean = () => false
 ) {
+  const controller = new AbortController()
   let current: LanAccess | undefined
   let checking = false
   let stopped = false
@@ -98,14 +99,16 @@ export function watchLanAccess(
       retryMs = 500
     } else {
       if (paused || !foreground()) return
-      if (budget.since >= 0 && !budget.take()) return pause()
+      if (client.getConnectionSnapshot().state !== 'connected' && budget.since >= 0 && !budget.take()) return pause()
     }
     clearTimeout(timer)
     checking = true
     const version = ++revision
     if (name) update({ access: current, requesting: true })
     try {
-      const next = name ? await access('request', name) : await access('status')
+      const deadline = budget.since < 0 ? Infinity : budget.since + 60_000
+      const read = access ?? ((action, label) => lanAccess(action, label, { signal: controller.signal, deadline }))
+      const next = name ? await read('request', name) : await read('status')
       if (revision !== version) return
       // Keep the mounted workbench read-only. Only a successful status check
       // may reopen the transport. Never resubmit an invitation on a timer.
@@ -120,6 +123,7 @@ export function watchLanAccess(
         lock(next)
         return
       }
+      if (Date.now() >= deadline && client.getConnectionSnapshot().state !== 'connected') return pause()
       current = next
       if (!manual && !foreground()) return
       update({ access: next })
@@ -205,6 +209,7 @@ export function watchLanAccess(
     sleep: hints.reset,
     dispose() {
       stopped = true
+      controller.abort()
       clearTimeout(stable)
       revision++
       clearTimeout(timer)
