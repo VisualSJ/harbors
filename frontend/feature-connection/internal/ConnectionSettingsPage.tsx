@@ -5,23 +5,29 @@ import {
   useConnectionRuntime,
   useHubStatusController
 } from '../../state-connection/index.js'
-import { AccessSettingsTab } from './AccessSettingsTab.js'
-import { DevicesSettingsTab } from './DevicesSettingsTab.js'
+import { AccessControl } from './AccessControl.js'
+import { AccessSettingsTab, DaemonAutostartSection } from './AccessSettingsTab.js'
+import { DevicesSettingsTab, PendingSasSection } from './DevicesSettingsTab.js'
 import { NodePanel, TargetNodesPanel } from './NodesSettingsTab.js'
+
+export function StartupPage({ target, status }: SettingsPageProps) {
+  const { conn } = useConnectionRuntime()
+  const report = useCallback((busy: boolean) => status(false, busy, []), [status])
+  return <DaemonAutostartSection key={target} host={target} conn={conn} onBusyChange={report} />
+}
 
 export function ConnectionSettingsPage({
   target,
   tab,
   close,
-  status,
-  onSelectTab
+  status
 }: SettingsPageProps) {
   const runtime = useConnectionRuntime()
   const contextNodes = useContext(NodesContext)
   const hasLocalNodesContext = Boolean(contextNodes ?? runtime.nodes)
   const conn = runtime.conn
   const connected = conn.state === 'connected'
-  const activeTab = tab === 'nodes' || tab === 'devices' ? tab : 'access'
+  const activeTab = tab === 'access' || tab === 'devices' ? 'access' : 'nodes'
   const hubController = useHubStatusController(connected, target)
 
   const [accessDirty, setAccessDirty] = useState(false)
@@ -35,47 +41,28 @@ export function ConnectionSettingsPage({
 
   useEffect(() => {
     const anyBusy = hubController.busy || accessBusy || nodesBusy
-    status(accessDirty, anyBusy, accessDirty ? ['access'] : [])
+    status(accessDirty, anyBusy, accessDirty ? ['nodes', 'access'] : [])
   }, [accessDirty, accessBusy, nodesBusy, hubController.busy, status])
 
-  const pendingSasCount = hubController.status?.pending.length ?? 0
-  const reviewPendingSas = onSelectTab ? () => onSelectTab('devices') : undefined
-
+  const hub = hubController.status
+  const nodeProps = { onBusyChange: setNodesBusy, hub }
   return (
     <>
-      <div hidden={activeTab !== 'access'} data-testid="connection-tab-access">
-        <AccessSettingsTab
-          conn={conn}
-          remote={runtime.remote}
-          controller={hubController}
-          host={target}
-          onReviewPendingSas={reviewPendingSas}
-          onStateChange={handleAccessStateChange}
-        />
-      </div>
-
       <div hidden={activeTab !== 'nodes'} data-testid="connection-tab-nodes">
+        <PendingSasSection controller={hubController} kind="node" />
+        <AccessControl controller={hubController} kind="node" />
         {target || !hasLocalNodesContext ? (
-          <TargetNodesPanel
-            key={target || 'local'}
-            host={target}
-            connected={connected}
-            onBusyChange={setNodesBusy}
-            pendingSasCount={pendingSasCount}
-            onReviewPendingSas={reviewPendingSas}
-          />
-        ) : (
-          <NodePanel
-            onBusyChange={setNodesBusy}
-            pendingSasCount={pendingSasCount}
-            onReviewPendingSas={reviewPendingSas}
-          />
-        )}
+          <TargetNodesPanel key={target || 'local'} host={target} connected={connected} {...nodeProps} />
+        ) : <NodePanel {...nodeProps} />}
       </div>
-
-      <div hidden={activeTab !== 'devices'} data-testid="connection-tab-devices">
-        <DevicesSettingsTab controller={hubController} close={close} />
+      <div hidden={activeTab !== 'access'} data-testid="connection-tab-access">
+        <PendingSasSection controller={hubController} kind="device" />
+        <AccessControl controller={hubController} kind="device" />
       </div>
+      <AccessSettingsTab key={target} conn={conn} controller={hubController} host={target}
+        remote={runtime.remote} onStateChange={handleAccessStateChange} showAccess={activeTab === 'access'}>
+        <DevicesSettingsTab controller={hubController} close={close} hidePending />
+      </AccessSettingsTab>
     </>
   )
 }

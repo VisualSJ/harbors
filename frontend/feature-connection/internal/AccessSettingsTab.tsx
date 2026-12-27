@@ -9,7 +9,6 @@ import {
   Badge,
   Banner,
   ConfirmDialog,
-  CopyButton,
   Disclosure,
   Field,
   PlusIcon,
@@ -235,13 +234,16 @@ export function DaemonAutostartSection({
 }
 
 export function AccessSettingsTab({
-  conn,
+  children,
+  showAccess = true,
   controller,
   host = '',
   onReviewPendingSas,
   onStateChange
 }: {
   readonly conn: ConnectionSnapshot
+  readonly children?: React.ReactNode
+  readonly showAccess?: boolean
   readonly remote?: boolean
   readonly controller: HubStatusController
   readonly host?: string
@@ -250,7 +252,9 @@ export function AccessSettingsTab({
 }) {
   const t = useT()
   const { status, activeInvite, error, busy, runManage, refreshInvite } = controller
-  const [autostartBusy, setAutostartBusy] = useState(false)
+  const browserEnabled = showAccess && (status?.accessEnabled?.device ?? true)
+  const deviceIp = status?.inviteHosts?.device
+  const missingIp = Boolean(deviceIp && !status?.lanInterfaces?.some(i => i.address === deviceIp))
   const [addingHub, setAddingHub] = useState(false)
   const [hubName, setHubName] = useState('')
   const [hubUrl, setHubUrl] = useState('')
@@ -282,12 +286,12 @@ export function AccessSettingsTab({
 
   const pairWebDirty = Boolean(status) && pairWebDraft.trim() !== savedPairWebUrl.trim()
   useEffect(() => {
-    onStateChange?.(pairWebDirty, busy || autostartBusy)
-  }, [pairWebDirty, busy, autostartBusy, onStateChange])
+    onStateChange?.(pairWebDirty, busy)
+  }, [pairWebDirty, busy, onStateChange])
 
   const cleanSecret = hubSecret.trim()
   const secretTooShort = cleanSecret.length > 0 && cleanSecret.length < HUB_SECRET_MIN_LENGTH
-  const pendingCount = status?.pending.length ?? 0
+  const pendingCount = onReviewPendingSas ? status?.pending.length ?? 0 : 0
 
   async function handleSavePairWeb(nextUrl: string | null) {
     const targetHost = host
@@ -323,45 +327,42 @@ export function AccessSettingsTab({
     }
   }
 
-  return (
+  const networkSettings = (
     <div className="hb-pref-form">
-      {pendingCount > 0 && (
-        <Banner
-          variant="warning"
-          data-testid="hub-pending-sas-banner"
-          action={
-            onReviewPendingSas ? (
-              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={onReviewPendingSas}>
-                {t('hub.pendingBannerAction')}
-              </v-button>
-            ) : undefined
-          }
-        >
-          {t('hub.pendingBannerNotice', { count: pendingCount })}
-        </Banner>
-      )}
+      <article className="hb-pref-card" data-testid="hub-lan-card">
+        <div className="hb-pref-card__header">
+          <div className="hb-pref-card__title-group">
+            <span className="hb-pref-card__title">{t('hub.lanTitle')}</span>
+            {(() => {
+              const badge = describeHubLinkState(status?.lanLinkState, {
+                loaded: Boolean(status),
+                enabled: Boolean(status?.allowLan),
+                online: Boolean(status?.allowLan),
+                disabledKey: 'hub.lanOff',
+                t
+              })
+              return (
+                <Badge variant={badge.variant} data-testid="hub-lan-state-badge">
+                  {badge.label}
+                </Badge>
+              )
+            })()}
+          </div>
+          <v-button className={`hb-btn hb-btn--${status?.allowLan ? 'secondary' : 'primary'} hb-btn--sm`}
+            size="sm"
+            disabled={busy || !status || status.lanLinkState === 'unknown' ||
+              (!status.allowLan && !!status.accessEnabled && !status.accessEnabled.node && !status.accessEnabled.device)}
+            onClick={() => void runManage({ action: 'setLan', enabled: !status?.allowLan })}
+          >
+            {t(status?.allowLan ? 'hub.lanDisable' : 'hub.lanEnable')}
+          </v-button>
+        </div>
+        <p className="hb-pref-card__desc">{t('hub.lanDesc')}</p>
+        {status?.lanLastError && !status.allowLan && (
+          <small className="hb-pref-card__desc">{status.lanLastError}</small>
+        )}
 
-      <DaemonAutostartSection
-        key={host}
-        conn={conn}
-        host={host}
-        onBusyChange={setAutostartBusy}
-      />
-
-      {error && <Banner variant="danger">{error}</Banner>}
-      {status?.securityPersistenceDegraded && (
-        <Banner variant="danger" data-testid="hub-persistence-degraded-banner">
-          <strong>{t('hub.persistenceDegradedTitle')}</strong>{' '}
-          {status.securityPersistenceWarning || t('hub.persistenceDegradedDesc')}
-        </Banner>
-      )}
-      {status?.restoreError && <Banner variant="warning">{status.restoreError}</Banner>}
-      {status?.pairWebUrlWarning && (
-        <Banner variant="warning" data-testid="hub-pair-web-warning-banner">
-          {status.pairWebUrlWarning}
-        </Banner>
-      )}
-
+      </article>
       <article className="hb-pref-card" data-testid="hub-pair-web-card">
         <div className="hb-pref-card__header">
           <div className="hb-pref-card__title-group">
@@ -403,80 +404,6 @@ export function AccessSettingsTab({
         </div>
       </article>
 
-      <article className="hb-pref-card" data-testid="hub-lan-card">
-        <div className="hb-pref-card__header">
-          <div className="hb-pref-card__title-group">
-            <span className="hb-pref-card__title">{t('hub.lanTitle')}</span>
-            {(() => {
-              const badge = describeHubLinkState(status?.lanLinkState, {
-                loaded: Boolean(status),
-                enabled: Boolean(status?.allowLan),
-                online: Boolean(status?.allowLan),
-                disabledKey: 'hub.lanOff',
-                t
-              })
-              return (
-                <Badge variant={badge.variant} data-testid="hub-lan-state-badge">
-                  {badge.label}
-                </Badge>
-              )
-            })()}
-          </div>
-          <v-button className={`hb-btn hb-btn--${status?.allowLan ? 'secondary' : 'primary'} hb-btn--sm`}
-            size="sm"
-            disabled={busy || !status || status.lanLinkState === 'unknown'}
-            onClick={() => void runManage({ action: 'setLan', enabled: !status?.allowLan })}
-          >
-            {t(status?.allowLan ? 'hub.lanDisable' : 'hub.lanEnable')}
-          </v-button>
-        </div>
-        <p className="hb-pref-card__desc">{t('hub.lanDesc')}</p>
-        {status?.lanLastError && !status.allowLan && (
-          <small className="hb-pref-card__desc">{status.lanLastError}</small>
-        )}
-
-        {status?.allowLan && (
-          <>
-            {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl) ? (
-              <PairQrCard
-                url={activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl!}
-                expiresAtMs={
-                  activeInvite?.hubId === 'lan'
-                    ? activeInvite.expiresAtMs
-                    : status.lanInviteExpiresAtMs
-                }
-                serverTimeMs={
-                  activeInvite?.hubId === 'lan' ? activeInvite.serverTimeMs : status.serverTimeMs
-                }
-                busy={busy}
-                onRefresh={() => refreshInvite('lan')}
-              />
-            ) : null}
-            <div className="hb-pref-card__header">
-              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
-                size="sm"
-                disabled={busy}
-                onClick={() => void runManage({ action: 'createInvite', hubId: 'lan', kind: 'device' })}
-              >
-                {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl)
-                  ? t('hub.refreshInvite')
-                  : t('hub.generateInvite')}
-              </v-button>
-            </div>
-            {status.lanWsUrl && (
-              <Disclosure summary={t('hub.peerHubInfo')}>
-                <div className="hb-pref-card__code">
-                  <span className="hb-pref-card__code-label">WS</span>
-                  <code>{status.lanWsUrl}</code>
-                  <CopyButton text={status.lanWsUrl} />
-                </div>
-                <small className="hb-pref-card__desc">{t('hub.secretStoredInFile')}</small>
-              </Disclosure>
-            )}
-          </>
-        )}
-      </article>
-
       <article className="hb-pref-card" data-testid="hub-official-card">
         <div className="hb-pref-card__header">
           <div className="hb-pref-card__title-group">
@@ -515,7 +442,7 @@ export function AccessSettingsTab({
           <small className="hb-pref-card__desc">{status.officialLastError}</small>
         )}
 
-        {status?.allowOfficial && status.officialOnline && (
+        {browserEnabled && status?.allowOfficial && status.officialOnline && (
           <>
             {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl) ? (
               <PairQrCard
@@ -642,7 +569,7 @@ export function AccessSettingsTab({
           </div>
         )}
 
-        {activeInvite && activeInvite.hubId !== 'lan' && activeInvite.hubId !== 'official' && (
+        {browserEnabled && activeInvite && activeInvite.hubId !== 'lan' && activeInvite.hubId !== 'official' && (
           <PairQrCard
             url={activeInvite.url}
             expiresAtMs={activeInvite.expiresAtMs}
@@ -692,7 +619,7 @@ export function AccessSettingsTab({
                     </Badge>
                   </div>
                   <div className="hb-pref-card__actions">
-                    {u.online && u.enabled && (
+                    {browserEnabled && u.online && u.enabled && (
                       <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                         size="sm"
                         disabled={busy}
@@ -750,6 +677,75 @@ export function AccessSettingsTab({
           </ConfirmDialog>
         )}
       </section>
+    </div>
+  )
+
+  return (
+    <div className="hb-pref-form">
+      {pendingCount > 0 && (
+        <Banner
+          variant="warning"
+          data-testid="hub-pending-sas-banner"
+          action={
+            onReviewPendingSas ? (
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={onReviewPendingSas}>
+                {t('hub.pendingBannerAction')}
+              </v-button>
+            ) : undefined
+          }
+        >
+          {t('hub.pendingBannerNotice', { count: pendingCount })}
+        </Banner>
+      )}
+
+      {error && <Banner variant="danger">{error}</Banner>}
+      {status?.securityPersistenceDegraded && (
+        <Banner variant="danger" data-testid="hub-persistence-degraded-banner">
+          <strong>{t('hub.persistenceDegradedTitle')}</strong>{' '}
+          {status.securityPersistenceWarning || t('hub.persistenceDegradedDesc')}
+        </Banner>
+      )}
+      {status?.restoreError && <Banner variant="warning">{status.restoreError}</Banner>}
+      {status?.pairWebUrlWarning && (
+        <Banner variant="warning" data-testid="hub-pair-web-warning-banner">
+          {status.pairWebUrlWarning}
+        </Banner>
+      )}
+
+      {browserEnabled && status?.allowLan && !missingIp && (
+        <article className="hb-pref-card" data-testid="browser-pairing">
+            {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl) ? (
+              <PairQrCard
+                url={activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl!}
+                expiresAtMs={
+                  activeInvite?.hubId === 'lan'
+                    ? activeInvite.expiresAtMs
+                    : status.lanInviteExpiresAtMs
+                }
+                serverTimeMs={
+                  activeInvite?.hubId === 'lan' ? activeInvite.serverTimeMs : status.serverTimeMs
+                }
+                busy={busy}
+                onRefresh={() => refreshInvite('lan')}
+              />
+            ) : null}
+            <div className="hb-pref-card__header">
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
+                size="sm"
+                disabled={busy}
+                onClick={() => void runManage({ action: 'createInvite', hubId: 'lan', kind: 'device' })}
+              >
+                {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl)
+                  ? t('hub.refreshInvite')
+                  : t('hub.generateInvite')}
+              </v-button>
+            </div>
+        </article>
+      )}
+      <div hidden={!showAccess}>{children}</div>
+      <Disclosure summary={t('hub.sharedNetwork')} variant="card">
+        {networkSettings}
+      </Disclosure>
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { INVITE_TTL_MS, parsePairUrl, type NodeInviteResult } from '@harbor/contracts'
+import { INVITE_TTL_MS, parsePairUrl, type HubStatus, type NodeInviteResult } from '@harbor/contracts'
 import {
   Badge,
   Banner,
@@ -44,10 +44,12 @@ function isNodeInviteResult(value: unknown): value is NodeInviteResult {
 }
 
 export function NodePanel({
+  hub,
   onBusyChange,
   pendingSasCount = 0,
   onReviewPendingSas
 }: {
+  readonly hub?: HubStatus
   readonly onBusyChange?: (busy: boolean) => void
   readonly pendingSasCount?: number
   readonly onReviewPendingSas?: () => void
@@ -75,7 +77,17 @@ export function NodePanel({
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
   const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
-  const [host, setHost] = useState<string>()
+  const [network, setNetwork] = useState('')
+  const routes = [
+    ...(hub?.allowLan ? [{ value: 'lan', label: t('hub.localNetwork') }] : []),
+    ...(hub?.officialOnline ? [{ value: 'official', label: t('hub.officialTitle') }] : []),
+    ...(hub?.upstreams ?? []).filter(u => u.enabled && u.online).map(u => ({ value: u.hubId, label: u.name }))
+  ]
+  const hubId = routes.some(r => r.value === network) ? network : routes[0]?.value
+  const nodeEnabled = hub?.accessEnabled?.node ?? true
+  const selectedIp = hub?.inviteHosts?.node
+  const missingIp = selectedIp && !hub?.lanInterfaces?.some(i => i.address === selectedIp)
+  const canInvite = nodeEnabled && (!hub || (routes.some(r => r.value === hubId) && !(hubId === 'lan' && missingIp)))
   const [invite, setInvite] = useState<NodeInviteState | null>(null)
   const [link, setLink] = useState('')
   const [invitedFrom, setInvitedFrom] = useState<string[]>([])
@@ -224,18 +236,22 @@ export function NodePanel({
     [changed, targetHost, link, status?.peers, selected, defaultHost]
   )
 
+  const addresses = hub?.lanInterfaces?.map(i => i.address).join(',')
+  useEffect(() => {
+    setInvite(null)
+  }, [hubId, selectedIp, nodeEnabled, addresses, canInvite])
+
   const refreshNodeInviteUrl = useCallback(async () => {
-    const hosts = status?.hosts ?? []
-    const next = await manage('invite', { host: host || hosts[0] })
+    const next = await manage('invite', { hubId })
     return next?.url
-  }, [manage, host, status?.hosts])
+  }, [manage, hubId])
 
   const { state: refreshCopyState, refreshAndCopy: handleNodeRefreshAndCopy } =
     useRefreshAndCopy(refreshNodeInviteUrl)
 
   if (!status) return <p>{loadError || error || t('nodes.loading')}</p>
   if (status.pairingVersion !== 3) return <p>{t('nodes.version')}</p>
-  const { enabled, peers, nodeId, hosts, discovery, discoverable = [] } = status
+  const { enabled, peers, nodeId, discovery, discoverable = [] } = status
   const device = peers.find((p) => p.nodeId === selected)
 
   return (
@@ -299,12 +315,12 @@ export function NodePanel({
       {page === 'home' && !device && (
         <>
           <div className="hb-nodes-row">
-            <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={() => setPage('add')}>
+            <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={!nodeEnabled} onClick={() => setPage('add')}>
               <PlusIcon size={15} />
               {t('nodes.add')}
             </v-button>
-            {enabled ? (
-              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => setPage('invite')}>
+            {hub?.accessEnabled || enabled ? (
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={!nodeEnabled || (!!hub && !routes.length)} onClick={() => setPage('invite')}>
                 {t('nodes.invite')}
               </v-button>
             ) : (
@@ -396,7 +412,7 @@ export function NodePanel({
                   </span>
                   <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || !nodeEnabled}
                     onClick={() => setConfirmDiscovery({ nodeId: cand.nodeId, hubId: cand.hubId })}
                   >
                     {t('hub.requestPeer')}
@@ -624,25 +640,14 @@ export function NodePanel({
         <>
           <p>{t('nodes.inviteHint')}</p>
           <div className="hb-nodes-row">
-            {hosts.length > 1 ? (
-              <v-select className="hb-select hb-select--default hb-select--mono"
-                aria-label={t('nodes.localAddress')}
-                value={host ?? hosts[0] ?? ''}
-                onchange={event => setHost(event.detail.value)}
-                options={hosts.map((ip) => ({ value: ip, label: ip }))}
-              />
-            ) : (
-              <v-input className="hb-input"
-                aria-label={t('nodes.localAddress')}
-                placeholder={t('nodes.host')}
-                value={host ?? hosts[0] ?? ''}
-                oninput={(e) => setHost(e.detail.value)}
-              />
+            {routes.length > 1 && (
+              <v-select className="hb-select hb-select--default" aria-label={t('hub.inviteNetwork')}
+                value={hubId ?? ''} options={routes} onchange={e => setNetwork(e.detail.value)} />
             )}
             <v-button className="hb-btn hb-btn--primary hb-btn--sm"
               size="sm"
-              disabled={busy}
-              onClick={() => void manage('invite', { host: host || hosts[0] })}
+              disabled={busy || !canInvite}
+              onClick={() => void manage('invite', { hubId })}
             >
               {t('nodes.generate')}
             </v-button>
@@ -673,7 +678,7 @@ export function NodePanel({
                     size="sm"
                     disabled={busy}
                     data-testid="node-invite-regenerate-btn"
-                    onClick={() => void manage('invite', { host: host || hosts[0] })}
+                    onClick={() => void manage('invite', { hubId })}
                   >
                     {t('hub.inviteRegenerate')}
                   </v-button>
@@ -718,7 +723,7 @@ export function NodePanel({
             />
             <v-button className="hb-btn hb-btn--primary hb-btn--sm"
               size="sm"
-              disabled={busy || !link.trim()}
+              disabled={busy || !nodeEnabled || !link.trim()}
               onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined })}
             >
               {t('nodes.connect')}
@@ -733,12 +738,14 @@ export function NodePanel({
 export function TargetNodesPanel({
   host,
   connected: isConn,
+  hub,
   onBusyChange,
   pendingSasCount,
   onReviewPendingSas
 }: {
   readonly host: string
   readonly connected: boolean
+  readonly hub?: HubStatus
   readonly onBusyChange?: (busy: boolean) => void
   readonly pendingSasCount?: number
   readonly onReviewPendingSas?: () => void
@@ -747,6 +754,7 @@ export function TargetNodesPanel({
   return (
     <NodesContext.Provider value={nodes}>
       <NodePanel
+        hub={hub}
         onBusyChange={onBusyChange}
         pendingSasCount={pendingSasCount}
         onReviewPendingSas={onReviewPendingSas}

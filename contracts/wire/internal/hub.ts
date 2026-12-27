@@ -292,6 +292,9 @@ export interface HubStatus {
   readonly name?: string
   readonly serverTimeMs?: number
   readonly allowLan: boolean
+  readonly accessEnabled?: Readonly<Record<'node' | 'device', boolean>>
+  readonly inviteHosts?: Readonly<Partial<Record<'node' | 'device', string>>>
+  readonly lanInterfaces?: readonly { readonly name: string; readonly address: string }[]
   readonly lanLinkState?: HubLinkState
   readonly lanLastError?: string
   readonly lanPort?: number
@@ -335,6 +338,16 @@ const optionalHubSecret = z
   .optional()
 
 export const HubManageParamsSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('setAccess'),
+    kind: z.enum(['node', 'device']),
+    enabled: z.boolean()
+  }).strict(),
+  z.object({
+    action: z.literal('setInviteHost'),
+    kind: z.enum(['node', 'device']),
+    host: z.string().trim().min(1).max(64).nullable()
+  }).strict(),
   z
     .object({
       action: z.literal('setLan'),

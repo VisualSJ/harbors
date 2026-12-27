@@ -3,7 +3,7 @@ import type { SettingSection, ShellChromeWidget } from '../../plugin-api/index.j
 import {
   ConnectionTopbarStatusWidget
 } from './ChromeWidgets.js'
-import { ConnectionSettingsPage } from './ConnectionSettingsPage.js'
+import { ConnectionSettingsPage, StartupPage } from './ConnectionSettingsPage.js'
 import './lan.css'
 import './nodes.css'
 
@@ -20,24 +20,32 @@ export const connectionPlugin = {
       label: 'prefs.devices',
       offline: true,
       aliases: [
-        { id: 'autostart', tab: 'access' },
         { id: 'phone', tab: 'access' },
         { id: 'nodes', tab: 'nodes' },
-        { id: 'devices', tab: 'devices' }
+        { id: 'devices', tab: 'access' }
       ],
       navigation: {
         group: { label: 'prefs.general', order: 10 },
         order: 40,
         icon: ServerIcon,
         tabs: [
-          { tab: 'access', label: 'prefs.connectionAccess' },
           { tab: 'nodes', label: 'prefs.connectionNodes' },
-          { tab: 'devices', label: 'prefs.connectionDevices' }
+          { tab: 'access', label: 'prefs.connectionAccess' }
         ]
       },
       keywords:
-        '设备 连接 主机 节点 手机 局域网 配对 自启 开机 授权 浏览器 Hub E2EE SAS autostart connection device host node phone LAN browser',
+        '设备 连接 主机 节点 手机 局域网 配对 授权 浏览器 Hub E2EE SAS connection device host node phone LAN browser',
       Page: ConnectionSettingsPage
+    },
+    {
+      id: 'autostart',
+      group: 'service',
+      target: 'host',
+      label: 'hub.startup',
+      offline: true,
+      keywords: '自启 开机 登录 autostart daemon',
+      navigation: { group: { label: 'prefs.general', order: 10 }, order: 35, icon: ServerIcon },
+      Page: StartupPage
     }
   ] satisfies SettingSection[],
   chromeWidgets: [

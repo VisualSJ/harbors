@@ -97,6 +97,8 @@ interface StoredNodesState {
   name?: string
   enabled: boolean
   allowLan?: boolean
+  accessEnabled?: Record<'node' | 'device', boolean>
+  inviteHosts?: Partial<Record<'node' | 'device', string>>
   allowOfficial?: boolean
   pairWebBaseUrl?: string
   discovery: boolean
@@ -536,16 +538,58 @@ export function createNodes(options: CreateNodesOptions) {
     }
   }
 
+  function listLanInterfaces() {
+    const result = new Map<string, string>()
+    if (!isLanLoopback) {
+      for (const [name, addresses] of Object.entries(networkInterfaces())) {
+        for (const { family, address, internal } of addresses ?? []) {
+          if (family === 'IPv4' && !internal && !result.has(address)) result.set(address, name)
+        }
+      }
+    }
+    result.set('127.0.0.1', 'loopback')
+    return Array.from(result, ([address, name]) => ({ address, name }))
+  }
+
   function listLanHosts(): string[] {
-    if (isLanLoopback) return ['127.0.0.1']
-    const ips = Object.values(networkInterfaces())
-      .flatMap((list) => list ?? [])
-      .filter((i) => i.family === 'IPv4' && !i.internal)
-      .map((i) => i.address)
-      .filter((ip) =>
-        /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)
-      )
-    return ips.length > 0 ? [...new Set(ips)] : ['127.0.0.1']
+    const hosts = listLanInterfaces().map(i => i.address)
+    // Keep automatic invitations on private addresses, even with public adapters.
+    return hosts.filter(ip =>
+      /^(10[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.]|127[.])/.test(ip)
+    )
+  }
+
+  // Existing installations admit both kinds until the first explicit change.
+  function accessAllowed(kind: 'node' | 'device') {
+    return state.accessEnabled?.[kind] ?? true
+  }
+
+  function inviteInterfaces() {
+    return listLanInterfaces().filter(i => !embeddedLanHub || embeddedLanBindHost === '0.0.0.0' || i.address === embeddedLanBindHost)
+  }
+
+  function invalidateLanInvites(kind: 'node' | 'device') {
+    for (const [id, ticket] of invites) {
+      if (ticket.kind === kind && ticket.hubId === 'lan') invites.delete(id)
+    }
+    if (kind === 'device') autoLanInvite = undefined
+    syncAllHubPolicies()
+  }
+
+  function disconnectKind(kind: 'node' | 'device') {
+    for (const [id, ticket] of invites) if (ticket.kind === kind) invites.delete(id)
+    for (const [id, req] of pendingSas) {
+      if (req.kind !== kind) continue
+      pendingSas.delete(id)
+      req.deny()
+    }
+    if (kind === 'device') {
+      autoLanInvite = autoOfficialInvite = undefined
+      for (const hubId of connectors.keys()) getBrowserE2ee()?.disconnectHub(hubId, 4004, true)
+    } else {
+      for (const hubId of connectors.keys()) peerHandshakes.dropHub(hubId)
+    }
+    syncAllHubPolicies()
   }
 
   function emitHubChanged(): void {
@@ -702,7 +746,7 @@ export function createNodes(options: CreateNodesOptions) {
     } else {
       deviceIds.push(...allowedDeviceSet)
     }
-    return [...new Set([...peerIds, ...deviceIds])]
+    return [...new Set([...(accessAllowed('node') ? peerIds : []), ...(accessAllowed('device') ? deviceIds : [])])]
   }
 
   function buildActiveInvitesForHub(hubId: string): string[] {
@@ -914,10 +958,15 @@ export function createNodes(options: CreateNodesOptions) {
       syncAllHubPolicies()
     },
     onQueueSasApproval(pending) {
+      if (!accessAllowed(pending.kind)) return pending.deny()
       pendingSas.set(pending.requestId, pending)
       emitHubChanged()
     },
     onRouteEstablished(route) {
+      if (!accessAllowed('node')) {
+        route.close()
+        return
+      }
       const peerRecord = findPeer(route.peerNodeId)
       if (peerRecord) {
         let mutated = false
@@ -1220,6 +1269,7 @@ export function createNodes(options: CreateNodesOptions) {
         return connectors.get(hubId)?.sendRelay(toId, channelId, payload) ?? false
       },
       onQueueSasApproval(pending) {
+        if (!accessAllowed(pending.kind)) return pending.deny()
         pendingSas.set(pending.requestId, pending)
         emitHubChanged()
       },
@@ -1232,6 +1282,7 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function tryDialPairedPeersOnHub(hubId: string): void {
+    if (!accessAllowed('node')) return
     const conn = connectors.get(hubId)
     if (!conn || !conn.isOnline()) return
     const myId = ensureIdentity().nodeId
@@ -1293,7 +1344,7 @@ export function createNodes(options: CreateNodesOptions) {
               : (state.upstreams ?? []).find((u) => u.hubId === config.hubId)?.visibility ?? config.visibility
         return {
           name: publicSafeDisplayName(config.hubId),
-          visibility: latestVisibility,
+          visibility: accessAllowed('node') ? latestVisibility : 'paired_only',
           allowedClients: buildAllowedClients(config.hubId),
           activeInvites: buildActiveInvitesForHub(config.hubId)
         }
@@ -1354,7 +1405,8 @@ export function createNodes(options: CreateNodesOptions) {
         },
         onRelay(hubId, fromId, channelId, payload) {
           const isDeviceInit = payload.kind === 'e2ee.init' && payload.initiatorKind === 'device'
-          const bMgr = getBrowserE2ee()
+          if (payload.kind === 'e2ee.init' && !accessAllowed(isDeviceInit ? 'device' : 'node')) return
+          const bMgr = accessAllowed('device') ? getBrowserE2ee() : undefined
           if (isDeviceInit && bMgr) {
             bMgr.handleRelay(hubId, fromId, channelId, payload)
             return
@@ -1362,7 +1414,7 @@ export function createNodes(options: CreateNodesOptions) {
           if (bMgr && bMgr.handleRelay(hubId, fromId, channelId, payload)) {
             return
           }
-          peerHandshakes.handleRelay(hubId, fromId, channelId, payload)
+          if (accessAllowed('node')) peerHandshakes.handleRelay(hubId, fromId, channelId, payload)
         },
         onPeerOffline(hubId, targetId, channelId) {
           peerHandshakes.handlePeerOffline(hubId, targetId, channelId)
@@ -1382,6 +1434,7 @@ export function createNodes(options: CreateNodesOptions) {
   ): Result<HubInviteResult> {
     sweepExpiredTickets()
     const id = ensureIdentity()
+    if (!accessAllowed(kind)) return err(createHarborError('CONFLICT', '该类型的接入已关闭'))
     const targetHubId = !hubId || hubId === 'local' ? 'lan' : hubId
     const time = now()
     const cKey = canonicalHubKeyForHub(targetHubId)
@@ -1390,13 +1443,12 @@ export function createNodes(options: CreateNodesOptions) {
       if (!embeddedLanHub) {
         return err(createHarborError('CONFLICT', '请先开启「允许局域网设备连入本机」'))
       }
-      const lanHosts = listLanHosts()
-      const chosenHost =
-        preferredHost && (lanHosts.includes(preferredHost) || preferredHost === '127.0.0.1')
-          ? preferredHost
-          : embeddedLanBindHost !== '0.0.0.0'
-            ? embeddedLanBindHost
-            : lanHosts[0] ?? '127.0.0.1'
+      const requested = preferredHost ?? state.inviteHosts?.[kind]
+      if (requested && !inviteInterfaces().some(i => i.address === requested)) {
+        return err(createHarborError('INVALID_ARGUMENT', '所选 IP 已不可用，请重新选择'))
+      }
+      const chosenHost = requested ?? (embeddedLanBindHost !== '0.0.0.0'
+        ? embeddedLanBindHost : listLanHosts()[0] ?? '127.0.0.1')
       if (kind === 'device' && autoLanInvite) {
         invites.delete(autoLanInvite.inviteId)
         autoLanInvite = undefined
@@ -1644,7 +1696,7 @@ export function createNodes(options: CreateNodesOptions) {
     lanLinkState = 'connected'
     lanLastError = undefined
     if (!autoLanInvite || autoLanInvite.expiresAtMs <= now()) {
-      issueInviteInternal('lan', preferredHost)
+      issueInviteInternal('lan')
     }
     ensureSweepTimer()
     saveState()
@@ -1748,8 +1800,20 @@ export function createNodes(options: CreateNodesOptions) {
 
   function ensureSweepTimer(): void {
     if (sweepTimer) return
+    let interfaces = JSON.stringify(inviteInterfaces())
     sweepTimer = setInterval(() => {
       if (closed) return
+      const available = inviteInterfaces()
+      const next = JSON.stringify(available)
+      if (next !== interfaces) {
+        interfaces = next
+        for (const kind of ['node', 'device'] as const) {
+          const selected = state.inviteHosts?.[kind]
+          if (!selected || !available.some(i => i.address === selected)) invalidateLanInvites(kind)
+        }
+        emitHubChanged()
+        options.changed()
+      }
       sweepExpiredTickets()
       for (const hubId of connectors.keys()) {
         tryDialPairedPeersOnHub(hubId)
@@ -1945,7 +2009,7 @@ export function createNodes(options: CreateNodesOptions) {
 
     const time = now()
     if (embeddedLanHub && (!autoLanInvite || autoLanInvite.expiresAtMs <= time)) {
-      issueInviteInternal('lan', primaryHost)
+      issueInviteInternal('lan')
     }
 
     const officialConn = connectors.get(OFFICIAL_HUB_ID)
@@ -2018,6 +2082,9 @@ export function createNodes(options: CreateNodesOptions) {
       name: deviceName(),
       serverTimeMs: now(),
       allowLan: Boolean(embeddedLanHub),
+      accessEnabled: state.accessEnabled ?? { node: state.enabled, device: state.enabled },
+      inviteHosts: { ...state.inviteHosts },
+      lanInterfaces: inviteInterfaces(),
       lanLinkState: effectiveLanLinkState,
       ...(lanLastError ? { lanLastError } : {}),
       ...(lanPort ? { lanPort } : {}),
@@ -2049,6 +2116,7 @@ export function createNodes(options: CreateNodesOptions) {
     }
   }
 
+  let changingAccess = false
   async function manageHub(rawParams: unknown, stillAuthorized: () => boolean = () => true): Promise<Result<HubStatus & { readonly invite?: HubInviteResult }>> {
     if (closed) return err(createHarborError('UNAVAILABLE', 'Daemon is stopping'))
     if (unavailable) {
@@ -2075,7 +2143,74 @@ export function createNodes(options: CreateNodesOptions) {
     if (!stillAuthorized()) return err(createHarborError('UNAUTHORIZED', 'Device authorization revoked'))
     try {
       switch (input.action) {
+        case 'setInviteHost': {
+          if (input.host && !inviteInterfaces().some(i => i.address === input.host)) {
+            return err(createHarborError('INVALID_ARGUMENT', '请选择有效的本机地址'))
+          }
+          const previous = state.inviteHosts
+          state.inviteHosts = { ...previous, [input.kind]: input.host ?? undefined }
+          try {
+            saveState()
+          } catch (error) {
+            state.inviteHosts = previous
+            throw error
+          }
+          invalidateLanInvites(input.kind)
+          const result = buildHubStatus()
+          emitHubChanged()
+          return ok(result)
+        }
+        case 'setAccess': {
+          if (changingAccess) return err(createHarborError('CONFLICT', '接入设置正在更新，请稍后重试'))
+          changingAccess = true
+          try {
+            const { enabled, kind } = input
+            const change = {
+              category: 'hub' as const, action: 'hub.setAccess.' + kind,
+              outcome: 'allowed' as const, subject: 'local:admin', target: 'switch:' + kind
+            }
+            if (enabled) {
+              const audit = await recordManagedAudit({ ...change, actionClass: 'privilege_increase' })
+              if (audit && !audit.ok) return err(createHarborError('UNAVAILABLE', '接入审计写入失败'))
+            }
+            const previous = state.accessEnabled
+            state.accessEnabled = {
+              ...(state.accessEnabled ?? { node: state.enabled, device: state.enabled }),
+              [kind]: enabled
+            }
+            if (enabled) {
+              try {
+                if (!embeddedLanHub) {
+                  options.securityAudit?.clearSwitchDisabled('allowLan')
+                  await startEmbeddedLanHub()
+                } else saveState()
+              } catch (error) {
+                state.accessEnabled = previous
+                if (!previous?.[kind]) disconnectKind(kind)
+                throw error
+              }
+              syncAllHubPolicies()
+              if (kind === 'node') for (const id of connectors.keys()) tryDialPairedPeersOnHub(id)
+            } else {
+              disconnectKind(kind)
+              const stopped = !state.accessEnabled.node && !state.accessEnabled.device && embeddedLanHub
+                ? await stopEmbeddedLanHub() : undefined
+              const saved = stopped ? undefined : trySaveState()
+              const failure = stopped?.saveError ?? (saved && !saved.ok ? saved.error : undefined)
+              const audit = await recordManagedAudit({ ...change, actionClass: 'privilege_reduction' })
+              options.changed()
+              emitHubChanged()
+              return ok(withAuditDegraded(buildHubStatus(), audit, failure))
+            }
+            options.changed()
+            emitHubChanged()
+            return ok(buildHubStatus())
+          } finally {
+            changingAccess = false
+          }
+        }
         case 'setLan': {
+          if (changingAccess) return err(createHarborError('CONFLICT', '接入设置正在更新，请稍后重试'))
           if (input.enabled) {
             if (input.host && !listLanHosts().includes(input.host)) {
               return err(createHarborError('INVALID_ARGUMENT', '请选择有效的本机局域网地址'))
@@ -2447,7 +2582,7 @@ export function createNodes(options: CreateNodesOptions) {
               )
             }
             pendingSas.delete(input.requestId)
-            if (now() > item.expiresAtMs) {
+            if (!accessAllowed(item.kind) || now() > item.expiresAtMs) {
               item.deny()
               return err(createHarborError('CONFLICT', '配对请求已过期，请重新生成'))
             }
@@ -2670,7 +2805,7 @@ export function createNodes(options: CreateNodesOptions) {
         inviteId,
         oneTimeSecret,
         allowNewPairing: true,
-        stillAuthorized: pairOptions?.stillAuthorized,
+        stillAuthorized: () => accessAllowed('node') && (pairOptions?.stillAuthorized?.() ?? true),
         timeoutMs: 125_000
       })
     } finally {
@@ -2722,6 +2857,9 @@ export function createNodes(options: CreateNodesOptions) {
       return buildNodeStatus()
     }
 
+    if (changingAccess && (p.action === 'enable' || p.action === 'disable')) {
+      throw new Error('接入设置正在更新，请稍后重试')
+    }
     if (p.action === 'enable') {
       const auditRes = await recordManagedAudit({
         actionClass: 'privilege_increase',
@@ -2790,6 +2928,9 @@ export function createNodes(options: CreateNodesOptions) {
       }
     }
 
+    if ((p.action === 'pair' || p.action === 'requestPeer') && !accessAllowed('node')) {
+      throw new Error('请先开启 Harbors 互联')
+    }
     if (p.action === 'pair') {
       if (typeof p.link !== 'string' || !p.link.trim()) {
         throw new Error('邀请无效')
@@ -2854,7 +2995,7 @@ export function createNodes(options: CreateNodesOptions) {
           targetNodeId,
           localName: deviceName(),
           allowNewPairing: true,
-          stillAuthorized,
+          stillAuthorized: () => accessAllowed('node') && stillAuthorized(),
           timeoutMs: 125_000
         })
       } finally {
@@ -3038,6 +3179,10 @@ export function createNodes(options: CreateNodesOptions) {
           typeof saved !== 'object' ||
           !Array.isArray(saved.peers) ||
           typeof saved.enabled !== 'boolean' ||
+          (saved.accessEnabled !== undefined &&
+            (typeof saved.accessEnabled?.node !== 'boolean' || typeof saved.accessEnabled?.device !== 'boolean')) ||
+          (saved.inviteHosts !== undefined && (!saved.inviteHosts || typeof saved.inviteHosts !== 'object' ||
+            Object.values(saved.inviteHosts).some(host => typeof host !== 'string'))) ||
           !saved.peers.every((p) => {
             if (!p || typeof p !== 'object' || typeof p.nodeId !== 'string') return false
             const legacyGrant = (p as { readonly grant?: unknown }).grant

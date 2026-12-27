@@ -12,7 +12,13 @@ export function resolveSettingsLocation(
   location: SettingsLocation,
   sections: readonly SettingSection[]
 ): SettingsLocation {
-  if (sections.some((section) => section.id === location.section)) {
+  const exact = sections.find(section => section.id === location.section)
+  if (exact) {
+    // A removed tab can keep its old deep link through the owning section's aliases.
+    if (location.tab && !exact.navigation?.tabs?.some(t => t.tab === location.tab)) {
+      const alias = exact.aliases?.find(a => settingAliasId(a) === location.tab)
+      if (alias && typeof alias !== 'string' && alias.tab) return { ...location, tab: alias.tab }
+    }
     return location
   }
   for (const section of sections) {

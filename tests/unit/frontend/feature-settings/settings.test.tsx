@@ -72,18 +72,17 @@ it('keeps settingsPlugin 100% pure (zero business sections) while each domain pl
   expect(availableSettings(combined, local).map((s) => s.id)).toEqual([
     'appearance',
     'terminal',
+    'autostart',
     'connection'
   ])
   expect(agentPlugin.settings).toEqual([])
   expect(connectionPlugin.settings[0]?.target).toBe('host')
   expect(connectionPlugin.settings[0]?.navigation?.tabs?.map((item) => item.tab)).toEqual([
-    'access',
     'nodes',
-    'devices'
+    'access'
   ])
   expect(resolveSettingsLocation({ section: 'autostart' }, connectionPlugin.settings)).toEqual({
-    section: 'connection',
-    tab: 'access'
+    section: 'autostart'
   })
   expect(resolveSettingsLocation({ section: 'phone' }, connectionPlugin.settings)).toEqual({
     section: 'connection',
@@ -95,8 +94,11 @@ it('keeps settingsPlugin 100% pure (zero business sections) while each domain pl
   })
   expect(resolveSettingsLocation({ section: 'devices' }, connectionPlugin.settings)).toEqual({
     section: 'connection',
-    tab: 'devices'
+    tab: 'access'
   })
+
+  expect(resolveSettingsLocation({ section: 'connection', tab: 'devices', target: 'work' }, connectionPlugin.settings))
+    .toEqual({ section: 'connection', tab: 'access', target: 'work' })
 
   // Domain search terms live in domain plugins' own keywords, never hardcoded in feature-settings
   const customRuntime: SettingSection = {
