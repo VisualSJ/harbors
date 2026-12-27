@@ -6,6 +6,7 @@ import {
   useT
 } from '../../design-system/index.js'
 import {
+  getBrowserIdentityStorageInfo,
   useSavedHubTargets,
   type HubStatusController,
   type StoredTargetBinding
@@ -142,6 +143,7 @@ export function AuthorizedBrowsersSection({
 }) {
   const t = useT()
   const { status, busy, runManage } = controller
+  const currentDeviceId = getBrowserIdentityStorageInfo().deviceId
   const devices = status?.devices ?? []
   const [confirmRevoke, setConfirmRevoke] = useState<{
     deviceId: string
@@ -176,6 +178,9 @@ export function AuthorizedBrowsersSection({
                       <bdi>{device.name}</bdi>
                     </span>
                     <Badge variant="neutral">{t('hub.viaRoute', { hub: device.hubName })}</Badge>
+                    {device.deviceId === currentDeviceId && (
+                      <Badge variant="neutral">{t('hub.currentBrowser')}</Badge>
+                    )}
                     {showExpiryWarn && (
                       <Badge variant="warning" data-testid="device-expiry-warn-badge">
                         {t('hub.expirySoonBadge', { days: remainingDays })}
@@ -246,6 +251,11 @@ export function AuthorizedBrowsersSection({
                         expires: new Date(device.expiresAtMs).toLocaleDateString()
                       })}
                 </small>
+                {device.lastSeenAtMs != null && device.lastSeenAtMs > 0 && (
+                  <small className="hb-pref-card__meta">
+                    {t('hub.lastSeen', { time: new Date(device.lastSeenAtMs).toLocaleString() })}
+                  </small>
+                )}
               </article>
             )
           })}

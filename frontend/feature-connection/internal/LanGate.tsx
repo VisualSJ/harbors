@@ -549,7 +549,7 @@ function DevicePairing({
                     )}
                   </>
                 ) : (
-                  t('lan.unavailable')
+                  t(storageInfo?.unavailable ? 'lan.identityUnavailable' : 'lan.unavailable')
                 )}
               </Banner>
             )}

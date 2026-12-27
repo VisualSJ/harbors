@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { officialBrowserOrigin, buildPairUrl, canonicalizeE2eeCapabilities, CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, computeE2eeTranscriptHash, createE2eeChannel, deriveE2eeSessionKeys, generateEd25519KeyPair, generateX25519KeyPair, HUB_CAPABILITIES, nodeIdFromPublicKey, randomHex, SERVER_CAPABILITIES, signE2eeTranscript } from '@harbor/contracts'
 import { cancelActiveHubPairing, consumePairFragmentFromLocation, resetHubClientMemoryForTests, resolveHubEndpointConfig, saveStoredHubTarget } from '../../../../frontend/protocol-client/index.js'
 import {
@@ -6,13 +7,17 @@ import {
   hubBrowserAccess
 } from '../../../../frontend/protocol-client/internal/hub-e2ee.js'
 
+beforeEach(() => {
+  vi.stubGlobal('indexedDB', new IDBFactory())
+})
+
 afterEach(() => {
   resetHubClientMemoryForTests()
   vi.unstubAllGlobals()
 })
 
 it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), probes via hub.ping/pong, and times out on missed heartbeats', async () => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
   const loc = new URL(officialBrowserOrigin(targetNodeId))
