@@ -203,7 +203,7 @@ function writeSha256Sums(outDir) {
   writeFileSync(join(outDir, 'SHA256SUMS'), files.join('\n') + '\n', 'utf8')
 }
 
-async function smokeTestHub(extractedDir, expectedBuildId) {
+async function smokeTestHub(extractedDir, expectedBuildId, gateway) {
   const child = spawn(
     process.execPath,
     ['hub/dist/cli.js', 'start', '--host', '127.0.0.1', '--port', '0', '--public'],
@@ -216,10 +216,10 @@ async function smokeTestHub(extractedDir, expectedBuildId) {
       const timer = setTimeout(() => reject(new Error(`hub smoke timeout. stdout=${output} stderr=${errOutput}`)), 10_000)
       child.stdout.on('data', chunk => {
         output += chunk.toString('utf8')
-        const m = /\(web:\s*(http:\/\/127\.0\.0\.1:\d+)\)/.exec(output)
+        const m = gateway ? /listening on ws:\/\/(127\.0\.0\.1:\d+)/.exec(output) : /\(web:\s*(http:\/\/127\.0\.0\.1:\d+)\)/.exec(output)
         if (m) {
           clearTimeout(timer)
-          resolvePromise(m[1])
+          resolvePromise(gateway ? 'http://' + m[1] : m[1])
         }
       })
       child.stderr.on('data', chunk => {
@@ -239,6 +239,10 @@ async function smokeTestHub(extractedDir, expectedBuildId) {
     }
 
     const indexRes = await fetch(`${httpUrl}/`)
+    if (gateway) {
+      if (indexRes.status !== 404 || existsSync(join(extractedDir, 'frontend'))) throw Error('Gateway contains web assets')
+      return
+    }
     if (!indexRes.ok) throw new Error(`/ returned HTTP ${indexRes.status}`)
     const html = await indexRes.text()
     if (!html.includes(`content="${expectedBuildId}"`)) {
@@ -320,9 +324,12 @@ async function packTarget({
   outDir,
   privateKeyPath,
   keyId,
-  smoke
+  smoke, gateway
 }) {
-  const spec = RELEASE_TARGETS[targetKey]
+  const spec = gateway ? {
+    ...RELEASE_TARGETS.hub, name: 'harbor-gateway', includeFrontend: false,
+    artifactDirs: ['contracts/dist', 'hub/dist']
+  } : RELEASE_TARGETS[targetKey]
   if (!spec) throw new Error(`Unknown release target "${targetKey}"`)
 
   const archiveStem = `${spec.name}-v${version}`
@@ -467,7 +474,7 @@ async function packTarget({
         }
       }
       if (targetKey === 'hub') {
-        await smokeTestHub(extracted, buildId)
+        await smokeTestHub(extracted, buildId, gateway)
       } else {
         smokeTestFull(extracted, version)
       }
@@ -492,6 +499,7 @@ async function runCli() {
       'out-dir': { type: 'string', default: 'dist-release' },
       'private-key': { type: 'string' },
       'key-id': { type: 'string' },
+      gateway: { type: 'boolean' },
       smoke: { type: 'boolean', default: false },
       root: { type: 'string' }
     }
@@ -517,6 +525,7 @@ async function runCli() {
   const compatTag = contracts.COMPAT_PROTOCOL_TAG
   const protocolVersion = contracts.COMPAT_PROTOCOL_VERSION
 
+  if (values.gateway && values.target !== 'hub') throw Error('--gateway requires --target hub')
   const targets =
     values.target === 'all'
       ? ['hub', 'full']
@@ -537,6 +546,7 @@ async function runCli() {
       outDir,
       privateKeyPath: values['private-key'] ? resolve(values['private-key']) : undefined,
       keyId: values['key-id'],
+      gateway: values.gateway,
       smoke: values.smoke
     })
   }
