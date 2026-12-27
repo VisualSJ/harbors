@@ -1156,7 +1156,6 @@
   border: 0;
   box-shadow: none;
 }
-.hb-topbar__logo svg { --accent: currentColor; }
 .hb-topbar__name {
   font-size: 16px;
   letter-spacing: -0.03em;

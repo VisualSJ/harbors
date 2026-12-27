@@ -14,7 +14,8 @@ import {
   Banner,
   BotIcon,
   CloseIcon,
-  CpuIcon,
+  BoxIcon,
+  BrainIcon,
   PaperclipIcon,
   ActionSurface,
   QuoteIcon,
@@ -113,6 +114,7 @@ function localizeConfigChoiceDesc(
 
 function ComposerConfigBar({
   options,
+  iconsOnly = false,
   permissionReason,
   loadingModels = false,
   disabled,
@@ -120,6 +122,7 @@ function ComposerConfigBar({
   onChange,
   onSelectOpenChange
 }: {
+  readonly iconsOnly?: boolean
   readonly permissionReason?: string
   readonly options: readonly AgentConfigOption[]
   readonly loadingModels?: boolean
@@ -142,7 +145,7 @@ function ComposerConfigBar({
       ? localizeConfigChoiceLabel(option, activeChoice, t)
       : undefined
     const activeDesc = localizeConfigChoiceDesc(option, activeChoice, t)
-    const tooltip = activeDesc ? `${categoryLabel}: ${activeDesc}` : categoryLabel
+    const tooltip = [categoryLabel, activeLabel || option.currentValue, activeDesc].filter(Boolean).join(' · ')
 
     const isBypassSafety =
       cat === 'mode' && normalizePermissionTier(option.currentValue) === 'bypass'
@@ -159,15 +162,17 @@ function ComposerConfigBar({
 
     const leadingIcon =
       cat === 'agent' ? (
-        <BotIcon size={12} strokeWidth={1.75} />
+        <BotIcon size={14} strokeWidth={1.75} />
       ) : cat === 'model' ? (
-        <CpuIcon size={12} strokeWidth={1.75} />
+        <BoxIcon size={14} strokeWidth={1.75} />
       ) : cat === 'thought_level' ? (
-        <ZapIcon size={12} strokeWidth={1.75} />
+        <BrainIcon size={14} strokeWidth={1.75} />
+      ) : option.id === 'speed' ? (
+        <ZapIcon size={14} strokeWidth={1.75} />
       ) : cat === 'mode' ? (
-        <LucideShieldIcon size={12} strokeWidth={1.75} />
+        <LucideShieldIcon size={14} strokeWidth={1.75} />
       ) : (
-        <SlidersIcon size={12} strokeWidth={1.75} />
+        <SlidersIcon size={14} strokeWidth={1.75} />
       )
 
     if (cat === 'mode' && permissionReason) {
@@ -177,7 +182,7 @@ function ComposerConfigBar({
           setPermissionOpen(open)
           onSelectOpenChange?.(option.id, open)
         }}
-        trigger={<v-button type="button" className="hb-chat__permission-info" title={permissionReason}
+        trigger={<v-button type="button" className="hb-chat__permission-info" title={iconsOnly ? tooltip + ' · ' + permissionReason : permissionReason}
           data-warning={isBypassSafety || undefined} aria-label={categoryLabel + ' · ' + label + ' · ' + permissionReason}>
           {leadingIcon}<span>{label}</span>
         </v-button>}>
@@ -232,6 +237,7 @@ function ComposerConfigBar({
   return (
     <div
       className="hb-chat__config-bar"
+      data-icons-only={iconsOnly || undefined}
       role="group"
       aria-label={t('chat.configToolbarAria')}
     >
@@ -660,20 +666,20 @@ export function ComposerDock({
       !warning &&
       (!!draft.trim() || drafts.length > 0 || quotes.length > 0) &&
       drafts.every((d) => d.status === 'ready'))
-  const submit = (insert = false) => {
+  const submit = () => {
     if (canSubmitSideCommand && sideCommandMatch && onSideChatCommand) {
       setHistoryNav({ index: null, stashedDraft: '' })
       setDismissedTriggerKey(null)
       onSideChatCommand(sideCommandMatch.command, sideCommandMatch.question)
       return
     }
-    if (!canSubmit || (insert && (queue?.busy || !canInsert))) return
+    if (!canSubmit) return
     setHistoryNav({ index: null, stashedDraft: '' })
     setDismissedTriggerKey(null)
     onSubmit(
       draft,
       drafts.map((d) => ({ id: d.meta!.id })),
-      insert
+      false
     )
   }
 
@@ -741,22 +747,29 @@ export function ComposerDock({
   // Keep open selects mounted when a split pane resizes. Measure again on close.
   const anyOverlayOpen = openSelectIds.size > 0 || configOpen
   const footerLeftRef = useRef<HTMLDivElement>(null)
-  const [footerWidth, setFooterWidth] = useState<number | null>(null)
+  const [configLayout, setConfigLayout] = useState<'full' | 'icons' | 'menu'>('full')
   useEffect(() => {
     const footer = footerLeftRef.current
-    if (!inlineConfig || !visible || !footer || anyOverlayOpen) return
+    const ruler = footer?.querySelector<HTMLElement>('.hb-chat__config-measure')
+    if (!inlineConfig || !visible || !footer || !ruler || anyOverlayOpen) return
     const measure = () => {
-      if (footer.clientWidth > 0) setFooterWidth(footer.clientWidth)
+      if (!footer.clientWidth) return
+      const attach = footer.querySelector<HTMLElement>('.hb-chat__attach')
+      const available = footer.clientWidth - (attach ? attach.offsetWidth + 6 : 0)
+      const items = Array.from(ruler.children)
+      const iconsWidth = items.reduce((width, item) =>
+        width + (item.hasAttribute('data-model') ? item.getBoundingClientRect().width : 32), 0)
+        + Math.max(0, items.length - 1) * 6
+      setConfigLayout(available >= ruler.scrollWidth ? 'full' : available >= iconsWidth ? 'icons' : 'menu')
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(footer)
+    observer.observe(ruler)
     return () => observer.disconnect()
-  }, [inlineConfig, visible, minimalSideChat, anyOverlayOpen])
+  }, [inlineConfig, visible, minimalSideChat, anyOverlayOpen, configOptions, loadingModels, caps])
 
-  // Measure the space left after send, queue and stop actions, including in split panes.
-  const collapseConfig = inlineConfig && footerWidth !== null &&
-    footerWidth < Math.max(480, 220 + 120 * (configOptions.length - 1))
+  const collapseConfig = inlineConfig && configLayout === 'menu'
   const inlineOptions = collapseConfig
     ? configOptions.filter(option => resolveConfigCategory(option) === 'model')
     : configOptions
@@ -939,7 +952,7 @@ export function ComposerDock({
     if (shouldSubmitComposerKey(event, { touchMode: touchComposerMode })) {
       event.preventDefault()
       if (event.repeat) return
-      submit(!touchComposerMode && !!running && (event.metaKey || event.ctrlKey))
+      submit()
     }
   }
 
@@ -973,9 +986,38 @@ export function ComposerDock({
     </v-button>
   ) : null
 
+  const hasContent = Boolean(draft.trim() || drafts.length || quotes.length)
+  const offerStop = canInterrupt && (running || !canSend)
+  const showSend = (canSend && !enqueue) || (canQueue && hasContent)
+  const stopDisabled = busy || Boolean(queue?.busy)
+  const primaryAction = showSend ? (
+    <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+      aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+      className="hb-chat__primary-btn hb-chat__primary-btn--send"
+      disabled={!canSubmit} onClick={() => submit()}>
+      <ArrowUpIcon />
+    </v-button>
+  ) : offerStop ? (
+    <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
+      className="hb-chat__primary-btn hb-chat__primary-btn--stop"
+      disabled={stopDisabled} onClick={onStop}>
+      <StopSquareIcon />
+    </v-button>
+  ) : null
+
   return (
     <div
       className="hb-chat__dock"
+      onMouseDownCapture={event => {
+        // Safari can blur the editor without focusing the pressed queue button.
+        if (event.button === 0 && cardRef.current?.contains(document.activeElement) &&
+          (event.target as Element).closest('.hb-turn-queue v-button')) event.preventDefault()
+      }}
+      onBlurCapture={event => {
+        const next = event.relatedTarget as Node | null
+        if (next && event.currentTarget.contains(next)) return
+        if (!anyOverlayOpen) setComposerFocused(false)
+      }}
       onKeyDown={(event) => {
         if (!visible || !focused || event.defaultPrevented || isImeComposing(event)) return
         if (event.key === 'Escape' && handleEscapeLayer()) {
@@ -1165,12 +1207,6 @@ export function ComposerDock({
           onFocusCapture={() => {
             if (!minimalSideChat) setComposerFocused(true)
           }}
-          onBlurCapture={(event) => {
-            const next = event.relatedTarget as Node | null
-            if (next && event.currentTarget.contains(next)) return
-            if (openSelectIds.size > 0 || configOpen) return
-            setComposerFocused(false)
-          }}
           onClick={(event) => {
             if (minimalSideChat || isComposerExpanded) return
             const target = event.target as Element | null
@@ -1305,21 +1341,7 @@ export function ComposerDock({
                     {compactModeLabel}
                   </v-button>
                 ) : null}
-                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0 || quotes.length > 0))) && (
-                  <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                    aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                    className="hb-chat__primary-btn hb-chat__primary-btn--send"
-                    disabled={!canSubmit} onClick={() => submit()}>
-                    <ArrowUpIcon />
-                  </v-button>
-                )}
-                {canInterrupt && !canSend && (
-                  <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
-                    className="hb-chat__primary-btn hb-chat__primary-btn--stop"
-                    disabled={busy || queue?.busy} onClick={onStop}>
-                    <StopSquareIcon />
-                  </v-button>
-                )}
+                {primaryAction}
               </div>
             ) : null}
           </div>
@@ -1342,9 +1364,26 @@ export function ComposerDock({
                   </v-button>
                 </>
               )}
+              {inlineConfig && (
+                <div className="hb-chat__config-measure-clip" aria-hidden="true">
+                  <div className="hb-chat__config-measure">
+                    {configOptions.map(option => {
+                      const choice = option.options.find(item => item.value === option.currentValue)
+                      return (
+                        <span key={option.id} data-model={resolveConfigCategory(option) === 'model' || undefined}>
+                          {choice ? localizeConfigChoiceLabel(option, choice, t) : option.currentValue}
+                        </span>
+                      )
+                    })}
+                    {loadingModels && !configOptions.some(option => resolveConfigCategory(option) === 'model') &&
+                      <span data-model>{t('chat.loadingModels')}</span>}
+                  </div>
+                </div>
+              )}
               {inlineConfig && (configOptions.length > 0 || loadingModels) ? (
                 <ComposerConfigBar
                   options={inlineOptions}
+                  iconsOnly={configLayout === 'icons'}
                   permissionReason={permissionReason}
                   loadingModels={loadingModels}
                   disabled={!canConfigure}
@@ -1415,24 +1454,7 @@ export function ComposerDock({
 
             {isComposerExpanded ? (
               <div className="hb-chat__composer-actions">
-                {canInsert && (!!draft.trim() || drafts.length > 0 || quotes.length > 0) &&
-                  <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={!canSubmit || Boolean(queue?.busy)} title={t('chat.insertHint')}
-                    onClick={() => submit(true)}>{t('chat.insert')}</v-button>}
-                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0 || quotes.length > 0))) && (
-                  <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                    aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                    className="hb-chat__primary-btn hb-chat__primary-btn--send"
-                    disabled={!canSubmit} onClick={() => submit()}>
-                    <ArrowUpIcon />
-                  </v-button>
-                )}
-                {canInterrupt && !canSend && (
-                  <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
-                    className="hb-chat__primary-btn hb-chat__primary-btn--stop"
-                    disabled={busy || queue?.busy} onClick={onStop}>
-                    <StopSquareIcon />
-                  </v-button>
-                )}
+                {primaryAction}
               </div>
             ) : null}
           </div>
