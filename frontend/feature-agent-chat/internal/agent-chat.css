@@ -1509,6 +1509,37 @@
   min-width: 60px;
 }
 
+/* Measure localized labels independently of the visible layout. */
+.hb-chat__config-measure-clip {
+  position: absolute;
+  inset-inline-start: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.hb-chat__config-measure {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  display: flex;
+  gap: 6px;
+  width: max-content;
+  height: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hb-chat__config-measure > span {
+  box-sizing: border-box;
+  padding-inline: 29px;
+  max-width: 156px;
+  overflow: hidden;
+}
+
+.hb-chat__config-measure > [data-model],
 .hb-chat__config-select--model {
   max-width: 210px;
 }
@@ -2226,3 +2257,21 @@
 .hb-chat__config-btn[data-warning],
 .hb-chat__permission-info[data-warning] { border-color: var(--warning-border); background: var(--warning-bg); }
 .hb-chat__permission-detail { max-width: min(275px, 76vw); padding: 10px 12px; font-size: var(--font-size-body); }
+
+.hb-chat__config-bar[data-icons-only] :is(.hb-chat__config-select--compact, .hb-chat__permission-info) {
+  flex: 0 0 32px;
+  min-width: 32px;
+  width: 32px;
+}
+
+.hb-chat__config-bar[data-icons-only] .hb-chat__config-select--compact::part(trigger),
+.hb-chat__config-bar[data-icons-only] .hb-chat__permission-info {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.hb-chat__config-bar[data-icons-only] .hb-chat__config-select--compact::part(value),
+.hb-chat__config-bar[data-icons-only] .hb-chat__config-select--compact::part(arrow),
+.hb-chat__config-bar[data-icons-only] .hb-chat__permission-info span {
+  display: none;
+}

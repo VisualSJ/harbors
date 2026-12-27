@@ -179,14 +179,23 @@ it('keeps the model inline and moves other controls into settings as the footer 
   })
   act(() => root.render(<ComposerDock {...props} />))
   const footer = document.querySelector('.hb-chat__composer-footer-left')!
-  let width = 260
+  const ruler = footer.querySelector('.hb-chat__config-measure')!
+  Object.defineProperty(ruler, 'scrollWidth', { value: 330 })
+  Object.defineProperty(ruler.firstElementChild!, 'getBoundingClientRect', { value: () => ({ width: 190 }) })
+  let width = 200
   Object.defineProperty(footer, 'clientWidth', { get: () => width })
   act(() => measure())
   expect(footer.querySelector('.hb-chat__config-select--model')).not.toBeNull()
   expect(footer.querySelector('.hb-chat__config-select--compact')).toBeNull()
   expect(footer.querySelector('.hb-chat__config-trigger-wrap [data-warning]')).not.toBeNull()
+  width = 290
+  act(() => measure())
+  expect(footer.querySelectorAll('[data-icons-only] v-select')).toHaveLength(2)
+  expect(footer.querySelector('[data-tone="warning"]')).not.toBeNull()
+  expect(footer.querySelector('.hb-chat__config-trigger-wrap')).toBeNull()
   width = 800
   act(() => measure())
+  expect(footer.querySelector('[data-icons-only]')).toBeNull()
   expect(footer.querySelectorAll('v-select')).toHaveLength(2)
   expect(footer.querySelector('.hb-chat__config-trigger-wrap')).toBeNull()
 })
