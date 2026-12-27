@@ -43,6 +43,8 @@ it('binds origin endpoint and fresh random pairing label', async () => {
   expect(status.textContent).toContain('42')
   expect(access).toHaveBeenCalledWith('request', expect.stringMatching(/^Browser-[a-f0-9]{8}$/))
   resolve.mockReturnValue({ ...resolve(), mode: 'status' })
+  access.mockResolvedValueOnce({ state: 'unpaired', ambiguousAdmission: true, authFailed: true })
+  await expect(authenticate(status)).rejects.toThrow('admission')
   for (const hostOffline of [true, false]) {
     access.mockResolvedValueOnce({ state: 'unpaired', hostOffline })
     await expect(authenticate(status)).rejects.toThrow(hostOffline ? 'offline' : 'access')

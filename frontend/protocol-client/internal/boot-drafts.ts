@@ -77,3 +77,20 @@ export function tabDrafts(host: string, device: string, approved: number, boot: 
     }
   }
 }
+
+// No identity lookup or delivery while the gateway hides admission status.
+// Preserve the original per-entry deadlines, including the grant deadline.
+export function quarantineDrafts() {
+  try {
+    const record = JSON.parse(sessionStorage.getItem(slot) || 'null')
+    const now = Date.now()
+    record.entries = record.entries.filter(({ until }: Entry) =>
+      Number.isSafeInteger(until) && until > now && until <= now + lifetime
+    )
+    if (!record.entries.length) return forgetDrafts()
+    sessionStorage.setItem(slot, JSON.stringify(record))
+    setTimeout(quarantineDrafts, Math.min(...record.entries.map((e: Entry) => e.until)) - now)
+  } catch {
+    forgetDrafts()
+  }
+}

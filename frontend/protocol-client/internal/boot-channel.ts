@@ -42,7 +42,10 @@ export async function authenticate(status: HTMLElement) {
     await new Promise((resolve) => setTimeout(resolve, 800))
     access = await hubBrowserAccess('status')
   }
-  if (access.state !== 'authorized') throw Error(access.hostOffline ? 'offline' : 'access')
+  if (access.state !== 'authorized') {
+    if (access.ambiguousAdmission) throw Error('admission')
+    throw Error(access.hostOffline ? 'offline' : 'access')
+  }
   return { id, socket: createHubE2eeSocket() }
 }
 

@@ -71,6 +71,7 @@ async function launch(mode = '') {
     vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: vi.fn() })
     auth.mockRejectedValueOnce(Error('Hub WebSocket unavailable'))
   }
+  if (mode === 'admission') auth.mockRejectedValueOnce(Error('admission'))
   if (mode === 'access') auth.mockRejectedValueOnce(Error('access'))
   const close = vi.fn()
   const attach = vi.fn()
@@ -212,4 +213,22 @@ it('continues backoff when the relay is still unreachable during authentication'
   await vi.advanceTimersByTimeAsync(1)
   expect(x.reload).toHaveBeenCalledOnce()
   expect(x.socket.send).not.toHaveBeenCalled()
+})
+
+it('isolates ambiguous admission until original expiry and clears a definite rejection immediately', async () => {
+  const storage = { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() }
+  vi.stubGlobal('sessionStorage', storage)
+  storage.getItem.mockReturnValue(JSON.stringify({ entries: [{ until: Date.now() + 5000 }, { until: 0 }] }))
+  const x = await launch('admission')
+  expect(x.post).not.toHaveBeenCalled()
+  expect(x.status.textContent).toContain('Host or authorization unavailable')
+  expect(storage.setItem).toHaveBeenCalledOnce()
+  expect(storage.removeItem).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(5100)
+  expect(storage.removeItem).toHaveBeenCalledOnce()
+  storage.getItem.mockReturnValue(null)
+  await launch('admission')
+  expect(storage.removeItem).toHaveBeenCalledTimes(2)
+  await launch('access')
+  expect(storage.removeItem).toHaveBeenCalledTimes(3)
 })

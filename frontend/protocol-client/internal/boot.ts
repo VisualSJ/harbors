@@ -1,6 +1,6 @@
 import { review, recover, offer } from './boot-controls.js'
 import { bridgePolicy } from './bridge-policy.js'
-import { forgetDrafts, tabDrafts } from './boot-drafts.js'
+import { forgetDrafts, quarantineDrafts, tabDrafts } from './boot-drafts.js'
 import {
   FRAME_KIND as K,
   FrameDecoder,
@@ -28,6 +28,7 @@ const errors: Record<string, string> = {
   legacy: '请升级主机或使用原有局域网入口 · Update host or use LAN',
   integrity: '资源验证失败，已阻止启动 · Verification failed',
   access: '请核对主机授权 · Check device authorization',
+  admission: '暂时无法确认主机或授权 · Host or authorization unavailable',
   offline: '主机离线 · Host offline',
   transfer: '工作台下载中断 · Transfer interrupted'
 }
@@ -195,6 +196,7 @@ async function start() {
 }
 void start().catch((error) => {
   if (error?.message === 'Hub WebSocket unavailable') recover(1006)
+  if (['admission', 'offline'].includes(error?.message)) quarantineDrafts()
   if (error?.message === 'access') forgetDrafts()
   retry.hidden = false
   status.textContent = errors[error?.message] ?? '连接失败 · Connection failed'
