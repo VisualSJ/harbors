@@ -1,4 +1,14 @@
-import { FRAME_KIND as K, FrameDecoder, RPC_POLICIES, unpackAttachment } from '@harbor/contracts'
+import { bridgePolicy } from './bridge-policy.js'
+import { forgetDrafts, tabDrafts } from './boot-drafts.js'
+import {
+  FRAME_KIND as K,
+  FrameDecoder,
+  decodePtyFencedWritePayload,
+  decodePtyFlowPayload,
+  decodePtyWritePayload,
+  resourceHost,
+  unpackAttachment
+} from '@harbor/contracts'
 import { authenticate, frame, session } from './boot-channel.js'
 import { download } from './boot-cache.js'
 
@@ -10,48 +20,7 @@ window.addEventListener('hashchange', () => {
 })
 
 // Only this fixed loader is interpolated into srcdoc. Assets cross the port as bytes.
-function loader() {
-  window.addEventListener(
-    'message',
-    async (event) => {
-      if (event.source !== parent || event.ports.length !== 1) return
-      const port = event.ports[0]!
-      try {
-        for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
-          Object.defineProperty(window, name, { value: undefined })
-        }
-        for (const name of ['localStorage', 'sessionStorage']) {
-          const values = new Map<string, string>()
-          Object.defineProperty(window, name, {
-            value: {
-              getItem: (k: string) => values.get(k) ?? null,
-              setItem: (k: string, v: string) => values.set(k, String(v)),
-              removeItem: (k: string) => values.delete(k),
-              clear: () => values.clear(),
-              key: (i: number) => Array.from(values.keys())[i] ?? null,
-              get length() {
-                return values.size
-              }
-            }
-          })
-        }
-        Object.defineProperty(window, '__harborSession', { value: { port, negotiated: event.data.negotiated } })
-        const style = document.createElement('style')
-        style.textContent = new TextDecoder().decode(event.data.files[1])
-        document.head.append(style)
-        const url = URL.createObjectURL(new Blob([event.data.files[0]], { type: 'text/javascript' }))
-        try {
-          await import(url)
-        } finally {
-          URL.revokeObjectURL(url)
-        }
-      } catch {
-        port.postMessage('failed')
-      }
-    },
-    { once: true }
-  )
-}
+declare const BOOT_LOADER: string
 
 const errors: Record<string, string> = {
   target: '请使用这台主机的配对码 · Scan this host’s pairing code',
@@ -68,7 +37,17 @@ async function start() {
   const { port1, port2 } = new MessageChannel()
   let ended = false
   let timeout: ReturnType<typeof setTimeout> | undefined
-  const channel = session(socket, () => {
+  const storage = new MessageChannel()
+  let drafts: ReturnType<typeof tabDrafts> | undefined
+  let deadline = Infinity
+  let expiry: ReturnType<typeof setTimeout> | undefined
+  const channel = session(socket, (code) => {
+    clearTimeout(expiry)
+    storage.port1.close()
+    if (code === 4003 || Date.now() >= deadline) {
+      drafts?.stop()
+      forgetDrafts()
+    }
     ended = true
     clearTimeout(timeout)
     port1.close()
@@ -76,21 +55,46 @@ async function start() {
     retry.hidden = false
     status.textContent = '会话已结束 · Session ended'
   })
-  window.addEventListener('pagehide', channel.close, { once: true })
+  window.addEventListener('pagehide', () => channel.close(), { once: true })
+  document.addEventListener('freeze', () => channel.close(), { once: true })
+  document.addEventListener(
+    'resume',
+    () => {
+      channel.close()
+      location.reload()
+    },
+    { once: true }
+  )
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) location.reload()
+  })
+  const active = () => !ended && socket.readyState === 1 && Date.now() < deadline
   try {
-    const hello = await channel.hello()
+    const { approvedAtMs, expiresAtMs, ...hello } = await channel.hello()
+    deadline = expiresAtMs ?? Infinity
+    if (!active()) return channel.close()
+    function checkDeadline() {
+      if (Date.now() >= deadline) return channel.close(4003)
+      if (!ended && Number.isFinite(deadline))
+        expiry = setTimeout(checkDeadline, Math.min(deadline - Date.now(), 2147483647))
+    }
+    checkDeadline()
+    drafts = tabDrafts(id, hello.deviceId, approvedAtMs, hello.bootId, deadline)
+    storage.port1.onmessage = ({ data }) => {
+      if (active() && connected && Array.isArray(data)) drafts?.update(data[0], data[1])
+    }
     status.textContent = '正在验证工作台 · Verifying workbench'
     const assets = await download(id, channel.resource)
-    if (ended) return
+    if (!active()) return channel.close()
     const iframe = (child = document.createElement('iframe'))
     iframe.title = 'Harbors'
     iframe.sandbox.add('allow-scripts')
     iframe.referrerPolicy = 'no-referrer'
     const nonce = crypto.randomUUID()
     iframe.srcdoc = `<!doctype html><html data-theme="dark"><head>
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'nonce-${nonce}' blob:;style-src 'unsafe-inline';img-src data: blob:;font-src data:;base-uri 'none';form-action 'none'">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none';worker-src 'none';script-src 'nonce-${nonce}' blob:;style-src 'unsafe-inline';img-src data: blob:;font-src data:;base-uri 'none';form-action 'none'">
       <meta name="harbor-access" content="hub"></head><body><div id="root"></div>
-      <script nonce="${nonce}">(${loader.toString()})()</script></body></html>`
+      <script nonce="${nonce}">${BOOT_LOADER}</script></body></html>`
     let loaded = false
     let connected = false
     let sequence = 0
@@ -98,15 +102,21 @@ async function start() {
       if (!connected) channel.close()
     }, 15000)
     iframe.onload = () => {
-      if (loaded || ended) return channel.close()
+      if (loaded || !active()) return channel.close()
       loaded = true
-      iframe.contentWindow!.postMessage({ files: assets.files, negotiated: socket.negotiated }, '*', [port2])
+      iframe.contentWindow!.postMessage(
+        { files: assets.files, negotiated: socket.negotiated, initial: drafts?.initial() },
+        '*',
+        [port2, storage.port2]
+      )
     }
     port1.onmessage = ({ data }) => {
       try {
-        if (ended || data?.seq !== ++sequence || !(data.bytes instanceof Uint8Array)) return channel.close()
+        if (!active() || data?.seq !== ++sequence || !(data.bytes instanceof Uint8Array))
+          return channel.close()
+        if (data.bytes.length > (socket.negotiated?.maxFrameBytes ?? 0)) return channel.close()
         const bytes = data.bytes as Uint8Array
-        if (bytes.length > (socket.negotiated?.maxFrameBytes ?? 0)) return channel.close()
+        if (!(bytes.buffer instanceof ArrayBuffer)) return channel.close()
         const frames = new FrameDecoder().push(bytes)
         if (!frames.ok || frames.value.length !== 1 || frames.value[0]!.payload.length + 5 !== bytes.length)
           return channel.close()
@@ -124,43 +134,40 @@ async function start() {
               capabilities: hello.capabilities.filter((c) => req.params.capabilities.includes(c))
             }
             port1.postMessage(frame(K.CTRL_RPC_RES, { id: req.id, result }))
-            channel.attach((bytes) => port1.postMessage(bytes))
+            channel.attach((bytes) => (active() ? port1.postMessage(bytes) : channel.close()))
             status.textContent =
               'Harbors · ' + assets.version + (assets.saved ? '' : ' · 缓存不可用 / Cache unavailable')
             status.dataset.bytes = String(assets.transferred)
             return
           }
           const method = req.method
-          const disableDirect =
-            method === 'hub.manage' && req.params?.action === 'setDirect' && req.params.enabled === false
+          const decision = bridgePolicy(method, req.params)
           if (
             !connected ||
-            typeof method !== 'string' ||
-            (!Object.hasOwn(RPC_POLICIES, method) &&
-              method !== 'attachment.upload' &&
-              method !== 'attachment.read') ||
-            [
-              'hello',
-              'node.call',
-              'node.manage',
-              'daemon.shutdown',
-              'daemon.autostart',
-              'daemon.plugins'
-            ].includes(method) ||
-            (method === 'hub.manage' && !disableDirect) ||
-            (['agent.approve', 'settings.save'].includes(method) &&
-              !confirm('允许此主机操作？ Allow ' + method + '?'))
+            decision === 'deny' ||
+            (decision === 'confirm' &&
+              !confirm('允许当前主机操作？ Allow on this host?\n' + location.host + '\n' + method))
           ) {
             port1.postMessage(
-              frame(K.CTRL_RPC_RES, { id: req.id, error: { code: 'UNAUTHORIZED', message: 'Use host controls' } })
+              frame(K.CTRL_RPC_RES, {
+                id: req.id,
+                error: { code: 'UNAUTHORIZED', message: 'Use host controls' }
+              })
             )
             return
           }
-        } else if (
-          !connected ||
-          !(f.kind === K.PTY_FLOW || f.kind === K.PTY_WRITE || f.kind === K.PTY_FENCED_WRITE)
-        )
-          return channel.close()
+        } else {
+          const pty =
+            f.kind === K.PTY_FLOW
+              ? decodePtyFlowPayload(f.payload)
+              : f.kind === K.PTY_WRITE
+                ? decodePtyWritePayload(f.payload)
+                : f.kind === K.PTY_FENCED_WRITE
+                  ? decodePtyFencedWritePayload(f.payload)
+                  : undefined
+          if (!connected || !pty?.ok || resourceHost(pty.value.sessionId.trim())) return channel.close()
+        }
+        if (!active()) return channel.close()
         socket.send(bytes)
       } catch {
         channel.close()
@@ -173,6 +180,7 @@ async function start() {
   }
 }
 void start().catch((error) => {
+  if (error?.message === 'access') forgetDrafts()
   retry.hidden = false
   status.textContent = errors[error?.message] ?? '连接失败 · Connection failed'
 })

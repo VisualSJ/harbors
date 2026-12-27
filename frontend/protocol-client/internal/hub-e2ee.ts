@@ -226,6 +226,7 @@ interface StoredIdbIdentityRecord {
 }
 
 export interface SocketLike {
+  authenticatedDeviceId?: string
   readyState: number
   negotiated?: { readonly wireVersion: number; readonly capabilities: readonly string[]; readonly maxFrameBytes: number }
   binaryType?: BinaryType
@@ -1709,6 +1710,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
   }
 
   function bindToSession(session: LiveHubE2eeSession): void {
+    virtualSocket.authenticatedDeviceId = session.deviceId
     virtualSocket.negotiated = {
       wireVersion: session.wireVersion, capabilities: session.effectiveCapabilities, maxFrameBytes: session.maxFrameBytes
     }

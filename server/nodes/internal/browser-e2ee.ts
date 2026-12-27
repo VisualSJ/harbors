@@ -77,6 +77,7 @@ export interface HubDeviceStorePort {
     readonly name: string
     readonly hubId?: string
     readonly hubName: string
+    readonly approvedAtMs?: number
     readonly expiresAtMs?: number
   } | undefined
   touchActiveDevice?(deviceId: string, throttleMs?: number): boolean
@@ -272,7 +273,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     rec: ReturnType<HubDeviceStorePort['authorizePublicKey']>,
     deviceId: string
   ): boolean {
-    if (!rec) return false
+    if (!rec || rec.deviceId !== deviceId || (rec.expiresAtMs !== undefined && rec.expiresAtMs <= now())) return false
     if ((rec as { readonly fullTrust?: boolean }).fullTrust === false) return false
     if (deps.securityAudit?.isDeviceRevoked(deviceId)) return false
     return true
@@ -623,6 +624,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
                 clientKind: 'remote',
                 deviceId: session.deviceId,
                 bootId: deps.bridge.bootId,
+                ...(session.conn.capabilities.includes('host-workbench-v1') ? {
+                  approvedAtMs: currentAuth?.approvedAtMs, expiresAtMs: currentAuth?.expiresAtMs
+                } : {}),
                 ...(session.conn.capabilities.includes('chat-attachments') ? { chatAttachments: true } : {}),
                 serverTimeMs: now()
               }
@@ -721,7 +725,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           }
 
           const response = await deps.bridge.onRpcRequest(session.conn, req)
-          sendReply(response)
+          if (!session.closed && !session.conn.recheckAuthorization?.()) sendReply(response)
           continue
         }
 

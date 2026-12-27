@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { plugin, writeTrustedSingleFilePlugin } from '../tests/e2e/task-fixture.ts'
@@ -33,29 +33,114 @@ try {
   const hub = await createHubServer({ publicMode: true, host: '127.0.0.1', port: 0, staticDir: null })
   cleanup.unshift(() => hub.close())
   assert.match(hub.wsUrl, /^ws:\/\/127\.0\.0\.1:/)
-  const browser = await chromium.launch({
-    channel: 'chrome',
-    args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE *.local']
+  // Playwright's default focus emulation keeps background pages visible and prevents freezing.
+  const chrome = spawn(
+    process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    [
+      '--headless',
+      '--remote-debugging-port=0',
+      '--no-first-run',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--user-data-dir=' + join(root, 'chrome'),
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE *.local',
+      'about:blank'
+    ]
+  )
+  cleanup.unshift(async () => {
+    if (chrome.exitCode !== null || !chrome.pid) return
+    await new Promise((resolve) => {
+      chrome.once('exit', resolve)
+      chrome.kill()
+    })
   })
+  const endpoint = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('Chrome launch timed out')), 10000)
+    chrome.once('error', reject)
+    chrome.stderr.on('data', (data) => {
+      const url = data.toString().match(/ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]+/)
+      if (url) {
+        clearTimeout(timer)
+        resolve(url[0])
+      }
+    })
+  })
+  const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true })
   cleanup.unshift(() => browser.close())
   extract('harbor-bootstrap')
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  const context = browser.contexts()[0]
   const direct = process.argv.includes('--direct')
   if (!direct)
-    await context.addInitScript(() => Object.defineProperty(window, 'RTCPeerConnection', { value: undefined }))
+    await context.addInitScript(() =>
+      Object.defineProperty(window, 'RTCPeerConnection', { value: undefined })
+    )
   const unexpected = []
+  const sensitive = [
+    'fixture goal',
+    'workbench-test',
+    'TEST_PASSED',
+    'unsent-private-fixture',
+    'oneTimeSecret',
+    'BEGIN PRIVATE KEY',
+    'private-test-error',
+    '#pair='
+  ]
+  function inspect(value) {
+    if (sensitive.some((marker) => value.includes(marker))) unexpected.push('plaintext')
+  }
+  // The local gateway and extracted daemons run in this process. Never print matching log content.
+  for (const stream of [process.stdout, process.stderr]) {
+    const write = stream.write.bind(stream)
+    stream.write = (data, ...args) => {
+      if (sensitive.some((marker) => data.includes(marker))) {
+        unexpected.push('process log')
+        return write('[redacted]\n', ...args)
+      }
+      return write(data, ...args)
+    }
+  }
+  const legacy = process.env.LEGACY_FULL
+  async function oldPage(page, base, full) {
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin !== base || url.search || url.hash || !/^\/[A-Za-z0-9._/-]*$/.test(url.pathname)) {
+        unexpected.push('legacy external')
+        return route.abort()
+      }
+      const dir = join(full, 'frontend/dist')
+      if (url.pathname === '/')
+        return route.fulfill({
+          contentType: 'text/html',
+          body: readFileSync(join(dir, 'index.html'), 'utf8').replace(
+            '<head>',
+            '<head><meta name="harbor-access" content="hub">'
+          )
+        })
+      return route.fulfill({ path: join(dir, url.pathname) })
+    })
+    await page.goto(base)
+    await page.locator('.hb-mobile-nav-trigger:visible').first().waitFor()
+    console.log('legacy frontend authenticated')
+  }
   async function launch(name, release, existing, rollback = false, corrupt = false) {
     const stage = mkdtempSync(join(root, 'host-'))
-    execFileSync(process.execPath, [
-      'scripts/pack-release.mjs',
-      '--target',
-      'full',
-      '--version',
-      release,
-      '--out-dir',
+    if (name !== 'Legacy')
+      execFileSync(process.execPath, [
+        'scripts/pack-release.mjs',
+        '--target',
+        'full',
+        '--version',
+        release,
+        '--out-dir',
+        stage
+      ])
+    execFileSync('tar', [
+      '-xzf',
+      name === 'Legacy' ? legacy : join(stage, 'harbors-v' + release + '.tar.gz'),
+      '-C',
       stage
     ])
-    execFileSync('tar', ['-xzf', join(stage, 'harbors-v' + release + '.tar.gz'), '-C', stage])
     const full = join(stage, 'harbors-v' + release)
     if (corrupt) writeFileSync(join(full, 'frontend/dist/workbench/app.js'), 'throw Error("unverified")')
     const connector = full + '/server/dist/nodes/internal/hub-connector.js'
@@ -93,35 +178,56 @@ try {
     const { invite } = existing
       ? { invite: { url: existing.origin } }
       : await call({ action: 'createInvite', hubId: 'official', kind: 'device' })
-    const page = await context.newPage()
+    const page = existing?.reuse || (await context.newPage())
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.bringToFront()
+    page.setDefaultTimeout(10000)
+    page.slowRelay = !!existing && direct
+    page.cutDownload = !!existing?.reuse && !direct
+    page.chunks = 0
     // Test driver multiplexes synthetic calls on the same unprivileged child port.
-    await page.addInitScript(() => {
-      if (window === top) {
-        if (!window.RTCPeerConnection) return
-        window.directBytes = 0
-        const open = RTCPeerConnection.prototype.createDataChannel
-        RTCPeerConnection.prototype.createDataChannel = function (...args) {
-          const channel = open.apply(this, args)
-          channel.addEventListener('message', (e) => {
-            window.directBytes += e.data.byteLength
-            if (window.directBytes > 65536 && !window.cut) {
-              window.cut = true
-              channel.close()
-            }
-          })
-          return channel
+    if (!existing?.reuse)
+      await page.addInitScript(() => {
+        if (window === top) {
+          if (!window.RTCPeerConnection) return
+          window.directBytes = 0
+          const open = RTCPeerConnection.prototype.createDataChannel
+          RTCPeerConnection.prototype.createDataChannel = function (...args) {
+            const channel = open.apply(this, args)
+            channel.addEventListener('message', (e) => {
+              window.directBytes += e.data.byteLength
+              if (window.directBytes > 65536 && !window.cut) {
+                window.cut = true
+                channel.close()
+              }
+            })
+            return channel
+          }
+          return
         }
-        return
-      }
-      let seq = 0
-      const send = MessagePort.prototype.postMessage
-      MessagePort.prototype.postMessage = function (data, ...rest) {
-        if (data?.bytes instanceof Uint8Array && this === window.__harborSession?.port) data.seq = ++seq
-        return send.call(this, data, ...rest)
-      }
-    })
+        let seq = 0
+        const send = MessagePort.prototype.postMessage
+        MessagePort.prototype.postMessage = function (data, ...rest) {
+          if (data?.bytes instanceof Uint8Array && this === window.__harborSession?.port) {
+            if (new TextDecoder().decode(data.bytes).includes('unsent-private-fixture'))
+              throw Error('Draft left composer')
+            data.seq = ++seq
+          }
+          return send.call(this, data, ...rest)
+        }
+      })
     const origin = new URL(invite.url).origin
-    page.on('pageerror', (error) => unexpected.push(error.name))
+    const secret = new URLSearchParams(new URL(invite.url).hash.slice(1)).get('pair')?.split('.').at(-1)
+    if (secret) sensitive.push(secret)
+    page.on('pageerror', (error) => {
+      inspect(error.message)
+      unexpected.push(error.name)
+    })
+    page.on('console', (msg) => inspect(msg.text()))
+    page.on('request', (req) => {
+      inspect(req.url())
+      inspect(JSON.stringify(req.headers()))
+    })
     await page.route('**/*', (route) => {
       const url = route.request().url()
       if (url.includes('#') || url.includes('?') || route.request().headers().referer)
@@ -133,25 +239,33 @@ try {
       unexpected.push(true)
       return route.abort()
     })
-    await page.routeWebSocket('**/*', (client) => {
-      assert.ok(client.url() === origin.replace('https:', 'wss:') + '/ws')
-      const ws = new WebSocket(hub.wsUrl)
-      const secret = new URLSearchParams(new URL(invite.url).hash.slice(1)).get('pair')?.split('.').at(-1)
-      const inspect = (bytes) => {
-        for (const marker of ['fixture goal', 'workbench-test', 'TEST_PASSED', 'app.js', 'oneTimeSecret', secret])
-          if (marker && bytes.includes(marker)) unexpected.push('plaintext')
-      }
-      ws.on('message', (bytes, binary) => {
-        inspect(bytes)
-        setTimeout(() => client.send(binary ? bytes : bytes.toString()), existing && direct ? 70 : 0)
+    if (!existing?.reuse)
+      await page.routeWebSocket('**/*', (client) => {
+        assert.ok(client.url() === origin.replace('https:', 'wss:') + '/ws')
+        const ws = new WebSocket(hub.wsUrl)
+        ws.on('message', (bytes, binary) => {
+          inspect(bytes)
+          if (bytes.includes('app.js')) unexpected.push('asset plaintext')
+          if (page.cutDownload && bytes.length > 98000 && ++page.chunks === 2) {
+            page.cutDownload = false
+            ws.terminate()
+            return
+          }
+          setTimeout(() => client.send(binary ? bytes : bytes.toString()), page.slowRelay ? 70 : 0)
+        })
+        // A WebSocket close follows queued frames, including the host's revocation.
+        ws.on('close', (code) =>
+          setTimeout(
+            () => client.close({ code: code >= 3000 && code < 5000 ? code : 1000 }),
+            page.slowRelay ? 70 : 0
+          )
+        )
+        client.onMessage((data) => {
+          inspect(data)
+          ws.send(data)
+        })
+        client.onClose(() => ws.close())
       })
-      ws.on('close', () => client.close())
-      client.onMessage((data) => {
-        inspect(data)
-        ws.send(data)
-      })
-      client.onClose(() => ws.close())
-    })
     await page.goto(invite.url)
     assert.equal(new URL(page.url()).hash, '')
     if (!existing) {
@@ -183,6 +297,35 @@ try {
       console.log(name, release, 'verified frame, downloaded', bytes)
       return bytes
     }
+    if (name === 'Legacy') {
+      await until(() => page.locator('button').isVisible())
+      assert.match(await page.locator('output').innerText(), /Update host or use LAN/)
+      assert.equal(page.frames().length, 1)
+      console.log('old host rejected by new bootstrap')
+      await oldPage(page, origin, full)
+      return full
+    }
+    if (existing?.reuse && !direct) {
+      await until(() => page.locator('button').isVisible())
+      assert.equal(page.cutDownload, false)
+      assert.equal(page.frames().length, 1)
+      assert.deepEqual(
+        await page.evaluate(async () => {
+          const db = await new Promise((resolve) => {
+            const req = indexedDB.open('harbor-workbench-v1')
+            req.onsuccess = () => resolve(req.result)
+          })
+          const keys = db.transaction('versions').objectStore('versions').getAllKeys()
+          db.close()
+          return new Promise((resolve) => {
+            keys.onsuccess = () => resolve(keys.result.map((k) => JSON.parse(k).version))
+          })
+        }),
+        ['0.1.0-a']
+      )
+      console.log('interrupted upgrade preserved previous cache')
+      await page.reload()
+    }
     if (corrupt) {
       await until(() => page.locator('button').isVisible())
       assert.match(await page.locator('output').innerText(), /Transfer interrupted|Verification failed/)
@@ -203,13 +346,22 @@ try {
       rpc,
       call,
       ready,
-      async stop() {
-        await page.close()
+      async stop(reuse = false) {
+        if (reuse) {
+          await page.goto('about:blank')
+          this.reuse = page
+        } else await page.close()
         await rpc.close()
         await daemon.shutdown()
         stopped = true
       }
     }
+  }
+  if (legacy) {
+    const old = await launch('Legacy', version)
+    const modern = await launch('Modern', '0.1.0-modern')
+    await oldPage(modern.page, modern.origin, old)
+    assert.deepEqual(unexpected, [])
   }
   const a = await launch('A', '0.1.0-a')
   const b = await launch('B', '0.1.0-b')
@@ -255,6 +407,10 @@ try {
       })
     }
     await call('node.call', {}, true)
+    await call('worker.start', { targetHost: 'peer' }, true)
+    await call('agent.sendTurn', { payload: { targetNodeId: 'peer' } }, true)
+    await call('workbench.resource', { manifest: true }, true)
+    await call('unknown.method', { input: 'private-test-error' }, true)
     await call('hub.manage', { action: 'setDirect', enabled: true }, true)
     const bot = await call('bot.create', { name: 'Fixture', agentKind: 'task-fixture' })
     const { sessionId } = await call('bot.createSession', { botId: bot.botId })
@@ -276,13 +432,52 @@ try {
     await call('terminal.control', { sessionId: sid, action: 'take' })
     const body = encoder.encode(sid + "printf '%s_%s' TEST PASSED\n")
     send(17, Uint8Array.from([0, sid.length, ...body]))
-    for (let i = 0; i < 50 && !terminal.includes('TEST_PASSED'); i++) await new Promise((r) => setTimeout(r, 100))
+    for (let i = 0; i < 50 && !terminal.includes('TEST_PASSED'); i++)
+      await new Promise((r) => setTimeout(r, 100))
     if (!terminal.includes('TEST_PASSED')) throw Error('PTY')
     await call('terminal.kill', { sessionId: sid })
   }, workspace.value.workspaceId)
   console.log('bridge denied cross-target and management; chat, attachment and terminal OK')
   await page.reload()
   assert.equal(await ready(), 0)
+  await page.bringToFront()
+  const ui = page.frames()[1]
+  await ui.locator('.hb-mobile-nav-trigger:visible').first().click()
+  await ui.locator('.hb-rail-btn[aria-label="Bots"]:visible').click()
+  const botRow = ui.locator('.hb-resource:has(.hb-bot-row)').filter({ hasText: 'Fixture' }).first()
+  const expand = botRow.locator('.hb-resource__head [aria-expanded]').first()
+  if ((await expand.getAttribute('aria-expanded')) === 'false') await expand.click()
+  await botRow.locator('.hb-session-picker__list .hb-sidebar__item').first().click()
+  const draft = 'unsent-private-fixture'
+  const composer = (frame) => frame.locator('.hb-chat__textarea:visible').first()
+  await composer(ui).fill(draft)
+  await until(() =>
+    page.evaluate((text) => sessionStorage.getItem('harbor.boot.resume.v1')?.includes(text), draft)
+  )
+  async function restored() {
+    const editor = composer(page.frames()[1])
+    await editor.waitFor()
+    assert.equal(await editor.inputValue(), draft)
+    const box = await editor.boundingBox()
+    assert.ok(box.x >= 0 && box.x + box.width <= 390)
+    console.log('narrow composer restored')
+  }
+  await page.reload()
+  assert.equal(await ready(), 0)
+  await restored()
+  const cdp = await context.newCDPSession(page)
+  await b.page.bringToFront()
+  await until(() => page.evaluate(() => document.hidden))
+  await page.evaluate(() => document.addEventListener('freeze', () => sessionStorage.setItem('frozen', '1')))
+  await cdp.send('Page.setWebLifecycleState', { state: 'frozen' })
+  await delay(500)
+  const resumed = page.waitForEvent('load')
+  await cdp.send('Page.setWebLifecycleState', { state: 'active' })
+  await resumed
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('frozen')), '1')
+  await page.bringToFront()
+  assert.equal(await ready(), 0)
+  await restored()
   await page.evaluate(async () => {
     const db = await new Promise((resolve) => {
       const open = indexedDB.open('harbor-workbench-v1')
@@ -303,9 +498,10 @@ try {
   await page.reload()
   const repaired = await ready()
   assert.ok(repaired > 0 && repaired < a.bytes)
-  await a.stop()
+  await a.stop(true)
   const upgraded = await launch('A', '0.1.0-c', a)
 
+  await restored()
   if (direct) {
     const count = await upgraded.page.evaluate(() => window.directBytes)
     console.log('DataChannel bytes before cut', count)
@@ -324,19 +520,80 @@ try {
       return denied && typeof RTCPeerConnection === 'undefined' && window.origin === 'null'
     })
   )
+  assert.ok(
+    await child.evaluate(async () => {
+      const old = document.body
+      let isolated = false
+      try {
+        parent.document.body = old
+      } catch {
+        isolated = true
+      }
+      const image = new Image()
+      const failed = await new Promise((resolve) => {
+        image.onload = () => resolve(false)
+        image.onerror = () => resolve(true)
+        image.src = 'https://external.invalid/test.png'
+      })
+      return isolated && failed && !Object.keys(localStorage).includes('harbor.boot.resume.v1')
+    })
+  )
+  assert.equal(
+    await b.page.evaluate(
+      (text) => sessionStorage.getItem('harbor.boot.resume.v1')?.includes(text) ?? false,
+      draft
+    ),
+    false
+  )
+  assert.equal(
+    await b.page.evaluate(async () => {
+      try {
+        await fetch('https://external.invalid/parent')
+        return false
+      } catch {
+        return true
+      }
+    }),
+    true
+  )
   await child.evaluate(() => {
     window.__harborSession.port.postMessage({ seq: 0 })
   })
   await until(() => b.page.frames().length === 1)
   await b.page.reload()
   assert.equal(await b.ready(), 0)
+  // A frozen tab misses the close notification. Recovery must authorize again before restoring anything.
+  const sleepy = await context.newCDPSession(b.page)
+  await b.page.frames()[1].evaluate(() => localStorage.setItem('harbor.draft.sleep', 'sleep-test'))
+  await until(() =>
+    b.page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1')?.includes('sleep-test'))
+  )
+  await upgraded.page.bringToFront()
+  await until(() => b.page.evaluate(() => document.hidden))
+  await sleepy.send('Page.setWebLifecycleState', { state: 'frozen' })
+  await delay(300)
+  await b.call({ action: 'revokeDevice', deviceId: (await b.call()).devices[0].deviceId })
+  const awake = b.page.waitForEvent('load')
+  await sleepy.send('Page.setWebLifecycleState', { state: 'active' })
+  await awake
+  await until(() => b.page.locator('button').isVisible())
+  assert.equal(b.page.frames().length, 1)
+  assert.match(await b.page.locator('output').innerText(), /Check device authorization/)
+  assert.ok(await b.page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1') === null))
+  console.log('frozen revocation blocked restoration')
   await upgraded.stop()
+  delete a.reuse
   await launch('A', '0.1.0-c', a, false, true)
   const rollback = await launch('A', '0.1.0-a', a, true)
+  await rollback.page.frames()[1].evaluate(() => localStorage.setItem('harbor.draft.revoke', 'test-revoke'))
+  await until(() =>
+    rollback.page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1')?.includes('test-revoke'))
+  )
   const { call } = rollback
   const deviceId = (await call()).devices[0].deviceId
   await call({ action: 'revokeDevice', deviceId })
   await until(() => rollback.page.frames().length === 1)
+  assert.ok(await rollback.page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1') === null))
   await rollback.page.reload()
   await until(() => rollback.page.locator('button').isVisible())
   assert.equal(rollback.page.frames().length, 1)

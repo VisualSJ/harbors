@@ -9,7 +9,12 @@ import {
   validateHelloResult,
   relayHostNodeId
 } from '@harbor/contracts'
-import { createHubE2eeSocket, hubBrowserAccess, resolveHubEndpointConfig, type SocketLike } from './hub-e2ee.js'
+import {
+  createHubE2eeSocket,
+  hubBrowserAccess,
+  resolveHubEndpointConfig,
+  type SocketLike
+} from './hub-e2ee.js'
 
 export const capability = 'host-workbench-v1'
 export function frame(kind: typeof FRAME_KIND.CTRL_RPC_REQ | typeof FRAME_KIND.CTRL_RPC_RES, value: unknown) {
@@ -38,19 +43,20 @@ export async function authenticate(status: HTMLElement) {
   return { id, socket: createHubE2eeSocket() }
 }
 
-export function session(socket: SocketLike, destroyed: () => void) {
+export function session(socket: SocketLike, destroyed: (code?: number) => void) {
   let closed = false
   let serial = 0
   let receive: ((bytes: Uint8Array) => void) | undefined
   let pending: { id: string; finish(value?: unknown): void } | undefined
-  function close() {
+  function close(code?: number) {
     if (closed) return
     closed = true
     pending?.finish()
     socket.close()
-    destroyed()
+    destroyed(code)
   }
-  socket.onclose = socket.onerror = close
+  socket.onclose = (event) => close(event.code)
+  socket.onerror = () => close()
   socket.onmessage = ({ data }) => {
     if (closed) return
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer)
@@ -107,12 +113,21 @@ export function session(socket: SocketLike, destroyed: () => void) {
         compatTag: COMPAT_PROTOCOL_TAG,
         protocolVersion: COMPAT_PROTOCOL_VERSION,
         capabilities
-      })) as { authenticated: boolean; capabilities: string[] }
+      })) as {
+        authenticated: boolean
+        capabilities: string[]
+        approvedAtMs: number
+        expiresAtMs: number
+        deviceId: string
+        bootId: string
+      }
       const checked = validateHelloResult(result, COMPAT_PROTOCOL_VERSION, capabilities)
       if (
         !checked.ok ||
         checked.value.wireVersion !== socket.negotiated?.wireVersion ||
         !result.authenticated ||
+        !socket.authenticatedDeviceId ||
+        result.deviceId !== socket.authenticatedDeviceId ||
         !result.capabilities.includes(capability)
       )
         throw Error('access')
