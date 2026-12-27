@@ -1,6 +1,6 @@
 import type { RequestResults } from '@harbor/contracts'
 import { useEffect, useRef, useState } from 'react'
-import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { foreground, onWake, sharedProtocolClient as client } from '../../protocol-client/index.js'
 
 type Usage = RequestResults['agent.usage']
 type Snapshot = { key: string; data?: Usage; error?: string }
@@ -16,7 +16,10 @@ export function useAgentUsage(host: string, startDay: number, days: number, dayS
     mountedRef.current = true
     let timer: number | undefined
     let controller: AbortController | undefined
+    let running = false
     function load() {
+      if (running || !foreground() || client.getConnectionSnapshot().state !== 'connected') return
+      running = true
       window.clearTimeout(timer)
       const seq = ++seqRef.current
       controller?.abort()
@@ -35,15 +38,24 @@ export function useAgentUsage(host: string, startDay: number, days: number, dayS
         }
         setSnapshot({ key, data: result.value })
         timer = window.setTimeout(load, result.value.backfilling ? 1500 : 60000)
-      }).catch(() => { if (valid()) setSnapshot({ key, error: 'UNAVAILABLE' }) })
+      }).catch(() => { if (valid()) setSnapshot({ key, error: 'UNAVAILABLE' }) }).finally(() => {
+        if (valid()) running = false
+      })
     }
-    const unsubscribe = client.onConnectionState(() => { setSnapshot(undefined); load() })
-    window.addEventListener('focus', load)
+    const unsubscribe = client.onConnectionState(() => {
+      seqRef.current++
+      controller?.abort()
+      window.clearTimeout(timer)
+      running = false
+      setSnapshot(undefined)
+      load()
+    })
+    const stopWake = onWake(load)
     return () => {
       mountedRef.current = false
       seqRef.current++
       unsubscribe()
-      window.removeEventListener('focus', load)
+      stopWake()
       controller?.abort()
       window.clearTimeout(timer)
     }

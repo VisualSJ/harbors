@@ -270,3 +270,169 @@ it.each([
   expect(client.connect).toHaveBeenCalledTimes(count - 1)
   session.dispose()
 })
+
+it.each(['network', 'Access status unavailable (403)'])('bounds status retries: %s', async message => {
+  const { access, session } = fixture()
+  access.mockRejectedValue(Error(message))
+  await vi.advanceTimersByTimeAsync(600000)
+  const expected = message === 'network' ? 6 : 1
+  expect(access).toHaveBeenCalledTimes(expected)
+  await vi.advanceTimersByTimeAsync(1800000)
+  expect(access).toHaveBeenCalledTimes(expected)
+  session.resume()
+  session.resume()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(access).toHaveBeenCalledTimes(expected + 1)
+  session.dispose()
+})
+
+it('merges wake storms, suspends hidden checks, and keeps paused grants inert', async () => {
+  const { session, access, update } = fixture(true)
+  const page = { hidden: true }
+  vi.stubGlobal('document', page)
+  try {
+    access.mockResolvedValue({ state: 'unpaired', ambiguousAdmission: true })
+    await vi.advanceTimersByTimeAsync(600000)
+    expect(access).not.toHaveBeenCalled()
+    page.hidden = false
+    for (let i = 0; i < 10; i++) session.wake()
+    expect(access).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(600000)
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ paused: true }))
+    session.wake()
+    await vi.advanceTimersByTimeAsync(1800000)
+    expect(access).toHaveBeenCalledTimes(6)
+    session.resume()
+    expect(access).toHaveBeenCalledTimes(7)
+  } finally { session.dispose(); vi.unstubAllGlobals() }
+})
+
+it('never starts an access check at the deadline, including late timers', async () => {
+  const { session, access, update } = fixture()
+  access.mockImplementation(() => new Promise((_, reject) => setTimeout(() => reject(Error('offline')), 8000)))
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(access).toHaveBeenCalledTimes(6)
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ paused: true }))
+  session.dispose()
+})
+
+it('does not let a disconnect or wake undo a terminal protocol error', async () => {
+  const { session, access, client, setConnection } = fixture()
+  access.mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(0)
+  Object.assign(client.getConnectionSnapshot(), { versionMismatch: true })
+  setConnection('error')
+  Object.assign(client.getConnectionSnapshot(), { versionMismatch: false })
+  setConnection('disconnected')
+  session.wake()
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(access).toHaveBeenCalledOnce()
+  session.dispose()
+})
+
+it('checks the wall clock again when a scheduled retry runs late', async () => {
+  const { session, access, update } = fixture()
+  access.mockRejectedValue(Error('offline'))
+  await vi.advanceTimersByTimeAsync(0)
+  vi.setSystemTime(Date.now() + 60001)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(access).toHaveBeenCalledOnce()
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ paused: true }))
+  session.dispose()
+})
+
+it('ignores a late approval after an authentication failure or hidden transition', async () => {
+  const { session, access, client, setConnection } = fixture()
+  access.mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(0)
+  session.wake()
+  Object.assign(client.getConnectionSnapshot(), { authFailed: true })
+  setConnection('error')
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(client.connect).toHaveBeenCalledOnce()
+  session.dispose()
+  const next = fixture()
+  next.access.mockResolvedValue({ state: 'authorized' })
+  next.session.wake()
+  vi.stubGlobal('document', { hidden: true })
+  await vi.advanceTimersByTimeAsync(1)
+  vi.unstubAllGlobals()
+  expect(next.client.connect).not.toHaveBeenCalled()
+  next.session.dispose()
+})
+
+it.each(['Target host stopped LAN/Hub access', 'Hub connection closed (4002): incompatible'])(
+  'does not keep dialing a terminal Hub response: %s', async message => {
+    const { session, access, update } = fixture(true)
+    access.mockRejectedValue(Error(message))
+    await vi.advanceTimersByTimeAsync(600000)
+    session.wake()
+    expect(access).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining(
+      message.startsWith('Target') ? { stopped: true } : { versionMismatch: true }
+    ))
+    session.dispose()
+  }
+)
+
+it('keeps five failed short connections in the same incident and resets only after stability', async () => {
+  const { session, access, client, update, setConnection } = fixture()
+  access.mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(0)
+  for (let i = 0; i < 5; i++) {
+    await vi.advanceTimersByTimeAsync(100)
+    setConnection('disconnected')
+    await vi.advanceTimersByTimeAsync(500 * 2 ** i)
+  }
+  setConnection('disconnected')
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ paused: true }))
+  expect(client.connect).toHaveBeenCalledTimes(6)
+  session.resume()
+  await vi.advanceTimersByTimeAsync(3000)
+  setConnection('disconnected')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(client.connect).toHaveBeenCalledTimes(8)
+  session.dispose()
+})
+
+it('cannot wake a previous target or apply its result after switching hosts', async () => {
+  const old = fixture(true)
+  let resolve!: (value: LanAccess) => void
+  old.access.mockReturnValue(new Promise(done => { resolve = done }))
+  await vi.advanceTimersByTimeAsync(0)
+  old.session.dispose()
+  const active = fixture(true)
+  active.access.mockResolvedValue({ state: 'authorized' })
+  resolve({ state: 'authorized' })
+  old.session.wake()
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(old.access).toHaveBeenCalledOnce()
+  expect(old.client.connect).not.toHaveBeenCalled()
+  expect(old.update).not.toHaveBeenCalled()
+  expect(active.client.connect).toHaveBeenCalledOnce()
+  active.session.dispose()
+})
+
+it('rejects queued status and transport timeouts belonging to a previous controller', async () => {
+  const x = fixture()
+  x.access.mockResolvedValue({ state: 'authorized' })
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    x.setConnection('disconnected')
+    const old = timers.mock.lastCall![0] as () => void
+    x.session.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    old()
+    expect(x.access).toHaveBeenCalledTimes(2)
+    x.setConnection('connecting')
+    const stale = timers.mock.lastCall![0] as () => void
+    x.setConnection('connected')
+    stale()
+    expect(x.client.disconnect).not.toHaveBeenCalled()
+    x.session.dispose()
+    stale()
+    expect(x.client.disconnect).toHaveBeenCalledOnce()
+  } finally { timers.mockRestore() }
+})

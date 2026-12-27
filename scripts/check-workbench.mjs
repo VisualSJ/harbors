@@ -251,6 +251,7 @@ try {
     })
     if (!existing?.reuse)
       await page.routeWebSocket('**/*', (client) => {
+        page.dials = (page.dials ?? 0) + 1
         assert.ok(client.url() === origin.replace('https:', 'wss:') + '/ws')
         const ws = new WebSocket(hub.wsUrl)
         page.interrupt = () => client.close({ code: 1012 })
@@ -485,9 +486,12 @@ try {
     assert.ok([d, 'Session:', 'req-1', 'Review fixture'].every((v) => prompts[i].includes(v)))
   console.log('trusted approval and redaction verified')
   console.log('bridge denied cross-target and management; chat, attachment and terminal OK')
+  const hiddenDials = page.dials
   await page.reload()
-  assert.equal(await ready(), 0)
+  assert.ok(await page.evaluate(() => document.hidden))
+  assert.equal(page.dials, hiddenDials)
   await page.bringToFront()
+  assert.equal(await ready(), 0)
   const ui = page.frames()[1]
   await ui.locator('.hb-mobile-nav-trigger:visible').first().click()
   await ui.locator('.hb-rail-btn[aria-label="Bots"]:visible').click()
@@ -600,7 +604,18 @@ try {
   await reconnect
   assert.equal(await ready(), 0)
   await restored()
-  console.log('relay reconnect verified')
+  const attempts = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('harbor.boot.retry'))?.[1])
+  assert.equal(await attempts(), 1)
+  const flap = page.waitForEvent('load')
+  await page.interrupt()
+  await until(() => page.frames().length === 1)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await flap
+  assert.equal(await ready(), 0)
+  await restored()
+  assert.equal(await attempts(), 2)
+  await until(async () => (await attempts()) === undefined)
+  console.log('relay reconnect, short flap and stable reset verified')
   const cdp = await context.newCDPSession(page)
   await b.page.bringToFront()
   await until(() => page.evaluate(() => document.hidden))
@@ -640,7 +655,33 @@ try {
   assert.equal(page.frames().length, 1)
   assert.ok(await page.evaluate(text => sessionStorage.getItem('harbor.boot.resume.v1')?.includes(text), draft))
   assert.match(await page.locator('output').innerText(), /Host or authorization unavailable/)
-  console.log('offline admission quarantined the draft')
+  const before = page.dials
+  const wake = () => page.evaluate(() => {
+    for (let i = 0; i < 10; i++) window.dispatchEvent(new Event('online'))
+  })
+  const retry = page.locator('button').first()
+  for (let i = 1; i <= 5; i++) {
+    const loaded = page.waitForEvent('load')
+    await wake()
+    await loaded
+    await retry.waitFor()
+    assert.equal(page.dials - before, i)
+    assert.equal(page.frames().length, 1)
+  }
+  assert.match(await page.locator('output').innerText(), /Automatic reconnect paused/)
+  await page.getByText(/Later/).click()
+  await wake()
+  await delay(1600)
+  assert.equal(page.dials - before, 5)
+  const manual = page.waitForEvent('load')
+  await retry.evaluate(button => { button.click(); button.click() })
+  await manual
+  await retry.waitFor()
+  assert.equal(page.dials - before, 6)
+  assert.equal(page.frames().length, 1)
+  assert.ok(await page.evaluate(text => sessionStorage.getItem('harbor.boot.resume.v1')?.includes(text), draft))
+  console.log('offline quarantine: 5 automatic dials, 0 after Later, 1 manual')
+  await page.goto('about:blank')
   const upgraded = await launch('A', '0.1.0-c', a)
 
   await restored()
@@ -702,6 +743,7 @@ try {
     window.__harborSession.port.postMessage({ seq: 0 })
   })
   await until(() => b.page.frames().length === 1)
+  await b.page.bringToFront()
   await b.page.reload()
   assert.equal(await b.ready(), 0)
   // A frozen tab misses the close notification. Recovery must authorize again before restoring anything.
@@ -718,6 +760,7 @@ try {
   const awake = b.page.waitForEvent('load')
   await sleepy.send('Page.setWebLifecycleState', { state: 'active' })
   await awake
+  await b.page.bringToFront()
   await until(() => b.page.locator('button').isVisible())
   assert.equal(b.page.frames().length, 1)
   assert.match(await b.page.locator('output').innerText(), /Host or authorization unavailable/)

@@ -127,7 +127,11 @@ export function DeveloperTools(props: Props) {
     const controller = new AbortController()
     const { signal } = controller
     let timer: ReturnType<typeof setTimeout>
+    let reading = false
     async function refresh() {
+      if (reading || signal.aborted || document.hidden || navigator.onLine === false) return
+      clearTimeout(timer)
+      reading = true
       let delay = 850
       try {
         const pos = cursor.current
@@ -151,11 +155,19 @@ export function DeveloperTools(props: Props) {
       } catch {
         if (!signal.aborted) setError(true)
       } finally {
+        reading = false
         if (!signal.aborted) timer = setTimeout(refresh, delay)
       }
     }
     void refresh()
-    return () => { controller.abort(); clearTimeout(timer) }
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('online', refresh)
+      controller.abort()
+      clearTimeout(timer)
+    }
   }, [props.visible, props.connectionKey, paused, connected])
 
   function clear() {

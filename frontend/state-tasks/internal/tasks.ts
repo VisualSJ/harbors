@@ -10,7 +10,7 @@ import {
   type TaskUnmergeRequest,
   type TaskUnmergeResult
 } from '@harbor/contracts'
-import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { foreground, onWake, sharedProtocolClient as client } from '../../protocol-client/index.js'
 
 export type HostedTask = TaskRecord & { host?: string }
 type Feed = { id: string; name: string; offline?: boolean }
@@ -90,7 +90,7 @@ export function useTaskList(
     let pending = false
     let dirty = false
     const trigger = (allowWhenDisabled = false) => {
-      if (disposed || (disabledOnHost.current && !allowWhenDisabled)) return
+      if (!foreground() || disposed || (disabledOnHost.current && !allowWhenDisabled)) return
       if (pending) {
         dirty = true
         return
@@ -107,7 +107,8 @@ export function useTaskList(
       })
     }
     trigger(true)
-    const timer = setInterval(() => trigger(false), 4000)
+    const stopWake = onWake(() => { if (!pending) trigger(true) })
+    const timer = setInterval(() => trigger(false), 120_000)
     const unsubscribe = client.onServerEvent((event) => {
       if (event.kind === 'settings') {
         trigger(true)
@@ -119,6 +120,7 @@ export function useTaskList(
     })
     return () => {
       disposed = true
+      stopWake()
       unsubscribe()
       clearInterval(timer)
       seq.current += 1

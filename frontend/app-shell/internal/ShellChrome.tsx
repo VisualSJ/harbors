@@ -1,9 +1,9 @@
 import { useContext, type ReactNode } from 'react'
-import { RemoteReconnectContext } from '../../state-connection/index.js'
+import { RemotePausedContext, RemoteReconnectContext } from '../../state-connection/index.js'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
-  Banner,
+  Banner, RetryNotice,
   BotIcon,
   CopyButton,
   EmptyState,
@@ -71,6 +71,7 @@ export interface ShellBannersProps {
   readonly remote: boolean
   readonly conn: ConnectionSnapshot
   readonly connectionKey: string
+  readonly paused?: boolean
   readonly showReconnectNotice?: boolean
   readonly syncFailed: boolean
   readonly terminalError: string | null
@@ -85,7 +86,7 @@ export function ShellBanners({
   remote,
   conn,
   connectionKey,
-  showReconnectNotice = false,
+  paused, showReconnectNotice = false,
   syncFailed,
   terminalError,
   bulkFailure,
@@ -96,6 +97,7 @@ export function ShellBanners({
 }: ShellBannersProps) {
   const { t } = useI18n()
   const hasSession = Boolean(connectionKey)
+  const remotePaused = useContext(RemotePausedContext)
   const resumeRemote = useContext(RemoteReconnectContext)
   const triggerReconnect = () => {
     if (remote) return resumeRemote?.()
@@ -159,7 +161,7 @@ export function ShellBanners({
           {t('conn.buildMismatch')}
         </Banner>
       )}
-      {!hasSession && conn.compatError ? (
+      {paused || remotePaused ? <RetryNotice retry={triggerReconnect} /> : !hasSession && conn.compatError ? (
         <Banner
           layout="strip"
           variant="danger"

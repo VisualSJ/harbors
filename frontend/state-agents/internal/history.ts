@@ -8,7 +8,7 @@ import {
   type TraceContext
 } from '@harbor/contracts'
 import {
-  sharedProtocolClient as client, clientTrace, recordClientDiagnostic, type ConnectionSnapshot
+  RetryBudget, foreground, onWake, sharedProtocolClient as client, clientTrace, recordClientDiagnostic, type ConnectionSnapshot
 } from '../../protocol-client/index.js'
 import {
   createEmptyAgentSession, reduceAgentEvent, type AgentApprovalModel, type AgentSessionModel
@@ -111,7 +111,10 @@ class Channel {
   olderFailed = false
   scheduled = false
   retryTimer?: ReturnType<typeof setTimeout>
-  retryAttempts = 0
+  readonly budget = new RetryBudget()
+  paused = false
+  stableAt = Infinity
+  wake?: () => void
 }
 
 function approvalSnapshot(page: AgentHistoryPage, model: AgentSessionModel) {
@@ -156,22 +159,43 @@ export function createAgentHistory(host: Host) {
       clearTimeout(channel.retryTimer)
       channel.retryTimer = undefined
     }
-    if (resetAttempts) channel.retryAttempts = 0
+    channel.wake?.()
+    channel.wake = undefined
+    if (resetAttempts) {
+      channel.budget.reset()
+      channel.paused = false
+    }
   }
 
   function scheduleAutoRetry(channel: Channel) {
-    if (channel.retryTimer !== undefined) return
+    if (channel.paused || channel.retryTimer !== undefined || channel.wake) return
     if (!connection || !channel.retained || channels.get(channel.id) !== channel) return
     if (!channel.active || channel.ready || channel.syncing) return
-    const delayMs = AUTO_RETRY_BASE_MS * 2 ** Math.min(channel.retryAttempts, AUTO_RETRY_MAX_SHIFT)
-    channel.retryAttempts += 1
-    channel.retryTimer = setTimeout(() => {
+    const remaining = channel.budget.remaining()
+    if (!remaining) {
+      channel.paused = true
+      return
+    }
+    const version = channel.version
+    const retry = () => {
+      if (!owns(channel, version) || !channel.retained || channel.ready || channel.syncing || channel.paused) return
       channel.retryTimer = undefined
-      if (!connection || !channel.retained || channels.get(channel.id) !== channel) return
-      if (channel.active && !channel.ready && !channel.syncing) {
-        void sync(channel)
+      if (!foreground()) {
+        channel.wake = onWake(retry)
+        return
       }
-    }, delayMs)
+      if (!channel.budget.take()) {
+        clearAutoRetry(channel)
+        channel.paused = true
+        return
+      }
+      void sync(channel)
+    }
+    const delayMs = AUTO_RETRY_BASE_MS * 2 ** Math.min(channel.budget.attempts, AUTO_RETRY_MAX_SHIFT)
+    const timer = setTimeout(() => {
+      if (channel.retryTimer === timer) retry()
+    }, Math.min(remaining, delayMs))
+    channel.retryTimer = timer
   }
 
   function suspend(channel: Channel, unsubscribe: boolean, preserveApprovals = false) {
@@ -200,9 +224,9 @@ export function createAgentHistory(host: Host) {
     const maxBytes = query.maxBytes ?? resolveHistoryPageMaxBytes(client.getConnectionSnapshot().serverInfo)
     const result = await client.call<AgentHistoryPage>(name,
       { sessionId: channel.id, ...(subscribe ? { paged: true } : {}), ...query, maxBytes },
-      undefined, { parent: trace, signal: channel.controller?.signal, retry: true })
+      undefined, { parent: trace, signal: channel.controller?.signal, retry: false })
     if (!owns(channel, version)) return
-    if (!result.ok) throw new Error(result.error.message)
+    if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
     const page = result.value
     const events = pageEvents(page, channel.id, host.current(channel.id)?.workspaceId)
     if (query.throughSeq !== undefined && page.throughSeq !== query.throughSeq) {
@@ -232,7 +256,13 @@ export function createAgentHistory(host: Host) {
       olderFailed: channel.olderFailed,
       error: error instanceof Error ? error.message : String(error)
     }, model?.approvals.length ? { ...model, approvals: [] } : undefined)
-    if (!older) scheduleAutoRetry(channel)
+    if (!older) {
+      if (Date.now() >= channel.stableAt) channel.budget.reset()
+      channel.stableAt = Infinity
+      const code = (error as { code?: string })?.code
+      channel.paused = code !== 'TIMEOUT' && code !== 'UNAVAILABLE' && code !== 'BACKPRESSURE'
+      scheduleAutoRetry(channel)
+    }
   }
 
   // Only live, contiguous frames after the subscription snapshot can grant a new
@@ -327,7 +357,8 @@ export function createAgentHistory(host: Host) {
             }
           }
           channel.ready = true
-          clearAutoRetry(channel, true)
+          channel.stableAt = Date.now() + 3000
+          clearAutoRetry(channel)
           // Apply a resolution received during the handshake before exposing
           // its approval snapshot, even to synchronous store subscribers.
           if (!refreshPending) model = consumeQueued(channel, model, hasOlder)
@@ -369,7 +400,13 @@ export function createAgentHistory(host: Host) {
         void sync(channel)
       } else if (channel.ready && !channel.syncing) {
         const target = channel.queued.size ? Math.min(...channel.queued.keys()) - 1 : channel.missed
-        if (target > channel.cursor) void sync(channel, target)
+        if (target > channel.cursor) {
+          if (foreground()) void sync(channel, target)
+          else channel.wake ??= onWake(() => {
+            clearAutoRetry(channel)
+            schedule(channel)
+          })
+        }
       } else if (!channel.ready && !channel.syncing) {
         scheduleAutoRetry(channel)
       }
@@ -444,7 +481,7 @@ export function createAgentHistory(host: Host) {
     loadOlder,
     async retryHistory(id: SessionId) {
       const channel = channels.get(id)
-      if (!channel?.active) return
+      if (!channel?.active || channel.syncing) return
       if (channel.olderFailed) await loadOlder(id)
       else {
         clearAutoRetry(channel, true)

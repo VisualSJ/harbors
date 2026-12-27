@@ -1,3 +1,4 @@
+import { foreground, onWake } from './retry.js'
 import {
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
@@ -24,6 +25,9 @@ export function frame(kind: typeof FRAME_KIND.CTRL_RPC_REQ | typeof FRAME_KIND.C
 }
 
 export async function authenticate(status: HTMLElement) {
+  // Only a freshly opened invitation may submit a pairing request. A cached
+  // ticket after a network failure authorizes a status check only.
+  const freshPair = location.hash.includes('pair=')
   const id = relayHostNodeId(location.hostname, OFFICIAL_HUB_NAME)
   const endpoint = resolveHubEndpointConfig()
   if (
@@ -34,12 +38,15 @@ export async function authenticate(status: HTMLElement) {
   )
     throw Error('target')
   let access = await hubBrowserAccess(
-    endpoint.mode === 'pair' ? 'request' : 'status',
+    freshPair && endpoint.mode === 'pair' ? 'request' : 'status',
     'Browser-' + crypto.randomUUID().slice(0, 8)
   )
   while (access.state === 'pending') {
     status.textContent = '请在主机核对短码 · Verify on host  ' + access.code
     await new Promise((resolve) => setTimeout(resolve, 800))
+    if (!foreground()) await new Promise<void>(resolve => {
+      const stop = onWake(() => { stop(); resolve() })
+    })
     access = await hubBrowserAccess('status')
   }
   if (access.state !== 'authorized') {

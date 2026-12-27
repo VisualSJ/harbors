@@ -33,15 +33,30 @@ it('binds origin endpoint and fresh random pairing label', async () => {
   resolve.mockReturnValue({ targetNodeId: id, hubWsUrl: 'bad' })
   await expect(authenticate(status)).rejects.toThrow('target')
   resolve.mockReturnValue({ targetNodeId: id, hubWsUrl: 'wss://' + url.host + '/ws', mode: 'pair' })
+  location.hash = '#pair=fixture'
   vi.useFakeTimers()
   access
     .mockResolvedValueOnce({ state: 'pending', code: '42' })
+    .mockResolvedValueOnce({ state: 'pending', code: '42' })
     .mockResolvedValueOnce({ state: 'authorized' })
+  const doc = Object.assign(new EventTarget(), { hidden: false })
+  vi.stubGlobal('document', doc)
+  vi.stubGlobal('window', new EventTarget())
   const result = authenticate(status)
+  doc.hidden = true
+  await vi.advanceTimersByTimeAsync(8000)
+  expect(access).toHaveBeenCalledOnce()
+  doc.hidden = false
+  doc.dispatchEvent(new Event('visibilitychange'))
   await vi.advanceTimersByTimeAsync(800)
+  expect(access.mock.calls.map(([action]) => action)).toEqual(['request', 'status', 'status'])
   expect(await result).toMatchObject({ id })
   expect(status.textContent).toContain('42')
   expect(access).toHaveBeenCalledWith('request', expect.stringMatching(/^Browser-[a-f0-9]{8}$/))
+  location.hash = ''
+  access.mockResolvedValueOnce({ state: 'authorized' })
+  await authenticate(status)
+  expect(access).toHaveBeenLastCalledWith('status', expect.any(String))
   resolve.mockReturnValue({ ...resolve(), mode: 'status' })
   access.mockResolvedValueOnce({ state: 'unpaired', ambiguousAdmission: true, authFailed: true })
   await expect(authenticate(status)).rejects.toThrow('admission')

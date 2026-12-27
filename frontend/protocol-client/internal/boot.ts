@@ -1,4 +1,5 @@
-import { review, recover, offer } from './boot-controls.js'
+import { foreground, onWake } from './retry.js'
+import { review, recover, resetRecovery, offer } from './boot-controls.js'
 import { bridgePolicy } from './bridge-policy.js'
 import { forgetDrafts, quarantineDrafts, tabDrafts } from './boot-drafts.js'
 import {
@@ -15,9 +16,28 @@ import { download } from './boot-cache.js'
 
 const status = document.querySelector('output')!
 const retry = document.querySelector('button')!
-retry.onclick = () => location.reload()
+let cancelRecovery: ReturnType<typeof recover>
+let navigating = false
+function pause() {
+  status.textContent = '暂时无法连接主机，已暂停自动重连 · Cannot reach host. Automatic reconnect paused.'
+  const later = document.createElement('button')
+  later.textContent = '稍后 / Later'
+  later.onclick = () => {
+    later.remove()
+    status.textContent = '自动重连已暂停 · Reconnect paused'
+  }
+  document.body.append(later)
+}
+function reload(manual = false) {
+  if (navigating) return
+  navigating = true
+  cancelRecovery?.()
+  if (manual) resetRecovery()
+  location.reload()
+}
+retry.onclick = () => reload(true)
 window.addEventListener('hashchange', () => {
-  if (location.hash.includes('pair=')) location.reload()
+  if (location.hash.includes('pair=')) reload(true)
 })
 
 // Only this fixed loader is interpolated into srcdoc. Assets cross the port as bytes.
@@ -38,39 +58,47 @@ async function start() {
   let child: HTMLIFrameElement | undefined
   const { port1, port2 } = new MessageChannel()
   let ended = false
+  let suspended = false
   let timeout: ReturnType<typeof setTimeout> | undefined
   const storage = new MessageChannel()
   let drafts: ReturnType<typeof tabDrafts> | undefined
   let deadline = Infinity
+  let stable: ReturnType<typeof setTimeout> | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
   const channel = session(socket, (code) => {
     clearTimeout(expiry)
     document.querySelector('dialog')?.close()
     storage.port1.close()
-    if (code === 4003 || Date.now() >= deadline) {
+    if (Date.now() >= deadline) code = 4003
+    if (code === 4003) {
       drafts?.stop()
       forgetDrafts()
     }
     ended = true
-    recover(code)
+    clearTimeout(stable)
     clearTimeout(timeout)
     port1.close()
     child?.remove()
     retry.hidden = false
-    status.textContent = '会话已结束 · Session ended'
+    status.textContent = code === 4003 || code === 4006 ? errors.access!
+      : code === 4002 ? errors.legacy! : '会话已结束 · Session ended'
+    cancelRecovery = recover(code, pause, reload)
   })
-  window.addEventListener('pagehide', () => channel.close(), { once: true })
-  document.addEventListener('freeze', () => channel.close(), { once: true })
+  const suspend = () => {
+    if (!ended) suspended = true
+    channel.close()
+  }
+  window.addEventListener('pagehide', suspend, { once: true })
+  document.addEventListener('freeze', suspend, { once: true })
   document.addEventListener(
     'resume',
     () => {
-      channel.close()
-      location.reload()
+      if (suspended) reload()
     },
     { once: true }
   )
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted) location.reload()
+    if (e.persisted && suspended) reload()
   })
   const active = () => !ended && socket.readyState === 1 && Date.now() < deadline
   try {
@@ -149,9 +177,7 @@ async function start() {
             channel.attach((bytes) => (active() ? port1.postMessage(bytes) : channel.close()))
             status.textContent =
               'Harbors · ' + assets.version + (assets.saved ? '' : ' · 缓存不可用 / Cache unavailable')
-            try {
-              sessionStorage.removeItem('harbor.boot.retry')
-            } catch {}
+            stable = setTimeout(resetRecovery, 3000)
             status.dataset.bytes = String(assets.transferred)
             return
           }
@@ -190,14 +216,30 @@ async function start() {
     }
     document.body.append(iframe)
   } catch (error) {
+    // An earlier close owns the outcome, even if hello times out later.
+    if (ended) return
     channel.close()
     throw error
   }
 }
-void start().catch((error) => {
-  if (error?.message === 'Hub WebSocket unavailable') recover(1006)
-  if (['admission', 'offline'].includes(error?.message)) quarantineDrafts()
-  if (error?.message === 'access') forgetDrafts()
-  retry.hidden = false
-  status.textContent = errors[error?.message] ?? '连接失败 · Connection failed'
-})
+function launch() {
+  void start().catch((error) => {
+    const reason = error?.message
+    if (['admission', 'offline'].includes(reason)) quarantineDrafts()
+    if (reason === 'access') forgetDrafts()
+    retry.hidden = false
+    const incompatible = error?.name === 'HubCompatFailureError' || /^Hub connection closed \(4002\)/.test(reason)
+    status.textContent = incompatible ? errors.legacy! : errors[reason] ?? '连接失败 · Connection failed'
+    if (!incompatible && (['admission', 'offline', 'Hub WebSocket unavailable', 'Hub connection timed out'].includes(reason) ||
+        /^Hub connection closed \((1006|1012|1013)\)/.test(reason))) {
+      cancelRecovery = recover(1006, pause, reload)
+    }
+  })
+}
+if (foreground()) launch()
+else {
+  const stop = onWake(() => {
+    stop()
+    launch()
+  })
+}

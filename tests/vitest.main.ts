@@ -6,6 +6,7 @@ import { shared } from '../vitest.config.js'
 
 const sources = [
   ...[
+    'retry',
     'bridge-policy',
     'boot-drafts',
     'boot-cache',

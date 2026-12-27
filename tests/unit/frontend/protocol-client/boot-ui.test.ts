@@ -32,6 +32,7 @@ async function launch(mode = '') {
   const retry = { onclick: vi.fn() }
   const post = vi.fn()
   const iframe = {
+    onclick: vi.fn(),
     onload: vi.fn(),
     remove: vi.fn(),
     sandbox: { add: vi.fn() },
@@ -55,9 +56,9 @@ async function launch(mode = '') {
   )
   vi.stubGlobal('BOOT_LOADER', 'fixed')
   vi.stubGlobal('location', { reload, host: 'host', hash: '#pair=x' })
-  vi.stubGlobal('window', { addEventListener: listen })
+  vi.stubGlobal('window', { addEventListener: listen, removeEventListener: vi.fn() })
   vi.stubGlobal('document', {
-    addEventListener: listen,
+    hidden: mode === "hidden", addEventListener: listen, removeEventListener: vi.fn(),
     querySelector: (s: string) => (s === 'output' ? status : s === 'button' ? retry : null),
     createElement: () => iframe,
     body: { append: vi.fn() }
@@ -68,9 +69,12 @@ async function launch(mode = '') {
   )
   auth.mockResolvedValue({ id: 'host', socket })
   if (mode === 'network') {
-    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: vi.fn() })
+    const values = new Map()
+    vi.stubGlobal('sessionStorage', { getItem: (k: string) => values.get(k), setItem: (k: string, v: string) => values.set(k, v) })
     auth.mockRejectedValueOnce(Error('Hub WebSocket unavailable'))
   }
+  if (mode === 'protocol') auth.mockRejectedValueOnce(Error('Hub connection closed (4002)'))
+  if (mode === 'restart') auth.mockRejectedValueOnce(Error('Hub connection closed (1012)'))
   if (mode === 'admission') auth.mockRejectedValueOnce(Error('admission'))
   if (mode === 'access') auth.mockRejectedValueOnce(Error('access'))
   const close = vi.fn()
@@ -80,7 +84,9 @@ async function launch(mode = '') {
     return {
       close,
       attach,
-      hello: async () => ({
+      hello: async () => mode === 'slow'
+        ? new Promise((_, reject) => setTimeout(() => reject(Error('offline')), 12000))
+        : ({
         capabilities: ['a'],
         deviceId: 'id',
         expiresAtMs: mode === 'expired' ? 1 : mode === 'finite' ? Date.now() + 200 : undefined
@@ -107,11 +113,12 @@ it('tears down on navigation and expires the live shell', async () => {
   x.retry.onclick()
   x.events.hashchange!()
   x.events.pageshow!({ persisted: true })
-  x.events.pageshow!({ persisted: false })
   x.events.pagehide!()
+  x.events.pageshow!({ persisted: true })
+  x.events.pageshow!({ persisted: false })
   x.events.freeze!()
   x.events.resume!()
-  expect(x.reload).toHaveBeenCalledTimes(4)
+  expect(x.reload).toHaveBeenCalledOnce()
   expect(x.iframe.remove).toHaveBeenCalled()
   const y = await launch('finite')
   await vi.advanceTimersByTimeAsync(201)
@@ -218,7 +225,8 @@ it('continues backoff when the relay is still unreachable during authentication'
 it('isolates ambiguous admission until original expiry and clears a definite rejection immediately', async () => {
   const storage = { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() }
   vi.stubGlobal('sessionStorage', storage)
-  storage.getItem.mockReturnValue(JSON.stringify({ entries: [{ until: Date.now() + 5000 }, { until: 0 }] }))
+  const until = Date.now() + 5000
+  storage.getItem.mockImplementation((key: string) => key === 'harbor.boot.retry' ? null : JSON.stringify({ entries: [{ until }, { until: 0 }] }))
   const x = await launch('admission')
   expect(x.post).not.toHaveBeenCalled()
   expect(x.status.textContent).toContain('Host or authorization unavailable')
@@ -231,4 +239,49 @@ it('isolates ambiguous admission until original expiry and clears a definite rej
   expect(storage.removeItem).toHaveBeenCalledTimes(2)
   await launch('access')
   expect(storage.removeItem).toHaveBeenCalledTimes(3)
+})
+
+it('keeps a paused shell inert on resume and merges repeated manual actions', async () => {
+  const x = await launch()
+  x.close(1006)
+  expect(x.status.textContent).toContain('暂停')
+  x.iframe.onclick()
+  expect(x.status.textContent).toContain('Reconnect paused')
+  x.events.freeze!()
+  x.events.resume!()
+  expect(x.reload).not.toHaveBeenCalled()
+  x.retry.onclick()
+  x.retry.onclick()
+  expect(x.reload).toHaveBeenCalledOnce()
+})
+
+it('defers initial authentication until visible', async () => {
+  const x = await launch('hidden')
+  expect(x.ports).toHaveLength(0)
+  Object.assign(document, { hidden: false })
+  x.events.visibilitychange!()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(x.ports).toHaveLength(2)
+})
+
+it('does not let an opening timeout overwrite a confirmed revocation', async () => {
+  const x = await launch('slow')
+  x.close(4003)
+  await vi.advanceTimersByTimeAsync(600000)
+  expect(x.status.textContent).toContain('Check device authorization')
+  expect(x.reload).not.toHaveBeenCalled()
+  expect(x.post).not.toHaveBeenCalled()
+})
+
+it('keeps compatibility and authentication failures distinct from transient closes', async () => {
+  const protocol = await launch('protocol')
+  expect(protocol.status.textContent).toContain('Update host')
+  const failed = await launch()
+  failed.close(4006)
+  expect(failed.status.textContent).toContain('Check device authorization')
+  const old = await launch()
+  old.close(4002)
+  expect(old.status.textContent).toContain('Update host')
+  const restart = await launch('restart')
+  expect(restart.status.textContent).toContain('paused')
 })

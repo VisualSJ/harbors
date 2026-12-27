@@ -431,7 +431,10 @@ describe('AppShell seamless reconnect', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1)
       })
-      expect(connectSpy).toHaveBeenCalledTimes(1)
+      // The wake and its retry exhausted the fifth slot. A short success
+      // cannot start a sixth attempt even after the backoff would have elapsed.
+      expect(connectSpy).toHaveBeenCalledTimes(0)
+      expect(container.querySelector('[data-testid="retry-paused"]')).toBeTruthy()
 
       // Stable connection (>= 3000ms) DOES reset backoff counter back to 1000ms!
       await act(async () => {
@@ -551,5 +554,63 @@ it('routes the remote reconnect button through the active access check and hides
     expect(container.querySelector(selector)).toBeNull()
   } finally {
     act(() => root.unmount())
+  }
+})
+
+it.each(['failure', 'idle', 'hidden', 'offline'])('bounds ten minutes of workbench activity: %s', async mode => {
+  const { emitSnapshot, connectSpy } = setupShellFixture()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const reads = vi.mocked(sharedProtocolClient.call)
+  const hosted = vi.spyOn(sharedProtocolClient, 'callHost').mockResolvedValue(ok([]))
+  const hidden = () => Object.defineProperty(document, 'hidden', { configurable: true, value: mode === 'hidden' })
+  try {
+    act(() => root.render(<AppShell plugins={[taskPlugin]} />))
+    const wsUrl = 'ws://127.0.0.1:4311/ws'
+    await act(async () => {
+      emitSnapshot({ state: 'connected', wsUrl, error: null, serverInfo: { authenticated: true, bootId: BOOT_1 } })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+    const failure = { state: 'error' as const, wsUrl, error: 'offline', serverInfo: null }
+    connectSpy.mockImplementation(async () => {
+      emitSnapshot(failure)
+      return err(createHarborError('UNAVAILABLE', 'offline'))
+    })
+    hidden()
+    if (mode === 'offline') vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    if (mode === 'failure') act(() => emitSnapshot({ ...failure, state: 'disconnected' }))
+    reads.mockClear()
+    hosted.mockClear()
+    connectSpy.mockClear()
+    await act(async () => { await vi.advanceTimersByTimeAsync(600000) })
+    const counts = () => [connectSpy.mock.calls.length, hosted.mock.calls.filter(c => c[1] === 'task.list').length,
+      reads.mock.calls.filter(c => c[0] === 'node.status').length]
+    expect(counts()).toEqual(mode === 'failure' ? [5, 0, 0] : mode === 'idle' ? [0, 5, 5] : [0, 0, 0])
+    if (mode === 'hidden' || mode === 'offline') {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      await act(async () => {
+        for (let i = 0; i < 10; i++) {
+          window.dispatchEvent(new Event('online'))
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+      })
+      expect(counts()).toEqual([0, 1, 1])
+    }
+    if (mode === 'failure') {
+      const paused = document.querySelector('[data-testid="retry-paused"]')!
+      expect(paused).toBeTruthy()
+      act(() => { (paused.querySelector('[data-later]') as HTMLElement).click() })
+      act(() => { for (let i = 0; i < 10; i++) window.dispatchEvent(new Event('online')) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1800000) })
+      expect(counts()).toEqual([5, 0, 0])
+      const button = document.querySelector('[data-testid="retry-paused"] [data-retry]') as HTMLElement
+      await act(async () => { button.click(); button.click() })
+      expect(connectSpy).toHaveBeenCalledTimes(6)
+    }
+  } finally {
+    act(() => root.unmount())
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
   }
 })

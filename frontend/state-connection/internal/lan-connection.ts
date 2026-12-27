@@ -1,7 +1,8 @@
 import { createContext } from 'react'
 import { RPC_METHOD, type LanAccess } from '@harbor/contracts'
-import { isProtocolVersionMismatchError, type HarborProtocolClient, type lanAccess } from '../../protocol-client/index.js'
+import { RetryBudget, foreground, isProtocolVersionMismatchError, type HarborProtocolClient, type lanAccess } from '../../protocol-client/index.js'
 
+export const RemotePausedContext = createContext(false)
 export const RemoteReconnectContext = createContext<(() => void) | null>(null)
 
 type Client = Pick<HarborProtocolClient, 'call' | 'connect' | 'disconnect' | 'getConnectionSnapshot' | 'onConnectionState'> & {
@@ -15,6 +16,7 @@ export interface PairingState {
   readonly error?: string
   readonly versionMismatch?: boolean
   readonly ended?: boolean
+  readonly paused?: boolean
   readonly stopped?: boolean
 }
 
@@ -31,17 +33,31 @@ export function watchLanAccess(
   let checking = false
   let stopped = false
   let revision = 0
+  const budget = new RetryBudget()
+  let paused = false
+  let stable: ReturnType<typeof setTimeout> | undefined
   let retryMs = 500
   let timer: ReturnType<typeof setTimeout> | undefined
   let connectTimer: ReturnType<typeof setTimeout> | undefined
 
   function schedule(delay: number) {
     clearTimeout(timer)
-    timer = setTimeout(() => void check(), delay)
+    const version = revision
+    timer = setTimeout(() => {
+      if (revision === version) void check()
+    }, delay)
+  }
+
+  function pause() {
+    paused = true
+    update({ access: current, failed: true, paused: true })
   }
 
   function retry() {
-    schedule(retryMs)
+    if (paused) return
+    const remaining = budget.remaining()
+    if (!remaining) return pause()
+    schedule(Math.min(remaining, retryMs))
     retryMs = Math.min(15_000, retryMs * 2)
   }
 
@@ -49,6 +65,9 @@ export function watchLanAccess(
     const wasAuthorized = current?.state === 'authorized'
     // The short-lived cookie can expire before the browser receives "expired".
     current = current?.state === 'pending' && next.state === 'unpaired' ? { state: 'expired' } : next
+    paused = next.state !== 'pending'
+    clearTimeout(stable)
+    budget.reset()
     revision++
     checking = false
     retryMs = 500
@@ -62,8 +81,16 @@ export function watchLanAccess(
     if (next.state === 'pending') schedule(1500)
   }
 
-  async function check(name?: string) {
+  async function check(name?: string, manual = false) {
     if (stopped || checking || (name && (current?.state === 'pending' || current?.state === 'authorized'))) return
+    if (manual) {
+      paused = false
+      budget.reset()
+      retryMs = 500
+    } else {
+      if (paused || !foreground()) return
+      if (budget.since >= 0 && !budget.take()) return pause()
+    }
     clearTimeout(timer)
     checking = true
     const version = ++revision
@@ -85,11 +112,12 @@ export function watchLanAccess(
         return
       }
       current = next
+      if (!manual && !foreground()) return
       update({ access: next })
       const snapshot = client.getConnectionSnapshot()
       if (snapshot.state === 'disconnected' || snapshot.state === 'error' ||
           snapshot.state === 'host_offline' || snapshot.state === 'auth_failed') {
-        void client.connect()
+        await client.connect()
       } else if (snapshot.state === 'connected') {
         // A suspended tab can resume with a silently dead WebSocket. Probe it
         // lightly without interrupting healthy terminals or resending work.
@@ -104,13 +132,25 @@ export function watchLanAccess(
       if (revision !== version) return
       // A temporary network loss must keep the mounted Workbench and its drafts.
       const error = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : undefined
-      const versionMismatch = isProtocolVersionMismatchError(error)
+      const versionMismatch = isProtocolVersionMismatchError(error) ||
+        (cause instanceof Error && cause.name === 'HubCompatFailureError') ||
+        error?.startsWith('Hub connection closed (4002)')
+      if (error === 'Target host stopped LAN/Hub access' || /Access status unavailable \((404|410)\)/.test(String(error))) {
+        stopped = true
+        lock({ state: 'unpaired' })
+        update({ stopped: true })
+        return
+      }
       update(
         versionMismatch
           ? { access: current, failed: true, error, versionMismatch: true }
           : { access: current, failed: true }
       )
-      retry()
+      if (versionMismatch) paused = true
+      else if (/Access status unavailable \((401|403)\)|^Hub connection closed \(4003\)/.test(String(error))) {
+        // Transport denial is not a signed revocation. Keep the saved pairing.
+        lock({ state: 'denied' })
+      } else retry()
     } finally {
       if (revision === version) checking = false
     }
@@ -119,26 +159,42 @@ export function watchLanAccess(
   const unsubscribe = client.onConnectionState(snapshot => {
     if (current?.state !== 'authorized') return
     clearTimeout(connectTimer)
+    clearTimeout(stable)
     if (snapshot.lanStopped) {
       stopped = true
       lock({ state: 'unpaired' })
       update({ stopped: true })
     } else if (snapshot.revoked) {
       lock({ state: 'unpaired' })
+    } else if (snapshot.authFailed) {
+      lock({ state: 'denied' })
+    } else if (snapshot.versionMismatch || snapshot.compatError) {
+      paused = true
+      revision++
+      checking = false
+      clearTimeout(timer)
+      update({ access: current, failed: true, versionMismatch: true })
     } else if (snapshot.state === 'connected') {
-      retryMs = 500
+      clearTimeout(timer)
+      stable = setTimeout(() => { budget.reset(); retryMs = 500 }, 3000)
     } else if (snapshot.state === 'disconnected' || snapshot.state === 'error') {
       retry()
     } else {
-      connectTimer = setTimeout(() => client.disconnect(), 20_000)
+      if (snapshot.state === 'host_offline') budget.remaining()
+      connectTimer = setTimeout(() => {
+        if (!stopped && snapshot === client.getConnectionSnapshot()) client.disconnect()
+      }, 20_000)
     }
   })
 
   schedule(0)
   return {
-    request: (name: string) => void check(name.trim()),
-    resume: () => void check(),
+    request: (name: string) => void check(name.trim(), true),
+    resume: () => void check(undefined, true),
+    wake: () => void check(),
     dispose() {
+      stopped = true
+      clearTimeout(stable)
       revision++
       clearTimeout(timer)
       clearTimeout(connectTimer)

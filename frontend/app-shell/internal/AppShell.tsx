@@ -65,6 +65,8 @@ import {
   listStoredHubTargets,
   resolveHubEndpointConfig,
   saveStoredHubTarget,
+  foreground,
+  RetryBudget,
   workbenchGrantKey,
   sharedProtocolClient,
   type ConnectionSnapshot
@@ -134,6 +136,7 @@ const projectScope = (id: string) => 'project:' + id
 export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlugin[] }) {
   const { t, locale } = useI18n()
   const remote = isLanClient()
+  const deferredStart = useRef(false)
   const [conn, setConn] = useState<ConnectionSnapshot>(() =>
     sharedProtocolClient.getConnectionSnapshot()
   )
@@ -525,10 +528,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     // The LAN gate owns connection attempts and checks the device grant before each one.
     const grantKey = remote ? undefined : workbenchGrantKey()
     const renew = (event: StorageEvent) => {
-      if (event.key === grantKey && event.newValue) void sharedProtocolClient.connect()
+      if (event.key !== grantKey || !event.newValue || !sharedProtocolClient.getConnectionSnapshot().needsLaunch) return
+      deferredStart.current = !foreground()
+      if (!deferredStart.current) void sharedProtocolClient.connect()
     }
     if (grantKey) window.addEventListener('storage', renew)
-    if (!remote) void sharedProtocolClient.connect()
+    deferredStart.current = !remote && !foreground()
+    if (!remote && !deferredStart.current) void sharedProtocolClient.connect()
 
     return () => {
       if (grantKey) window.removeEventListener('storage', renew)
@@ -1537,6 +1543,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const localWorkbench = typeof document !== 'undefined' && !!document.querySelector('meta[name="harbor-local"]')
 
   const [autoReconnecting, setAutoReconnecting] = useState(false)
+  const budget = useRef(new RetryBudget())
+  const [paused, setPaused] = useState(false)
+  const pause = () => {
+    lastReconnectTriggerAtRef.current = null
+    setPaused(true)
+    setAutoReconnecting(false)
+  }
   const reconnectAttemptRef = useRef(0)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastReconnectTriggerAtRef = useRef<number | null>(null)
@@ -1557,7 +1570,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [])
 
   const scheduleNextAutoReconnect = useCallback(() => {
-    if (remote || !mountedRef.current) return
+    if (remote || !mountedRef.current || deferredStart.current) return
     const snap = sharedProtocolClient.getConnectionSnapshot()
     if (
       snap.state === 'connected' ||
@@ -1571,17 +1584,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       setAutoReconnecting(false)
       return
     }
+    const remaining = budget.current.remaining()
+    if (!remaining) return pause()
     setAutoReconnecting(true)
-    if (typeof document !== 'undefined' && document.hidden) {
+    if (!foreground()) {
       clearReconnectTimer()
       return
     }
     if (reconnectTimerRef.current !== null || reconnectInFlightRef.current) return
-    const delayMs = computeReconnectBackoffMs(reconnectAttemptRef.current)
-    reconnectTimerRef.current = setTimeout(() => {
+    const delayMs = Math.min(remaining, computeReconnectBackoffMs(reconnectAttemptRef.current))
+    const timer = setTimeout(() => {
+      if (reconnectTimerRef.current !== timer) return
       reconnectTimerRef.current = null
       if (!mountedRef.current || remote) return
-      if (typeof document !== 'undefined' && document.hidden) return
+      if (!foreground()) return
       const current = sharedProtocolClient.getConnectionSnapshot()
       if (
         current.state === 'connected' ||
@@ -1591,8 +1607,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setAutoReconnecting(false)
         return
       }
+      if (!budget.current.take()) return pause()
+      const owner = budget.current
       reconnectInFlightRef.current = true
       void sharedProtocolClient.connect({ reconnecting: true }).then((res) => {
+        if (budget.current !== owner) return
         reconnectInFlightRef.current = false
         if (!mountedRef.current || remote) return
         const after = sharedProtocolClient.getConnectionSnapshot()
@@ -1605,6 +1624,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         scheduleNextAutoReconnect()
       })
     }, delayMs)
+    reconnectTimerRef.current = timer
   }, [remote, clearReconnectTimer])
 
   const triggerImmediateReconnect = useCallback(
@@ -1613,7 +1633,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       const snap = sharedProtocolClient.getConnectionSnapshot()
       if (snap.state === 'connected' || snap.revoked || snap.needsLaunch) return
       if (!sharedProtocolClient.getConfig().token) return
-      if (source === 'wake' && isUnrecoverableConnectionError(snap)) return
+      if (reconnectInFlightRef.current || snap.state === 'connecting' ||
+          snap.state === 'authenticating' || snap.state === 'reconnecting') return
+      if (source === 'wake' && (!foreground() || isUnrecoverableConnectionError(snap))) return
       const now = Date.now()
       if (
         lastReconnectTriggerAtRef.current !== null &&
@@ -1621,28 +1643,35 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       ) {
         return
       }
+      if (source === 'wake') {
+        if (!budget.current.take()) return pause()
+      } else {
+        budget.current.reset()
+        setPaused(false)
+      }
       lastReconnectTriggerAtRef.current = now
       reconnectAttemptRef.current = 0
       clearReconnectTimer()
       if (!isUnrecoverableConnectionError(snap)) {
         setAutoReconnecting(true)
       }
-      if (reconnectInFlightRef.current) return
+      // connect synchronously notifies manual listeners, invalidating the old owner.
+      const attempt = sharedProtocolClient.connect({ reconnecting: true, manual: source === 'manual' })
+      const owner = budget.current
       reconnectInFlightRef.current = true
-      void sharedProtocolClient
-        .connect({ reconnecting: true, manual: source === 'manual' })
-        .then((res) => {
-          reconnectInFlightRef.current = false
-          if (!mountedRef.current || remote) return
-          const after = sharedProtocolClient.getConnectionSnapshot()
-          if (res.ok || after.state === 'connected') return
-          if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(after)) {
-            setAutoReconnecting(false)
-            return
-          }
-          reconnectAttemptRef.current = 1
-          scheduleNextAutoReconnect()
-        })
+      void attempt.then((res) => {
+        if (owner !== budget.current) return
+        reconnectInFlightRef.current = false
+        if (!mountedRef.current || remote) return
+        const after = sharedProtocolClient.getConnectionSnapshot()
+        if (res.ok || after.state === 'connected') return
+        if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(after)) {
+          setAutoReconnecting(false)
+          return
+        }
+        reconnectAttemptRef.current = 1
+        scheduleNextAutoReconnect()
+      })
     },
     [remote, clearReconnectTimer, scheduleNextAutoReconnect]
   )
@@ -1650,15 +1679,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   useEffect(() => {
     if (remote) return
     if (conn.state === 'connected') {
+      setPaused(false)
       clearReconnectTimer()
       setAutoReconnecting(false)
       lastReconnectTriggerAtRef.current = null
       const stableTimer = setTimeout(() => {
+        budget.current.reset()
         reconnectAttemptRef.current = 0
       }, RECONNECT_STABLE_RESET_MS)
       return () => clearTimeout(stableTimer)
     }
     if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(conn)) {
+      setPaused(false)
       clearReconnectTimer()
       setAutoReconnecting(false)
       return
@@ -1688,6 +1720,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   useEffect(() => {
     if (remote) return
     return sharedProtocolClient.onManualConnect(() => {
+      deferredStart.current = false
+      lastReconnectTriggerAtRef.current = Date.now()
+      budget.current = new RetryBudget()
+      reconnectInFlightRef.current = false
+      setPaused(false)
       reconnectAttemptRef.current = 0
       clearReconnectTimer()
     })
@@ -1699,11 +1736,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     if (remote) return
     let probing = false
     const wake = () => {
-      if (document.hidden) {
+      if (!foreground()) {
         clearReconnectTimer()
         return
       }
       const snap = sharedProtocolClient.getConnectionSnapshot()
+      if (deferredStart.current) {
+        deferredStart.current = false
+        void sharedProtocolClient.connect()
+        return
+      }
       if (snap.needsLaunch || !sharedProtocolClient.getConfig().token) return
       if (snap.state !== 'connected') {
         if (!isUnrecoverableConnectionError(snap)) {
@@ -1722,9 +1764,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
     document.addEventListener('visibilitychange', wake)
     window.addEventListener('online', wake)
+    window.addEventListener('offline', wake)
     return () => {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', wake)
+      window.removeEventListener('offline', wake)
     }
   }, [remote, clearReconnectTimer, triggerImmediateReconnect])
 
@@ -2125,6 +2169,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           remote={remote}
           conn={effectiveConn}
           connectionKey={connectionKey}
+          paused={paused}
           showReconnectNotice={showReconnectNotice}
           syncFailed={syncFailed}
           terminalError={terminalError}

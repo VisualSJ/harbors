@@ -1,3 +1,4 @@
+import { RetryBudget, foreground, onWake } from './retry.js'
 import type { AgentHistoryPage } from '@harbor/contracts'
 
 export async function review(
@@ -77,17 +78,48 @@ export async function review(
   }
 }
 
-export function recover(code: number | undefined) {
-  if (![1006, 1012, 1013].includes(Number(code))) return
+const retryKey = 'harbor.boot.retry'
+
+export function resetRecovery() {
+  try { sessionStorage.removeItem(retryKey) } catch {}
+}
+
+export function recover(code: number | undefined, pause: () => void = () => {}, reload = () => location.reload()) {
+  if (![1006, 1012, 1013, 4005].includes(Number(code))) return
+  let budget: RetryBudget
   try {
-    const key = 'harbor.boot.retry'
-    const n = Number(sessionStorage.getItem(key))
-    if (!(n >= 0 && n < 5)) return
-    sessionStorage.setItem(key, String(n + 1))
-    const retry = () => location.reload()
-    window.addEventListener('online', retry, { once: true })
-    setTimeout(retry, 1500 * 2 ** n)
-  } catch {}
+    const raw = sessionStorage.getItem(retryKey)
+    const [since, count] = raw ? JSON.parse(raw) : [Date.now(), 0]
+    if (!Number.isSafeInteger(since) || since < 0 || since > Date.now() ||
+        !Number.isSafeInteger(count) || count < 0) throw Error('retry')
+    budget = new RetryBudget(since, count)
+  } catch { pause(); return }
+  const remaining = budget.remaining()
+  if (!remaining) { pause(); return }
+  let done = false
+  const cancel = () => {
+    done = true
+    clearTimeout(timer)
+    unlisten()
+  }
+  const retry = () => {
+    if (done) return
+    if (!foreground() && budget.remaining()) {
+      timer = setTimeout(retry, budget.remaining())
+      return
+    }
+    cancel()
+    if (!budget.take()) return pause()
+    const next = JSON.stringify([budget.since, budget.attempts])
+    try {
+      sessionStorage.setItem(retryKey, next)
+      if (sessionStorage.getItem(retryKey) !== next) throw Error('storage')
+    } catch { return pause() }
+    reload()
+  }
+  const unlisten = onWake(retry)
+  let timer = setTimeout(retry, Math.min(remaining, 1500 * 2 ** budget.attempts))
+  return cancel
 }
 
 export function offer(data: unknown, active: () => boolean) {

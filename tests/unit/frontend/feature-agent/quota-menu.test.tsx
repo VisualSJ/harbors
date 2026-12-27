@@ -217,6 +217,8 @@ describe('Agents page, quota windows and rail entry', () => {
   })
 
   it('shows catalog entries without quota and avoids local data on an offline peer', async () => {
+    const snapshot = { ...sharedProtocolClient.getConnectionSnapshot(), state: 'connected' as const }
+    const connection = vi.spyOn(sharedProtocolClient, 'getConnectionSnapshot').mockReturnValue(snapshot)
     const load = vi.spyOn(useAgentsStore.getState(), 'loadQuotas').mockResolvedValue(undefined)
     vi.spyOn(useAgentsStore.getState(), 'loadPlugins').mockResolvedValue(undefined)
     const usage = vi.spyOn(sharedProtocolClient, 'call').mockImplementation(async method => method === 'agent.usage'
@@ -245,6 +247,17 @@ describe('Agents page, quota windows and rail entry', () => {
     expect(document.querySelector('.hb-agent-preview h2')?.textContent).toBe('本机')
     expect(document.querySelectorAll('button.hb-usage__day')).toHaveLength(365)
     expect(usage).toHaveBeenCalledWith('agent.usage', expect.objectContaining({ days: 365 }), undefined, expect.anything())
+    const reads = () => usage.mock.calls.filter(([method]) => method === 'agent.usage').length
+    const initial = reads()
+    connection.mockReturnValue({ ...snapshot, state: 'disconnected' })
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(reads()).toEqual(initial)
+    connection.mockReturnValue(snapshot)
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(reads()).toEqual(initial + 1)
     expect(document.querySelector('.hb-usage__stats strong')?.textContent).toBe('221')
     expect(document.querySelectorAll('.hb-usage__stats strong')[1]?.textContent).toBe('17')
     await act(async () => document.querySelector<HTMLElement>('.hb-usage__agents v-button')!.click())
