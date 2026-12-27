@@ -132,6 +132,8 @@ export function directDescription(sdp: string, offer: boolean, token?: string, f
 
 const CHUNK = 12 * 1024
 const WINDOW = 1024 * 1024
+const ACK_TIMEOUT = 1800
+const MAX_RELAY_LEAD = 8
 const TTL = 15000
 // A proposal is dated by the host. Do not require the clocks at the two ends
 // to agree to within one hop of latency. Replies still echo the exact deadline.
@@ -157,6 +159,7 @@ export function createDirectPath(options: {
   const pending = new Map<number, Uint8Array>()
   let bytes = 0
   let lastDirect = 0
+  let firstFrame = true
   let peer: DirectPeer | undefined
   let pipe: DirectPipe | undefined
   let token = ''
@@ -196,7 +199,7 @@ export function createDirectPath(options: {
   }
   function arm() {
     clearTimeout(watchdog)
-    watchdog = pending.size ? setTimeout(() => stop(), 1800) : undefined
+    watchdog = pending.size ? setTimeout(() => stop(), ACK_TIMEOUT) : undefined
   }
   function message(buf: Uint8Array) {
     if (!pipe || buf.length < 8 || buf.length > CHUNK + 8) return stop()
@@ -210,26 +213,36 @@ export function createDirectPath(options: {
       arm()
       return
     }
+    const ahead = seq - (channel.lastReceivedSeq() + 1)
     if (
       size < 16 ||
       size > WINDOW ||
       !fitsRelayFrame(size - 16, channel.channelId, seq, options.maxBytes, true) ||
-      seq !== channel.lastReceivedSeq() + 1 ||
+      ahead < 0 ||
+      ahead > (firstFrame ? MAX_RELAY_LEAD : 0) ||
       buf.length === 8
     )
       return stop()
-    partial ??= { seq, data: new Uint8Array(size), offset: 0 }
+    // The first direct frame may beat the tail of the ordered Relay stream.
+    // Reuse the single, bounded assembly buffer. Never reset this deadline.
+    if (!partial) {
+      if (ahead) timeout = setTimeout(() => stop(), ACK_TIMEOUT)
+      partial = { seq, data: new Uint8Array(size), offset: 0 }
+    }
     if (partial.seq !== seq || partial.data.length !== size || partial.offset + buf.length - 8 > size)
       return stop()
     partial.data.set(buf.subarray(8), partial.offset)
     partial.offset += buf.length - 8
-    if (partial.offset !== size) return
-    const packet = partial
+    if (partial.offset === size && !ahead) deliver(partial)
+  }
+  function deliver(packet: Packet) {
+    clearTimeout(timeout)
     partial = undefined
+    firstFrame = false
     if (!options.allowed() || !options.receive(packet)) return stop()
-    lastDirect = seq
+    lastDirect = packet.seq
     const ack = new Uint8Array(8)
-    new DataView(ack.buffer).setUint32(0, seq)
+    new DataView(ack.buffer).setUint32(0, packet.seq)
     pipe?.send(ack)
   }
   function fitsSignal(bytes: number) {
@@ -266,6 +279,7 @@ export function createDirectPath(options: {
         open(p) {
           if (token !== id || !options.allowed() || !answered || Date.now() >= localDeadline) return fail()
           clearTimeout(timeout)
+          firstFrame = true
           pipe = p
         },
         message(b) {
@@ -314,6 +328,18 @@ export function createDirectPath(options: {
       return !!pipe
     },
     control(raw: Uint8Array) {
+      // Called immediately after authenticated Relay open, before dispatch.
+      // Let the caller deliver that frame first. Cancellation clears partial.
+      const held = partial
+      if (held && held.offset === held.data.length && held.seq === channel.lastReceivedSeq() + 1) {
+        queueMicrotask(() => {
+          try {
+            if (partial === held) deliver(held)
+          } catch {
+            stop()
+          }
+        })
+      }
       if (raw[0] !== 255) return false
       if (raw.length > 4096 || !options.allowed()) return true
       try {

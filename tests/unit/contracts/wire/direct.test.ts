@@ -627,3 +627,111 @@ it('changes attempts only after readiness, without letting superseded events end
   x.client.stop(false)
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it('keeps the first direct frame behind an in-flight Relay notification until it is delivered', async () => {
+  vi.useFakeTimers()
+  for (const halfway of [true, false]) {
+    const x = pair()
+    await x.connect()
+    const notice = x.channels[0]!.sealBytes(Uint8Array.of(7))
+    x.send(8, 131156)
+    const chunks = x.chunks.splice(0)
+    const n = halfway ? 1 : chunks.length
+    for (const frame of chunks.splice(0, n)) x.events[1]!.message(frame)
+    expect(x.client.active).toBe(true)
+    expect(x.delivered).toEqual([])
+    expect(x.chunks).toHaveLength(0)
+    expect(x.receive(1, notice)).toBe(true)
+    expect(x.delivered).toEqual([7])
+    for (const frame of chunks) x.events[1]!.message(frame)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(x.delivered).toEqual([7, 8])
+    expect(x.chunks).toHaveLength(1)
+    x.events[0]!.message(x.chunks.shift()!)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(x.client.active && x.host.active).toBe(true)
+    expect(x.relay).toHaveLength(0)
+    x.host.stop(false)
+    x.client.stop(false)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+})
+
+it('expires an incomplete handoff without acknowledging it and accepts the original Relay replay', async () => {
+  vi.useFakeTimers()
+  const x = pair()
+  await x.connect()
+  const first = x.channels[0]!.sealBytes(Uint8Array.of(1))
+  x.send(2, 50000)
+  x.events[1]!.message(x.chunks.shift()!)
+  await vi.advanceTimersByTimeAsync(1700)
+  x.events[1]!.message(x.chunks.shift()!)
+  expect(x.client.active).toBe(true)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(x.client.active || x.host.active).toBe(false)
+  expect(x.delivered).toEqual([])
+  expect(x.relay).toHaveLength(1)
+  expect(x.receive(1, first)).toBe(true)
+  expect(x.receive(1, x.relay[0]!)).toBe(true)
+  expect(x.delivered).toEqual([1, 2])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('rechecks authority, cancellation and integrity before releasing a held frame', async () => {
+  vi.useFakeTimers()
+  for (const failure of ['cancel', 'revoked', 'corrupt', 'closed-ack', 'overflow']) {
+    const x = pair()
+    await x.connect()
+    const first = x.channels[0]!.sealBytes(Uint8Array.of(1))
+    if (failure === 'closed-ack')
+      x.events[1]!.open({
+        send() {
+          throw Error('closed')
+        },
+        buffered: () => 0
+      })
+    x.send(2)
+    const frame = x.chunks.shift()!
+    if (failure === 'corrupt') frame[8] = frame[8]! ^ 1
+    x.events[1]!.message(frame)
+    expect(x.client.active).toBe(true)
+    if (failure === 'overflow') {
+      x.send(3)
+      x.events[1]!.message(x.chunks.shift()!)
+    }
+    expect(x.receive(1, first)).toBe(true)
+    if (failure === 'cancel') x.client.stop(false)
+    if (failure === 'revoked') x.deny()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(x.client.active).toBe(false)
+    expect(x.delivered).toEqual(failure === 'closed-ack' ? [1, 2] : [1])
+    expect(x.chunks).toEqual([])
+    x.host.stop(false)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+})
+
+it('only tolerates a bounded initial lead and rejects gaps once direct delivery has begun', async () => {
+  vi.useFakeTimers()
+  for (const count of [8, 9]) {
+    const x = pair()
+    await x.connect()
+    const before = Array.from({ length: count }, () => x.channels[0]!.sealBytes(Uint8Array.of(3)))
+    x.send(4)
+    x.events[1]!.message(x.chunks.shift()!)
+    expect(x.client.active).toBe(count === 8)
+    if (count === 8) {
+      for (const frame of before) expect(x.receive(1, frame)).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(x.delivered).toEqual([...Array(8).fill(3), 4])
+      x.events[0]!.message(x.chunks.shift()!)
+      x.channels[0]!.sealBytes(Uint8Array.of(5))
+      x.send(6)
+      x.events[1]!.message(x.chunks.shift()!)
+      expect(x.client.active).toBe(false)
+      expect(x.delivered).toHaveLength(9)
+    }
+    x.host.stop(false)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+})
