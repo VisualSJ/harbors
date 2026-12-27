@@ -134,3 +134,9 @@ node scripts/verify-release-integrity.mjs \
 5. 回滚主机时重新认证并校验旧清单。网关和引导分别回滚到已验证归档，必要时由发布人员显式恢复原 Hub 静态入口。不得在浏览器校验失败后自动加载旧代码。
 
 混版回归可在独立临时目录解出 `git archive e5630e0f`，在该目录执行 `pnpm install --frozen-lockfile --offline && pnpm build:full && pnpm pack:full`，将生成的完整归档绝对路径作为 `LEGACY_FULL` 传给当前仓库的 `node scripts/check-workbench.mjs`。只使用可信本地构建。新引导应提示升级旧主机。测试随后显式加载旧入口，检查旧前端连接旧主机和新主机。脚本使用临时 Chrome 用户目录及本机 CDP，须使用支持 noDefaults 的 playwright-core，非默认安装路径可设置 CHROME_PATH。不要指定个人配置目录。独立网关可在另一份干净源码解包目录安装依赖后直接执行 `pnpm release:gateway`，核对没有生成 frontend/dist。
+
+### 独立引导归档验收
+
+在干净输出目录运行 `pnpm release:bootstrap` 后运行 `pnpm verify:bootstrap`。与网关顺序发布时，每次构建后再次验证。检查器要求引导包及目录内每份 tar.gz 都有唯一匹配的 SHA256SUMS 记录。主机或网关重新打包时发现引导归档和原记录不一致将失败。
+
+发布前从独立可信的签发记录取得本次引导归档的 SHA-256，设置环境变量 `HARBOR_BOOTSTRAP_SHA256` 后运行同一验证命令。未提供该变量时只能检查文件一致性。没有可信摘要或正式发布授权应停止切换。不要从同一下载目录提取信任依据，也不要用重新生成摘要的方式修复来源不明的归档。
