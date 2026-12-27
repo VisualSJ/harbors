@@ -1649,6 +1649,35 @@
   background: var(--danger-bg-hover);
 }
 
+/* The arrow and disclosure share one pill but keep separate hit targets. */
+.hb-chat__send-action {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.hb-chat__send-action[data-split] .hb-chat__primary-btn {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.hb-chat__send-options {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--bg-panel);
+  border-radius: 0;
+  border-start-end-radius: var(--radius-pill);
+  border-end-end-radius: var(--radius-pill);
+  color: var(--bg-panel);
+  background: var(--text-primary);
+  cursor: pointer;
+}
+
+.hb-chat__send-options:hover { background: var(--text-secondary); }
+
 /* Animations */
 @keyframes hb-wb-spin {
   to {

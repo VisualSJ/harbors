@@ -13,7 +13,9 @@ import {
   Badge,
   Banner,
   BotIcon,
+  ChevronDownIcon,
   CloseIcon,
+  DropdownMenu,
   BoxIcon,
   BrainIcon,
   PaperclipIcon,
@@ -986,11 +988,58 @@ export function ComposerDock({
     </v-button>
   ) : null
 
+  const hasContent = Boolean(draft.trim() || drafts.length || quotes.length)
+  const offerStop = canInterrupt && (running || !canSend)
+  const showSend = (canSend && !enqueue) || (canQueue && hasContent)
+  const splitSend = showSend && offerStop && canQueue
+  const stopDisabled = busy || Boolean(queue?.busy)
+  const primaryAction = showSend ? (
+    <div className="hb-chat__send-action" data-split={splitSend || undefined}>
+      <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+        aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+        className="hb-chat__primary-btn hb-chat__primary-btn--send"
+        disabled={!canSubmit} onClick={() => submit()}>
+        <ArrowUpIcon />
+      </v-button>
+      {splitSend && (
+        <DropdownMenu side="top" trigger={
+          <v-button type="button" className="hb-chat__send-options"
+            title={t('chat.sendOptions')} aria-label={t('chat.sendOptions')}>
+            <ChevronDownIcon size={14} aria-hidden />
+          </v-button>
+        } items={[
+          ...(canInsert && !canSubmitSideCommand ? [{
+            id: 'insert', label: t('chat.insert'), description: t('chat.insertHint'),
+            disabled: !canSubmit || Boolean(queue?.busy), onSelect: () => submit(true)
+          }] : []),
+          { id: 'stop', label: t('chat.stop'), danger: true, disabled: stopDisabled, onSelect: onStop }
+        ]} />
+      )}
+    </div>
+  ) : offerStop ? (
+    <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
+      className="hb-chat__primary-btn hb-chat__primary-btn--stop"
+      disabled={stopDisabled} onClick={onStop}>
+      <StopSquareIcon />
+    </v-button>
+  ) : null
+
   return (
     <div
       className="hb-chat__dock"
+      onMouseDownCapture={event => {
+        // Safari can blur the editor without focusing the pressed queue button.
+        if (event.button === 0 && cardRef.current?.contains(document.activeElement) &&
+          (event.target as Element).closest('.hb-turn-queue v-button')) event.preventDefault()
+      }}
+      onBlurCapture={event => {
+        const next = event.relatedTarget as Node | null
+        if (next && event.currentTarget.contains(next)) return
+        if (!anyOverlayOpen) setComposerFocused(false)
+      }}
       onKeyDown={(event) => {
         if (!visible || !focused || event.defaultPrevented || isImeComposing(event)) return
+        if ((event.target as Element).closest('.hb-chat__send-action [role="menu"]')) return
         if (event.key === 'Escape' && handleEscapeLayer()) {
           event.preventDefault()
           event.stopPropagation()
@@ -1178,12 +1227,6 @@ export function ComposerDock({
           onFocusCapture={() => {
             if (!minimalSideChat) setComposerFocused(true)
           }}
-          onBlurCapture={(event) => {
-            const next = event.relatedTarget as Node | null
-            if (next && event.currentTarget.contains(next)) return
-            if (openSelectIds.size > 0 || configOpen) return
-            setComposerFocused(false)
-          }}
           onClick={(event) => {
             if (minimalSideChat || isComposerExpanded) return
             const target = event.target as Element | null
@@ -1318,21 +1361,7 @@ export function ComposerDock({
                     {compactModeLabel}
                   </v-button>
                 ) : null}
-                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0 || quotes.length > 0))) && (
-                  <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                    aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                    className="hb-chat__primary-btn hb-chat__primary-btn--send"
-                    disabled={!canSubmit} onClick={() => submit()}>
-                    <ArrowUpIcon />
-                  </v-button>
-                )}
-                {canInterrupt && !canSend && (
-                  <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
-                    className="hb-chat__primary-btn hb-chat__primary-btn--stop"
-                    disabled={busy || queue?.busy} onClick={onStop}>
-                    <StopSquareIcon />
-                  </v-button>
-                )}
+                {primaryAction}
               </div>
             ) : null}
           </div>
@@ -1445,24 +1474,7 @@ export function ComposerDock({
 
             {isComposerExpanded ? (
               <div className="hb-chat__composer-actions">
-                {canInsert && (!!draft.trim() || drafts.length > 0 || quotes.length > 0) &&
-                  <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={!canSubmit || Boolean(queue?.busy)} title={t('chat.insertHint')}
-                    onClick={() => submit(true)}>{t('chat.insert')}</v-button>}
-                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0 || quotes.length > 0))) && (
-                  <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                    aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                    className="hb-chat__primary-btn hb-chat__primary-btn--send"
-                    disabled={!canSubmit} onClick={() => submit()}>
-                    <ArrowUpIcon />
-                  </v-button>
-                )}
-                {canInterrupt && !canSend && (
-                  <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
-                    className="hb-chat__primary-btn hb-chat__primary-btn--stop"
-                    disabled={busy || queue?.busy} onClick={onStop}>
-                    <StopSquareIcon />
-                  </v-button>
-                )}
+                {primaryAction}
               </div>
             ) : null}
           </div>

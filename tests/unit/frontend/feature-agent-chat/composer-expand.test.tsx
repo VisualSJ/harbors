@@ -199,3 +199,30 @@ it('keeps the model inline and moves other controls into settings as the footer 
   expect(footer.querySelectorAll('v-select')).toHaveLength(2)
   expect(footer.querySelector('.hb-chat__config-trigger-wrap')).toBeNull()
 })
+
+it('keeps the queue still on the first press and offers one primary action per draft state', () => {
+  const update = vi.fn()
+  const props = makeProps({
+    running: true, enqueue: true, canSend: false, canInterrupt: true,
+    queue: {
+      queue: { version: 1, turn: 1, items: [{ id: 'q', content: 'queued', attachments: [] }] },
+      update, applySnapshot: vi.fn(), busy: false, error: '', dismiss: vi.fn()
+    }
+  })
+  act(() => root.render(<ComposerDock {...props} />))
+  act(() => document.querySelector('textarea')!.focus())
+  const insert = document.querySelector<HTMLElement>('.hb-queue-line .hb-queue-text + v-button')!
+  const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+  act(() => { insert.dispatchEvent(press) })
+  expect(press.defaultPrevented).toBe(true)
+  expect(document.querySelector('.hb-chat__composer-card--expanded')).not.toBeNull()
+  act(() => insert.click())
+  expect(update).toHaveBeenCalledExactlyOnceWith('insert', { id: 'q' })
+  expect(document.querySelector('.hb-chat__primary-btn--stop')).not.toBeNull()
+  act(() => root.render(<ComposerDock {...props} draft="next" />))
+  expect(document.querySelectorAll('.hb-chat__primary-btn')).toHaveLength(1)
+  expect(document.querySelector('.hb-chat__send-options')).not.toBeNull()
+  act(() => document.querySelector<HTMLElement>('.hb-chat__primary-btn--send')!.click())
+  expect(props.onSubmit).toHaveBeenCalledWith('next', [], false)
+  expect(props.onStop).not.toHaveBeenCalled()
+})
