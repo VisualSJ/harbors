@@ -27,6 +27,10 @@ it('distinguishes live decisions and rejects substituted, stale, cancelled and m
   p.decision = 'deny'
   expect(await run()).toBe(true)
   expect(confirm.mock.calls.flat().join()).toContain('DENY')
+  const swapped = structuredClone(pending)
+  swapped.pendingApprovals[0]!.event.action = 'delete'
+  get.mockResolvedValueOnce(pending).mockResolvedValueOnce(swapped)
+  expect(await run()).toBe(false)
   get.mockResolvedValueOnce(pending).mockResolvedValueOnce({ sessionId: 's' })
   expect(await run()).toBe(false)
   get.mockResolvedValueOnce({ sessionId: 'other' })
@@ -35,8 +39,9 @@ it('distinguishes live decisions and rejects substituted, stale, cancelled and m
   expect(await run()).toBe(false)
   p.decision = 'malformed'
   expect(await run()).toBe(false)
-  const config = { ...p, model: 'secret' }
+  const config = { ...p, values: { model: 'secret', effort: 'secret' } }
   await review('settings.save', config, get, () => true)
+  expect(confirm.mock.calls.flat().join()).toContain('effort, model')
   expect(confirm.mock.calls.flat().join()).not.toContain('secret')
 })
 it('only retries transient closes with bounded delay', () => {

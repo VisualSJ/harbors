@@ -10,6 +10,9 @@ export async function review(
   if (method !== 'agent.approve') {
     const fields = JSON.stringify(p)
     const names = [
+      'defaultSafetyMode',
+      'modelAgent',
+      'effort',
       'model',
       'agent',
       'speed',
@@ -18,6 +21,8 @@ export async function review(
       'permissions',
       'sandboxMode',
       'configId',
+      'selection',
+      'value',
       'approvalPolicy',
       'codexNetwork'
     ].filter((k) => fields.includes('"' + k + '":'))

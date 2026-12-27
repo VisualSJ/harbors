@@ -37,7 +37,7 @@ it('commits two most recently verified versions atomically and rejects malformed
     queueMicrotask(() => this.transaction.abort())
     return r
   })
-  expect((await get()).saved).toBe(false)
+  expect(await get()).toMatchObject({ saved: false, transferred: 6 })
   version = '3'
   expect((await get()).transferred).toBe(0)
 })
