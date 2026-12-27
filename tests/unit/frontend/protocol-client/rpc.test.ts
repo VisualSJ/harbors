@@ -454,6 +454,71 @@ it('recovers retained routed and local subscriptions independently and stops on 
   }
 })
 
+it.each([undefined, 'bad'])('blocks workbench attachments before reading or sending with bootId %s', async bootId => {
+  const { HarborProtocolClient } = await import('../../../../frontend/protocol-client/index.js')
+  vi.stubGlobal('WebSocket', Socket)
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  const client = new HarborProtocolClient({ token: 'fixture' }, true)
+  const file = new File(['text'], 'note.txt', { type: 'text/plain' })
+  const slice = vi.spyOn(file, 'slice')
+  Socket.helloOverride = { bootId }
+  try {
+    expect((await client.connect()).ok).toBe(true)
+    for (const id of ['s', '@' + 'a'.repeat(64) + '/s']) {
+      const denied = client.uploadChatAttachment(id, file)
+      expect(fetch).not.toHaveBeenCalled()
+      expect(slice).not.toHaveBeenCalled()
+      expect(await denied).toMatchObject({ ok: false, error: { code: 'UNAVAILABLE' } })
+    }
+    expect(Socket.active.requests.map(r => r.method)).toEqual(['hello'])
+  } finally {
+    client.disconnect()
+  }
+})
+
+it('does not forward a pending workbench attachment to a replacement connection', async () => {
+  const { HarborProtocolClient } = await import('../../../../frontend/protocol-client/index.js')
+  vi.stubGlobal('WebSocket', Socket)
+  const client = new HarborProtocolClient({ token: 'fixture' }, true)
+  const remote = '@' + 'a'.repeat(64) + '/s'
+  const file = new File(['text'], 'note.txt', { type: 'text/plain' })
+  const chunk = file.slice()
+  vi.spyOn(file, 'slice').mockReturnValueOnce(chunk)
+  let release!: (bytes: ArrayBuffer) => void
+  const pending = new Promise<ArrayBuffer>(resolve => { release = resolve })
+  const read = vi.spyOn(chunk, 'arrayBuffer').mockReturnValueOnce(pending)
+  try {
+    Socket.helloOverride = { bootId: '11111111-1111-4111-8111-111111111111' }
+    expect((await client.connect()).ok).toBe(true)
+    const previous = Socket.active
+    const upload = client.uploadChatAttachment(remote, file)
+    expect(read).toHaveBeenCalledOnce()
+    client.disconnect()
+    Socket.helloOverride = { bootId: '22222222-2222-4222-8222-222222222222' }
+    expect((await client.connect()).ok).toBe(true)
+    const current = Socket.active
+    release(new ArrayBuffer(file.size))
+    await pending
+    expect(previous.requests.map(r => r.method)).toEqual(['hello'])
+    expect(current.requests.map(r => r.method)).toEqual(['hello'])
+    expect(await upload).toMatchObject({ ok: false, error: { code: 'UNAVAILABLE' } })
+
+    expect(client.sendPtyWrite(remote, 'x').ok).toBe(true)
+    expect(current.requests[1]).toMatchObject({ method: 'node.call', params: { input: { method: 'pty.write' } } })
+    current.reply(current.requests[1]!, { result: {} })
+    const fresh = client.uploadChatAttachment(remote, file)
+    await vi.waitFor(() => expect(current.requests[2]).toMatchObject({
+      method: 'node.call', params: { input: { method: 'attachment.upload', params: { name: 'note.txt', final: true } } }
+    }))
+    current.reply(current.requests[2]!, { result: { id: 'new-upload' } })
+    expect(await fresh).toMatchObject({ ok: true, value: { id: 'new-upload' } })
+    expect(current.requests).toHaveLength(3)
+  } finally {
+    client.disconnect()
+  }
+})
+
 it('blocks stale workbench writes at the socket while retaining reads and explicit recovery', async () => {
   const { WebSocketServer, WebSocket } = await import('ws')
   const { HarborProtocolClient } = await import('../../../../frontend/protocol-client/index.js')
