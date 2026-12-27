@@ -1,3 +1,4 @@
+import { listenLocal } from './direct-mdns.js'
 import type { DirectFactory } from '@harbor/contracts'
 import { RTCPeerConnection, debug } from 'werift'
 
@@ -6,6 +7,7 @@ import { RTCPeerConnection, debug } from 'werift'
 export const hostDirect: DirectFactory = async (events) => {
   if (!events.current()) throw Error('Direct attempt cancelled')
   debug.disable()
+  let responder: ReturnType<typeof listenLocal>
   const pc = new RTCPeerConnection({
     iceServers: [],
     iceUseDefaultStunServer: false,
@@ -19,6 +21,7 @@ export const hostDirect: DirectFactory = async (events) => {
     if (['failed', 'disconnected', 'closed'].includes(state)) events.failed()
   })
   dc.stateChanged.subscribe((state) => {
+    if (state === 'open') responder?.close()
     if (state === 'open')
       events.open({
         send: (b) => dc.send(Buffer.from(b)),
@@ -33,12 +36,21 @@ export const hostDirect: DirectFactory = async (events) => {
   return {
     async describe() {
       await pc.setLocalDescription(await pc.createOffer())
-      return pc.localDescription!.sdp
+      const sdp = pc.localDescription!.sdp
+      if (events.localName && events.current()) {
+        try {
+          responder = listenLocal(sdp, events.localName, events.current)
+        } catch {
+          /* Public-only fallback. */
+        }
+      }
+      return responder ? sdp + '\r\n' + responder.candidate + '\r\n' : sdp
     },
     async accept(sdp) {
       await pc.setRemoteDescription({ type: 'answer', sdp })
     },
     close() {
+      responder?.close()
       void pc.close().catch(() => {})
     }
   }

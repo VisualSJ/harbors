@@ -3,6 +3,7 @@ import {
   createDirectPath,
   createE2eeChannel,
   directDescription,
+  directLocalName,
   DIRECT,
   NODE_CAPABILITIES,
   type DirectEvents,
@@ -63,7 +64,7 @@ it('rebuilds data-only SDP without related, private, reserved, transition or mDN
 })
 
 type Packet = { seq: number; data: Uint8Array }
-function pair() {
+function pair(mdns = false) {
   const paths: ReturnType<typeof createDirectPath>[] = []
   const events: DirectEvents[] = []
   const delivered: number[] = []
@@ -94,6 +95,7 @@ function pair() {
       createDirectPath({
         channel,
         host: i === 0,
+        mdns: () => mdns,
         maxBytes: 4194304,
         factory,
         allowed: () => enabled,
@@ -252,4 +254,71 @@ it('disables during in-flight transfer and drains before signaling stop', async 
   expect(x.delivered).toEqual([7, 8])
   expect(x.client.active || x.host.active).toBe(false)
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('pins one mDNS name to the authenticated attempt and strips interface metadata from both directions', async () => {
+  vi.useFakeTimers()
+  const x = pair()
+  const other = directLocalName('a'.repeat(32))
+  const token = 'b'.repeat(32)
+  const alias = directLocalName(token)
+  const raw = [
+    offer,
+    candidate(alias) + ' raddr 192.168.1.2 rport 9999 network-id 3',
+    candidate(other),
+    candidate('printer.local'),
+    candidate('10.0.0.4'),
+    'c=IN IP4 10.0.0.4',
+    'o=computer 1 1 IN IP4 10.0.0.4'
+  ].join('\r\n')
+  const filtered = directDescription(raw, true, token)
+  expect(filtered).toContain(alias)
+  expect(filtered).not.toContain(other)
+  expect(filtered).not.toMatch(/printer|10\.0\.|192\.168|raddr|rport|network-id|computer/)
+  expect(directDescription(raw, true)).toBe(directDescription(offer, true))
+  expect(directDescription(raw, true, 'c'.repeat(32))).toBe(directDescription(offer, true))
+  expect(directDescription(answer + '\r\n' + candidate(alias), false, token)).toBe(
+    directDescription(answer, false)
+  )
+  const fake = new TextEncoder().encode(JSON.stringify({ token, expires: Date.now() + 1000, sdp: filtered }))
+  x.client.control(Uint8Array.of(255, ...fake))
+  expect(x.factory).not.toHaveBeenCalled()
+})
+
+it('keeps LAN, interface and related addresses out of the decrypted relay offer and answer', async () => {
+  vi.useFakeTimers()
+  const x = pair(true)
+  const unsafe = [
+    'o=stable-device 1 2 IN IP4 192.168.2.7',
+    'c=IN IP6 fd00::99',
+    candidate('192.168.2.7'),
+    candidate('stable.local'),
+    candidate('fe80::1%en0')
+  ].join('\r\n')
+  x.factory.mockImplementation(async (events) => ({
+    async describe(remote) {
+      return [
+        remote ? answer : offer,
+        unsafe,
+        candidate(events.localName!) + ' raddr 10.8.0.1 rport 4545 network-id 2'
+      ].join('\r\n')
+    },
+    accept: vi.fn(),
+    close: vi.fn()
+  }))
+  x.host.start()
+  for (const index of [1, 0]) {
+    await vi.advanceTimersByTimeAsync(1)
+    const packet = x.relay.shift()!
+    const raw = x.channels[index]!.open(packet.seq, packet.data)
+    if (!raw.ok) throw Error('invalid signal')
+    const json = new TextDecoder().decode(raw.value.slice(1))
+    expect(json).not.toMatch(/192\.168|fd00|stable|fe80|en0|raddr|rport|network-id|10\.8\./)
+    const msg = JSON.parse(json)
+    expect(msg.sdp.includes(directLocalName(msg.token))).toBe(index === 1)
+    expect((index === 1 ? x.client : x.host).control(raw.value)).toBe(true)
+  }
+  expect(x.factory).toHaveBeenCalledTimes(2)
+  x.host.stop(false)
+  x.client.stop(false)
 })

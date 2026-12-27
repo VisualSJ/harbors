@@ -32,10 +32,15 @@ const bundle = await build({
 const key = generateEd25519KeyPair()
 const nodeId = nodeIdFromPublicKey(key.publicKey)
 const origin = officialBrowserOrigin(nodeId)
+const blocked = process.argv.includes('--mdns-blocked')
+const localOnly = process.argv.includes('--mdns-only') || blocked
+// With --mdns-public the resolver blocks mDNS but the public candidates remain.
+const withAlias = localOnly || process.argv.includes('--mdns-public')
+const aliases = new Set()
 const browser = await chromium.launch({
   channel: 'chrome',
   headless: true,
-  args: ['--host-resolver-rules=MAP * ~NOTFOUND']
+  args: ['--host-resolver-rules=MAP * ~NOTFOUND' + (localOnly && !blocked ? ', EXCLUDE *.local' : '')]
 })
 const page = await browser.newPage()
 const caps = {
@@ -94,8 +99,9 @@ const manager = createBrowserE2eeManager({
     return true
   },
   allowDirect: () => enabled,
-  directFactory: async (events) =>
-    (rtc = await hostDirect({
+  directFactory: async (events) => {
+    rtc = await hostDirect({
+      localName: withAlias ? events.localName : undefined,
       current: events.current,
       open(pipe) {
         active = true
@@ -114,7 +120,23 @@ const manager = createBrowserE2eeManager({
         }
         events.message(b)
       }
-    }))
+    })
+    if (withAlias) {
+      const original = rtc.describe
+      rtc.describe = async () => {
+        const raw = await original()
+        const name = events.localName
+        if (!name || aliases.has(name)) throw Error('Missing or reused mDNS alias')
+        const lines = raw
+          .split('\r\n')
+          .filter((line) => !line.startsWith('a=candidate:') || line.split(' ')[4] === name)
+        if (lines.filter((line) => line.startsWith('a=candidate:')).length !== 1) throw Error('No mDNS candidate')
+        aliases.add(name)
+        return localOnly ? lines.join('\r\n') : raw
+      }
+    }
+    return rtc
+  }
 })
 try {
   await page.route('**/*', (route) =>
@@ -176,27 +198,36 @@ try {
   enabled = true
   manager.updateDirect(true)
   for (let i = 0; i < 160 && !active; i++) await delay(100)
-  assert.ok(active, 'No reachable global address or ICE failed')
-  await delay(100)
-  const before = relay
-  await round('direct')
-  assert.equal(relay, before)
-  assert.ok(direct > 262144)
-  console.log('direct inbound bytes', direct, 'relay data bytes during direct', relay - before)
-  interrupt = true
-  await round('cut-mid-upload')
-  for (let i = 0; i < 50 && active; i++) await delay(100)
-  assert.ok(!active)
-  await round('fallback')
-  assert.ok(relay > before)
-  assert.equal(interrupt, false)
-  manager.updateDirect(true)
-  for (let i = 0; i < 160 && !active; i++) await delay(100)
-  assert.ok(active)
-  enabled = false
-  manager.updateDirect(false)
-  await round('disabled')
-  assert.deepEqual(requests, ['relay', 'direct', 'cut-mid-upload', 'fallback', 'disabled'])
+  if (blocked) {
+    assert.equal(aliases.size, 1)
+    assert.ok(!active)
+    await round('blocked')
+    assert.equal(direct, 0)
+    console.log('Blocked mDNS stayed on relay')
+  } else {
+    assert.ok(active, 'No eligible address or ICE failed')
+    await delay(100)
+    const before = relay
+    await round('direct')
+    assert.equal(relay, before)
+    assert.ok(direct > 262144)
+    console.log('direct inbound bytes', direct, 'relay data bytes during direct', relay - before)
+    interrupt = true
+    await round('cut-mid-upload')
+    for (let i = 0; i < 50 && active; i++) await delay(100)
+    assert.ok(!active)
+    await round('fallback')
+    assert.ok(relay > before)
+    assert.equal(interrupt, false)
+    manager.updateDirect(true)
+    for (let i = 0; i < 160 && !active; i++) await delay(100)
+    assert.ok(active)
+    enabled = false
+    manager.updateDirect(false)
+    await round('disabled')
+    assert.deepEqual(requests, ['relay', 'direct', 'cut-mid-upload', 'fallback', 'disabled'])
+    if (withAlias) assert.equal(aliases.size, 2)
+  }
   await page.evaluate(() => client.disconnect())
 } finally {
   manager.closeAll()

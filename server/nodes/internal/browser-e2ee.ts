@@ -4,7 +4,7 @@ import {
   encodeRelayRpc,
   unpackAttachment,
   encodeHistoryResponse,
-  DIRECT, createDirectPath, type DirectFactory,
+  DIRECT_MDNS, DIRECT, createDirectPath, type DirectFactory,
   BINARY_RELAY,
   canonicalizeE2eeCapabilities,
   checkCompatChainRange,
@@ -236,7 +236,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
   const localVersion = deps.protocolVersion ?? COMPAT_PROTOCOL_VERSION
   const localCapabilities = deps.capabilities ??
-    (deps.directFactory ? [...SERVER_CAPABILITIES, DIRECT] : SERVER_CAPABILITIES)
+    (deps.directFactory ? [...SERVER_CAPABILITIES, DIRECT, DIRECT_MDNS] : SERVER_CAPABILITIES)
   const localMaxFrameBytes = Math.min(deps.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
   const compatSteps = deps.compatSteps ?? COMPAT_STEPS
 
@@ -429,6 +429,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
     if (binary && negotiation.effectiveCapabilities.includes(DIRECT) && deps.directFactory) {
       session.direct = createDirectPath({
+        mdns: () => negotiation.effectiveCapabilities.includes(DIRECT_MDNS) && conn.capabilities.includes(DIRECT_MDNS),
         host: true, channel: e2ee, factory: deps.directFactory, maxBytes: negotiation.maxFrameBytes,
         allowed: () => !session.closed && session.helloCompleted && !!deps.allowDirect?.(hubId) && !conn.recheckAuthorization(),
         relay: packet => !session.closed && !conn.recheckAuthorization() &&

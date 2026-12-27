@@ -1,7 +1,23 @@
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { fitsRelayFrame } from './hub.js'
 import { randomHex, type E2eeChannel } from './e2ee.js'
 
 export const DIRECT = 'direct-data-v1'
+export const DIRECT_MDNS = 'direct-mdns-v1'
+
+// Never put the negotiation token itself on the multicast link. Both
+// authenticated endpoints derive the only permitted single-label hostname.
+export function directLocalName(token: string): string {
+  if (!/^[a-f0-9]{32}$/.test(token)) throw Error('Invalid direct token')
+  const hex = bytesToHex(sha256(utf8ToBytes(DIRECT_MDNS + ':' + token)))
+  return (
+    [hex.slice(0, 8), hex.slice(8, 12), '4' + hex.slice(13, 16), 'a' + hex.slice(17, 20), hex.slice(20, 32)].join(
+      '-'
+    ) + '.local'
+  )
+}
+
 type Packet = { seq: number; data: Uint8Array }
 export interface DirectPipe {
   send(bytes: Uint8Array): void
@@ -10,6 +26,7 @@ export interface DirectPipe {
 export interface DirectEvents {
   open(pipe: DirectPipe): void
   message(bytes: Uint8Array): void
+  readonly localName?: string
   current(): boolean
   failed(): void
 }
@@ -53,7 +70,7 @@ function routable(ip: string): boolean {
   )
 }
 
-export function directDescription(sdp: string, offer: boolean): string {
+export function directDescription(sdp: string, offer: boolean, token?: string): string {
   if (sdp.length > 65536) throw Error('Invalid description')
   const lines = sdp.split(/\r?\n/)
   function field(prefix: string, pattern: RegExp) {
@@ -65,17 +82,24 @@ export function directDescription(sdp: string, offer: boolean): string {
   const p = field('a=ice-pwd:', /^[a-zA-Z0-9+/]{22,128}$/)
   const f = field('a=fingerprint:sha-256 ', /^(?:[a-f0-9]{2}:){31}[a-f0-9]{2}$/i)
   const setup = field('a=setup:', offer ? /^actpass$/ : /^(active|passive)$/)
+  const local = offer && token ? directLocalName(token) : undefined
+  let localAddress: string | undefined
   const addresses: string[] = []
   if (offer)
     for (const line of lines) {
       const match = /^a=candidate:\S+ 1 udp \d+ (\S+) (\d{1,5}) typ host(?: |$)/i.exec(line)
-      if (!match || !routable(match[1]!) || Number(match[2]) < 1024 || Number(match[2]) > 65535) continue
+      if (!match || Number(match[2]) < 1024 || Number(match[2]) > 65535) continue
+      if (local && match[1] === local) {
+        localAddress = 'a=candidate:5 1 udp 2130706431 ' + local + ' ' + match[2] + ' typ host'
+        continue
+      }
+      if (!routable(match[1]!) || addresses.length >= 4) continue
       addresses.push(
         'a=candidate:' + (addresses.length + 1) + ' 1 udp 2130706431 ' + match[1] + ' ' + match[2] + ' typ host'
       )
-      if (addresses.length === 4) break
     }
-  if (offer && !addresses.length) throw Error('No public candidate')
+  if (localAddress) addresses.unshift(localAddress)
+  if (offer && !addresses.length) throw Error('No eligible candidate')
   return [
     'v=0',
     'o=- 1 1 IN IP4 0.0.0.0',
@@ -104,6 +128,7 @@ const TTL = 15000
 // One instance per authenticated E2EE channel. ACKs travel only over the
 // fingerprint-bound reliable ordered DataChannel. Replay uses original seals.
 export function createDirectPath(options: {
+  mdns?: () => boolean
   host: boolean
   channel: E2eeChannel
   factory: DirectFactory
@@ -202,6 +227,7 @@ export function createDirectPath(options: {
   }
   async function begin(id: string, until: number, offer?: string) {
     if (token || !options.allowed()) return
+    const local = options.mdns?.() ? id : undefined
     token = id
     expires = until
     negotiating = true
@@ -211,6 +237,7 @@ export function createDirectPath(options: {
     }
     try {
       const created = await options.factory({
+        localName: local && directLocalName(local),
         open(p) {
           if (token !== id || !options.allowed() || !answered || Date.now() > expires) return fail()
           clearTimeout(timeout)
@@ -232,11 +259,11 @@ export function createDirectPath(options: {
         return fail()
       }
       peer = created
-      const local = await created.describe(offer)
+      const description = await created.describe(offer)
       if (token !== id || !options.allowed() || Date.now() > expires) return fail()
       negotiating = false
       answered = !host
-      signal(directDescription(local, host))
+      signal(directDescription(description, host, local))
     } catch {
       fail()
     }
@@ -269,7 +296,7 @@ export function createDirectPath(options: {
           typeof msg.token !== 'string' ||
           !/^[a-f0-9]{32}$/.test(msg.token) ||
           typeof msg.sdp !== 'string' ||
-          directDescription(msg.sdp, !host) !== msg.sdp
+          directDescription(msg.sdp, !host, options.mdns?.() ? msg.token : undefined) !== msg.sdp
         )
           return true
         if (!host) void begin(msg.token, msg.expires, msg.sdp)
