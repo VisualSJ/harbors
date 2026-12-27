@@ -5,6 +5,16 @@ import { mainPatterns } from './main-patterns.mjs'
 import { shared } from '../vitest.config.js'
 
 const sources = [
+  ...[
+    'bridge-policy',
+    'boot-drafts',
+    'boot-cache',
+    'boot-channel',
+    'port',
+    'boot',
+    'boot-loader',
+    'boot-controls'
+  ].map((name) => 'frontend/protocol-client/internal/' + name + '.ts'),
   'server/auth/internal/auth.ts',
   'frontend/state-connection/internal/lan-connection.ts',
   'frontend/protocol-client/internal/host.ts',

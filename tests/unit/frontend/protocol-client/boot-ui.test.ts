@@ -1,0 +1,215 @@
+import { it, expect, vi, afterEach } from 'vitest'
+import {
+  encodeFrame,
+  FRAME_KIND as K,
+  packAttachment,
+  encodePtyWritePayload,
+  encodePtyFlowPayload,
+  encodePtyFencedWritePayload
+} from '@harbor/contracts'
+import { frame } from '../../../../frontend/protocol-client/internal/boot-channel.js'
+const { auth, session, download } = vi.hoisted(() => ({ auth: vi.fn(), session: vi.fn(), download: vi.fn() }))
+vi.mock('../../../../frontend/protocol-client/internal/boot-channel.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  authenticate: auth,
+  session
+}))
+vi.mock('../../../../frontend/protocol-client/internal/boot-cache.js', () => ({ download }))
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+async function launch(mode = '') {
+  vi.resetModules()
+  vi.useFakeTimers()
+  if (mode === 'watch') vi.spyOn(globalThis, 'setTimeout')
+  const events: Record<string, (e?: unknown) => void> = {}
+  const listen = (key: string, f: () => void) => {
+    events[key] = f
+  }
+  const status = { textContent: '', dataset: {} }
+  const retry = { onclick: vi.fn() }
+  const post = vi.fn()
+  const iframe = {
+    onload: vi.fn(),
+    remove: vi.fn(),
+    sandbox: { add: vi.fn() },
+    contentWindow: { postMessage: post }
+  }
+  const reload = vi.fn()
+  const socket = { readyState: 1, send: vi.fn(), negotiated: { maxFrameBytes: 4096 } }
+  const ports: Array<{
+    onmessage: (event: unknown) => Promise<void>
+    postMessage: ReturnType<typeof vi.fn>
+  }> = []
+  vi.stubGlobal(
+    'MessageChannel',
+    class {
+      port1 = { onmessage: vi.fn(), postMessage: vi.fn(), close: vi.fn() }
+      port2 = {}
+      constructor() {
+        ports.push(this.port1)
+      }
+    }
+  )
+  vi.stubGlobal('BOOT_LOADER', 'fixed')
+  vi.stubGlobal('location', { reload, host: 'host', hash: '#pair=x' })
+  vi.stubGlobal('window', { addEventListener: listen })
+  vi.stubGlobal('document', {
+    addEventListener: listen,
+    querySelector: (s: string) => (s === 'output' ? status : s === 'button' ? retry : null),
+    createElement: () => iframe,
+    body: { append: vi.fn() }
+  })
+  vi.stubGlobal(
+    'confirm',
+    vi.fn(() => false)
+  )
+  auth.mockResolvedValue({ id: 'host', socket })
+  if (mode === 'network') {
+    vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: vi.fn() })
+    auth.mockRejectedValueOnce(Error('Hub WebSocket unavailable'))
+  }
+  if (mode === 'access') auth.mockRejectedValueOnce(Error('access'))
+  const close = vi.fn()
+  const attach = vi.fn()
+  session.mockImplementation((_s, end) => {
+    close.mockImplementation(end)
+    return {
+      close,
+      attach,
+      hello: async () => ({
+        capabilities: ['a'],
+        deviceId: 'id',
+        expiresAtMs: mode === 'expired' ? 1 : mode === 'finite' ? Date.now() + 200 : undefined
+      })
+    }
+  })
+  download.mockImplementation(async () => {
+    if (mode === 'bad') throw Error('unexpected')
+    if (mode === 'disconnect') socket.readyState = 3
+    return { saved: mode !== 'memory', version: 'v1' }
+  })
+  await import('../../../../frontend/protocol-client/internal/boot.js')
+  await vi.advanceTimersByTimeAsync(0)
+  let seq = 0
+  const send = (bytes: Uint8Array) => ports[0]!.onmessage({ data: { seq: ++seq, bytes } })
+  const rpc = (method: string, id = 'id') =>
+    send(frame(K.CTRL_RPC_REQ, { id, method, params: { capabilities: ['a'] } }))
+  return { ports, events, retry, post, iframe, reload, status, socket, attach, close, send, rpc }
+}
+it('tears down on navigation and expires the live shell', async () => {
+  const x = await launch('finite')
+  x.iframe.onload()
+  expect(x.post).toHaveBeenCalledOnce()
+  x.retry.onclick()
+  x.events.hashchange!()
+  x.events.pageshow!({ persisted: true })
+  x.events.pageshow!({ persisted: false })
+  x.events.pagehide!()
+  x.events.freeze!()
+  x.events.resume!()
+  expect(x.reload).toHaveBeenCalledTimes(4)
+  expect(x.iframe.remove).toHaveBeenCalled()
+  const y = await launch('finite')
+  await vi.advanceTimersByTimeAsync(201)
+  expect(y.close).toHaveBeenCalledWith(4003)
+  const z = await launch()
+  await vi.advanceTimersByTimeAsync(15001)
+  expect(z.close).toHaveBeenCalled()
+})
+it('rejects stale credentials, failed downloads and late frame loads', async () => {
+  for (const mode of ['expired', 'disconnect', 'bad', 'access']) {
+    const x = await launch(mode)
+    expect(x.status.textContent).toMatch(/ended|failed|authorization/)
+    expect(x.post).not.toHaveBeenCalled()
+  }
+  const x = await launch()
+  x.iframe.onload()
+  x.iframe.onload()
+  expect(x.close).toHaveBeenCalled()
+})
+function wire(kind: Parameters<typeof encodeFrame>[0], bytes: Uint8Array) {
+  const r = encodeFrame(kind, bytes)
+  if (!r.ok) throw Error()
+  return r.value
+}
+it('bounds port frames, denies stale confirmations and passes single authorized writes', async () => {
+  const x = await launch('memory')
+  await x.ports[1]!.onmessage({ data: [] })
+  await x.rpc('hello')
+  expect(x.status.textContent).toContain('Cache unavailable')
+  await x.ports[1]!.onmessage({ data: ['foo', 'bar'] })
+  await x.ports[1]!.onmessage({ data: 'https://[' })
+  expect(x.status.textContent).toContain('Invalid action')
+  await x.rpc('node.call')
+  await x.rpc('settings.save')
+  expect(x.status.textContent).toContain('Not sent')
+  expect(x.socket.send).not.toHaveBeenCalled()
+  await x.rpc('session.list')
+  await x.send(
+    wire(
+      K.ATTACHMENT_REQ,
+      packAttachment({ id: 'x', method: 'attachment.upload', params: { data: 'YQ==' } }, false)!
+    )
+  )
+  await x.send(wire(K.PTY_WRITE, encodePtyWritePayload('s', new Uint8Array([1]))))
+  await x.send(wire(K.PTY_FENCED_WRITE, encodePtyFencedWritePayload('s', 1, new Uint8Array([1]))))
+  await x.send(wire(K.PTY_FLOW, encodePtyFlowPayload('s', 'pause')))
+  expect(x.socket.send).toHaveBeenCalledTimes(5)
+  x.attach.mock.calls[0]![0](new Uint8Array())
+  expect(x.ports[0]!.postMessage).toHaveBeenCalledTimes(4)
+  vi.stubGlobal('confirm', () => {
+    x.socket.readyState = 3
+    return true
+  })
+  await x.rpc('settings.save')
+  expect(x.socket.send).toHaveBeenCalledTimes(5)
+  x.attach.mock.calls[0]![0](new Uint8Array())
+  expect(x.close).toHaveBeenCalled()
+})
+it('drops malformed, replayed, oversized, shared and reserved frames', async () => {
+  for (const bytes of [
+    new Uint8Array(),
+    new Uint8Array(5000),
+    new Uint8Array(new SharedArrayBuffer(5)),
+    wire(K.CTRL_RPC_REQ, new Uint8Array([0])),
+    frame(K.CTRL_RPC_REQ, { id: 'boot-1' }),
+    frame(K.CTRL_RPC_RES, {})
+  ]) {
+    const x = await launch()
+    await x.send(bytes)
+    expect(x.close).toHaveBeenCalled()
+    expect(x.socket.send).not.toHaveBeenCalled()
+  }
+  const x = await launch()
+  await x.rpc('hello')
+  expect(x.status.textContent).toContain('v1')
+  await x.ports[0]!.onmessage({ data: { seq: 1 } })
+  expect(x.close).toHaveBeenCalled()
+})
+it('ignores irrelevant hashes and late watchdog callbacks, closes on lost negotiation', async () => {
+  const x = await launch('watch')
+  location.hash = '#other'
+  x.events.hashchange!()
+  expect(x.reload).not.toHaveBeenCalled()
+  await x.rpc('hello')
+  const timer = vi.mocked(setTimeout).mock.calls.find((call) => call[1] === 15000)!
+  ;(timer[0] as () => void)()
+  expect(x.close).not.toHaveBeenCalled()
+  Reflect.deleteProperty(x.socket, 'negotiated')
+  await x.rpc('terminal.create')
+  expect(x.close).toHaveBeenCalled()
+  expect(x.socket.send).not.toHaveBeenCalled()
+  vi.restoreAllMocks()
+})
+
+it('continues backoff when the relay is still unreachable during authentication', async () => {
+  const x = await launch('network')
+  await vi.advanceTimersByTimeAsync(1499)
+  expect(x.reload).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(x.reload).toHaveBeenCalledOnce()
+  expect(x.socket.send).not.toHaveBeenCalled()
+})
