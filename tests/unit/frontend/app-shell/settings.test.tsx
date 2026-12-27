@@ -29,14 +29,14 @@ it('routes saved Bot locations to the editor on the original Bot home', () => {
   expect(botHomeLink({ section: 'appearance' })).toBeUndefined()
 })
 
-it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) and resolves autostart/phone/nodes/devices aliases on desktop and mobile', async () => {
+it('splits Devices & Connections into two tabs (nodes, access) and resolves autostart/phone/nodes/devices aliases on desktop and mobile', async () => {
   const mobileCtx = { remote: true }
   const desktopCtx = { remote: false }
   const sections = [...workbenchPlugin.settings, ...connectionPlugin.settings]
   const mobileSections = availableSettings(sections, mobileCtx)
   const desktopSections = availableSettings(sections, desktopCtx)
-  expect(mobileSections.map((s) => s.id)).toEqual(['appearance', 'connection'])
-  expect(desktopSections.map((s) => s.id)).toEqual(['appearance', 'connection'])
+  expect(mobileSections.map((s) => s.id)).toEqual(['appearance', 'autostart', 'connection'])
+  expect(desktopSections.map((s) => s.id)).toEqual(['appearance', 'autostart', 'connection'])
 
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -106,7 +106,7 @@ it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) an
     expect(page().querySelector('[data-testid="connection-tab-access"]')?.hasAttribute('hidden')).toBe(true)
     expect(page().querySelector('[data-testid="nodes-panel"]')).not.toBeNull()
 
-    // 2. 'autostart' alias jumps directly to the Access & autostart tab
+    // 2. 'autostart' opens the dedicated general setting
     await act(async () => {
       root.render(
         <settingsPlugin.Center
@@ -119,12 +119,9 @@ it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) an
       )
       await Promise.resolve()
     })
-    expect(page().querySelector('[data-testid="connection-tab-access"]')?.hasAttribute('hidden')).toBe(false)
-    expect(page().querySelector('[data-testid="hub-lan-card"]')).not.toBeNull()
-    expect(page().querySelector('[data-testid="hub-official-card"]')).not.toBeNull()
-    expect(page().querySelector('[data-testid="hub-upstreams-section"]')).not.toBeNull()
+    expect(page().querySelector('[data-autostart-card]')).not.toBeNull()
 
-    // 3. 'devices' alias jumps directly to the Authorized devices tab
+    // 3. 'devices' alias opens Remote access with authorized browsers
     await act(async () => {
       root.render(
         <settingsPlugin.Center
@@ -137,7 +134,14 @@ it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) an
       )
       await Promise.resolve()
     })
-    expect(page().querySelector('[data-testid="connection-tab-devices"]')?.hasAttribute('hidden')).toBe(false)
+    expect(page().querySelector('[data-testid="connection-tab-access"]')?.hasAttribute('hidden')).toBe(false)
+    await act(async () => {
+      page().querySelector<HTMLElement>('.hb-disclosure__trigger')!.click()
+    })
+    expect(page().querySelector('[data-testid="hub-lan-card"]')).not.toBeNull()
+    expect(page().querySelector('[data-testid="hub-official-card"]')).not.toBeNull()
+    expect(page().querySelector('[data-testid="hub-upstreams-section"]')).not.toBeNull()
+
     expect(page().querySelector('[data-testid="hub-authorized-browsers"]')).not.toBeNull()
   } finally {
     resetConnectionRuntime()

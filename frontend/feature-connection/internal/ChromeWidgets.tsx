@@ -77,7 +77,7 @@ export function PhonePairingButton({
       size="sm"
       aria-label={label}
       title={label}
-      onClick={() => onOpen({ section: pendingCount > 0 ? 'devices' : 'phone' })}
+      onClick={() => onOpen({ section: status?.pending[0]?.kind === 'node' ? 'nodes' : 'phone' })}
     >
       <StatusIcon tone={hasError ? 'error' : anyOnline ? 'idle' : 'muted'} title={label}>
         <SmartphoneIcon size={15} aria-hidden />

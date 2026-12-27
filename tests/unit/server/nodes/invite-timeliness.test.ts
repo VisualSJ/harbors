@@ -191,6 +191,18 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       expect(nodeInviteParsed.ok).toBe(true)
       if (!nodeInviteParsed.ok) throw new Error('bad node invite url')
 
+      // Changing browser address must revoke the browser invitation without rotating the node one.
+      expect((await nodes.manageHub({ action: 'setInviteHost', kind: 'device', host: '127.0.0.1' })).ok).toBe(true)
+      const other = generateEd25519KeyPair()
+      await vi.waitFor(async () => {
+        const attempt = await attemptClientAuth(lanWsUrl, hostNodeId, other, secondLanParsed.value.inviteId)
+        if (attempt.ws) attempt.ws.close()
+        expect(attempt.admitted).toBe(false)
+      })
+      const stillValid = await attemptClientAuth(lanWsUrl, hostNodeId, other, nodeInviteParsed.value.inviteId)
+      if (stillValid.ws) socketsToClose.push(stillValid.ws)
+      expect(stillValid.admitted).toBe(true)
+
       // 4. Advance clock past 120s -> 2s sweepTimer cleans expired invites and withdraws them from Hub
       clock += INVITE_TTL_MS + 1
       await vi.waitFor(

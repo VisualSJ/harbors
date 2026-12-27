@@ -13,13 +13,14 @@ import {
 import { isValidExpiryDaysInput, parseExpiryDaysInput } from './connection-helpers.js'
 
 export function PendingSasSection({
-  controller
+  controller, kind
 }: {
+  readonly kind?: 'node' | 'device'
   readonly controller: HubStatusController
 }) {
   const t = useT()
   const { status, busy, runManage } = controller
-  const pending = status?.pending ?? []
+  const pending = status?.pending.filter(req => !kind || req.kind === kind) ?? []
   const [expiryDays, setExpiryDays] = useState<Record<string, string>>({})
 
   if (pending.length === 0) return null
@@ -341,10 +342,11 @@ export function BrowserSavedHostsSection({
 }
 
 export function DevicesSettingsTab({
-  controller,
+  hidePending, controller,
   close
 }: {
   readonly controller: HubStatusController
+  readonly hidePending?: boolean
   readonly close?: () => void
 }) {
   const { hubRemote, targets, currentNodeId, selectHost, switchHost, forgetHost } =
@@ -352,7 +354,7 @@ export function DevicesSettingsTab({
 
   return (
     <div className="hb-pref-form">
-      <PendingSasSection controller={controller} />
+      {!hidePending && <PendingSasSection controller={controller} />}
       <AuthorizedBrowsersSection controller={controller} />
       {hubRemote && targets.length > 0 && (
         <BrowserSavedHostsSection

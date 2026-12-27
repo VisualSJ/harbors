@@ -304,6 +304,7 @@ it('guards toggleAutostart against target host switching races, tracks pairWebBa
       await Promise.resolve()
     })
 
+    act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
     // Editing pairWebDraft marks dirty=true; saving clears dirty and displays "Saved" feedback
     const pairInput = container.querySelector<HTMLInputElement>('[data-testid="hub-pair-web-input"]')!
     act(() => setReactInput(pairInput, 'https://app.example.com'))
@@ -461,6 +462,7 @@ describe('Invite countdown, expiration, and activeInvite handling across AccessS
         await Promise.resolve()
       })
 
+      act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
       const officialCard = () => container.querySelector('[data-testid="hub-official-card"]')!
       expect(officialCard().querySelector('[data-testid="invite-countdown"]')?.textContent).toContain('2:00')
 
@@ -553,6 +555,7 @@ describe('Invite countdown, expiration, and activeInvite handling across AccessS
         await Promise.resolve()
       })
 
+      act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
       const upstreams = container.querySelector('[data-testid="hub-upstreams-section"]')!
       const createBtn = [...upstreams.querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')].find(
         (b) => b.textContent?.includes('Create web pairing code') || b.textContent?.includes('生成远程网页配对码')
@@ -736,3 +739,61 @@ it.each(['lan', 'official'] as const)(
     }
   }
 )
+
+it('changes only the browser IP and regenerates its open QR without changing the host invitation', async () => {
+  const { AccessControl } = await import('../../../../frontend/feature-connection/internal/AccessControl.js')
+  const now = Date.now()
+  const lan = '192.168.1.10'
+  const vpn = '100.64.0.12'
+  let status = makeHubStatus(now, {
+    lanInviteUrl: undefined,
+    accessEnabled: { node: true, device: true },
+    inviteHosts: { node: lan },
+    lanInterfaces: [{ name: 'en0', address: lan }, { name: 'utun1', address: vpn }]
+  })
+  vi.spyOn(connectionService, 'onHubChanged').mockReturnValue(() => {})
+  vi.spyOn(connectionService, 'hubStatus').mockImplementation(async () => ok(status))
+  const manage = vi.spyOn(connectionService, 'hubManage').mockImplementation(async input => {
+    if (input.action === 'setInviteHost') {
+      status = { ...status, inviteHosts: { ...status.inviteHosts, [input.kind]: input.host ?? undefined } }
+      return ok(status)
+    }
+    const ip = status.inviteHosts?.device ?? lan
+    return ok({ ...status, invite: {
+      inviteId: 'browser', hubId: 'lan', hubName: 'LAN', url: 'http://' + ip + ':8787/#pair=test',
+      expiresAtMs: now + INVITE_TTL_MS, serverTimeMs: now, ttlMs: INVITE_TTL_MS
+    } })
+  })
+  function Harness() {
+    const controller = useHubStatusController(true)
+    return <>
+      <AccessControl controller={controller} kind="node" />
+      <AccessControl controller={controller} kind="device" />
+      <AccessSettingsTab conn={{ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null, serverInfo: null }} controller={controller} />
+    </>
+  }
+  const { root, container } = mountContainer()
+  try {
+    await act(async () => { root.render(<Harness />) })
+    await act(async () => { container.querySelector<HTMLElement>('[data-testid="browser-pairing"] v-button')!.click() })
+    const qr = () => container.querySelector('[data-testid="browser-pairing"] svg')?.outerHTML
+    const link = () => container.querySelector('[data-testid="browser-pairing"] code')?.textContent
+    await act(async () => { await vi.dynamicImportSettled() })
+    const before = qr()
+    expect(before).toBeTruthy()
+    expect(link()).toContain(lan)
+    await act(async () => {
+      container.querySelector('[data-testid="access-device"] v-select')!.dispatchEvent(
+        new CustomEvent('change', { detail: { value: vpn }, bubbles: true })
+      )
+    })
+    expect(manage.mock.calls.map(([input]) => input.action)).toEqual(['createInvite', 'setInviteHost', 'createInvite'])
+    await act(async () => { await vi.dynamicImportSettled() })
+    expect(link()).toContain(vpn)
+    expect(qr()).toBeTruthy()
+    expect(qr()).not.toBe(before)
+    expect(container.querySelector('[data-testid="access-node"] code')?.textContent).toContain(lan)
+  } finally {
+    act(() => root.unmount())
+  }
+})

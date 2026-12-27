@@ -33,9 +33,9 @@ export function useHubStatusController(enabled: boolean, host = ''): HubStatusCo
 
   const syncActiveInviteWithStatus = useCallback((next: HubStatus) => {
     setActiveInvite((prev) => {
-      if (!prev) return prev
+      if (!prev || next.accessEnabled?.device === false) return undefined
       if (prev.hubId === 'lan') {
-        if (!next.allowLan) return undefined
+        if (!next.allowLan || (next.lanInterfaces && !next.lanInviteExpiresAtMs)) return undefined
         const expiry = next.lanInviteExpiresAtMs
         return next.lanInviteUrl || (expiry !== undefined && expiry !== prev.expiresAtMs)
           ? undefined
@@ -113,7 +113,9 @@ export function useHubStatusController(enabled: boolean, host = ''): HubStatusCo
         }
         setStatusHost(targetHost)
         setStatus(res.value)
-        if (res.value.invite) setActiveInvite(res.value.invite)
+        if (params.action === 'setInviteHost' && params.kind === 'device') {
+          setActiveInvite(prev => prev?.hubId === 'lan' ? undefined : prev)
+        } else if (res.value.invite) setActiveInvite(res.value.invite)
         else syncActiveInviteWithStatus(res.value)
         return res.value
       } finally {
@@ -130,8 +132,17 @@ export function useHubStatusController(enabled: boolean, host = ''): HubStatusCo
   )
 
   const runManage = useCallback(
-    async (params: HubManageParams) => Boolean(await manage(params)),
-    [manage]
+    async (params: HubManageParams) => {
+      const regenerate = params.action === 'setInviteHost' && params.kind === 'device' &&
+        activeInvite?.hubId === 'lan'
+      const result = await manage(params)
+      if (result && regenerate && result.allowLan && result.accessEnabled?.device) {
+        // Only an explicit createInvite response may carry a pairing secret.
+        await manage({ action: 'createInvite', hubId: 'lan', kind: 'device' })
+      }
+      return Boolean(result)
+    },
+    [manage, activeInvite?.hubId]
   )
 
   const refreshInvite = useCallback(
