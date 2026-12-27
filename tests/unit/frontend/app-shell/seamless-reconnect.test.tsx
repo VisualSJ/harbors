@@ -832,3 +832,38 @@ it.each([undefined, 'invalid'])('repeats HELLO once without accepting an invalid
     expect(connectSpy).toHaveBeenCalledTimes(2)
   } finally { act(() => root.unmount()) }
 })
+
+it.each([undefined, 'bad'])('retains projects but blocks stale icon edits until identity is restored (%s)', async invalid => {
+  const { emitSnapshot } = setupShellFixture()
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const wsUrl = 'ws://127.0.0.1:4311/ws'
+  async function reconnect(bootId?: string) {
+    await act(async () => {
+      emitSnapshot({ state: 'disconnected', wsUrl, serverInfo: null, error: null })
+      emitSnapshot({ state: 'connected', wsUrl, serverInfo: { authenticated: true, bootId }, error: null })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+  }
+  const edit = () => document.querySelector<HTMLElement>('.hb-sidebar__icon-trigger')
+  const option = () => document.querySelector<HTMLElement>('.hb-scope-icon-picker__option:not(.hb-scope-icon-picker__option--default)')
+  const writes = () => vi.mocked(sharedProtocolClient.call).mock.calls.filter(([method]) => method === 'workspace.update')
+  try {
+    act(() => root.render(<AppShell />))
+    await reconnect(BOOT_1)
+    act(() => edit()!.click())
+    const stale = option()!
+    expect(stale).toBeTruthy()
+    await reconnect(invalid)
+    expect(useWorkspacesStore.getState().workspaces.some(w => w.workspaceId === 'ws-local')).toBe(true)
+    expect(edit()).toBeNull()
+    await act(async () => stale.click())
+    await reconnect(BOOT_1)
+    expect(writes()).toHaveLength(0)
+    act(() => edit()!.click())
+    await act(async () => option()!.click())
+    expect(writes()).toHaveLength(1)
+    await reconnect(BOOT_2)
+    await act(async () => stale.click())
+    expect(writes()).toHaveLength(1)
+  } finally { act(() => root.unmount()) }
+})

@@ -89,6 +89,7 @@ async function launch(mode = '') {
         : ({
         capabilities: ['a'],
         deviceId: 'id',
+        bootId: mode === 'missing' ? undefined : mode === 'invalid' ? 'bad' : '11111111-1111-4111-8111-111111111111',
         expiresAtMs: mode === 'expired' ? 1 : mode === 'finite' ? Date.now() + 200 : undefined
       })
     }
@@ -359,4 +360,16 @@ it.each([0, 4, 5, 'expired'] as const)('shares the reload allowance across freez
   expect(x.reload).toHaveBeenCalledTimes(paused ? 0 : 1)
   if (paused) expect(x.status.textContent).toContain('paused')
   if (count === 4) expect(JSON.parse(values.get(key)!)[1]).toBe(5)
+})
+
+it.each(['missing', 'invalid'])('stops before resources or draft handoff on %s boot identity', async mode => {
+  const x = await launch(mode)
+  expect(x.status.textContent).toContain('Invalid host startup identity')
+  expect(download).not.toHaveBeenCalled()
+  expect(x.post).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(x.reload).not.toHaveBeenCalled()
+  x.retry.onclick()
+  x.retry.onclick()
+  expect(x.reload).toHaveBeenCalledOnce()
 })

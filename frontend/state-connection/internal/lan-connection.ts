@@ -35,6 +35,7 @@ export function watchLanAccess(
   const controller = new AbortController()
   let current: LanAccess | undefined
   let checking = false
+  let accessOwner = 0
   let stopped = false
   let revision = 0
   const budget = new RetryBudget()
@@ -123,8 +124,10 @@ export function watchLanAccess(
     try {
       const deadline = budget.since < 0 ? Infinity : budget.since + 60_000
       const read = access ?? ((action, label) => lanAccess(action, label, { signal: controller.signal, deadline, manual }))
+      accessOwner = version
       const next = name ? await read('request', name) : await read('status')
       if (revision !== version) return
+      accessOwner = 0
       // Keep the mounted workbench read-only. Only a successful status check
       // may reopen the transport. Never resubmit an invitation on a timer.
       if (!name && next.state === 'unpaired' && !next.revoked &&
@@ -186,7 +189,10 @@ export function watchLanAccess(
         lock({ state: 'denied' })
       } else retry()
     } finally {
-      if (revision === version) checking = false
+      if (revision === version) {
+        accessOwner = 0
+        checking = false
+      }
     }
   }
 
@@ -211,7 +217,9 @@ export function watchLanAccess(
     } else if (snapshot.state === 'connected') {
       markHealthy()
     } else if (snapshot.state === 'disconnected' || snapshot.state === 'error') {
-      retry()
+      // A pending access check owns the next dial or failure. In particular,
+      // spending the last attempt is not itself a failed attempt.
+      if (accessOwner !== revision) retry()
     } else {
       if (snapshot.state === 'host_offline') budget.remaining()
       connectTimer = setTimeout(() => {

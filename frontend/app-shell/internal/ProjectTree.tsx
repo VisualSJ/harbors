@@ -1,7 +1,7 @@
 import type { ResourceBranch } from '../../plugin-api/index.js'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { sessionAttentionCount } from '../../agent-ui/index.js'
-import { useMemo, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useState, type ReactElement } from 'react'
 import {
   HostLabel,
   PinIcon,
@@ -146,6 +146,9 @@ export function ProjectTree(props: ProjectTreeProps) {
   const DisclosureIcon = collapsed ? ChevronRightIcon : ChevronDownIcon
   const byWorkspace = useMemo(() => projectSessionsByWorkspace(props.sessions), [props.sessions])
   const [iconPickerWorkspaceId, setIconPickerWorkspaceId] = useState<string | null>(null)
+  useEffect(() => {
+    if (iconPickerWorkspaceId && props.canMutate?.(iconPickerWorkspaceId) === false) setIconPickerWorkspaceId(null)
+  }, [iconPickerWorkspaceId, props.canMutate])
   return (
     <section className="hb-sidebar__section hb-projects" data-collapsed={collapsed}>
       {!props.branch && <div className="hb-sidebar__header">

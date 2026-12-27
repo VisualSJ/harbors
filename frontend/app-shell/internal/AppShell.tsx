@@ -151,6 +151,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
   const [showReconnectNotice, setShowReconnectNotice] = useState(false)
   const hasDaemonSession = Boolean(daemonIdentity)
+  const localConnected = !!daemonIdentity && layoutStorageKey(conn) === daemonIdentity
   const isConnConnected = conn.state === 'connected'
   useEffect(() => {
     if (!hasDaemonSession || isConnConnected) {
@@ -249,13 +250,14 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   // Unified fail-closed mutation gate (M3):
   // Retained catalogs remain browsable after writes become unavailable.
   const canMutateHost = useCallback((id?: string | null) => {
-    if (conn.state !== 'connected') return false
+    if (!daemonIdentity || layoutStorageKey(conn) !== daemonIdentity ||
+        layoutStorageKey(sharedProtocolClient.getConnectionSnapshot()) !== daemonIdentity) return false
     const h = resourceHost(id)
     if (!h) return true
     const peer = nodes.status?.peers.find((p) => p.nodeId === h)
     if (!peer || peer.workbench === false) return false
     return peer.linkState ? peer.linkState === 'connected' && !peer.paused : network.hosts.some((x) => x.id === h)
-  }, [conn.state, nodes.status, network.hosts])
+  }, [conn, daemonIdentity, nodes.status, network.hosts])
   const hasConfiguredPeers = network.peerHosts.length > 0
   const resourceLabel = hasConfiguredPeers ? hostLabel : undefined
   const resourceHostBadge = hasConfiguredPeers ? hostBadge : undefined
@@ -412,6 +414,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       }
       const identity = layoutStorageKey(snapshot)
       if (!identity) {
+        useTerminalsStore.getState().clearAllWritable()
         retrySync.current = () => {
           if (disposed || snapshot !== sharedProtocolClient.getConnectionSnapshot() || Date.now() < identityRetryUntil) return
           identityRetryUntil = Date.now() + RECONNECT_TRIGGER_COOLDOWN_MS
@@ -1504,7 +1507,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           <PluginBoundary key={widget.id} fallback={null}>
             {widget.render({
               compact: true,
-              connected: conn.state === 'connected',
+              connected: localConnected,
               connectionKey,
               remote,
               localName,
@@ -2096,7 +2099,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           <PluginBoundary key={widget.id} fallback={null}>
             {widget.render({
               compact: false,
-              connected: conn.state === 'connected',
+              connected: localConnected,
               connectionKey,
               remote,
               localName,
@@ -2110,7 +2113,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         ))}
       </div>
     ) : null
-  const localConnected = conn.state === 'connected'
   const botEmptyPlugin = activeShellPlugins.find((p) => p.renderBotEmptyState)
   const resolveSessionHostStatus = useCallback(
     (sessionId: string) => ({ hostOffline: !canMutateHost(sessionId) }),
@@ -2125,7 +2127,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         const expanded = explorer.isExpanded(key)
         if (expanded && !pickerMemory.has(key)) pickerMemory.set(key, {})
         return <ResourceRow key={id} name={name} expanded={expanded}
-          readOnly={localConnected && !isHostOffline(id) && !canMutateHost(id)}
+          readOnly={conn.state === 'connected' && !isHostOffline(id) && !canMutateHost(id)}
           toggle={() => explorer.expand(key, !expanded)} row={row}>
           {expanded && <SessionBranch feature={feature} id={id} name={name}
             sessions={sessions} sessionsById={sessionsById} workspacesById={workspacesById} botsById={botsById}
@@ -2306,7 +2308,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                       if (canMutateHost(id)) void useWorkspacesStore.getState().updateWorkspace(id, icon)
                     } : undefined}
                     hostOffline={!canMutateHost(activeWorkspace?.workspaceId)}
-                    connected={conn.state === 'connected'}
+                    connected={localConnected}
                     hasConnectionKey={Boolean(connectionKey)}
                     onOpenProject={handleOpenProjectModal}
                     onCreateBot={botEnabled ? handleOpenCreateBotModal : undefined}

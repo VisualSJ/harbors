@@ -1,4 +1,5 @@
-// Isolated package experiment. Replace only the WebSocket dial in the temporary
+// Isolated package experiment. Patch only temporary extracted fixtures, replacing the dial and
+// the first two host startup IDs. Keep the real authenticated HELLO and channel in the
 // extracted transport, retaining the official origin and transcript bindings.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -150,6 +151,20 @@ try {
       connector,
       original.replace('new WebSocket(options.url,', 'new WebSocket(' + JSON.stringify(hub.wsUrl) + ',')
     )
+    // Count actual server-side HELLO requests, omitting the first startup ID
+    // and corrupting the second. Keep the third response and all later ones intact.
+    let identityProbe
+    if (name === 'A' && !existing) {
+      const host = join(full, 'server/dist/nodes/internal/browser-e2ee.js')
+      const source = readFileSync(host, 'utf8')
+      const branch = 'if (req.method === RPC_METHOD.HELLO) {'
+      const field = 'bootId: deps.bridge.bootId,'
+      assert.ok(source.includes(branch) && source.includes(field))
+      writeFileSync(host, source.replace(branch, branch + ' fixtureHellos++;')
+        .replace(field, 'bootId: fixtureHellos === 1 ? undefined : fixtureHellos === 2 ? "invalid" : deps.bridge.bootId,')
+        + '\nexport let fixtureHellos = 0;\n')
+      identityProbe = await import(host)
+    }
     const { startHarborDaemon } = await import(full + '/server/dist/index.js')
     const { connectRpcClient } = await import(full + '/cli/dist/rpc-client/index.js')
     const harborHome = join(root, name)
@@ -350,7 +365,21 @@ try {
       stopped = true
       return
     }
+    if (identityProbe) {
+      for (const count of [1, 2]) {
+        await until(async () => (await page.locator('output').innerText()).includes('Invalid host startup identity'))
+        assert.equal(page.frames().length, 1)
+        assert.equal(identityProbe.fixtureHellos, count)
+        const navigation = page.waitForEvent('load')
+        await page.locator('button').first().evaluate(button => { button.click(); button.click() })
+        await navigation
+      }
+    }
     const bytes = await ready()
+    if (identityProbe) {
+      assert.equal(identityProbe.fixtureHellos, 3)
+      console.log('Host HELLO counts 1 missing, 2 malformed, 3 valid. Only valid identity received a frame.')
+    }
     assert.ok(rollback ? bytes === 0 : bytes > 0)
     return {
       page,

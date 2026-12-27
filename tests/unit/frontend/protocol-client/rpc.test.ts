@@ -453,3 +453,55 @@ it('recovers retained routed and local subscriptions independently and stops on 
     client.disconnect()
   }
 })
+
+it('blocks stale workbench writes at the socket while retaining reads and explicit recovery', async () => {
+  const { WebSocketServer, WebSocket } = await import('ws')
+  const { HarborProtocolClient } = await import('../../../../frontend/protocol-client/index.js')
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', resolve)
+    server.once('error', reject)
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('Loopback port unavailable')
+  vi.stubGlobal('WebSocket', WebSocket)
+  const client = new HarborProtocolClient({ wsUrl: 'ws://127.0.0.1:' + address.port + '/ws', token: 'fixture' }, true)
+  const valid = '11111111-1111-4111-8111-111111111111'
+  const received: string[] = []
+  let bootId: string | undefined = valid
+  server.on('connection', socket => socket.on('message', data => {
+    const frame = unwrap(new FrameDecoder().push(new Uint8Array(data as Buffer)))[0]!
+    if (frame.kind !== FRAME_KIND.CTRL_RPC_REQ) return void received.push('pty')
+    const request = unwrap(decodeJsonPayload<RpcRequest>(frame.payload))
+    received.push(request.method)
+    const result = request.method === 'hello' ? {
+      compatTag: 'harbor.compat.v1', protocolVersion: 1, wireVersion: 1, clientKind: 'frontend',
+      authenticated: true, bootId, capabilities: ['binary-frames', 'fenced-write']
+    } : {}
+    socket.send(unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, { id: request.id, result, trace: createTrace(request.trace) })))
+  }))
+  try {
+    const change = () => client.call('workspace.update', { workspaceId: 'previous', icon: 'anchor' })
+    expect((await client.connect()).ok).toBe(true)
+    expect((await change()).ok).toBe(true)
+    for (bootId of [undefined, 'bad']) {
+      client.disconnect()
+      expect((await client.connect()).ok).toBe(true)
+      expect((await change()).ok).toBe(false)
+      expect(client.sendPtyWrite('s', 'x').ok).toBe(false)
+      expect(client.sendPtyFencedWrite('s', 1, 'x').ok).toBe(false)
+      expect(client.sendPtyWrite('@' + 'a'.repeat(64) + '/s', 'x').ok).toBe(false)
+      expect((await client.sendAgentTurn('s', 'x')).ok).toBe(false)
+      expect((await client.call('workspace.list')).ok).toBe(true)
+    }
+    bootId = valid
+    expect((await client.connect()).ok).toBe(true)
+    expect(received).toEqual(['hello', 'workspace.update', 'hello', 'workspace.list', 'hello', 'workspace.list', 'hello'])
+    expect((await change()).ok).toBe(true)
+    expect(received.filter(m => m === 'workspace.update')).toHaveLength(2)
+  } finally {
+    client.disconnect()
+    for (const socket of server.clients) socket.terminate()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})

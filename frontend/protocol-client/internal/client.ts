@@ -1,5 +1,5 @@
 import { portSocket } from './port.js'
-import { isRoutedHistoryRead, targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
+import { validWorkbenchBootId, isRoutedHistoryRead, targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import {
   consumeLastHubCompatError,
   createHubE2eeSocket,
@@ -412,7 +412,7 @@ export class HarborProtocolClient {
   private readonly manualConnectListeners = new Set<() => void>()
   private snapshot: ConnectionSnapshot
 
-  constructor(initialConfig?: Partial<ProtocolClientConfig>) {
+  constructor(initialConfig?: Partial<ProtocolClientConfig>, private readonly workbench = false) {
     const defaults = readInitialConnectionConfig()
     this.localVersion = initialConfig?.protocolVersion ?? COMPAT_PROTOCOL_VERSION
     this.capabilities = []
@@ -845,6 +845,12 @@ export class HarborProtocolClient {
       return attempt
     }
 
+  private hasWriteIdentity() {
+    const info = this.snapshot.serverInfo
+    return !this.workbench || (this.snapshot.state === 'connected' && info?.authenticated === true &&
+      validWorkbenchBootId(info.bootId))
+  }
+
   get chatAttachmentsSupported(): boolean {
     return this.snapshot.state === 'connected' && this.snapshot.serverInfo?.chatAttachments === true
   }
@@ -867,6 +873,8 @@ export class HarborProtocolClient {
   }
 
   async uploadChatAttachment(sessionId: SessionId, file: File, options?: FetchOptions): Promise<Result<ChatAttachmentMeta>> {
+    if (!this.hasWriteIdentity()) return err(createHarborError('UNAVAILABLE', 'Host identity unavailable'))
+    const owner = this.socket
     try {
       if (resourceHost(sessionId) || isHubClient()) {
         const id = randomUuid()
@@ -874,6 +882,7 @@ export class HarborProtocolClient {
         for (let offset = 0; offset < file.size; offset += chunk) {
           const bytes = new Uint8Array(await file.slice(offset,offset+chunk).arrayBuffer())
           options?.signal?.throwIfAborted()
+          if (owner !== this.socket) throw Error('Connection changed')
           const reply = await this.call<ChatAttachmentMeta | null>('attachment.upload', {
             sessionId, id, offset, data: this.hubModeActive && this.capabilities.includes('attachment-bytes-v1') ? bytes : ptyBase64(bytes), final:offset+chunk >= file.size,
             name:file.name, mimeType:file.type
@@ -1008,7 +1017,7 @@ export class HarborProtocolClient {
   }
 
   private sendPty(sessionId: SessionId, kind: FrameKind, name: string, payload: () => Uint8Array): Result<void> {
-    if (!this.isSocketWritable()) {
+    if (!this.hasWriteIdentity() || !this.isSocketWritable()) {
       return err(createHarborError('UNAVAILABLE', 'WebSocket is not connected'))
     }
     if (!this.capabilities.includes('binary-frames') ||
@@ -1032,7 +1041,7 @@ export class HarborProtocolClient {
   }
 
   private remoteInput(method:string, sessionId:string, params:Record<string,unknown>) {
-    if(!this.isSocketWritable())return err(createHarborError('UNAVAILABLE','连接已断开'))
+    if(!this.hasWriteIdentity() || !this.isSocketWritable())return err(createHarborError('UNAVAILABLE','连接已断开'))
     void this.call(method,{sessionId,...params}).then(reply=>{
       if(!reply.ok)recordClientDiagnostic({source:'client',target:'server',name:method,phase:'failed',sessionId,code:reply.error.code})
     })
@@ -1104,6 +1113,9 @@ export class HarborProtocolClient {
       return Promise.resolve(err(createHarborError('UNAVAILABLE', 'RPC capability not negotiated')))
     }
     const read = routedRead || policy(method)?.readonly === true
+    if (!read && !this.hasWriteIdentity()) {
+      return Promise.resolve(err(createHarborError('UNAVAILABLE', 'Host identity unavailable')))
+    }
     const cancel = read ? signal : undefined
     const id = `rpc-${this.nextRpcId++}`
     const trace = method === RPC_METHOD.DIAGNOSTICS_READ ? undefined : clientTrace(parent)
@@ -1447,4 +1459,4 @@ export function createProtocolClient(
   return new HarborProtocolClient(initialConfig)
 }
 
-export const sharedProtocolClient = new HarborProtocolClient()
+export const sharedProtocolClient = new HarborProtocolClient(undefined, true)

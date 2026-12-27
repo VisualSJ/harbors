@@ -1,5 +1,10 @@
 import { RPC_METHOD, RPC_POLICIES, hostKey, onHostId, resourceHost } from '@harbor/contracts'
 
+// Same UUID format as the tab layout key. Legacy protocol clients may omit it.
+export function validWorkbenchBootId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
+}
+
 const references = [
   'workspaceId',
   'sessionId',

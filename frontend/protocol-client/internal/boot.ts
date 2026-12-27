@@ -1,3 +1,4 @@
+import { validWorkbenchBootId } from './host.js'
 import { foreground, onWake } from './retry.js'
 import { review, reloadDeadline, recover, resetRecovery, offer } from './boot-controls.js'
 import { bridgePolicy } from './bridge-policy.js'
@@ -45,6 +46,7 @@ declare const BOOT_LOADER: string
 
 const errors: Record<string, string> = {
   target: '请使用这台主机的配对码 · Scan this host’s pairing code',
+  identity: '无法验证主机启动标识，请重试或更新主机 · Invalid host startup identity. Retry or update the host.',
   legacy: '请升级主机或使用原有局域网入口 · Update host or use LAN',
   integrity: '资源验证失败，已阻止启动 · Verification failed',
   access: '请核对主机授权 · Check device authorization',
@@ -109,6 +111,7 @@ async function start() {
     const { approvedAtMs, expiresAtMs, ...hello } = await channel.hello()
     deadline = expiresAtMs ?? Infinity
     if (!active()) return channel.close()
+    if (!validWorkbenchBootId(hello.bootId)) throw Error('identity')
     function checkDeadline() {
       if (Date.now() >= deadline) return channel.close(4003)
       if (!ended && Number.isFinite(deadline))

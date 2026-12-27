@@ -610,3 +610,34 @@ it('ignores a probe that settles after the watcher loses ownership', async () =>
   expect(client.disconnect).not.toHaveBeenCalled()
   session.dispose()
 })
+
+it.each(['healthy', 'drop', 'failure', 'deadline', 'revoke'])('lets the final access check settle before pausing (%s)', async mode => {
+  const { client, access, session, update, setConnection } = fixture()
+  access.mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(3100)
+  access.mockClear()
+  for (let i = 0; i < 5; i++) access.mockRejectedValueOnce(Error('503'))
+  access.mockImplementationOnce(() => new Promise((resolve, reject) => setTimeout(() =>
+    mode === 'failure' ? reject(Error('503')) : resolve({ state: 'authorized' }), mode === 'deadline' ? 45000 : 140)))
+  session.wake()
+  await vi.advanceTimersByTimeAsync(15500)
+  expect(access).toHaveBeenCalledTimes(6)
+  if (mode !== 'healthy') setConnection('disconnected', mode === 'revoke')
+  expect(update.mock.calls.some(([s]) => s.paused)).toBe(false)
+  await vi.advanceTimersByTimeAsync(50000)
+  const stopped = mode === 'failure' || mode === 'deadline'
+  expect(!!update.mock.lastCall?.[0].paused).toBe(stopped)
+  expect(client.connect).toHaveBeenCalledTimes(mode === 'drop' ? 2 : 1)
+  access.mockClear().mockRejectedValue(Error('503'))
+  setConnection('disconnected')
+  session.wake()
+  await vi.advanceTimersByTimeAsync(1800000)
+  expect(access).toHaveBeenCalledTimes(stopped || mode === 'revoke' ? 0 : 5)
+  if (stopped) {
+    access.mockResolvedValue({ state: 'authorized' })
+    session.resume()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(client.connect).toHaveBeenCalledTimes(2)
+  }
+  session.dispose()
+})
