@@ -1154,10 +1154,14 @@ export async function hubBrowserAccess(
     }
 
     const localVersion = compatOptions.protocolVersion ?? COMPAT_PROTOCOL_VERSION
-    const directCapable = typeof RTCPeerConnection !== 'undefined' &&
+    const officialTarget = isValidHex64(targetNodeId) &&
       safeOriginKey() === officialBrowserOrigin(targetNodeId) && hubWsUrl === defaultHubWsUrl()
+    // Workbench delivery also works over Relay when WebRTC is disabled by policy.
+    const directCapabilities = officialTarget && typeof RTCPeerConnection === 'function'
+      ? [DIRECT, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
+      : []
     const localCapabilities = compatOptions.capabilities ??
-      (directCapable ? [...CLIENT_CAPABILITIES, 'host-workbench-v1', DIRECT, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])] : CLIENT_CAPABILITIES)
+      (officialTarget ? [...CLIENT_CAPABILITIES, 'host-workbench-v1', ...directCapabilities] : CLIENT_CAPABILITIES)
     const compatSteps = compatOptions.compatSteps ?? COMPAT_STEPS
     const relayCapabilityRequirements =
       { ...compatOptions.relayCapabilityRequirements, ...CAPABILITY_RELAY_REQUIREMENTS }

@@ -1,6 +1,6 @@
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { officialBrowserOrigin, buildPairUrl, canonicalizeE2eeCapabilities, CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, computeE2eeTranscriptHash, createE2eeChannel, deriveE2eeSessionKeys, generateEd25519KeyPair, generateX25519KeyPair, HUB_CAPABILITIES, nodeIdFromPublicKey, randomHex, SERVER_CAPABILITIES, signE2eeTranscript } from '@harbor/contracts'
+import { DIRECT, DIRECT_FULL, DIRECT_MDNS, DIRECT_ROAM, officialBrowserOrigin, buildPairUrl, canonicalizeE2eeCapabilities, CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, computeE2eeTranscriptHash, createE2eeChannel, deriveE2eeSessionKeys, generateEd25519KeyPair, generateX25519KeyPair, HUB_CAPABILITIES, nodeIdFromPublicKey, randomHex, SERVER_CAPABILITIES, signE2eeTranscript } from '@harbor/contracts'
 import { cancelActiveHubPairing, consumePairFragmentFromLocation, resetHubClientMemoryForTests, resolveHubEndpointConfig, saveStoredHubTarget } from '../../../../frontend/protocol-client/index.js'
 import {
   createHubE2eeSocket,
@@ -17,6 +17,7 @@ afterEach(() => {
 })
 
 it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), probes via hub.ping/pong, and times out on missed heartbeats', async () => {
+  vi.stubGlobal('RTCPeerConnection', undefined)
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
@@ -200,6 +201,15 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
     expect(initialStatus).toEqual({ state: 'authorized' })
     expect(createdSockets).toHaveLength(1)
     const primaryWs = createdSockets[0]!
+
+    // A browser policy can disable WebRTC without preventing a Relay-only workbench.
+    const init = primaryWs.sent
+      .map(message => message.payload as { kind?: string; capabilities?: string[] } | undefined)
+      .find(payload => payload?.kind === 'e2ee.init')
+    expect(init?.capabilities).toContain('host-workbench-v1')
+    for (const feature of [DIRECT, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS]) {
+      expect(init?.capabilities).not.toContain(feature)
+    }
 
     // 2. Adopt into virtual E2EE socket
     const vSocket = createHubE2eeSocket()
