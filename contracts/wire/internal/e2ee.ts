@@ -1,4 +1,5 @@
-import { MAX_HUB_FRAME_BYTES } from './hub.js'
+import { officialBrowserOrigin } from './host-origin.js'
+import { MAX_HUB_FRAME_BYTES, OFFICIAL_HUB_NAME } from './hub.js'
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { ed25519, x25519 } from '@noble/curves/ed25519.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
@@ -587,6 +588,14 @@ export function parsePairUrl(rawInput: string): Result<PairLinkPayload> {
   if (!hubWsUrl && httpOrigin) {
     const originUrl = new URL(httpOrigin)
     hubWsUrl = `${originUrl.protocol === 'https:' ? 'wss:' : 'ws:'}//${originUrl.host}/ws`
+  }
+  if (httpOrigin && new URL(httpOrigin).hostname.endsWith('.' + OFFICIAL_HUB_NAME)) {
+    const expected = officialBrowserOrigin(nodeId)
+    const params = new URLSearchParams(fragment)
+    if (httpOrigin !== expected || hubWsUrl !== expected.replace('https:', 'wss:') + '/ws' ||
+        hubSecret !== undefined || params.getAll('hub').length > 1 || params.getAll('pair').length > 1) {
+      return err(createHarborError('INVALID_ARGUMENT', 'Relay invitation origin mismatch'))
+    }
   }
   return ok({
     nodeId,

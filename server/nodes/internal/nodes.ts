@@ -23,6 +23,7 @@ import {
   OFFICIAL_HUB_NAME,
   OFFICIAL_HUB_URL,
   OFFICIAL_HUB_WEB_URL,
+  officialBrowserOrigin,
   ok,
   parsePairUrl,
   randomHex,
@@ -1510,17 +1511,18 @@ export function createNodes(options: CreateNodesOptions) {
         autoOfficialInvite = undefined
       }
       const officialEndpoints = resolveOfficialEndpoints()
-      const pairWeb = resolvePairWebBase()
+      const isolated = kind === 'device' && officialEndpoints.wsUrl === OFFICIAL_HUB_URL
+      const pairWeb = isolated ? {} : resolvePairWebBase()
       const pairWebWarning = pairWeb.url ? undefined : pairWeb.invalidError
       const inviteId = `inv_${randomHex(12)}`
       const oneTimeSecret = randomHex(32)
       const expiresAtMs = time + INVITE_TTL_MS
       const url = buildPairUrl({
-        baseUrl: pairWeb.url ?? officialEndpoints.webUrl,
+        baseUrl: isolated ? officialBrowserOrigin(id.nodeId) : pairWeb.url ?? officialEndpoints.webUrl,
         nodeId: id.nodeId,
         inviteId,
         oneTimeSecret,
-        hubWsUrl: officialEndpoints.wsUrl
+        ...(isolated ? {} : { hubWsUrl: officialEndpoints.wsUrl })
       })
       const ticket: InviteTicket = {
         inviteId,
@@ -1975,6 +1977,9 @@ export function createNodes(options: CreateNodesOptions) {
     const id = ensureIdentity()
     const persistence = persistenceDegradedMeta()
     const officialEndpoints = resolveOfficialEndpoints()
+    const officialWebUrl = officialEndpoints.wsUrl === OFFICIAL_HUB_URL
+      ? officialBrowserOrigin(id.nodeId)
+      : officialEndpoints.webUrl
 
     if (unavailable) {
       return {
@@ -1988,7 +1993,7 @@ export function createNodes(options: CreateNodesOptions) {
         lanUrls: [],
         allowOfficial: false,
         officialUrl: officialEndpoints.wsUrl,
-        officialWebUrl: officialEndpoints.webUrl,
+        officialWebUrl,
         officialOnline: false,
         officialLinkState: 'unknown',
         restoreError: restoreError || '节点配置不可用，请检查 data/nodes/state.json',
@@ -2100,7 +2105,7 @@ export function createNodes(options: CreateNodesOptions) {
       allowOfficial: Boolean(state.allowOfficial),
       officialUrl: officialEndpoints.wsUrl,
       officialCanonicalHubKey: canonicalHubKeyForHub(OFFICIAL_HUB_ID),
-      officialWebUrl: officialEndpoints.webUrl,
+      officialWebUrl,
       officialOnline,
       officialLinkState,
       ...(officialConn?.getRttMs() !== undefined ? { officialRttMs: officialConn.getRttMs() } : {}),
@@ -2716,6 +2721,7 @@ export function createNodes(options: CreateNodesOptions) {
       throw new Error('邀请无效')
     }
     const { nodeId: targetNodeId, inviteId, oneTimeSecret, hubWsUrl, hubSecret } = parsed.value
+    if (parsed.value.httpOrigin === officialBrowserOrigin(targetNodeId)) throw new Error('请使用主机间连接邀请')
     const myId = ensureIdentity().nodeId
     if (targetNodeId === myId) {
       throw new Error('不能与本机自身配对')

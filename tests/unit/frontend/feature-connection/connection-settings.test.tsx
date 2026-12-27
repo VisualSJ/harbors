@@ -464,6 +464,7 @@ describe('Invite countdown, expiration, and activeInvite handling across AccessS
 
       act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
       const officialCard = () => container.querySelector('[data-testid="hub-official-card"]')!
+      expect(officialCard().textContent).toContain(currentStatus.officialWebUrl)
       expect(officialCard().querySelector('[data-testid="invite-countdown"]')?.textContent).toContain('2:00')
 
       const officialRefreshBtn = [...officialCard().querySelectorAll<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)')].find(

@@ -6,6 +6,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { runCli } from '../../cli/entry/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
+  officialBrowserOrigin,
   decodePtyDataPayload,
   FRAME_KIND,
   RPC_METHOD,
@@ -346,7 +347,7 @@ it('keeps official cloud relay disabled by default (zero outbound traffic), enab
     expect(coldStatus.allowOfficial).toBe(false)
     expect(coldStatus.officialOnline).toBe(false)
     expect(coldStatus.officialUrl).toBe('wss://relay.itharbors.com/ws')
-    expect(coldStatus.officialWebUrl).toBe('https://relay.itharbors.com')
+    expect(coldStatus.officialWebUrl).toBe(officialBrowserOrigin(coldStatus.nodeId))
   } finally {
     await coldCheck.close()
   }

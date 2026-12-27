@@ -358,6 +358,7 @@ function DevicePairing({
             <span>{location.host}</span>
           </header>
           <h1>{t('hub.welcomeTitle')}</h1>
+          {hubEndpoint.invalidRelayInvite && <Banner variant="danger">{t('hub.originMismatch')}</Banner>}
           <div className="hb-pair__welcome">
             <p className="hb-pair__desc">{t('hub.welcomeDesc')}</p>
             <Banner variant="info" data-testid="hub-cross-origin-hint">

@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join, normalize, resolve, sep } from 'node:path'
 import {
+  relayHostNodeId,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   extractWorkbenchHtmlBuildId,
@@ -11,6 +12,7 @@ import {
 } from '@harbor/contracts'
 
 export interface HubWebHostOptions {
+  readonly hostDomain?: string
   readonly buildId?: string
   readonly protocolVersion?: number
   readonly maxFrameBytes?: number
@@ -170,6 +172,14 @@ export function createHubWebHost(
         return
       }
 
+      const domain = options.hostDomain
+      if (domain) {
+        const host = req.headers?.host?.toLowerCase().replace(/:443$/, '') ?? ''
+        if (!(host === domain && pathname === '/healthz') && !relayHostNodeId(host, domain)) {
+          res.writeHead(404).end()
+          return
+        }
+      }
       if (pathname === '/healthz') {
         const effectiveBuildId = resolveEffectiveBuildId()
         const healthPayload = JSON.stringify({
@@ -204,7 +214,9 @@ export function createHubWebHost(
           return
         }
         const rawHtml = readFileSync(indexPath, 'utf8')
-        const html = normalizeIndexHtml(rawHtml, resolveEffectiveBuildId(rawHtml))
+        let html = normalizeIndexHtml(rawHtml, resolveEffectiveBuildId(rawHtml))
+        if (domain) html = html.replace('<head>', `<head><meta name="harbor-host-domain" content="${escapeHtmlAttr(domain)}">`)
+
         res.setHeader('Cache-Control', 'no-store')
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
         res.writeHead(200).end(req.method === 'HEAD' ? undefined : html)

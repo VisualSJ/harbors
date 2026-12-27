@@ -105,3 +105,4 @@ export {
   type SecurityAuditRecordResult,
   type SecurityAuditStatus
 } from './internal/security-audit.js'
+export * from './internal/host-origin.js'

@@ -12,12 +12,20 @@
 
 - **内嵌 LAN Hub** 由 `server/nodes` 管理，默认关闭。开启后可绑定指定网卡或 `0.0.0.0`，通常使用 8787，端口占用时可退回动态端口。以实际邀请地址为准。可显式配置 TLS 证书和密钥。
 
-- **内置官方云端中继（`relay.itharbors.com` · 默认关闭一键开启）**：内置官方托管端点 `https://relay.itharbors.com`（静态网页入口）及 `wss://relay.itharbors.com/ws`（固定标识 `hubId = 'official'`）。坚守 Local-First 原则默认关闭（`allowOfficial: false`，关闭态零外网连接、零后台报错）；用户显式开启后免填地址与密钥直接建立出站 E2EE 中继待命。
+- **内置官方云端中继（`relay.itharbors.com` · 默认关闭一键开启）**：内置官方托管端点 `https://relay.itharbors.com`（公共入口，浏览器工作台使用下述主机专属子域）及 `wss://relay.itharbors.com/ws`（固定标识 `hubId = 'official'`）。坚守 Local-First 原则默认关闭（`allowOfficial: false`，关闭态零外网连接、零后台报错）；用户显式开启后免填地址与密钥直接建立出站 E2EE 中继待命。
 - **并发接入 `0..N` 台自定义外部 Hub**：每台守护进程可同时主动向外连接多台自建私有（带 `secret`）或自建公共（无 `secret`，对应 `--public`）外部 Hub，断线按 `1s → 2s → 5s → 30s` 指数退避安静重连。
 - **Hub 零信任盲转边界（`--secret` 私有模式与 `--public` 公共模式显式二选一）**：
   - `hub/` 不包含数据库、不持有节点私钥、不执行任何命令，`harbor-hub start` 必须显式指定 `--secret`（或 `--secret-file`）与 `--public` 二者之一（严防误裸奔）；
   - **私有模式（`--secret`）**：节点准入校验签名和 `hubSecret` 的 HMAC。浏览器必须签名，提供 HMAC 时一并校验，外部客户端默认 `visibility: 'paired_only'`（局域网可选 `discoverable`）；
   - **公共多租户模式（`--public`，如 `relay.itharbors.com`）**：免共享 `hubSecret`，但**强制校验连入主机的 `Ed25519` 随机挑战签名与 `nodeId === sha256(publicKey)`**（杜绝抢注或冒充他人 `nodeId`），**服务端强制覆写所有节点 `visibility: 'paired_only'` 全隐身**（忽略客户端上报的 `discoverable`，彻底阻断公共节点枚举），并执行单 IP 并发连接上限、单 `nodeId` 并发关联客户端通道上限及单连接滑动窗口帧率/字节吞吐配额限流（单帧上限 `4 MiB`，超限以 `1008` / `1009` 保护性断开）。
+
+#### 官方中继的浏览器源隔离
+
+`nodeId` 是原始 32 字节 Ed25519 公钥的 SHA-256 摘要，以 64 个小写十六进制字符表示。将摘要字节按 RFC 4648 Base32 编码为小写且不加填充，得到 52 字符 DNS 标签。末字符仅可为 a 或 q。身份不变时地址不随名称、重连或 IP 变化。该标签可逆，不能用于保密或替代授权。
+
+启用 `--public --host-domain relay.itharbors.com` 后，公共 Host 只提供 `/healthz` 与无 Origin 的节点 `/ws`，后者仅接受 `hub.auth`。单层合法子域提供相同前端文件。浏览器必须从该 HTTPS 源连接同源 `/ws`，仅可用 `hub.auth_client` 访问标签对应的 targetNodeId。Hub 以 Host 为准，拒绝其他源和角色，原配对策略与转发目标限制继续生效。子域响应不取决于主机是否在线。
+
+官方设备邀请将一次性参数放在专属地址片段中，忽略通用 pairWebBaseUrl。浏览器只接受与本域一致的邀请和缓存目标。握手中的 canonicalHubKey 仍是守护端的 `wss://relay.itharbors.com/ws`，浏览器同时验证响应公钥摘要、声明身份及签名。主机间邀请与中继连接继续走公共地址。未配置该选项的自建和 LAN Hub 保留原行为。协议代际、消息结构与授权范围不变。
 
 ### 1.2 同构应用层 E2EE 握手、`#pair` 锚点与 6 位 SAS 核验
 - **持久身份**：
@@ -72,7 +80,7 @@
 
 | 方法 | 输入与结果 |
 | --- | --- |
-| `hub.status` | 返回本机统一连接枢纽状态 `HubStatus`：含本机 `nodeId`、展示名称、内置入口 `allowLan` 状态与局域网可达 URL、**官方云端中继状态**（`allowOfficial`、`officialUrl` 固定 `wss://relay.itharbors.com/ws`、`officialWebUrl` 固定 `https://relay.itharbors.com`、`officialOnline`、`officialRttMs?`、`officialLastError?`、`officialInviteUrl?`、`officialInviteExpiresAtMs?`）、所有自定义外部 `upstreams[]`（`hubId`、`name`、`url`、`visibility`、`online`、`rttMs`、`lastError?`）、待人工核对 6 位 SAS 的接入申请 `pending[]` 以及已授权浏览设备列表 `devices[]`（`deviceId`、`name`、`hubName`、`approvedAtMs`、可选 `expiresAtMs`） |
+| `hub.status` | 返回本机统一连接枢纽状态 `HubStatus`：含本机 `nodeId`、展示名称、内置入口 `allowLan` 状态与局域网可达 URL、**官方云端中继状态**（`allowOfficial`、`officialUrl` 固定 `wss://relay.itharbors.com/ws`、`officialWebUrl` 为当前主机的 `https://<label>.relay.itharbors.com`、`officialOnline`、`officialRttMs?`、`officialLastError?`、`officialInviteUrl?`、`officialInviteExpiresAtMs?`）、所有自定义外部 `upstreams[]`（`hubId`、`name`、`url`、`visibility`、`online`、`rttMs`、`lastError?`）、待人工核对 6 位 SAS 的接入申请 `pending[]` 以及已授权浏览设备列表 `devices[]`（`deviceId`、`name`、`hubName`、`approvedAtMs`、可选 `expiresAtMs`） |
 | `hub.manage` | 本人经任一可信工作台调用：`action` 支持 `setLan`（`enabled: boolean`，一键开关本机局域网共享 Hub）、`setOfficial`（`enabled: boolean`，一键开关官方云端中继 `relay.itharbors.com`）、`addUpstream`（`{ name, url, secret?, visibility? }`，`secret` 留空或省略表示连接 `--public` 公共 Hub）、`updateUpstream`（`{ hubId, name?, url?, secret?, enabled?, visibility? }`）、`removeUpstream`（`{ hubId }`）、`createInvite`（`{ hubId?: 'local' \| 'official' \| string }`，生成 120 秒单次有效 `#pair` 零知识网页链接与二维码数据）、`decidePairing`（`{ requestId, allow: boolean, expiresInDays?: number }`，核对 6 位 SAS 后批准本人设备/协作主机配对或拒绝）、`setDeviceExpiry`（`{ deviceId, expiresInDays? }`，调整浏览设备有效期）、`revokeDevice`（`{ deviceId }`，立即吊销公钥并以 `4003` 断开该浏览设备全部 E2EE 连接）。所有变更触发本机 `hub.changed` 事件 |
 | `node.status` | 返回按 `nodeId` 全局唯一归并后的协作主机状态 `NodeStatus`：含本机身份、已配对协作主机列表（`online`、`activeHubId`、`activeHubName`、`rttMs`、`candidateHubCount`、`syncTasks` / `peerSyncTasks` 是否已双向开启「共享个人任务账本」）以及同 Hub 可发现的未配对候选主机 |
 | `node.manage` | 本人经任一可信工作台调用：`action` 为 `requestPeer`（向同 Hub 可发现主机或凭 `#pair` 邀请发起主机间 E2EE 协同申请）、`syncTasks`（`nodeId` 与 `enabled: boolean`，显式开关与该节点的个人任务账本对等同步）、`rename`（本机 `name`）、`defaultHost`（`nodeId`，空串表示当前电脑）、`pause`（`nodeId` 和 `paused`）、`revoke`（`nodeId`） |

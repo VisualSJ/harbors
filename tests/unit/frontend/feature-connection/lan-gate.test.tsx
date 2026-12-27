@@ -22,7 +22,7 @@ import {
   saveStoredHubTarget
 } from '../../../../frontend/protocol-client/index.js'
 
-function setupHubDom(url = 'https://relay.itharbors.com/') {
+function setupHubDom(url = 'https://shared.example.test/') {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const parsed = new URL(url)
   window.history.replaceState(null, '', parsed.pathname + parsed.search + parsed.hash)
@@ -45,7 +45,7 @@ afterEach(() => {
 })
 
 it('renders the GitHub.io welcome guide window instead of a dead-end request-access form on bare Hub visits', () => {
-  const { root, container } = setupHubDom('https://relay.itharbors.com/')
+  const { root, container } = setupHubDom('https://shared.example.test/')
   const wsSpy = vi.fn()
   vi.stubGlobal('WebSocket', wsSpy)
 
@@ -71,20 +71,20 @@ it('renders the GitHub.io welcome guide window instead of a dead-end request-acc
 })
 
 it('shows the explicit host selector when multiple paired hosts exist and lets the user choose or remove hosts', () => {
-  const { root, container } = setupHubDom('https://relay.itharbors.com/')
+  const { root, container } = setupHubDom('https://shared.example.test/')
   const nodeA = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
   const nodeB = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
 
   saveStoredHubTarget({
     nodeId: nodeA,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: 'wss://shared.example.test/ws',
     pairedAtMs: 1_000,
     lastConnectedAtMs: 1_000,
     name: 'Studio Mac'
   })
   saveStoredHubTarget({
     nodeId: nodeB,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: 'wss://shared.example.test/ws',
     pairedAtMs: 2_000,
     lastConnectedAtMs: 2_000,
     name: 'Dev Server'
@@ -132,17 +132,17 @@ it('shows the explicit host selector when multiple paired hosts exist and lets t
 it('selects the chosen host when clicking Connect in the host picker and enters pairing mode when visiting a #pair link', () => {
   const nodeA = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
   const nodeB = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
-  const { root, container } = setupHubDom('https://relay.itharbors.com/')
+  const { root, container } = setupHubDom('https://shared.example.test/')
 
   saveStoredHubTarget({
     nodeId: nodeA,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: 'wss://shared.example.test/ws',
     pairedAtMs: 1_000,
     name: 'Host Alpha'
   })
   saveStoredHubTarget({
     nodeId: nodeB,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: 'wss://shared.example.test/ws',
     pairedAtMs: 2_000,
     name: 'Host Beta'
   })
@@ -180,7 +180,7 @@ it('selects the chosen host when clicking Connect in the host picker and enters 
 
     const nodeC = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
     const pairUrl = buildPairUrl({
-      baseUrl: 'https://relay.itharbors.com',
+      baseUrl: 'https://shared.example.test',
       nodeId: nodeC,
       inviteId: 'inv_1234567890',
       oneTimeSecret: randomHex(32)
@@ -201,10 +201,10 @@ it('selects the chosen host when clicking Connect in the host picker and enters 
 
 it('ignores ordinary workbench route hashchanges and does not open new sockets or disturb pairing state', () => {
   const nodeA = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
-  const { root } = setupHubDom('https://relay.itharbors.com/')
+  const { root } = setupHubDom('https://shared.example.test/')
   saveStoredHubTarget({
     nodeId: nodeA,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: 'wss://shared.example.test/ws',
     pairedAtMs: 1_000,
     name: 'Host Alpha'
   })
@@ -255,7 +255,7 @@ it('renders a stable expired-link screen (without unpaired form, unavailable ret
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
   const pairUrl = buildPairUrl({
-    baseUrl: 'https://relay.itharbors.com',
+    baseUrl: 'https://shared.example.test',
     nodeId: targetNodeId,
     inviteId: 'inv_expired_gate_1',
     oneTimeSecret: randomHex(32)
@@ -343,7 +343,7 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
   const pairUrl = buildPairUrl({
-    baseUrl: 'https://relay.itharbors.com',
+    baseUrl: 'https://shared.example.test',
     nodeId: targetNodeId,
     inviteId: 'inv_denied_gate_1',
     oneTimeSecret: randomHex(32)
@@ -493,7 +493,7 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
   const stalePairUrl = buildPairUrl({
-    baseUrl: 'https://relay.itharbors.com',
+    baseUrl: 'https://shared.example.test',
     nodeId: targetNodeId,
     inviteId: 'inv_old_already_paired',
     oneTimeSecret: randomHex(32)
@@ -501,7 +501,7 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
   const { root, container } = setupHubDom(stalePairUrl)
   saveStoredHubTarget({
     nodeId: targetNodeId,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: 'wss://shared.example.test/ws',
     pairedAtMs: 1_000,
     name: 'Studio Mac'
   })

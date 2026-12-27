@@ -14,6 +14,7 @@ import {
   HUB_SECRET_MIN_LENGTH,
   MAX_HUB_FRAME_BYTES,
   normalizeAllowedOrigin,
+  relayHostNodeId,
   randomHex,
   WS_CLOSE_CODES,
   type CompatSecurityFloor,
@@ -37,6 +38,7 @@ export interface HubServerOptions {
   readonly host?: string
   readonly port?: number
   readonly secret?: string
+  readonly hostDomain?: string
   readonly publicMode?: boolean
   readonly trustProxy?: boolean
   readonly trustedProxyHops?: number
@@ -116,6 +118,11 @@ function isAllowedUpgradeOrigin(
 export async function createHubServer(options: HubServerOptions): Promise<HubServerHandle> {
   const hasSecret = Boolean(options.secret && options.secret.trim().length > 0)
   const isPublic = Boolean(options.publicMode)
+  const domain = options.hostDomain?.toLowerCase()
+  if (domain !== undefined && (!isPublic || domain.length > 200 || !domain.includes('.') ||
+      domain.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))) {
+    throw Error('--host-domain requires --public and a DNS domain without scheme or port')
+  }
 
   if (isPublic === hasSecret) {
     throw new Error(
@@ -155,6 +162,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
   const hubMaxFrameBytes = Math.min(options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
   const hubCapabilities = options.capabilities ?? HUB_CAPABILITIES
   const webHost = createHubWebHost(options.staticDir, {
+    hostDomain: domain,
     ...(options.buildId ? { buildId: options.buildId } : {}),
     protocolVersion: hubProtocolVersion,
     maxFrameBytes: hubMaxFrameBytes,
@@ -211,7 +219,13 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       socket.destroy()
       return
     }
-    if (!isAllowedUpgradeOrigin(req, allowedOrigins)) {
+    const host = req.headers.host?.toLowerCase().replace(/:443$/, '') ?? ''
+    const target = domain && relayHostNodeId(host, domain)
+    const allowed = domain
+      ? req.url === '/ws' && (host === domain ? req.headers.origin === undefined :
+          Boolean(target) && req.headers.origin === `https://${host}`)
+      : isAllowedUpgradeOrigin(req, allowedOrigins)
+    if (!allowed) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       socket.destroy()
       return
@@ -379,6 +393,13 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             return
           }
 
+          if (domain && (target
+            ? msg.type !== 'hub.auth_client' || msg.targetNodeId !== target
+            : msg.type !== 'hub.auth')) {
+            limiter.recordAuthFailure(ip)
+            peer.close(WS_CLOSE_CODES.UNAUTHORIZED, 'Relay origin mismatch')
+            return
+          }
           const admission = verifyHubAdmission(admissionPolicy, challenge.nonce, msg)
           if (!admission.ok) {
             limiter.recordAuthFailure(ip)
