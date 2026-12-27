@@ -153,7 +153,17 @@ try {
     const { startHarborDaemon } = await import(full + '/server/dist/index.js')
     const { connectRpcClient } = await import(full + '/cli/dist/rpc-client/index.js')
     const harborHome = join(root, name)
-    await writeTrustedSingleFilePlugin(join(harborHome, 'config/agents'), 'fixture.mjs', plugin)
+    await writeTrustedSingleFilePlugin(
+      join(harborHome, 'config/agents'),
+      'fixture.mjs',
+      plugin
+        .replace('supportsPty:false', 'supportsPty:false,attachmentCapabilities:{files:true,images:false}')
+        .replace("summary:'delivered'", "summary:'[FixtureLink](https://external.invalid/preview)'")
+        .replace(
+          ' return {ok:true}\n }}}',
+          " emit({type:'approval.requested',requestId:'req-1',turnId,action:'read',title:'Review fixture',detail:'private-test-error'})\n return {ok:true}\n }}}"
+        )
+    )
     const daemon = await startHarborDaemon({
       harborHome,
       wsHost: '127.0.0.1',
@@ -243,6 +253,7 @@ try {
       await page.routeWebSocket('**/*', (client) => {
         assert.ok(client.url() === origin.replace('https:', 'wss:') + '/ws')
         const ws = new WebSocket(hub.wsUrl)
+        page.interrupt = () => client.close({ code: 1012 })
         ws.on('message', (bytes, binary) => {
           inspect(bytes)
           if (bytes.includes('app.js')) unexpected.push('asset plaintext')
@@ -270,6 +281,7 @@ try {
     assert.equal(new URL(page.url()).hash, '')
     if (!existing) {
       const pending = await until(async () => (await call()).pending[0])
+      assert.match(pending.name, /^Browser-[a-f0-9]{8}$/)
       await until(async () => (await page.locator('output').innerText()).includes(pending.code))
       await call({ action: 'decidePairing', requestId: pending.requestId, allow: true })
       console.log('SAS verified')
@@ -371,6 +383,11 @@ try {
   mkdirSync(repoPath)
   const workspace = await rpc.call('workspace.register', { repoPath, name: 'Fixture' })
   assert.ok(workspace.ok)
+  const prompts = []
+  page.on('dialog', async (dialog) => {
+    prompts.push(dialog.message())
+    await dialog.dismiss()
+  })
   await page.frames()[1].evaluate(async (workspaceId) => {
     const port = window.__harborSession.port
     const encoder = new TextEncoder()
@@ -415,6 +432,11 @@ try {
     const bot = await call('bot.create', { name: 'Fixture', agentKind: 'task-fixture' })
     const { sessionId } = await call('bot.createSession', { botId: bot.botId })
     await call('agent.sendTurn', { sessionId, content: 'fixture goal' })
+    await call('settings.save', { safetyMode: 'private-test-error' }, true)
+    const snapshot = await call('agent.subscribe', { sessionId, paged: true, limit: 1 })
+    const requestId = snapshot.pendingApprovals[0].event.requestId
+    for (const decision of ['deny', 'allow'])
+      await call('agent.approve', { sessionId, requestId, decision }, true)
     const file = await call('attachment.upload', {
       sessionId,
       id: 'att_1',
@@ -437,6 +459,14 @@ try {
     if (!terminal.includes('TEST_PASSED')) throw Error('PTY')
     await call('terminal.kill', { sessionId: sid })
   }, workspace.value.workspaceId)
+  assert.equal(prompts.length, 3)
+  assert.ok(prompts[0].includes('safetyMode') && prompts.every((p) => !p.includes('private-test-error')))
+  for (const [i, d] of [
+    [1, 'DENY'],
+    [2, 'ALLOW']
+  ])
+    assert.ok([d, 'Session:', 'req-1', 'Review fixture'].every((v) => prompts[i].includes(v)))
+  console.log('trusted approval and redaction verified')
   console.log('bridge denied cross-target and management; chat, attachment and terminal OK')
   await page.reload()
   assert.equal(await ready(), 0)
@@ -448,6 +478,87 @@ try {
   const expand = botRow.locator('.hb-resource__head [aria-expanded]').first()
   if ((await expand.getAttribute('aria-expanded')) === 'false') await expand.click()
   await botRow.locator('.hb-session-picker__list .hb-sidebar__item').first().click()
+  await ui.locator('.hb-copy-btn:visible').first().click()
+  assert.ok(
+    await ui
+      .locator('dialog textarea[readonly]')
+      .evaluate((e) => e.value.length > 0 && e.selectionEnd - e.selectionStart === e.value.length)
+  )
+  assert.equal(await ui.evaluate(() => document.featurePolicy.allowsFeature('clipboard-write')), false)
+  await ui.locator('dialog button').click()
+  const downloads = join(root, 'saved')
+  mkdirSync(downloads)
+  const control = await context.newCDPSession(page)
+  await control.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads })
+  assert.ok(
+    await ui.evaluate(async () => {
+      const wav = new Uint8Array(844)
+      const view = new DataView(wav.buffer)
+      const tag = (i, s) => wav.set(new TextEncoder().encode(s), i)
+      tag(0, 'RIFF')
+      tag(8, 'WAVEfmt ')
+      tag(36, 'data')
+      for (const [i, v] of [
+        [4, 836],
+        [16, 16],
+        [24, 8000],
+        [28, 8000],
+        [40, 800]
+      ])
+        view.setUint32(i, v, true)
+      for (const [i, v] of [
+        [20, 1],
+        [22, 1],
+        [32, 1],
+        [34, 8]
+      ])
+        view.setUint16(i, v, true)
+      const audio = document.createElement('audio')
+      audio.muted = true
+      return new Promise((resolve) => {
+        audio.onloadedmetadata = () => resolve(audio.duration > 0)
+        audio.onerror = () => resolve(false)
+        audio.src = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }))
+      })
+    })
+  )
+  await ui.evaluate(() => {
+    const a = document.createElement('a')
+    a.download = 'forbidden.txt'
+    a.href = URL.createObjectURL(new Blob(['blocked']))
+    a.click()
+  })
+  await ui.locator('a.hb-md__link[href="https://external.invalid/preview"]').first().click()
+  const action = page.locator('dialog a')
+  assert.equal(await action.getAttribute('rel'), 'noopener noreferrer')
+  assert.equal(await action.getAttribute('href'), 'https://external.invalid/preview')
+  await page.locator('dialog button').click()
+  await ui
+    .locator('.hb-chat__input-row input[type=file]')
+    .first()
+    .setInputFiles({ name: 'fixture.txt', mimeType: 'text/plain', buffer: Buffer.from('fixture-file') })
+  await ui
+    .locator('.hb-chat__chip[data-status=ready] .hb-chat__chip-preview')
+    .first()
+    .evaluate((button) => button.click())
+  await ui
+    .getByText(/^(下载文件|Download)$/)
+    .first()
+    .evaluate((button) => button.click())
+  await action.click()
+  await until(() => {
+    try {
+      return readFileSync(join(downloads, 'fixture.txt'), 'utf8') === 'fixture-file'
+    } catch {
+      return false
+    }
+  })
+  assert.throws(() => readFileSync(join(downloads, 'forbidden.txt')), { code: 'ENOENT' })
+  await ui
+    .getByText(/^(关闭|Close)$/)
+    .first()
+    .evaluate((button) => button.click())
+  console.log('copy selection, isolated link and disk download verified')
   const draft = 'unsent-private-fixture'
   const composer = (frame) => frame.locator('.hb-chat__textarea:visible').first()
   await composer(ui).fill(draft)
@@ -465,6 +576,14 @@ try {
   await page.reload()
   assert.equal(await ready(), 0)
   await restored()
+  const reconnect = page.waitForEvent('load')
+  await page.interrupt()
+  await until(() => page.frames().length === 1)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await reconnect
+  assert.equal(await ready(), 0)
+  await restored()
+  console.log('relay reconnect verified')
   const cdp = await context.newCDPSession(page)
   await b.page.bringToFront()
   await until(() => page.evaluate(() => document.hidden))
