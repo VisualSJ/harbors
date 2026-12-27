@@ -1,7 +1,12 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vitest'
 import { directLocalName } from '@harbor/contracts'
-import { listenLocal, localAnswer, localIceEndpoint, singleIceNetwork } from '../../../../server/nodes/internal/direct-mdns.js'
+import {
+  listenLocal,
+  localAnswer,
+  localIceEndpoint,
+  singleIceNetwork
+} from '../../../../server/nodes/internal/direct-mdns.js'
 import { createSocket } from 'node:dgram'
 import type { NetworkInterfaceInfo } from 'node:os'
 
@@ -107,4 +112,55 @@ it('skips active host probing with multiple links, VPN or unknown network proven
   expect(singleIceNetwork({ en0: [info], en1: [info] })).toBe(false)
   expect(singleIceNetwork({ wg0: [info] })).toBe(false)
   expect(singleIceNetwork({})).toBe(false)
+})
+
+it('ignores inactive interfaces, unavailable interface data and invalid endpoint ports', () => {
+  expect(singleIceNetwork()).toBe(true)
+  expect(
+    singleIceNetwork({
+      en0: undefined,
+      en1: [{ ...info, internal: true }],
+      utun2: [{ ...info, address: '169.254.1.2' }]
+    })
+  ).toBe(false)
+  expect(localIceEndpoint(sdp, { en0: undefined })).toBeUndefined()
+  for (const port of ['53', '65536']) expect(localIceEndpoint(sdp.replace('56789', port))).toBeUndefined()
+})
+
+it('closes the responder exactly once across bind, membership, send and cancellation failures', () => {
+  vi.useFakeTimers()
+  for (const failure of ['bind', 'cancel', 'membership', 'send', 'callback', 'success']) {
+    let active = true
+    const socket = Object.assign(new EventEmitter(), {
+      bind: (_port: number, _ip: string, ready: () => void) => {
+        if (failure === 'bind') throw Error('unavailable')
+        if (failure === 'cancel') active = false
+        ready()
+      },
+      addMembership: vi.fn(() => {
+        if (failure === 'membership') throw Error('unsupported')
+      }),
+      setMulticastInterface: vi.fn(),
+      setMulticastTTL: vi.fn(),
+      send: vi.fn((_data: Buffer, _port: number, _ip: string, done: (error?: Error) => void) => {
+        if (failure === 'send') throw Error('closed')
+        done(failure === 'callback' ? Error('disconnected') : undefined)
+      }),
+      close: vi.fn(() => {
+        if (failure === 'bind') throw Error('not bound')
+      })
+    })
+    vi.mocked(createSocket).mockReturnValue(socket as unknown as ReturnType<typeof createSocket>)
+    const listener = listenLocal(sdp, alias, () => active)
+    if (failure === 'bind') expect(listener).toBeUndefined()
+    const from = { address, port: 5353 }
+    socket.emit('message', question(directLocalName('a'.repeat(32))), from)
+    expect(socket.send).not.toHaveBeenCalled()
+    socket.emit('message', question(), from)
+    expect(socket.send).toHaveBeenCalledTimes(['send', 'callback', 'success'].includes(failure) ? 1 : 0)
+    expect(socket.close).toHaveBeenCalledTimes(failure === 'success' ? 0 : 1)
+    listener?.close()
+    expect(socket.close).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  }
 })

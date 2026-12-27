@@ -815,3 +815,65 @@ it('changes only the browser IP and regenerates its open QR without changing the
     act(() => root.unmount())
   }
 })
+
+it('requires local consent to enable direct access, allows turning it off and scopes failed changes to the active host', async () => {
+  const { container, root } = mountContainer()
+  const runManage = vi.fn().mockResolvedValue(true)
+  const render = (status: Partial<HubStatus>, host = 'first', busy = false) => act(() => {
+    root.render(
+      <AccessSettingsTab
+        conn={{ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null, serverInfo: null }}
+        host={host}
+        controller={{
+          status: makeHubStatus(Date.now(), status),
+          busy, error: '', runManage, refreshInvite: async () => undefined, clearActiveInvite() {}
+        }}
+      />
+    )
+  })
+  const card = () => container.querySelector<HTMLElement>('[data-testid="hub-official-card"]')!
+  const button = () => Array.from(card().querySelectorAll<HTMLButtonElement>('v-button')).find(
+    item => item.textContent?.includes('P2P')
+  )
+  const failure = /未能确认更改|Could not confirm the change/
+  const local = { directEnabled: false, canEnableDirect: true }
+  try {
+    render({})
+    act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
+    for (const options of [
+      {}, { ...local, allowOfficial: false }, { ...local, accessEnabled: { node: true, device: false } }
+    ]) {
+      render(options)
+      expect(button()).toBeUndefined()
+    }
+    render({ directEnabled: false, canEnableDirect: false })
+    expect(button()!.disabled).toBe(true)
+    render(local, 'first', true)
+    expect(button()!.disabled).toBe(true)
+    render(local)
+    expect(button()!.disabled).toBe(false)
+    expect(card().textContent).toMatch(/STUN/)
+    expect(card().textContent).toMatch(/mDNS/)
+    expect(runManage).not.toHaveBeenCalled()
+    runManage.mockResolvedValueOnce(false)
+    await act(async () => { button()!.click() })
+    expect(runManage).toHaveBeenCalledWith({ action: 'setDirect', enabled: true })
+    expect(card().textContent).toMatch(failure)
+
+    render({ directEnabled: true, canEnableDirect: false })
+    expect(button()!.disabled).toBe(false)
+    await act(async () => { button()!.click() })
+    expect(runManage).toHaveBeenLastCalledWith({ action: 'setDirect', enabled: false })
+    expect(card().textContent).not.toMatch(failure)
+
+    let resolve!: (ok: boolean) => void
+    runManage.mockReturnValueOnce(new Promise<boolean>(done => { resolve = done }))
+    act(() => { button()!.click() })
+    render(local, 'second')
+    await act(async () => { resolve(false) })
+    expect(card().textContent).not.toMatch(failure)
+    expect(runManage).toHaveBeenCalledTimes(3)
+  } finally {
+    act(() => root.unmount())
+  }
+})

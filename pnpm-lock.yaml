@@ -56,6 +56,9 @@ importers:
       vitest:
         specifier: ^3.1.0
         version: 3.2.7(@types/node@24.19.5)(happy-dom@20.8.3)(supports-color@7.2.0)
+      werift:
+        specifier: 0.29.4
+        version: 0.29.4
       ws:
         specifier: ^8.23.2
         version: 8.23.2
