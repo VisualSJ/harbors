@@ -37,6 +37,7 @@ const HUB_HELP = [
   '  --trust-proxy                            Trust X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers',
   '  --web                                    Serve bundled frontend/dist (default; retained for compatibility / HARBOR_HUB_WEB=1)',
   '  --static-dir <dir>                       Serve static frontend assets from <dir> instead of bundled frontend/dist',
+  '  --host-domain <domain>                   Public relay with one HTTPS browser origin per node',
   '  --no-web                                 Disable HTTP static frontend hosting (pure WS relay, 404 on non-/healthz; or HARBOR_HUB_NO_WEB=1; overrides --web/--static-dir)',
   '  --tls-cert <pem-path>                    TLS certificate path for HTTPS/WSS',
   '  --tls-key <pem-path>                     TLS private key path for HTTPS/WSS'
@@ -105,6 +106,7 @@ export async function runHubCli(
   let port = Number.parseInt(env.HARBOR_HUB_PORT?.trim() || '8787', 10)
   let secret = env.HARBOR_HUB_SECRET?.trim() || ''
   let secretFile = ''
+  let hostDomain: string | undefined
   let publicMode = env.HARBOR_HUB_PUBLIC?.trim() === '1'
   let trustProxy = env.HARBOR_HUB_TRUST_PROXY?.trim() === '1'
   let maxConnsPerIp: number | undefined
@@ -152,6 +154,9 @@ export async function runHubCli(
     }
     if (eq === -1) i += 1
     switch (flag) {
+      case 'host-domain':
+        hostDomain = val.trim()
+        break
       case 'host':
         host = val.trim()
         break
@@ -245,6 +250,7 @@ export async function runHubCli(
     const handle = await createHubServer({
       host,
       port,
+      hostDomain,
       ...(publicMode ? { publicMode: true } : { secret }),
       ...(trustProxy ? { trustProxy: true } : {}),
       ...(maxConnsPerIp ? { rateLimit: { maxConcurrentPerIp: maxConnsPerIp } } : {}),

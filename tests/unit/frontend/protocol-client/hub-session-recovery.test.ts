@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { buildPairUrl, canonicalizeE2eeCapabilities, CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, computeE2eeTranscriptHash, createE2eeChannel, deriveE2eeSessionKeys, generateEd25519KeyPair, generateX25519KeyPair, HUB_CAPABILITIES, nodeIdFromPublicKey, randomHex, SERVER_CAPABILITIES, signE2eeTranscript } from '@harbor/contracts'
+import { officialBrowserOrigin, buildPairUrl, canonicalizeE2eeCapabilities, CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, computeE2eeTranscriptHash, createE2eeChannel, deriveE2eeSessionKeys, generateEd25519KeyPair, generateX25519KeyPair, HUB_CAPABILITIES, nodeIdFromPublicKey, randomHex, SERVER_CAPABILITIES, signE2eeTranscript } from '@harbor/contracts'
 import { cancelActiveHubPairing, consumePairFragmentFromLocation, resetHubClientMemoryForTests, resolveHubEndpointConfig, saveStoredHubTarget } from '../../../../frontend/protocol-client/index.js'
 import {
   createHubE2eeSocket,
@@ -15,7 +15,7 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
   vi.useFakeTimers()
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
-  const loc = new URL('https://relay.itharbors.com/')
+  const loc = new URL(officialBrowserOrigin(targetNodeId))
   const localData = new Map<string, string>()
   const sessionData = new Map<string, string>()
 
@@ -37,7 +37,7 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
 
   saveStoredHubTarget({
     nodeId: targetNodeId,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: `wss://${loc.host}/ws`,
     pairedAtMs: 1_000,
     name: 'Studio Mac'
   })
@@ -242,7 +242,7 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
   const pairHref = buildPairUrl({
-    baseUrl: 'https://relay.itharbors.com',
+    baseUrl: officialBrowserOrigin(targetNodeId),
     nodeId: targetNodeId,
     inviteId: 'inv_stale_0001',
     oneTimeSecret: randomHex(32)
@@ -449,7 +449,7 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
   // 3. Already-paired device opening a stale #pair link omits inviteId on status check and auto-authorizes
   saveStoredHubTarget({
     nodeId: targetNodeId,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: `wss://${loc.host}/ws`,
     pairedAtMs: 1_000,
     name: 'Studio Mac'
   })

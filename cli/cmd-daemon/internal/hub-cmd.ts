@@ -51,6 +51,7 @@ function formatHubStatus(status: HubStatus): string {
     `  lan:      ${status.allowLan ? `enabled (${status.lanUrls.join(', ') || 'listening'})` : 'disabled'}`,
     `  official: ${officialLabel}`
   ]
+  if (status.allowOfficial && status.officialWebUrl) lines.push(`  browser:  ${status.officialWebUrl}`)
   if (status.pairWebBaseUrl) {
     lines.push(`  pairWeb:  ${status.pairWebBaseUrl}`)
   }

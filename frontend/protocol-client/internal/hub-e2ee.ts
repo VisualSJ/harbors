@@ -1,5 +1,7 @@
 import {
   BINARY_RELAY,
+  OFFICIAL_HUB_NAME,
+  relayHostNodeId,
   decodeBinaryRelay,
   encodeBinaryRelay,
   canonicalizeE2eeCapabilities,
@@ -187,7 +189,10 @@ export function getLastHubCompatError(): ProtocolCompatError | null {
   return lastHubCompatError
 }
 
-const DEVICE_IDENTITY_KEY = 'harbor.hub.deviceIdentity.v1'
+function deviceIdentityKey(): string {
+  const key = 'harbor.hub.deviceIdentity.v1'
+  return isolatedRelayDomain() ? key + ':' + safeOriginKey() : key
+}
 const IDENTITY_IDB_NAME = 'harbor-hub-identity-v1'
 const IDENTITY_IDB_STORE = 'keys'
 const IDENTITY_IDB_RECORD_KEY = 'device-identity-v1'
@@ -258,6 +263,15 @@ interface LiveHubE2eeSession {
 }
 
 let inMemoryIdentity: Ed25519KeyPair | null = null
+let memoryIdentityOrigin = ''
+function memoryIdentity(): Ed25519KeyPair {
+  const origin = safeOriginKey()
+  if (!inMemoryIdentity || memoryIdentityOrigin !== origin) {
+    inMemoryIdentity = generateEd25519KeyPair()
+    memoryIdentityOrigin = origin
+  }
+  return inMemoryIdentity
+}
 let inMemorySigner: BrowserDeviceSigner | null = null
 let inMemorySignerOrigin: string | null = null
 let cachedStorageKind: BrowserIdentityStorageKind | null = null
@@ -296,10 +310,36 @@ function defaultHubWsUrl(): string {
   return `${scheme}//${location.host}/ws`
 }
 
+function isolatedRelayDomain(): string | undefined {
+  if (typeof location === 'undefined') return
+  const host = location.hostname ?? ''
+  if (host === OFFICIAL_HUB_NAME || host.endsWith('.' + OFFICIAL_HUB_NAME)) return OFFICIAL_HUB_NAME
+  if (typeof document !== 'undefined') {
+    return document.querySelector?.('meta[name="harbor-host-domain"]')?.getAttribute?.('content') || undefined
+  }
+}
+
+function matchesBrowserOrigin(target: { nodeId: string; hubWsUrl?: string; hubSecret?: string }): boolean {
+  const domain = isolatedRelayDomain()
+  if (!domain) return true
+  return location.protocol === 'https:' && !location.port && !target.hubSecret && isValidHex64(target.nodeId) &&
+    relayHostNodeId(location.hostname, domain) === target.nodeId && target.hubWsUrl === defaultHubWsUrl()
+}
+
+let invalidRelayInvite = false
+
 export function consumePairFragmentFromLocation(): PairLinkPayload | null {
   if (typeof location !== 'undefined' && typeof location.hash === 'string' && location.hash.includes('pair=')) {
     const parsed = parsePairUrl(location.href || location.hash)
+    if (isolatedRelayDomain() && (!parsed.ok || !matchesBrowserOrigin(parsed.value))) {
+      invalidRelayInvite = true
+      dropLiveHubSockets()
+      clearConsumedPairTicket()
+      try { window.history.replaceState(null, '', location.pathname + location.search) } catch { /* restricted history */ }
+      return null
+    }
     if (parsed.ok) {
+      invalidRelayInvite = false
       if (liveAuthorizedSession && liveAuthorizedSession.targetNodeId !== parsed.value.nodeId) {
         dropLiveHubSockets()
       }
@@ -324,13 +364,13 @@ export function consumePairFragmentFromLocation(): PairLinkPayload | null {
     }
   }
 
-  if (inMemoryPairPayload) return inMemoryPairPayload
+  if (inMemoryPairPayload) return matchesBrowserOrigin(inMemoryPairPayload) ? inMemoryPairPayload : null
 
   try {
     const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(SESSION_PAIR_KEY) : null
     if (raw) {
       const parsed = JSON.parse(raw) as PairLinkPayload
-      if (parsed && isValidHex64(parsed.nodeId) && parsed.inviteId && parsed.oneTimeSecret) {
+      if (parsed && isValidHex64(parsed.nodeId) && parsed.inviteId && parsed.oneTimeSecret && matchesBrowserOrigin(parsed)) {
         inMemoryPairPayload = parsed
         return parsed
       }
@@ -495,7 +535,7 @@ async function idbPutIdentity(record: StoredIdbIdentityRecord): Promise<void> {
 
 function readLegacyLocalStorageIdentity(): Ed25519KeyPair | null {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DEVICE_IDENTITY_KEY) : null
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(deviceIdentityKey()) : null
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<Ed25519KeyPair>
     if (
@@ -587,7 +627,7 @@ export async function getOrCreateBrowserDeviceSigner(): Promise<BrowserDeviceSig
       cachedStorageKind = 'webcrypto-idb'
       // Clean up any leftover plaintext localStorage copy if present.
       try {
-        localStorage?.removeItem(DEVICE_IDENTITY_KEY)
+        localStorage?.removeItem(deviceIdentityKey())
       } catch {
         // Ignore
       }
@@ -614,7 +654,7 @@ export async function getOrCreateBrowserDeviceSigner(): Promise<BrowserDeviceSig
       }
       await idbPutIdentity(record)
       try {
-        localStorage?.removeItem(DEVICE_IDENTITY_KEY)
+        localStorage?.removeItem(deviceIdentityKey())
       } catch {
         // Ignore
       }
@@ -668,7 +708,7 @@ export async function getOrCreateBrowserDeviceSigner(): Promise<BrowserDeviceSig
   }
 
   // 3. Fallback (no IndexedDB / no WebCrypto Ed25519 support): ephemeral memory signer.
-  const pair = readLegacyLocalStorageIdentity() ?? inMemoryIdentity ?? (inMemoryIdentity = generateEd25519KeyPair())
+  const pair = readLegacyLocalStorageIdentity() ?? memoryIdentity()
   const signer = createNobleSigner(pair, 'memory')
   inMemorySigner = signer
   inMemorySignerOrigin = origin
@@ -678,7 +718,7 @@ export async function getOrCreateBrowserDeviceSigner(): Promise<BrowserDeviceSig
 
 export function getOrCreateBrowserDeviceIdentity(): Ed25519KeyPair & { readonly deviceId: string } {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DEVICE_IDENTITY_KEY) : null
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(deviceIdentityKey()) : null
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<Ed25519KeyPair>
       if (
@@ -697,17 +737,15 @@ export function getOrCreateBrowserDeviceIdentity(): Ed25519KeyPair & { readonly 
     // Fallback below
   }
 
-  if (!inMemoryIdentity) {
-    inMemoryIdentity = generateEd25519KeyPair()
-  }
+  const identity = memoryIdentity()
   try {
-    localStorage?.setItem(DEVICE_IDENTITY_KEY, JSON.stringify(inMemoryIdentity))
+    localStorage?.setItem(deviceIdentityKey(), JSON.stringify(identity))
   } catch {
     // Ignore private mode quota errors
   }
   return {
-    ...inMemoryIdentity,
-    deviceId: nodeIdFromPublicKey(inMemoryIdentity.publicKey)
+    ...identity,
+    deviceId: nodeIdFromPublicKey(identity.publicKey)
   }
 }
 
@@ -774,7 +812,7 @@ export function listStoredHubTargets(): readonly StoredTargetBinding[] {
     // Fallback to memory entries
   }
 
-  return sortTargetBindings(Array.from(byNode.values()))
+  return sortTargetBindings(Array.from(byNode.values()).filter(matchesBrowserOrigin))
 }
 
 function persistStoredHubTargets(list: readonly StoredTargetBinding[]): void {
@@ -882,6 +920,7 @@ export function readStoredHubTarget(nodeId?: string): StoredTargetBinding | null
 }
 
 export function saveStoredHubTarget(binding: StoredTargetBinding): void {
+  if (!matchesBrowserOrigin(binding)) return
   const existing = listStoredHubTargets()
   const prev = existing.find((item) => item.nodeId === binding.nodeId)
   const resolvedName =
@@ -938,6 +977,7 @@ export function isHubClient(): boolean {
 }
 
 export function resolveHubEndpointConfig(): {
+  readonly invalidRelayInvite?: boolean
   readonly mode: HubGateMode
   readonly targetNodeId: string | null
   readonly targetName?: string
@@ -946,6 +986,7 @@ export function resolveHubEndpointConfig(): {
   readonly oneTimeSecret?: string
 } {
   const pair = consumePairFragmentFromLocation()
+  if (invalidRelayInvite) return { mode: 'welcome', invalidRelayInvite, targetNodeId: null, hubWsUrl: defaultHubWsUrl() }
   const targets = listStoredHubTargets()
   if (pair) {
     const knownName =
@@ -1003,6 +1044,7 @@ export function resolveHubEndpointConfig(): {
 }
 
 export function resetHubClientMemoryForTests(): void {
+  invalidRelayInvite = false
   inMemoryIdentity = null
   inMemorySigner = null
   inMemorySignerOrigin = null
@@ -1400,7 +1442,9 @@ export async function hubBrowserAccess(
 
           let expectedCanonicalKey: string
           try {
-            expectedCanonicalKey = deriveCanonicalHubKey({ url: hubWsUrl })
+            // The daemon signs the shared control-plane URL. The browser socket stays on its pinned origin.
+            const domain = isolatedRelayDomain()
+            expectedCanonicalKey = deriveCanonicalHubKey({ url: domain ? `wss://${domain}/ws` : hubWsUrl })
           } catch {
             fail('Invalid Hub WebSocket URL')
             return

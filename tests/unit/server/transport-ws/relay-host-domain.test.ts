@@ -1,0 +1,140 @@
+import { once } from 'node:events'
+import { get } from 'node:http'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { WebSocket } from 'ws'
+import {
+  COMPAT_PROTOCOL_TAG, HUB_CAPABILITIES, generateEd25519KeyPair, nodeIdFromPublicKey,
+  officialBrowserOrigin, OFFICIAL_HUB_URL, parsePairUrl, relayHostLabel, relayHostNodeId, signHubChallenge
+} from '@harbor/contracts'
+import { createNodes } from '../../../../server/nodes/index.js'
+import * as connector from '../../../../server/nodes/internal/hub-connector.js'
+import { createHubServer, runHubCli, type HubServerHandle } from '../../../../hub/index.js'
+
+it('encodes the complete raw public key digest and rejects noncanonical suffixes', () => {
+  const id = nodeIdFromPublicKey(Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString('hex'))
+  const label = 'mmg42klgyqzwneiskrelxms3j72bfje4omw3fsflyg4fqg6xcdoq'
+  expect(relayHostLabel(id)).toBe(label)
+  expect(relayHostNodeId(label + '.relay.test', 'relay.test')).toBe(id)
+  expect(relayHostNodeId(label.slice(0, -1) + 'r.relay.test', 'relay.test')).toBeUndefined()
+  expect(() => relayHostLabel(id.slice(1))).toThrow()
+})
+
+it('pins HTTP, WS roles and signed client targets to the requested origin on a two-node public relay', async () => {
+  const domain = 'relay.example.test'
+  const dir = await mkdtemp(join(tmpdir(), 'hb-origin-'))
+  const nodes = [generateEd25519KeyPair(), generateEd25519KeyPair()]
+  const ids = nodes.map(key => nodeIdFromPublicKey(key.publicKey))
+  const hosts = ids.map(id => relayHostLabel(id) + '.' + domain)
+  const browser = generateEd25519KeyPair()
+  const clientId = nodeIdFromPublicKey(browser.publicKey)
+  let hub!: HubServerHandle
+  const sockets: WebSocket[] = []
+  function connect(host: string, origin?: string) {
+    const ws = new WebSocket(hub.wsUrl, { headers: { Host: host }, origin })
+    sockets.push(ws)
+    return ws
+  }
+  function read(host: string, path = '/') {
+    return new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      get(hub.httpUrl + path, { headers: { Host: host } }, res => {
+        let body = ''
+        res.on('data', chunk => { body += chunk })
+        res.on('end', () => resolve({ status: res.statusCode, body }))
+      }).on('error', reject)
+    })
+  }
+  const hello = { compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: 1, capabilities: HUB_CAPABILITIES }
+  async function authenticate(ws: WebSocket, target: string, node?: typeof browser) {
+    const { nonce } = JSON.parse(String((await once(ws, 'message'))[0]))
+    ws.send(JSON.stringify(node ? {
+      ...hello, type: 'hub.auth', role: 'node', nodeId: target, publicKey: node.publicKey,
+      signature: signHubChallenge('node', nonce, target, target, node.secretKey), allowedClients: [clientId]
+    } : {
+      ...hello, type: 'hub.auth_client', clientId, publicKey: browser.publicKey, targetNodeId: target,
+      signature: signHubChallenge('client', nonce, clientId, target, browser.secretKey)
+    }))
+  }
+  try {
+    await expect(createHubServer({ publicMode: true, hostDomain: '*.relay.test' })).rejects.toThrow('host-domain')
+    await writeFile(join(dir, 'index.html'), '<html><head></head></html>')
+    expect(await runHubCli(['start', '--host', '127.0.0.1', '--port', '0', '--public', '--host-domain', domain,
+      '--static-dir', dir], { stdout() {}, onServerStarted(server) { hub = server } })).toBe(0)
+    expect((await read(domain, '/healthz')).status).toBe(200)
+    for (const bad of [domain, 'bad.' + domain, hosts[0] + '.evil', 'extra.' + hosts[0]]) {
+      expect((await read(bad)).status).toBe(404)
+    }
+    for (const [i, key] of nodes.entries()) {
+      const page = await read(hosts[i]!)
+      expect(page.status).toBe(200)
+      expect(page.body).toContain('name="harbor-host-domain" content="relay.example.test"')
+      const ws = connect(domain)
+      await authenticate(ws, ids[i]!, key)
+      expect(JSON.parse(String((await once(ws, 'message'))[0])).type).toBe('hub.welcome')
+    }
+    for (const [i, host] of hosts.entries()) {
+      const ws = connect(host, 'https://' + host)
+      await authenticate(ws, ids[i]!)
+      expect(JSON.parse(String((await once(ws, 'message'))[0])).type).toBe('hub.welcome')
+    }
+    for (const [host, origin] of [[domain, 'https://' + domain], [hosts[0]!, undefined],
+      [hosts[0]!, 'https://' + hosts[1]], [hosts[0]!, 'http://' + hosts[0]]] as const) {
+      await expect(once(connect(host, origin), 'open')).rejects.toThrow('403')
+    }
+    for (const [host, role] of [[domain, 'client'], [hosts[0]!, 'client'], [hosts[0]!, 'node']] as const) {
+      const ws = connect(host, host === domain ? undefined : 'https://' + host)
+      await authenticate(ws, ids[1]!, role === 'node' ? nodes[1] : undefined)
+      expect((await once(ws, 'close'))[0]).toBe(4001)
+    }
+  } finally {
+    for (const ws of sockets) ws.close()
+    await hub?.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('rotates official browser invitations on a stable address and keeps peer invitations on the public socket', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'hb-official-address-'))
+  vi.stubEnv('HARBOR_OFFICIAL_HUB_URL', '')
+  const mock = vi.spyOn(connector, 'createHubConnector').mockImplementation(options => ({
+    ...options, isOnline: () => true, waitUntilConnected: async () => true, getLinkState: () => 'connected',
+    getRttMs: () => 1, getLastError: () => undefined, getLastCompatError: () => undefined,
+    getNegotiation: () => undefined, syncPolicy() {}, queryDirectory() {}, sendRelay: () => false,
+    measureRttNow() {}, close() {}
+  }))
+  const nodes = createNodes({
+    dataDir, loopbackOnly: true, pairWebBaseUrl: 'https://shared.example.test', changed() {}, execute: async () => ({}),
+    openWorkbench: () => ({ call: async () => ({}), close() {} })
+  })
+  try {
+    await nodes.restore()
+    expect((await nodes.manageHub({ action: 'setOfficial', enabled: true })).ok).toBe(true)
+    expect(mock).toHaveBeenCalledWith(expect.objectContaining({ url: OFFICIAL_HUB_URL }))
+    const status = nodes.hubStatus()
+    const origin = officialBrowserOrigin(status.nodeId)
+    expect(status.officialWebUrl).toBe(origin)
+    async function invite(kind: 'device' | 'node') {
+      const result = await nodes.manageHub({ action: 'createInvite', hubId: 'official', kind })
+      if (!result.ok) throw Error(result.error.message)
+      const parsed = parsePairUrl(result.value.invite!.url)
+      if (!parsed.ok) throw Error(parsed.error.message)
+      return parsed.value
+    }
+    const first = await invite('device')
+    const next = await invite('device')
+    for (const ticket of [first, next]) {
+      expect(ticket).toMatchObject({ nodeId: status.nodeId, httpOrigin: origin, hubWsUrl: 'wss://' + new URL(origin).host + '/ws' })
+    }
+    expect(first.inviteId).not.toBe(next.inviteId)
+    expect(first.oneTimeSecret).not.toBe(next.oneTimeSecret)
+    expect((await invite('node')).hubWsUrl).toBe(OFFICIAL_HUB_URL)
+    expect(nodes.hubStatus().officialInviteUrl).toBeUndefined()
+  } finally {
+    await nodes.close()
+    mock.mockRestore()
+    vi.unstubAllEnvs()
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})

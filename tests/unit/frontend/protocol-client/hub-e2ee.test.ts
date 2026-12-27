@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import {
+  parsePairUrl,
   decodeBinaryRelay,
   encodeBinaryRelay,
+  officialBrowserOrigin,
   buildPairUrl,
   canonicalizeE2eeCapabilities,
   COMPAT_PROTOCOL_TAG,
@@ -25,7 +27,7 @@ import {
   type E2eeChannel,
   type RpcRequest
 } from '@harbor/contracts'
-import { buildLocalImagePreviewUrl, consumePairFragmentFromLocation, createProtocolClient, fetchLocalImageBlobUrl, isHubClient, isLanClient, listStoredHubTargets, readInitialConnectionConfig, readStoredHubTarget, removeStoredHubTarget, requestHubHostPicker, resetHubClientMemoryForTests, resolveHubEndpointConfig, saveStoredHubTarget, selectHubTarget } from '../../../../frontend/protocol-client/index.js'
+import { getOrCreateBrowserDeviceSigner, buildLocalImagePreviewUrl, consumePairFragmentFromLocation, createProtocolClient, fetchLocalImageBlobUrl, isHubClient, isLanClient, listStoredHubTargets, readInitialConnectionConfig, readStoredHubTarget, removeStoredHubTarget, requestHubHostPicker, resetHubClientMemoryForTests, resolveHubEndpointConfig, saveStoredHubTarget, selectHubTarget } from '../../../../frontend/protocol-client/index.js'
 
 afterEach(() => {
   resetHubClientMemoryForTests()
@@ -93,7 +95,7 @@ it('consumes #pair hash fragments on plain LAN HTTP, scrubs the URL bar, and blo
 it('completes Hub E2EE hello without /integrity-manifest.json and tolerates legacy daemon frontendIntegrity payloads', async () => {
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
-  const loc = new URL('https://relay.itharbors.com/')
+  const loc = new URL(officialBrowserOrigin(targetNodeId))
   const localData = new Map<string, string>()
   const sessionData = new Map<string, string>()
 
@@ -118,12 +120,12 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
 
   saveStoredHubTarget({
     nodeId: targetNodeId,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: `wss://${loc.host}/ws`,
     pairedAtMs: 1_000,
     name: 'Home Mac'
   })
 
-  async function runHandshakeCase(extraHelloFields: Record<string, unknown>, legacy?: 'hub' | 'server') {
+  async function runHandshakeCase(extraHelloFields: Record<string, unknown>, legacy?: 'hub' | 'server', wrongIdentity = false) {
     const relayCaps = HUB_CAPABILITIES.filter(c => legacy !== 'hub' || c !== 'binary-relay-v1')
     resetHubClientMemoryForTests()
     const decoder = new FrameDecoder()
@@ -140,7 +142,8 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
       onerror: (() => void) | null = null
       onclose: ((ev: { code: number; reason: string }) => void) | null = null
 
-      constructor() {
+      constructor(url: string) {
+        expect(url).toBe(`wss://${loc.host}/ws`)
         queueMicrotask(() => {
           this.onmessage?.({
             data: JSON.stringify({
@@ -232,7 +235,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
                   kind: 'e2ee.resp',
                   responderNodeId: targetNodeId,
                   responderName: 'Home Mac',
-                  responderPublicKey: hostKey.publicKey,
+                  responderPublicKey: wrongIdentity ? generateEd25519KeyPair().publicKey : hostKey.publicKey,
                   ephPublicKey: respEph.publicKey,
                   nonce: respNonce,
                   signature,
@@ -307,7 +310,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
     const client = createProtocolClient()
     try {
       const result = await client.connect()
-      expect(result.ok).toBe(true)
+      expect(result.ok).toBe(!wrongIdentity)
       if (result.ok) {
         expect(result.value.state).toBe('connected')
         expect(result.value.serverInfo).toMatchObject({
@@ -323,6 +326,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
   // 1. New Daemon (no frontendIntegrity) + Hub without /integrity-manifest.json -> connects cleanly
   await runHandshakeCase({})
   await runHandshakeCase({}, 'hub')
+  await runHandshakeCase({}, undefined, true)
 
   // 2. Legacy Daemon (still includes frontendIntegrity with arbitrary unsigned rootHash) -> tolerated & connects cleanly
   await runHandshakeCase({
@@ -338,7 +342,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
 })
 
 it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts without overwriting, and requires explicit selection when >=2 hosts exist', () => {
-  const loc = new URL('https://relay.itharbors.com/')
+  const loc = new URL('https://shared.example.test/')
   const localData = new Map<string, string>()
   const sessionData = new Map<string, string>()
 
@@ -362,16 +366,16 @@ it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts
   expect(resolveHubEndpointConfig()).toEqual({
     mode: 'welcome',
     targetNodeId: null,
-    hubWsUrl: 'wss://relay.itharbors.com/ws'
+    hubWsUrl: 'wss://shared.example.test/ws'
   })
 
   // 2. Migrate legacy single-slot storage seamlessly and auto-connect when only 1 host is paired
   const nodeA = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
   localData.set(
-    'harbor.hub.target.v1:https://relay.itharbors.com',
+    'harbor.hub.target.v1:https://shared.example.test',
     JSON.stringify({
       nodeId: nodeA,
-      hubWsUrl: 'wss://relay.itharbors.com/ws',
+      hubWsUrl: 'wss://shared.example.test/ws',
       pairedAtMs: 1_000
     })
   )
@@ -385,14 +389,14 @@ it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts
   const nodeB = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
   saveStoredHubTarget({
     nodeId: nodeB,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: 'wss://shared.example.test/ws',
     pairedAtMs: 2_000,
     lastConnectedAtMs: 2_000,
     name: 'Cloud Linux'
   })
   saveStoredHubTarget({
     nodeId: nodeA,
-    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    hubWsUrl: 'wss://shared.example.test/ws',
     pairedAtMs: 1_000,
     lastConnectedAtMs: 1_500,
     name: 'Home Mac'
@@ -410,7 +414,7 @@ it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts
   expect(resolveHubEndpointConfig()).toEqual({
     mode: 'pick',
     targetNodeId: null,
-    hubWsUrl: 'wss://relay.itharbors.com/ws'
+    hubWsUrl: 'wss://shared.example.test/ws'
   })
 
   // 5. Selecting Host A connects to Host A and persists across refreshes in the same tab
@@ -419,7 +423,7 @@ it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts
     mode: 'connect',
     targetNodeId: nodeA,
     targetName: 'Home Mac',
-    hubWsUrl: 'wss://relay.itharbors.com/ws'
+    hubWsUrl: 'wss://shared.example.test/ws'
   })
 
   // 6. Requesting the host picker returns to 'pick' mode cleanly
@@ -438,4 +442,44 @@ it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts
   removeStoredHubTarget(nodeB)
   expect(listStoredHubTargets()).toEqual([])
   expect(resolveHubEndpointConfig().mode).toBe('welcome')
+})
+
+it('binds invitations, cached targets and browser identities to a single official host', async () => {
+  const a = 'a'.repeat(64)
+  const b = 'b'.repeat(64)
+  const loc = new URL(officialBrowserOrigin(a))
+  const records = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => records.get(key) ?? null,
+    setItem: (key: string, value: string) => records.set(key, value),
+    removeItem: (key: string) => records.delete(key)
+  }
+  vi.stubGlobal('localStorage', storage)
+  vi.stubGlobal('sessionStorage', storage)
+  vi.stubGlobal('location', loc)
+  vi.stubGlobal('window', { location: loc, history: { replaceState() { loc.hash = '' } } })
+  const legacy = generateEd25519KeyPair()
+  storage.setItem('harbor.hub.deviceIdentity.v1', JSON.stringify(legacy))
+  const signer = await getOrCreateBrowserDeviceSigner()
+  expect(signer.publicKey).not.toBe(legacy.publicKey)
+  const invite = { baseUrl: loc.origin, nodeId: a, inviteId: 'inv_example', oneTimeSecret: randomHex(32) }
+  for (const conflict of [{ nodeId: b }, { hubWsUrl: 'wss://relay.itharbors.com/ws' },
+    { hubWsUrl: 'wss://other.test/ws' }, { hubSecret: 'invalid' }]) {
+    loc.href = buildPairUrl({ ...invite, ...conflict })
+    expect(parsePairUrl(loc.href).ok).toBe(false)
+    expect(resolveHubEndpointConfig()).toMatchObject({ invalidRelayInvite: true, targetNodeId: null })
+    expect(loc.hash).toBe('')
+  }
+  loc.href = buildPairUrl(invite)
+  expect(resolveHubEndpointConfig()).toMatchObject({ mode: 'pair', targetNodeId: a, hubWsUrl: 'wss://' + loc.host + '/ws' })
+  saveStoredHubTarget({ nodeId: a, hubWsUrl: 'wss://' + loc.host + '/ws', pairedAtMs: 1 })
+  saveStoredHubTarget({ nodeId: b, hubWsUrl: 'wss://' + loc.host + '/ws', pairedAtMs: 2 })
+  expect(listStoredHubTargets().map(t => t.nodeId)).toEqual([a])
+  loc.href = officialBrowserOrigin(b)
+  expect(listStoredHubTargets()).toEqual([])
+  expect(consumePairFragmentFromLocation()).toBeNull()
+  expect(resolveHubEndpointConfig().targetNodeId).toBeNull()
+  expect((await getOrCreateBrowserDeviceSigner()).publicKey).not.toBe(signer.publicKey)
+  loc.href = buildPairUrl({ ...invite, baseUrl: 'https://relay.itharbors.com' })
+  expect(resolveHubEndpointConfig().targetNodeId).toBeNull()
 })

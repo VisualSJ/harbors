@@ -9,6 +9,7 @@ import {
   Badge,
   Banner,
   ConfirmDialog,
+  CopyButton,
   Disclosure,
   Field,
   PlusIcon,
@@ -438,6 +439,12 @@ export function AccessSettingsTab({
         <p className="hb-pref-card__desc">{t('hub.officialDesc')}</p>
         <div className="hb-pref-card__meta">{status?.officialUrl ?? 'wss://relay.itharbors.com/ws'}</div>
 
+        {browserEnabled && status?.allowOfficial && status.officialWebUrl && (
+          <div className="hb-pref-card__meta">
+            {t('hub.browserAddress')} <span style={{ overflowWrap: 'anywhere' }}>{status.officialWebUrl}</span>
+            <CopyButton text={status.officialWebUrl} />
+          </div>
+        )}
         {status?.allowOfficial && status.officialLastError && !status.officialOnline && (
           <small className="hb-pref-card__desc">{status.officialLastError}</small>
         )}
