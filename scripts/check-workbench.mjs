@@ -388,7 +388,11 @@ try {
     prompts.push(dialog.message())
     await dialog.dismiss()
   })
-  await page.frames()[1].evaluate(async (workspaceId) => {
+  const remote = await rpc.call('task.change', {
+    action: 'create', fields: { title: 'Blocked delegation', assigneeBotId: '@' + 'b'.repeat(64) + '/bot' }
+  })
+  assert.ok(remote.ok)
+  await page.frames()[1].evaluate(async ({ workspaceId, task }) => {
     const port = window.__harborSession.port
     const encoder = new TextEncoder()
     const decoder = new TextDecoder()
@@ -416,13 +420,22 @@ try {
         pending.set(id, (res) => {
           clearTimeout(timer)
           pending.delete(id)
-          if (denied ? res.error?.code !== 'UNAUTHORIZED' : res.error)
+          if (denied ? res.error?.code !== (denied === true ? 'UNAUTHORIZED' : denied) : res.error)
             reject(Error(method + ' ' + res.error?.code))
           else resolve(res.result)
         })
         send(1, encoder.encode(JSON.stringify({ id, method, params })))
       })
     }
+    await call('task.change', { action: 'start', ...task }, 'INVALID_ARGUMENT')
+    const rows = await call('daemon.plugins', { action: 'status', businessVersion: 1 })
+    if (rows.length !== 2 || !rows.every(row => row.business.enabled && !row.revision && !row.business.generation))
+      throw Error('Unsafe module response')
+    const adapters = await call('agent.plugins', { action: 'list' })
+    if (adapters.canManageLocal || adapters.agentsDir || adapters.registryUrl || adapters.linkedDirs.length)
+      throw Error('Unsafe plugin response')
+    await call('agent.plugins', { action: 'list', dir: '/tmp' }, true)
+    await call('daemon.plugins', { action: 'setEnabled' }, true)
     await call('node.call', {}, true)
     await call('worker.start', { targetHost: 'peer' }, true)
     await call('agent.sendTurn', { payload: { targetNodeId: 'peer' } }, true)
@@ -458,7 +471,11 @@ try {
       await new Promise((r) => setTimeout(r, 100))
     if (!terminal.includes('TEST_PASSED')) throw Error('PTY')
     await call('terminal.kill', { sessionId: sid })
-  }, workspace.value.workspaceId)
+  }, { workspaceId: workspace.value.workspaceId, task: { id: remote.value.id, version: remote.value.version } })
+  const unchanged = await rpc.call('task.list', {})
+  assert.ok(unchanged.ok)
+  assert.deepEqual(unchanged.value.find(row => row.id === remote.value.id), remote.value)
+  console.log('stored remote assignee blocked before commit and startup reads projected')
   assert.equal(prompts.length, 3)
   assert.ok(prompts[0].includes('safetyMode') && prompts.every((p) => !p.includes('private-test-error')))
   for (const [i, d] of [
@@ -618,6 +635,12 @@ try {
   const repaired = await ready()
   assert.ok(repaired > 0 && repaired < a.bytes)
   await a.stop(true)
+  await page.goto(a.origin)
+  await until(() => page.locator('button').isVisible())
+  assert.equal(page.frames().length, 1)
+  assert.ok(await page.evaluate(text => sessionStorage.getItem('harbor.boot.resume.v1')?.includes(text), draft))
+  assert.match(await page.locator('output').innerText(), /Host or authorization unavailable/)
+  console.log('offline admission quarantined the draft')
   const upgraded = await launch('A', '0.1.0-c', a)
 
   await restored()
@@ -697,8 +720,31 @@ try {
   await awake
   await until(() => b.page.locator('button').isVisible())
   assert.equal(b.page.frames().length, 1)
-  assert.match(await b.page.locator('output').innerText(), /Check device authorization/)
-  assert.ok(await b.page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1') === null))
+  assert.match(await b.page.locator('output').innerText(), /Host or authorization unavailable/)
+  assert.ok(await b.page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1')?.includes('sleep-test')))
+  for (const id of ['task', 'bot']) {
+    const rows = await b.rpc.call('daemon.plugins', { action: 'status', businessVersion: 1 })
+    assert.ok(rows.ok)
+    const { revision, business } = rows.value.find(row => row.id === id)
+    const disabled = await b.rpc.call('daemon.plugins', {
+      action: 'setEnabled', id, enabled: false, revision, generation: business.generation, businessVersion: 1
+    })
+    assert.ok(disabled.ok)
+  }
+  const { invite } = await b.call({ action: 'createInvite', hubId: 'official', kind: 'device' })
+  sensitive.push(new URLSearchParams(new URL(invite.url).hash.slice(1)).get('pair').split('.').at(-1))
+  await b.page.bringToFront()
+  await b.page.goto(invite.url)
+  const pending = await until(async () => (await b.call()).pending[0])
+  await b.call({ action: 'decidePairing', requestId: pending.requestId, allow: true })
+  assert.equal(await b.ready(), 0)
+  const renewed = b.page.frames()[1]
+  assert.equal(await renewed.evaluate(() => localStorage.getItem('harbor.draft.sleep')), null)
+  assert.ok(await b.page.evaluate(() => !sessionStorage.getItem('harbor.boot.resume.v1')?.includes('sleep-test')))
+  await renewed.locator('.hb-mobile-nav-trigger:visible').first().click()
+  await renewed.locator('.hb-rail-btn:visible').first().waitFor()
+  assert.equal(await renewed.locator('.hb-rail-btn[aria-label="Bots"],.hb-rail-btn[aria-label="任务中心"]').count(), 0)
+  console.log('re-pair isolated old grant and disabled navigation')
   console.log('frozen revocation blocked restoration')
   await upgraded.stop()
   delete a.reuse
