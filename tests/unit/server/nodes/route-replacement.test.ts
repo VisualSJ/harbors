@@ -93,6 +93,7 @@ it('seals peer hello as seq 1 before onRouteEstablished callbacks can emit strea
     onAutoPairWithInvite() {},
     onQueueSasApproval() {},
     onRouteEstablished(route) {
+      expect(route.isReady()).toBe(false) // responder hello has not arrived yet
       // Simulate live workbench channel pushing a node.changed stream event synchronously inside onRouteEstablished!
       route.sendStream('wb-1', { kind: 'node', payload: { type: 'node.changed' } })
     },

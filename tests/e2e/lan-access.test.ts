@@ -6,6 +6,12 @@ import { expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
 import {
+  BINARY_RELAY,
+  HUB_CAPABILITIES,
+  decodeBinaryRelay,
+  encodeBinaryRelay,
+  encodeRelayRpc,
+  unpackAttachment,
   CLIENT_CAPABILITIES,
   computeE2eeTranscriptHash,
   computeInviteProof,
@@ -44,6 +50,7 @@ function unwrap<T>(result: Result<T>): T {
 async function openE2eeBrowser(input: {
   readonly hubWsUrl: string
   readonly targetNodeId: string
+  readonly modern?: boolean
   readonly identity: Ed25519KeyPair
   readonly name: string
   readonly inviteId?: string
@@ -67,8 +74,9 @@ async function openE2eeBrowser(input: {
   let e2ee: ReturnType<typeof createE2eeChannel> | undefined
   let sasCode = ''
 
-  ws.on('message', (raw: Buffer) => {
-    const msg = JSON.parse(raw.toString('utf8')) as HubServerMessage
+  const offered = input.modern ? CLIENT_CAPABILITIES : ['chat-attachments', 'binary-frames', 'agent-events-v1']
+  ws.on('message', (raw: Buffer, binary) => {
+    const msg = binary ? decodeBinaryRelay(raw, true, 4194304) : JSON.parse(raw.toString('utf8')) as HubServerMessage
     if (msg.type === 'hub.challenge') {
       ws.send(
         JSON.stringify({
@@ -80,7 +88,7 @@ async function openE2eeBrowser(input: {
           ...(input.inviteId ? { inviteId: input.inviteId } : {}),
           compatTag: 'harbor.compat.v1',
           protocolVersion: 1,
-          capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
+          capabilities: input.modern ? HUB_CAPABILITIES : ['e2ee-relay', 'directory-query', 'policy-sync']
         })
       )
       return
@@ -103,7 +111,7 @@ async function openE2eeBrowser(input: {
             action: input.action ?? 'request',
             compatTag: 'harbor.compat.v1',
             protocolVersion: 1,
-            capabilities: [...CLIENT_CAPABILITIES]
+            capabilities: offered
           }
         })
       )
@@ -112,6 +120,7 @@ async function openE2eeBrowser(input: {
     if (msg.type === 'hub.relay' && msg.fromId === input.targetNodeId && msg.channelId === channelId) {
       const p = msg.payload
       if (p.kind === 'e2ee.resp') {
+        expect(p.capabilities?.includes(BINARY_RELAY)).toBe(Boolean(input.modern))
         expect(nodeIdFromPublicKey(p.responderPublicKey)).toBe(input.targetNodeId)
         const transcriptHash = computeE2eeTranscriptHash({
           version: 2,
@@ -162,10 +171,15 @@ async function openE2eeBrowser(input: {
         return
       }
       if (p.kind === 'e2ee.frame' && e2ee) {
+        expect(binary).toBe(Boolean(input.modern))
         const plain = unwrap(e2ee.open(p.seq, p.data))
         for (const frame of unwrap(decoder.push(plain))) {
           if (frame.kind === FRAME_KIND.CTRL_EVENT) {
             events.push(unwrap(decodeJsonPayload<ServerEvent>(frame.payload)))
+          }
+          if (frame.kind === FRAME_KIND.ATTACHMENT_RES) {
+            const reply = unpackAttachment(frame.payload, true)
+            replies.emit(String(reply.id), reply)
           }
           if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
             const reply = unwrap(decodeJsonPayload<RpcResponse>(frame.payload))
@@ -185,6 +199,11 @@ async function openE2eeBrowser(input: {
     if (!e2ee) throw new Error('E2EE channel not ready')
     const id = String(++rpcSeq)
     const waitReply = once(replies, id, { signal: AbortSignal.timeout(3000) })
+    if (input.modern) {
+      const bytes = unwrap(encodeRelayRpc({ id, method, params }, false, method === 'attachment.upload'))
+      ws.send(encodeBinaryRelay(input.targetNodeId, channelId, { kind: 'e2ee.frame', ...e2ee.sealBytes(bytes) }))
+      return (await waitReply)[0]
+    }
     const frameBytes = unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, { id, method, params }))
     const sealed = e2ee.seal(frameBytes)
     ws.send(
@@ -205,7 +224,7 @@ async function openE2eeBrowser(input: {
     return next
   }
 
-  async function sendHello(capabilities: readonly string[] = CLIENT_CAPABILITIES) {
+  async function sendHello(capabilities: readonly string[] = offered) {
     const hello = await call(RPC_METHOD.HELLO, {
       compatTag: 'harbor.compat.v1',
       protocolVersion: PROTOCOL_VERSION,
@@ -349,6 +368,7 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     const phone = await openE2eeBrowser({
       hubWsUrl: parsedInvite2.hubWsUrl!,
       targetNodeId: parsedInvite2.nodeId,
+      modern: true,
       identity: phoneKey,
       name: 'Phone',
       inviteId: parsedInvite2.inviteId,
@@ -504,6 +524,8 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     expect(reconnectedPhone.initialState).toMatchObject({ state: 'authorized' })
     await reconnectedPhone.sendHello()
     expect((await reconnectedPhone.call(RPC_METHOD.WORKSPACE_LIST)).result).toEqual([workspace])
+    const legacyRead = await reconnectedPhone.call('attachment.read', { sessionId: sessId, id: attId, offset: 0 })
+    expect(legacyRead.result).toEqual(readBack.result)
 
     // 7. Turning off LAN Hub closes connected LAN browser with 4004 while retaining device trust across daemon restarts
     const lanStoppedClose = once(reconnectedPhone.ws, 'close')

@@ -1,3 +1,4 @@
+export * from './internal/relay-codec.js'
 export * from './internal/nodes.js'
 export * from './internal/e2ee.js'
 export * from './internal/hub.js'

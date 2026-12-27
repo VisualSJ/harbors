@@ -1,4 +1,7 @@
 import {
+  BINARY_RELAY,
+  decodeBinaryRelay,
+  encodeBinaryRelay,
   canonicalizeE2eeCapabilities,
   CAPABILITY_RELAY_REQUIREMENTS,
   checkCompatChainRange,
@@ -237,6 +240,7 @@ export interface StoredTargetBinding {
 export type HubGateMode = 'welcome' | 'pick' | 'pair' | 'connect'
 
 interface LiveHubE2eeSession {
+  readonly deviceId: string
   readonly ws: WebSocket
   readonly channelId: string
   readonly targetNodeId: string
@@ -1110,6 +1114,7 @@ export async function hubBrowserAccess(
     let ws: WebSocket
     try {
       ws = new WebSocket(hubWsUrl)
+      ws.binaryType = 'arraybuffer'
     } catch (error) {
       reject(error instanceof Error ? error : new Error('Failed to open Hub WebSocket'))
       return
@@ -1161,7 +1166,7 @@ export async function hubBrowserAccess(
     const localCapabilities = compatOptions.capabilities ?? CLIENT_CAPABILITIES
     const compatSteps = compatOptions.compatSteps ?? COMPAT_STEPS
     const relayCapabilityRequirements =
-      compatOptions.relayCapabilityRequirements ?? CAPABILITY_RELAY_REQUIREMENTS
+      { ...compatOptions.relayCapabilityRequirements, ...CAPABILITY_RELAY_REQUIREMENTS }
     const localBuildId = readBrowserBuildId(compatOptions.localBuildId)
     let challengeVersion: number | undefined
     let welcomed = false
@@ -1215,7 +1220,8 @@ export async function hubBrowserAccess(
     ws.onmessage = (ev) => {
       let msg: HubServerMessage
       try {
-        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer)) as HubServerMessage
+        if (typeof ev.data !== 'string') return fail('Binary before authorization')
+        msg = JSON.parse(ev.data) as HubServerMessage
       } catch {
         return
       }
@@ -1344,7 +1350,7 @@ export async function hubBrowserAccess(
               compatTag: COMPAT_PROTOCOL_TAG,
               protocolVersion: localVersion,
               maxFrameBytes: relayMaxFrameBytes,
-              capabilities: [...localCapabilities]
+              capabilities: localCapabilities.filter(cap => cap !== BINARY_RELAY || relayCapabilities?.includes(BINARY_RELAY))
             }
           })
         )
@@ -1607,6 +1613,7 @@ export async function hubBrowserAccess(
               }
             }
             const session: LiveHubE2eeSession = {
+              deviceId: signer.deviceId,
               ws,
               channelId,
               targetNodeId,
@@ -1706,6 +1713,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
     session.adopted = true
     const { ws, e2ee, targetNodeId, channelId } = session
+    const binary = session.effectiveCapabilities.includes(BINARY_RELAY)
     let pingSeq = 1
     let missedPongs = 0
     let lastTickMs = Date.now()
@@ -1828,22 +1836,25 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         virtualSocket.close(4002, 'compat transform failed')
         throw lastHubCompatError
       }
-      if (!fitsRelayFrame(outboundBytes.length, channelId, e2ee.lastSentSeq() + 1, session.maxFrameBytes)) {
+      if (!fitsRelayFrame(outboundBytes.length, channelId, e2ee.lastSentSeq() + 1, session.maxFrameBytes, binary)) {
         throw new RangeError('Request exceeds relay frame limit')
       }
-      const sealed = e2ee.seal(outboundBytes)
-      ws.send(
-        JSON.stringify({
-          type: 'hub.relay',
-          toId: targetNodeId,
-          channelId,
-          payload: {
-            kind: 'e2ee.frame',
-            seq: sealed.seq,
-            data: sealed.data
-          }
-        })
-      )
+      if (ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) throw new RangeError('Relay backpressure')
+      try {
+        if (binary) {
+          ws.send(encodeBinaryRelay(targetNodeId, channelId, { kind: 'e2ee.frame', ...e2ee.sealBytes(outboundBytes) }))
+        } else {
+          ws.send(JSON.stringify({
+            type: 'hub.relay', toId: targetNodeId, channelId,
+            payload: { kind: 'e2ee.frame', ...e2ee.seal(outboundBytes) }
+          }))
+        }
+      } catch (error) {
+        // Sealing consumed the sequence. Reusing the channel would create a gap.
+        virtualSocket.close(4002, 'Relay write failed')
+        virtualSocket.onclose?.({ code: 4002, reason: 'Relay write failed' })
+        throw error
+      }
     }
 
     virtualSocket.close = (code = 1000, reason = 'client close') => {
@@ -1879,8 +1890,15 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       if (readyState !== 1) return
       let msg: HubServerMessage
       try {
-        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer)) as HubServerMessage
+        if (typeof ev.data === 'string') msg = JSON.parse(ev.data) as HubServerMessage
+        else {
+          if (!binary) throw Error()
+          msg = decodeBinaryRelay(new Uint8Array(ev.data as ArrayBuffer), true, session.maxFrameBytes)
+          if (msg.toId !== session.deviceId || msg.fromId !== targetNodeId || msg.channelId !== channelId) throw Error()
+        }
       } catch {
+        virtualSocket.close(4002, 'Invalid relay')
+        virtualSocket.onclose?.({ code: 4002, reason: 'Invalid relay' })
         return
       }
 

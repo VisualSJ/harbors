@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- |
 | **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本、受管 Agent 子进程 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 依托操作系统同 UID 文件权限与 `0o700` 非软链父目录信任校验免 Token 直连，首帧发送 `hello` 协商协议代际与 `buildId` |
 | **Daemon WebSocket** | 工作台代理或持有本机凭据的可信原生客户端 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
-| **局域网内置 Hub WSS/WS** | 已授权浏览器 | `ws(s)://<可达的主机地址>:<port>/ws`（默认关闭，`allowLan = true` 显式启用；支持可选 fail-closed 本地 TLS） | 无 Cookie，经应用层 **E2EE v2**（Ed25519 身份密钥 + X25519 前向保密 + transcript 绑定 AES-256-GCM + 6 位 SAS 核验）接入 |
+| **局域网内置 Hub WSS/WS** | 已授权浏览器 | `ws(s)://<可达的主机地址>:<port>/ws`（默认关闭，`allowLan = true` 显式启用；支持可选 fail-closed 本地 TLS） | 无 Cookie，经应用层 **E2EE v2**（Ed25519 身份密钥 + X25519 前向保密 + transcript 绑定 ChaCha20-Poly1305 + 6 位 SAS 核验）接入 |
 
 本机浏览器仅向同源工作台代理提交临时会话。代理核验后替换 HELLO 凭据，浏览器不读 `daemon.token`。直接接入的原生程序须满足[本机凭据与目录条件](../architecture/runtime-layout.md)。
 
@@ -34,12 +34,22 @@ RPC 客户端在业务请求前完成 `hello` 握手，校验协议代际、能�
 | `0x01` | `CTRL_RPC_REQ` | Client → Server | UTF-8 JSON-RPC 2.0 请求帧 `{ id, method, params }` |
 | `0x02` | `CTRL_RPC_RES` | Server → Client | UTF-8 JSON-RPC 2.0 响应帧 `{ id, result \| error }` |
 | `0x03` | `CTRL_EVENT` | Server → Client | UTF-8 JSON 服务端主动推送事件（`AgentEvent`, `WorkspaceEvent`, `SessionEvent`, `BotEvent`、本机 `hub.changed`、定向 `terminal.control`） |
+| `0x04` / `0x05` | `ATTACHMENT_REQ` / `ATTACHMENT_RES` | 上传请求 / 读取响应 | 仅 E2EE 内，协商 `attachment-bytes-v1` 与 `chat-attachments` 后可用 |
+| `0x06` | `HISTORY_KEYS` | Server → Browser | 仅 E2EE 内，协商 `history-keys-v1` 后可用 |
 | `0x11` | `PTY_WRITE` | Client → Server | `[u16 BE sid_len][sid_utf8][raw_bytes]`（终端按键输入） |
 | `0x12` | `PTY_FENCED_WRITE` | Client → Server | `[u16 BE sid_len][sid_utf8][i32 BE expected_fg_pgid][raw_bytes]`（**前台进程组围栏写入**） |
 | `0x13` | `PTY_FLOW` | Client → Server | `[u16 BE sid_len][sid_utf8][u8 action: 0=pause, 1=resume]`（背压流控，服务端自带 5s 超时防死锁） |
 | `0x81` | `PTY_DATA` | Server → Client | `[u16 BE sid_len][sid_utf8][u64 BE seq][i32 BE fg_pgid][raw_bytes]`（带递增序号与前台 pgid 的终端字节流） |
 
 ---
+
+### 2.1 密文内可选编码
+
+外层协商、限额和回退见[中继协议](nodes.md)。以下编码均在加密前执行。接收方先认证密文，恢复原 RPC 或事件后仍按原权限、对象归属与序号规则处理。
+
+- **附件**。仅对 `attachment.upload` 请求与 `attachment.read` 成功响应取出分块。载荷为 `[u32 BE 元数据字节数][去掉 data 的 UTF-8 JSON][原始分块]`，元数据最多 64 KiB，分块 1 至 256 KiB。直接 RPC 使用 params 或 result，跨主机按 node.call 的 workbench 输入或嵌套响应定位。Peer 在密文内用单字节 04 或 05 后接相同载荷。拒绝重复 data、截断和超限。分块偏移、完成标记、文件上限和断线清理不变。
+- **流式事件**。协商 `delta-batch-v1` 后，同一通道、会话、轮次和消息连续的 `message.delta` 首条立即发，后续从入队开始最多等 8 ms 定时器，每批最多 32 条、64 KiB 且满足路径限额。浏览器接收顺序拼接的完整帧，Peer 多条时接收 JSON stream 数组。交互、结束、RPC 回复、终端和切流先冲刷，单条超批限走原单帧检查。发送前核验授权，撤权或断线丢弃待发批次。密封后写入失败关闭通道，避免序号缺口。
+- **固定字段压缩**。只对 `agent.history` 和分页 `agent.subscribe` 响应的 events 使用静态字典，将每条恰好五个字段的外壳表示成 `[seq,timestampMs,sessionId,workspaceId,event]`。正文、工具输入、凭据及外部可控值原样保留，不进入字典，也不共享压缩上下文。字段不匹配、少于 32 条、原文不足 8 KiB 或节省不足 5% 时跳过。最多 4096 条，解码在展开前按每条固定增加 54 字节校验，展开后不得超过路径上限或 4 MiB。无通用解压入口。
 
 ## 3. 核心控制面 RPC 方法清单（v1）
 

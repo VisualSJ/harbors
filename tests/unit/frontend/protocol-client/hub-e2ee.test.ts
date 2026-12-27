@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import {
+  decodeBinaryRelay,
+  encodeBinaryRelay,
   buildPairUrl,
   canonicalizeE2eeCapabilities,
-  CLIENT_CAPABILITIES,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
@@ -122,7 +123,8 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
     name: 'Home Mac'
   })
 
-  async function runHandshakeCase(extraHelloFields: Record<string, unknown>) {
+  async function runHandshakeCase(extraHelloFields: Record<string, unknown>, legacy?: 'hub' | 'server') {
+    const relayCaps = HUB_CAPABILITIES.filter(c => legacy !== 'hub' || c !== 'binary-relay-v1')
     resetHubClientMemoryForTests()
     const decoder = new FrameDecoder()
     let responderChannel: E2eeChannel | null = null
@@ -134,7 +136,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
       readyState = 1
       closed = false
       closeCode?: number
-      onmessage: ((ev: { data: string }) => void) | null = null
+      onmessage: ((ev: { data: string | ArrayBufferLike }) => void) | null = null
       onerror: (() => void) | null = null
       onclose: ((ev: { code: number; reason: string }) => void) | null = null
 
@@ -147,14 +149,14 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
               serverTimeMs: Date.now(),
               compatTag: COMPAT_PROTOCOL_TAG,
               protocolVersion: COMPAT_PROTOCOL_VERSION,
-              capabilities: [...HUB_CAPABILITIES]
+              capabilities: [...relayCaps]
             })
           })
         })
       }
 
-      send(raw: string) {
-        const msg = JSON.parse(raw) as Record<string, unknown>
+      send(raw: string | Uint8Array) {
+        const msg = (typeof raw === 'string' ? JSON.parse(raw) : decodeBinaryRelay(raw, false, 4194304)) as Record<string, unknown>
         if (msg.type === 'hub.auth_client') {
           clientActorId = msg.clientId as string
           queueMicrotask(() => {
@@ -162,7 +164,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
               data: JSON.stringify({
                 type: 'hub.welcome',
                 compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
-                effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
+                effectiveCapabilities: [...relayCaps], maxFrameBytes: 4 * 1024 * 1024,
                 connectionId: 'hc_hello',
                 actorId: clientActorId,
                 role: 'client',
@@ -180,8 +182,11 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
           const respNonce = randomHex(32)
           const initiatorPublicKey = payload.initiatorPublicKey as string
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const offered = payload.capabilities as string[]
+          expect(offered.includes('binary-relay-v1')).toBe(legacy !== 'hub')
           const effectiveCaps = canonicalizeE2eeCapabilities(
-            SERVER_CAPABILITIES.filter((c) => CLIENT_CAPABILITIES.includes(c as (typeof CLIENT_CAPABILITIES)[number]))
+            SERVER_CAPABILITIES.filter(c => offered.includes(c) && (legacy !== 'server' ||
+              ['chat-attachments', 'agent-events-v1', 'binary-frames', 'fenced-write', 'agent-usage-v1'].includes(c)))
           )
           const canonicalHubKey = 'wss://relay.itharbors.com/ws'
           const transcriptHash = computeE2eeTranscriptHash({
@@ -277,18 +282,13 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
               }
             })
             if (!encoded.ok) throw new Error(encoded.error.message)
-            const sealed = responderChannel.seal(encoded.value)
-            queueMicrotask(() => {
-              this.onmessage?.({
-                data: JSON.stringify({
-                  type: 'hub.relay',
-                  fromId: targetNodeId,
-                  toId: clientActorId,
-                  channelId,
-                  payload: { kind: 'e2ee.frame', seq: sealed.seq, data: sealed.data }
-                })
-              })
-            })
+            expect(typeof raw === 'string').toBe(Boolean(legacy))
+            const data = legacy ? JSON.stringify({
+              type: 'hub.relay', fromId: targetNodeId, toId: clientActorId, channelId,
+              payload: { kind: 'e2ee.frame', ...responderChannel.seal(encoded.value) }
+            }) : encodeBinaryRelay(clientActorId, channelId,
+              { kind: 'e2ee.frame', ...responderChannel.sealBytes(encoded.value) }, targetNodeId).buffer
+            queueMicrotask(() => this.onmessage?.({ data }))
           }
         }
       }
@@ -322,6 +322,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
 
   // 1. New Daemon (no frontendIntegrity) + Hub without /integrity-manifest.json -> connects cleanly
   await runHandshakeCase({})
+  await runHandshakeCase({}, 'hub')
 
   // 2. Legacy Daemon (still includes frontendIntegrity with arbitrary unsigned rootHash) -> tolerated & connects cleanly
   await runHandshakeCase({
@@ -330,7 +331,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
       rootHash: 'a'.repeat(64),
       files: { 'index.html': 'b'.repeat(64) }
     }
-  })
+  }, 'server')
 
   // Frontend never attempts to fetch /integrity-manifest.json
   expect(fetchSpy).not.toHaveBeenCalled()

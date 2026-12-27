@@ -1071,7 +1071,9 @@ export function createNodes(options: CreateNodesOptions) {
                 liveRoute &&
                 inboundWorkbenchChannels.get(peerNodeId)?.get(channelId) === wbChannel
               ) {
-                liveRoute.sendStream(channelId, streamData)
+                liveRoute.sendStream(channelId, streamData, () =>
+                  isTrustedPeerRecord(findPeer(peerNodeId)) && selectOptimalRoute(peerNodeId) === liveRoute &&
+                  inboundWorkbenchChannels.get(peerNodeId)?.get(channelId) === wbChannel)
               }
             },
             { trusted: true, syncTasks: peerRecord!.syncTasks === true }
@@ -1291,7 +1293,9 @@ export function createNodes(options: CreateNodesOptions) {
     for (const p of state.peers) {
       if (!isTrustedPeerRecord(p) || p.nodeId === myId || options.securityAudit?.isPeerRevoked(p.nodeId)) continue
       const existing = routesByPeer.get(p.nodeId)?.get(hubId)
-      if (existing?.isReady()) continue
+      // A registered link may still be waiting for its encrypted permission hello.
+      // Closing removes it synchronously. Redialling now could replace an in-flight call.
+      if (existing) continue
       const dialKey = `${hubId}:${p.nodeId}`
       if (dialingPeerHub.has(dialKey)) continue
       if (!visibleOnHub.has(p.nodeId)) continue

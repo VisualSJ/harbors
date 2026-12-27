@@ -1,6 +1,9 @@
 import { performance } from 'node:perf_hooks'
 import { WebSocket } from 'ws'
 import {
+  BINARY_RELAY,
+  decodeBinaryRelay,
+  encodeBinaryRelay,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   computeHubAuthHmac,
@@ -253,10 +256,22 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
       scheduleReconnect(reason ?? lastError, isAuthFailure ? 'auth_failed' : 'reconnecting')
     })
 
-    socket.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
+    socket.on('message', (raw: Buffer | ArrayBuffer | Buffer[], isBinary) => {
       if (ws !== socket) return
       awaitingPong = false
       missedPongs = 0
+      if (isBinary) {
+        try {
+          if (!authenticated || !negotiation?.effectiveCapabilities.includes(BINARY_RELAY)) throw Error()
+          const bytes = Array.isArray(raw) ? Buffer.concat(raw) : Buffer.isBuffer(raw) ? raw : new Uint8Array(raw)
+          const msg = decodeBinaryRelay(bytes, true, negotiation.maxFrameBytes)
+          if (msg.toId !== options.identity.nodeId) throw Error()
+          options.callbacks.onRelay(options.hubId, msg.fromId, msg.channelId, msg.payload)
+        } catch {
+          socket.close(4002, 'Invalid binary relay')
+        }
+        return
+      }
       let msg: HubServerMessage
       try {
         const text = Array.isArray(raw)
@@ -464,6 +479,21 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     },
     sendRelay(toId, channelId, payload): boolean {
       if (!authenticated || !negotiation?.effectiveCapabilities.includes('e2ee-relay')) return false
+      if (payload.kind === 'e2ee.frame') {
+        if (!ws || ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) return false
+        if (typeof payload.data !== 'string') {
+          if (!negotiation.effectiveCapabilities.includes(BINARY_RELAY) || ws?.readyState !== WebSocket.OPEN) return false
+          const bytes = encodeBinaryRelay(toId, channelId, { ...payload, data: payload.data })
+          if (bytes.length + 64 > negotiation.maxFrameBytes) return false
+          try {
+            ws.send(bytes)
+            return true
+          } catch {
+            return false
+          }
+        }
+        return sendRaw({ type: 'hub.relay', toId, channelId, payload: { ...payload, data: payload.data } })
+      }
       return sendRaw({
         type: 'hub.relay',
         toId,

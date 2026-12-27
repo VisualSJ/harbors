@@ -1464,13 +1464,13 @@ export async function startHarborDaemon(
     onPtyWrite: (conn, sid, data) => dispatcher.handler.onPtyWrite(conn, sid, data),
     onPtyFencedWrite: (conn, sid, pgid, data) => dispatcher.handler.onPtyFencedWrite(conn, sid, pgid, data),
     onPtyFlow: (conn, sid, action) => dispatcher.handler.onPtyFlow(conn, sid, action),
-    transferAttachment(connId, method, params) {
+    transferAttachment(connId, method, params, native) {
       let map = browserAttachmentUploads.get(connId)
       if (!map) {
         map = new Map()
         browserAttachmentUploads.set(connId, map)
       }
-      return transferAttachmentChunk(storage.attachments, map, method, params)
+      return transferAttachmentChunk(storage.attachments, map, method, params, native)
     }
   }
 

@@ -1,4 +1,10 @@
+import { createDeltaBatch, deltaKey, MAX_BATCH_BYTES, MAX_BATCH_ITEMS } from './delta-batch.js'
 import {
+  attachmentMethod,
+  packAttachment,
+  unpackAttachment,
+  FRAME_KIND,
+  BINARY_RELAY,
   canonicalizeE2eeCapabilities,
   checkCompatChainRange,
   COMPAT_PROTOCOL_TAG,
@@ -71,7 +77,7 @@ export interface PeerRouteLink {
   supportsControl: boolean
   isReady(): boolean
   sendPermissions(type: 'hello' | 'changed', perms: PeerPermissionsPayload, topic?: 'tasks' | 'settings' | 'catalog'): boolean
-  sendStream(channel: string, data: unknown): boolean
+  sendStream(channel: string, data: unknown, authorized?: () => boolean): boolean
   sendRelease(channel?: string): boolean
   call(input: NodeOperation): Promise<unknown>
   close(code?: number, reason?: string): void
@@ -251,7 +257,6 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
   ): PeerRouteLink {
     const mapKey = keyOf(hubId, peerNodeId, channelId)
     let closed = false
-    const ready = true
     let helloReceived = false
     let nextReqId = 1
     const pendingCalls = new Map<
@@ -279,7 +284,19 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       return true
     }
 
-    function sendEncrypted(msg: EncryptedPeerWireMessage): boolean {
+    const binary = negotiation.effectiveCapabilities.includes(BINARY_RELAY)
+    const fits = (length: number) => fitsRelayFrame(length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes, binary)
+    const batch = createDeltaBatch(fits, transmit, () => destroy(true, 4002, 'Batch backpressure'), true)
+
+    function transmit(bytes: Uint8Array): boolean {
+      if (closed || !fits(bytes.length)) return false
+      const sealed = binary ? e2ee.sealBytes(bytes) : e2ee.seal(bytes)
+      const sent = deps.sendRelay(hubId, peerNodeId, channelId, { kind: 'e2ee.frame', ...sealed })
+      if (!sent) destroy(true, 4002, 'Relay backpressure')
+      return sent
+    }
+
+    function sendEncrypted(msg: EncryptedPeerWireMessage, readReply = false, authorized?: () => boolean): boolean {
       if (closed) return false
       let outgoing: EncryptedPeerWireMessage
       try {
@@ -297,8 +314,14 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         destroy(true, 4002, 'compat transform failed', compatError)
         return false
       }
-      const bytes = utf8Encoder.encode(JSON.stringify(outgoing))
-      if (!fitsRelayFrame(bytes.length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes)) {
+      const stream = msg.type === 'stream' && negotiation.effectiveCapabilities.includes('delta-batch-v1')
+        ? deltaKey(msg.data, msg.channel) : undefined
+      if (!stream && !batch.flush()) return false
+      const chunk = negotiation.effectiveCapabilities.includes('attachment-bytes-v1') &&
+        (readReply || attachmentMethod(msg) === 'attachment.upload') && packAttachment(outgoing, readReply)
+      const bytes = chunk ? Buffer.concat([Buffer.of(readReply ? FRAME_KIND.ATTACHMENT_RES : FRAME_KIND.ATTACHMENT_REQ), chunk])
+        : utf8Encoder.encode(JSON.stringify(outgoing))
+      if (!fits(bytes.length)) {
         if (msg.type === 'response' && msg.ok) {
           return sendEncrypted({ type: 'response', id: msg.id, ok: false, error: 'BACKPRESSURE: 节点响应超过中继帧限制' })
         }
@@ -308,12 +331,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         }
         return false
       }
-      const sealed = e2ee.seal(bytes)
-      return deps.sendRelay(hubId, peerNodeId, channelId, {
-        kind: 'e2ee.frame',
-        seq: sealed.seq,
-        data: sealed.data
-      })
+      return batch.push(bytes, stream, authorized)
     }
 
     const link: PeerRouteLink = {
@@ -326,7 +344,8 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       workbench: false,
       syncTasks: false,
       supportsControl: true,
-      isReady: () => ready && !closed,
+      // An authenticated route has no usable permissions until the peer's first hello.
+      isReady: () => helloReceived && !closed,
       sendPermissions(type, perms, topic) {
         return sendEncrypted(
           type === 'hello'
@@ -334,8 +353,8 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
             : { type: 'changed', ...(topic ? { topic } : {}), ...perms }
         )
       },
-      sendStream(channel, data) {
-        return sendEncrypted({ type: 'stream', channel, data })
+      sendStream(channel, data, authorized) {
+        return sendEncrypted({ type: 'stream', channel, data }, false, authorized)
       },
       sendRelease(channel) {
         return sendEncrypted({ type: 'release', ...(channel ? { channel } : {}) })
@@ -378,6 +397,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
     ): void {
       if (closed) return
       closed = true
+      batch.clear()
       activeChannels.delete(mapKey)
       for (const item of pendingCalls.values()) {
         clearTimeout(item.timer)
@@ -392,9 +412,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           ...(compatError ? { compatError } : {})
         })
       }
-      if (ready) {
-        deps.onRouteClosed(link)
-      }
+      deps.onRouteClosed(link)
     }
 
     function applyPeerPermissions(msg: PeerPermissionsPayload): void {
@@ -460,7 +478,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           void deps
             .onExecuteRequest(peerNodeId, parsed.data)
             .then((result) => {
-              sendEncrypted({ type: 'response', id: msg.id, ok: true, result })
+              sendEncrypted({ type: 'response', id: msg.id, ok: true, result }, attachmentMethod(msg) === 'attachment.read')
             })
             .catch((error) => {
               sendEncrypted({
@@ -501,7 +519,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
     // `stream` / `request` frames ahead of `hello` and trigger `4002 expected peer hello`.
     beforeInitialHello?.()
     link.sendPermissions('hello', deps.getLocalPermissions(peerNodeId))
-    deps.onRouteEstablished(link)
+    if (!closed) deps.onRouteEstablished(link)
     return link
   }
 
@@ -579,7 +597,8 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
             localMaxFrameBytes,
             deps.getRelayNegotiation?.(input.hubId)?.maxFrameBytes ?? localMaxFrameBytes
           ),
-          capabilities: [...localCapabilities]
+          capabilities: localCapabilities.filter(cap => cap !== BINARY_RELAY ||
+            deps.getRelayNegotiation?.(input.hubId)?.effectiveCapabilities?.includes(BINARY_RELAY))
         })
         if (!sent) {
           clearTimeout(timer)
@@ -692,9 +711,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           remoteVersion: parsedCompat.value.protocolVersion,
           localCapabilities,
           remoteCapabilities: parsedCompat.value.capabilities,
-          ...(relayNeg?.effectiveCapabilities !== undefined
-            ? { relayCapabilities: relayNeg.effectiveCapabilities }
-            : {}),
+          relayCapabilities: relayNeg?.effectiveCapabilities ?? [],
           localMaxFrameBytes,
           remoteMaxFrameBytes: payload.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
           ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
@@ -885,9 +902,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           remoteVersion: parsedRespCompat.value.protocolVersion,
           localCapabilities,
           remoteCapabilities: parsedRespCompat.value.capabilities,
-          ...(relayNeg?.effectiveCapabilities !== undefined
-            ? { relayCapabilities: relayNeg.effectiveCapabilities }
-            : {}),
+          relayCapabilities: relayNeg?.effectiveCapabilities ?? [],
           localMaxFrameBytes,
           remoteMaxFrameBytes: payload.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
           ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
@@ -1194,6 +1209,10 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       if (payload.kind === 'e2ee.frame') {
         const active = activeChannels.get(mapKey)
         if (!active) return
+        if (typeof payload.data !== 'string' && !active.link.negotiation?.effectiveCapabilities.includes(BINARY_RELAY)) {
+          active.destroy(true, 4002, 'Binary not negotiated')
+          return
+        }
         const opened = active.channel.open(payload.seq, payload.data)
         if (!opened.ok) {
           // Strict AEAD tamper / replay protection: disconnect immediately!
@@ -1201,8 +1220,22 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         }
         try {
-          const msg = JSON.parse(utf8Decoder.decode(opened.value)) as EncryptedPeerWireMessage
-          active.handleWire(msg)
+          const tag = opened.value[0]
+          const packed = tag === FRAME_KIND.ATTACHMENT_REQ || tag === FRAME_KIND.ATTACHMENT_RES
+          const caps = active.link.negotiation?.effectiveCapabilities
+          if (packed && (!caps?.includes('attachment-bytes-v1') || !caps.includes('chat-attachments'))) throw Error()
+          const msg = (packed ? unpackAttachment(opened.value.subarray(1), tag === FRAME_KIND.ATTACHMENT_RES)
+            : JSON.parse(utf8Decoder.decode(opened.value))) as EncryptedPeerWireMessage
+          if (packed && msg.type !== (tag === FRAME_KIND.ATTACHMENT_RES ? 'response' : 'request')) throw Error()
+          if (Array.isArray(msg)) {
+            if (!caps?.includes('delta-batch-v1') || opened.value.length > MAX_BATCH_BYTES ||
+                !msg.length || msg.length > MAX_BATCH_ITEMS ||
+                !msg.every(item => item.type === 'stream' && typeof item.channel === 'string' && deltaKey(item.data))) throw Error()
+            for (const item of msg) {
+              if (activeChannels.get(mapKey) !== active) break
+              active.handleWire(item)
+            }
+          } else active.handleWire(msg)
         } catch {
           active.destroy(true, 4002, 'Malformed encrypted peer payload')
         }

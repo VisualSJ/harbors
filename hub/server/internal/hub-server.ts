@@ -4,6 +4,8 @@ import { createServer as createHttpsServer, type Server as HttpsServer } from 'n
 import { join, resolve } from 'node:path'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
+  BINARY_RELAY,
+  decodeBinaryRelay,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   extractWorkbenchHtmlBuildId,
@@ -185,14 +187,14 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
   const sweepTimer = setInterval(() => limiter.sweep(), 30_000)
   sweepTimer.unref()
 
-  function deliver(ws: WebSocket, message: HubServerMessage): void {
+  function deliver(ws: WebSocket, message: HubServerMessage, encoded?: string | Uint8Array): void {
     const write = () => {
       if (ws.readyState !== WebSocket.OPEN) return
       if (ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) {
         ws.close(1009, 'Backpressure limit exceeded')
         return
       }
-      ws.send(JSON.stringify(message))
+      ws.send(encoded ?? JSON.stringify(message))
     }
     if (delayMs > 0) {
       const t = setTimeout(write, delayMs)
@@ -277,7 +279,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
 
       const peer: HubSocketPeer = {
         connectionId,
-        send: (msg) => deliver(ws, msg),
+        send: (msg, encoded) => deliver(ws, msg, encoded),
         close: (code = 1000, reason = '') => {
           try {
             if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
@@ -318,7 +320,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
         router.unregister(connectionId)
       })
 
-      ws.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
+      ws.on('message', (raw: Buffer | ArrayBuffer | Buffer[], isBinary) => {
         missedPongs = 0
         const buffer = Array.isArray(raw)
           ? Buffer.concat(raw)
@@ -331,6 +333,19 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
           return
         }
 
+        if (isBinary) {
+          if (!authenticated || !capabilities.includes(BINARY_RELAY)) {
+            peer.close(4002, 'Binary relay not negotiated')
+            return
+          }
+          try {
+            const msg = decodeBinaryRelay(buffer, false, hubMaxFrameBytes)
+            router.relay(connectionId, msg.toId, msg.channelId, msg.payload, buffer.length)
+          } catch {
+            peer.close(4002, 'Malformed binary relay')
+          }
+          return
+        }
         const parsed = parseAndCheckFrameSize(buffer)
         if (!parsed.ok) {
           if (!authenticated) limiter.recordAuthFailure(ip)

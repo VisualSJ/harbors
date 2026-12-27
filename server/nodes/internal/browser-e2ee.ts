@@ -1,4 +1,10 @@
+import { createDeltaBatch, deltaKey } from './delta-batch.js'
 import {
+  attachmentMethod,
+  encodeRelayRpc,
+  unpackAttachment,
+  encodeHistoryResponse,
+  BINARY_RELAY,
   canonicalizeE2eeCapabilities,
   checkCompatChainRange,
   COMPAT_PROTOCOL_TAG,
@@ -102,7 +108,8 @@ export interface RemoteBrowserDispatcherBridge {
   transferAttachment?(
     sessionTag: string,
     method: 'attachment.upload' | 'attachment.read',
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    native?: boolean
   ): unknown
 }
 
@@ -182,6 +189,8 @@ interface PendingBrowserHandshake {
 }
 
 interface ActiveBrowserSession {
+  flush(): boolean
+  sendWireBytes(bytes: Uint8Array): boolean
   readonly hubId: string
   readonly channelId: string
   readonly deviceId: string
@@ -289,7 +298,16 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
     const connId = `e2ee-dev-${deviceId.slice(0, 12)}-${channelId}`
 
-    function sendWireBytes(rawFrame: Uint8Array): boolean {
+    const binary = negotiation.effectiveCapabilities.includes(BINARY_RELAY)
+    const batch = createDeltaBatch(
+      length => fitsRelayFrame(length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes, binary),
+      transmit,
+      () => session.destroy(true, 4002, 'Batch backpressure')
+    )
+    function sendWireBytes(bytes: Uint8Array): boolean {
+      return batch.push(bytes)
+    }
+    function transmit(rawFrame: Uint8Array): boolean {
       if (session.closed) return false
       const live = deps.devices.authorizePublicKey(publicKey)
       if (!isLiveTrustedDevice(live, deviceId)) {
@@ -297,13 +315,11 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         session.destroy(true, 4003, 'Device trust expired or revoked')
         return false
       }
-      if (!fitsRelayFrame(rawFrame.length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes)) return false
-      const sealed = e2ee.seal(rawFrame)
-      return deps.sendRelay(hubId, deviceId, channelId, {
-        kind: 'e2ee.frame',
-        seq: sealed.seq,
-        data: sealed.data
-      })
+      if (!fitsRelayFrame(rawFrame.length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes, binary)) return false
+      const sealed = binary ? e2ee.sealBytes(rawFrame) : e2ee.seal(rawFrame)
+      const sent = deps.sendRelay(hubId, deviceId, channelId, { kind: 'e2ee.frame', ...sealed })
+      if (!sent) session.destroy(true, 4002, 'Relay backpressure')
+      return sent
     }
 
     const conn: BrowserVirtualConnection = {
@@ -353,7 +369,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
         const encoded = encodeJsonFrame(FRAME_KIND.CTRL_EVENT, outgoing)
         if (!encoded.ok) return false
-        return sendWireBytes(encoded.value)
+        if (session.closed) return false
+        return batch.push(encoded.value, conn.capabilities.includes('delta-batch-v1') ? deltaKey(event) : undefined)
       },
       sendPtyData(sessionId, seq, fgPgid, data) {
         const payload = encodePtyDataPayload(sessionId, seq, fgPgid, data)
@@ -362,11 +379,13 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         return sendWireBytes(encoded.value)
       },
       close(reason = 'Closed') {
-        session.destroy(true, 1000, reason)
+        if (batch.flush()) session.destroy(true, 1000, reason)
       }
     }
 
     const session: ActiveBrowserSession = {
+      flush: batch.flush,
+      sendWireBytes,
       hubId,
       channelId,
       deviceId,
@@ -380,6 +399,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       destroy(notifyRemote: boolean, code = 1000, reason = 'Closed', compatError?: ProtocolCompatError) {
         if (session.closed) return
         session.closed = true
+        batch.clear()
         session.conn.trusted = false
         activeSessions.delete(mapKey)
         if (session.helloCompleted) {
@@ -414,8 +434,11 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       for (const frame of frames.value) {
         if (session.closed) return
 
-        if (frame.kind === FRAME_KIND.CTRL_RPC_REQ) {
-          const json = decodeJsonPayload(frame.payload)
+        if (frame.kind === FRAME_KIND.CTRL_RPC_REQ || frame.kind === FRAME_KIND.ATTACHMENT_REQ) {
+          const packed = frame.kind === FRAME_KIND.ATTACHMENT_REQ
+          if (packed && (!session.helloCompleted || !session.conn.capabilities.includes('attachment-bytes-v1') ||
+              !session.conn.capabilities.includes('chat-attachments'))) throw Error('Unnegotiated attachment')
+          const json = packed ? { ok: true, value: unpackAttachment(frame.payload, false, true) } : decodeJsonPayload(frame.payload)
           const decodedReq = json.ok ? applyInboundCompat(json.value, session.negotiation) : null
           const parsedReq = RpcRequestSchema.safeParse(decodedReq)
           if (!parsedReq.success) {
@@ -424,7 +447,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           }
           const req = parsedReq.data
           const sendReply = (res: RpcResponse) => {
-            if (session.closed) return
+            if (session.closed || !session.flush()) return
             let outgoing: RpcResponse
             try {
               outgoing = applyOutboundCompat(res, session.negotiation)
@@ -440,14 +463,18 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               session.destroy(true, 4002, 'compat transform failed', compatError)
               return
             }
-            let encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, outgoing)
+            const caps = session.conn.capabilities
+            const history = (req.method === RPC_METHOD.AGENT_HISTORY || req.method === RPC_METHOD.AGENT_SUBSCRIBE) &&
+              caps.includes('history-keys-v1') ? encodeHistoryResponse(outgoing, session.negotiation.maxFrameBytes) : undefined
+            let encoded = history ?? encodeRelayRpc(outgoing, true,
+              caps.includes('attachment-bytes-v1') && attachmentMethod(req) === 'attachment.read')
             if (
               !encoded.ok ||
               !fitsRelayFrame(
                 encoded.value.length,
                 session.channelId,
                 session.e2ee.lastSentSeq() + 1,
-                session.negotiation.maxFrameBytes
+                session.negotiation.maxFrameBytes, session.negotiation.effectiveCapabilities.includes(BINARY_RELAY)
               )
             ) {
               const fallback = applyOutboundCompat(
@@ -464,7 +491,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
                   encoded.value.length,
                   session.channelId,
                   session.e2ee.lastSentSeq() + 1,
-                  session.negotiation.maxFrameBytes
+                  session.negotiation.maxFrameBytes, session.negotiation.effectiveCapabilities.includes(BINARY_RELAY)
                 )
               ) {
                 session.destroy(true, 4002, 'relay frame limit too small')
@@ -472,12 +499,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               }
             }
             if (encoded.ok && !session.closed) {
-              const sealed = session.e2ee.seal(encoded.value)
-              deps.sendRelay(session.hubId, session.deviceId, session.channelId, {
-                kind: 'e2ee.frame',
-                seq: sealed.seq,
-                data: sealed.data
-              })
+              if (!session.sendWireBytes(encoded.value)) session.destroy(true, 4002, 'Relay backpressure')
             }
           }
 
@@ -614,7 +636,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               continue
             }
             try {
-              const result = deps.bridge.transferAttachment(session.conn.id, req.method, params)
+              const result = deps.bridge.transferAttachment(session.conn.id, req.method, params,
+                session.conn.capabilities.includes('attachment-bytes-v1'))
               sendReply({ id: req.id, result })
             } catch {
               sendReply({
@@ -801,9 +824,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           remoteVersion: parsedCompat.value.protocolVersion,
           localCapabilities,
           remoteCapabilities: parsedCompat.value.capabilities,
-          ...(relayNeg?.effectiveCapabilities !== undefined
-            ? { relayCapabilities: relayNeg.effectiveCapabilities }
-            : {}),
+          relayCapabilities: relayNeg?.effectiveCapabilities ?? [],
           localMaxFrameBytes,
           remoteMaxFrameBytes: payload.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
           ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
@@ -1135,6 +1156,10 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         if (deps.securityAudit?.isDeviceRevoked(session.deviceId)) {
           session.conn.trusted = false
           session.destroy(true, 4003, 'Device authorization revoked')
+          return true
+        }
+        if (typeof payload.data !== 'string' && !session.negotiation.effectiveCapabilities.includes(BINARY_RELAY)) {
+          session.destroy(true, 4002, 'Binary not negotiated')
           return true
         }
         const opened = session.e2ee.open(payload.seq, payload.data)

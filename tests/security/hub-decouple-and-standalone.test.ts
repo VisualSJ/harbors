@@ -601,7 +601,8 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
                   transcriptVersion: 2,
                   compatTag: COMPAT_PROTOCOL_TAG,
                   protocolVersion: COMPAT_PROTOCOL_VERSION,
-                  capabilities: [...CLIENT_CAPABILITIES],
+                  // Preserve the JSON-only mobile path through an upgraded standalone Hub.
+                  capabilities: CLIENT_CAPABILITIES.filter(c => c !== 'binary-relay-v1'),
                   ...(opts.useInvite ? { inviteId } : {}),
                   action: opts.action
                 }

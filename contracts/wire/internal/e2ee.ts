@@ -62,7 +62,8 @@ export interface SealedE2eeFrame {
 export interface E2eeChannel {
   readonly channelId: string
   seal(plaintext: Uint8Array): SealedE2eeFrame
-  open(seq: number, dataBase64: string): Result<Uint8Array>
+  sealBytes(plaintext: Uint8Array): { seq: number; data: Uint8Array }
+  open(seq: number, dataBase64: string | Uint8Array): Result<Uint8Array>
   lastSentSeq(): number
   lastReceivedSeq(): number
 }
@@ -424,21 +425,23 @@ export function createE2eeChannel(options: {
   let sentSeq = 0
   let recvSeq = 0
 
+  function sealBytes(plaintext: Uint8Array) {
+    sentSeq += 1
+    const nonce = encodeNonce12(sentSeq)
+    const aad = utf8ToBytes(`${options.channelId}:${sendDirection}:${sentSeq}`)
+    return { seq: sentSeq, data: chacha20poly1305(options.sendKey, nonce, aad).encrypt(plaintext) }
+  }
+
   return {
     channelId: options.channelId,
     lastSentSeq: () => sentSeq,
     lastReceivedSeq: () => recvSeq,
     seal(plaintext: Uint8Array): SealedE2eeFrame {
-      sentSeq += 1
-      const nonce = encodeNonce12(sentSeq)
-      const aad = utf8ToBytes(`${options.channelId}:${sendDirection}:${sentSeq}`)
-      const ciphertext = chacha20poly1305(options.sendKey, nonce, aad).encrypt(plaintext)
-      return {
-        seq: sentSeq,
-        data: bytesToBase64(ciphertext)
-      }
+      const sealed = sealBytes(plaintext)
+      return { seq: sealed.seq, data: bytesToBase64(sealed.data) }
     },
-    open(seq: number, dataBase64: string): Result<Uint8Array> {
+    sealBytes,
+    open(seq: number, dataBase64: string | Uint8Array): Result<Uint8Array> {
       if (!Number.isSafeInteger(seq) || seq <= 0) {
         return err(createHarborError('INVALID_ARGUMENT', 'Invalid E2EE frame sequence number'))
       }
@@ -449,7 +452,7 @@ export function createE2eeChannel(options: {
         return err(createHarborError('UNAUTHORIZED', `E2EE out-of-order frame rejected (seq=${seq}, expected=${recvSeq + 1})`))
       }
       try {
-        const ciphertext = base64ToBytes(dataBase64)
+        const ciphertext = typeof dataBase64 === 'string' ? base64ToBytes(dataBase64) : dataBase64
         const nonce = encodeNonce12(seq)
         const aad = utf8ToBytes(`${options.channelId}:${recvDirection}:${seq}`)
         const plaintext = chacha20poly1305(options.recvKey, nonce, aad).decrypt(ciphertext)

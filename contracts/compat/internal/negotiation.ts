@@ -345,8 +345,7 @@ export function negotiateProtocol(
  */
 export const CAPABILITY_RELAY_REQUIREMENTS: Readonly<Record<string, readonly string[]>> =
   Object.freeze({
-    // Example future registration:
-    // 'relay-presence': Object.freeze(['directory-query'])
+    'binary-relay-v1': Object.freeze(['e2ee-relay', 'binary-relay-v1'])
   })
 
 export interface PathCapabilityInput {
@@ -387,7 +386,7 @@ export function computePathEffectiveCapabilities(
   const relayFilteredCapabilities: string[] = []
   let effectiveCapabilities = endpointCaps
 
-  if (input.relayCapabilities !== undefined) {
+  if (input.relayCapabilities !== undefined || endpointCaps.includes('binary-relay-v1')) {
     const relaySet = new Set(input.relayCapabilities)
     effectiveCapabilities = []
     for (const cap of endpointCaps) {
