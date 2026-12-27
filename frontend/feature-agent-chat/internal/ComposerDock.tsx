@@ -13,9 +13,7 @@ import {
   Badge,
   Banner,
   BotIcon,
-  ChevronDownIcon,
   CloseIcon,
-  DropdownMenu,
   BoxIcon,
   BrainIcon,
   PaperclipIcon,
@@ -668,20 +666,20 @@ export function ComposerDock({
       !warning &&
       (!!draft.trim() || drafts.length > 0 || quotes.length > 0) &&
       drafts.every((d) => d.status === 'ready'))
-  const submit = (insert = false) => {
+  const submit = () => {
     if (canSubmitSideCommand && sideCommandMatch && onSideChatCommand) {
       setHistoryNav({ index: null, stashedDraft: '' })
       setDismissedTriggerKey(null)
       onSideChatCommand(sideCommandMatch.command, sideCommandMatch.question)
       return
     }
-    if (!canSubmit || (insert && (queue?.busy || !canInsert))) return
+    if (!canSubmit) return
     setHistoryNav({ index: null, stashedDraft: '' })
     setDismissedTriggerKey(null)
     onSubmit(
       draft,
       drafts.map((d) => ({ id: d.meta!.id })),
-      insert
+      false
     )
   }
 
@@ -954,7 +952,7 @@ export function ComposerDock({
     if (shouldSubmitComposerKey(event, { touchMode: touchComposerMode })) {
       event.preventDefault()
       if (event.repeat) return
-      submit(!touchComposerMode && !!running && (event.metaKey || event.ctrlKey))
+      submit()
     }
   }
 
@@ -991,31 +989,14 @@ export function ComposerDock({
   const hasContent = Boolean(draft.trim() || drafts.length || quotes.length)
   const offerStop = canInterrupt && (running || !canSend)
   const showSend = (canSend && !enqueue) || (canQueue && hasContent)
-  const splitSend = showSend && offerStop && canQueue
   const stopDisabled = busy || Boolean(queue?.busy)
   const primaryAction = showSend ? (
-    <div className="hb-chat__send-action" data-split={splitSend || undefined}>
-      <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-        aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-        className="hb-chat__primary-btn hb-chat__primary-btn--send"
-        disabled={!canSubmit} onClick={() => submit()}>
-        <ArrowUpIcon />
-      </v-button>
-      {splitSend && (
-        <DropdownMenu side="top" trigger={
-          <v-button type="button" className="hb-chat__send-options"
-            title={t('chat.sendOptions')} aria-label={t('chat.sendOptions')}>
-            <ChevronDownIcon size={14} aria-hidden />
-          </v-button>
-        } items={[
-          ...(canInsert && !canSubmitSideCommand ? [{
-            id: 'insert', label: t('chat.insert'), description: t('chat.insertHint'),
-            disabled: !canSubmit || Boolean(queue?.busy), onSelect: () => submit(true)
-          }] : []),
-          { id: 'stop', label: t('chat.stop'), danger: true, disabled: stopDisabled, onSelect: onStop }
-        ]} />
-      )}
-    </div>
+    <v-button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+      aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+      className="hb-chat__primary-btn hb-chat__primary-btn--send"
+      disabled={!canSubmit} onClick={() => submit()}>
+      <ArrowUpIcon />
+    </v-button>
   ) : offerStop ? (
     <v-button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
       className="hb-chat__primary-btn hb-chat__primary-btn--stop"
@@ -1039,7 +1020,6 @@ export function ComposerDock({
       }}
       onKeyDown={(event) => {
         if (!visible || !focused || event.defaultPrevented || isImeComposing(event)) return
-        if ((event.target as Element).closest('.hb-chat__send-action [role="menu"]')) return
         if (event.key === 'Escape' && handleEscapeLayer()) {
           event.preventDefault()
           event.stopPropagation()

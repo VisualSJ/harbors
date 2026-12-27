@@ -221,8 +221,14 @@ it('keeps the queue still on the first press and offers one primary action per d
   expect(document.querySelector('.hb-chat__primary-btn--stop')).not.toBeNull()
   act(() => root.render(<ComposerDock {...props} draft="next" />))
   expect(document.querySelectorAll('.hb-chat__primary-btn')).toHaveLength(1)
-  expect(document.querySelector('.hb-chat__send-options')).not.toBeNull()
+  expect(document.querySelector('.hb-chat__composer-actions v-popup')).toBeNull()
+  act(() => {
+    document.querySelector('textarea')!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+    )
+  })
+  expect(props.onSubmit).toHaveBeenCalledExactlyOnceWith('next', [], false)
   act(() => document.querySelector<HTMLElement>('.hb-chat__primary-btn--send')!.click())
-  expect(props.onSubmit).toHaveBeenCalledWith('next', [], false)
+  expect(props.onSubmit).toHaveBeenNthCalledWith(2, 'next', [], false)
   expect(props.onStop).not.toHaveBeenCalled()
 })
