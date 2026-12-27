@@ -1963,6 +1963,8 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         return
       }
 
+      // Keep the handoff's recipient check when the virtual socket takes over.
+      if (msg.type === 'hub.relay' && msg.toId !== undefined && msg.toId !== session.deviceId) return
       if (readyState !== 1 && !(msg.type === 'hub.relay' && msg.payload?.kind === 'e2ee.close')) return
       missedPongs = 0
       clearPongTimer()
