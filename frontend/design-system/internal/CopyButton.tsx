@@ -92,6 +92,21 @@ export function CopyButton({
 
   const handleCopy = async () => {
     if (!text || disabled) return
+    if (window.__harborSession) {
+      const dialog = document.createElement('dialog')
+      const area = document.createElement('textarea')
+      area.readOnly = true
+      area.value = text
+      const close = document.createElement('button')
+      close.textContent = '关闭 / Close'
+      close.onclick = () => dialog.close()
+      dialog.onclose = () => dialog.remove()
+      dialog.append('请手动复制 / Copy selection', area, close)
+      document.body.append(dialog)
+      dialog.showModal()
+      area.select()
+      return
+    }
     let success = false
     try {
       await navigator.clipboard.writeText(text)

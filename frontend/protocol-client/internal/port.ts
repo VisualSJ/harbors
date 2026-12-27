@@ -2,7 +2,7 @@ import type { SocketLike } from './hub-e2ee.js'
 
 declare global {
   interface Window {
-    __harborSession?: { port: MessagePort; negotiated: SocketLike['negotiated'] }
+    __harborSession?: { port: MessagePort; save:(blob:Blob,name:string)=>void; negotiated: SocketLike['negotiated'] }
   }
 }
 

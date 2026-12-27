@@ -9,14 +9,14 @@ async function digest(bytes: Uint8Array) {
 function cache(key: string, files?: Uint8Array[]) {
   return new Promise<unknown>((resolve, reject) => {
     const open = indexedDB.open('harbor-workbench-v1', 2)
-    open.onupgradeneeded = event => {
+    open.onupgradeneeded = (event) => {
       if (!event.oldVersion) open.result.createObjectStore('versions')
       open.result.createObjectStore('recent')
     }
     open.onerror = open.onblocked = () => reject(Error('storage'))
     open.onsuccess = () => {
       const db = open.result
-      const tx = db.transaction(['versions','recent'], files ? 'readwrite' : 'readonly')
+      const tx = db.transaction(['versions', 'recent'], files ? 'readwrite' : 'readonly')
       const store = tx.objectStore('versions')
       const req = files ? store.put(files, key) : store.get(key)
       if (files) {
@@ -24,8 +24,8 @@ function cache(key: string, files?: Uint8Array[]) {
         const recent = tx.objectStore('recent')
         const prior = recent.get('keys')
         prior.onsuccess = () => {
-          const keep = [key, ...((prior.result ?? []) as string[]).filter(k=>k!==key)].slice(0,2)
-          recent.put(keep,'keys')
+          const keep = [key, ...((prior.result ?? []) as string[]).filter((k) => k !== key)].slice(0, 2)
+          recent.put(keep, 'keys')
           const keys = store.getAllKeys()
           keys.onsuccess = () => {
             for (const old of keys.result) if (!keep.includes(String(old))) store.delete(old)
@@ -72,10 +72,9 @@ export async function download(id: string, request: (params: unknown) => Promise
     if ((await digest(bytes)) !== file.digest) throw Error('integrity')
     files.push(bytes)
   }
-  const saved =
-    (await cache(key, files).then(
-      () => true,
-      () => false
-    ))
+  const saved = await cache(key, files).then(
+    () => true,
+    () => false
+  )
   return { files, transferred, saved, version: manifest.version }
 }

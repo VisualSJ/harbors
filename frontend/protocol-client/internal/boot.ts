@@ -1,4 +1,4 @@
-import { review, recover } from './boot-controls.js'
+import { review, recover, offer } from './boot-controls.js'
 import { bridgePolicy } from './bridge-policy.js'
 import { forgetDrafts, tabDrafts } from './boot-drafts.js'
 import {
@@ -44,6 +44,7 @@ async function start() {
   let expiry: ReturnType<typeof setTimeout> | undefined
   const channel = session(socket, (code) => {
     clearTimeout(expiry)
+    document.querySelector('dialog')?.close()
     storage.port1.close()
     if (code === 4003 || Date.now() >= deadline) {
       drafts?.stop()
@@ -83,7 +84,14 @@ async function start() {
     checkDeadline()
     drafts = tabDrafts(id, hello.deviceId, approvedAtMs, hello.bootId, deadline)
     storage.port1.onmessage = ({ data }) => {
-      if (active() && connected && Array.isArray(data)) drafts?.update(data[0], data[1])
+      if (!active() || !connected) return
+      if (Array.isArray(data)) drafts?.update(data[0], data[1])
+      else
+        try {
+          offer(data, active)
+        } catch {
+          status.textContent = '无效操作 / Invalid action'
+        }
     }
     status.textContent = '正在验证工作台 · Verifying workbench'
     const assets = await download(id, channel.resource)
@@ -94,7 +102,7 @@ async function start() {
     iframe.referrerPolicy = 'no-referrer'
     const nonce = crypto.randomUUID()
     iframe.srcdoc = `<!doctype html><html data-theme="dark"><head>
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none';worker-src 'none';script-src 'nonce-${nonce}' blob:;style-src 'unsafe-inline';img-src data: blob:;font-src data:;base-uri 'none';form-action 'none'">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none';worker-src 'none';media-src blob:;script-src 'nonce-${nonce}' blob:;style-src 'unsafe-inline';img-src data: blob:;font-src data:;base-uri 'none';form-action 'none'">
       <meta name="harbor-access" content="hub"></head><body><div id="root"></div>
       <script nonce="${nonce}">${BOOT_LOADER}</script></body></html>`
     let loaded = false
@@ -140,7 +148,9 @@ async function start() {
             channel.attach((bytes) => (active() ? port1.postMessage(bytes) : channel.close()))
             status.textContent =
               'Harbors · ' + assets.version + (assets.saved ? '' : ' · 缓存不可用 / Cache unavailable')
-            try { sessionStorage.removeItem('harbor.boot.retry') } catch {}
+            try {
+              sessionStorage.removeItem('harbor.boot.retry')
+            } catch {}
             status.dataset.bytes = String(assets.transferred)
             return
           }
@@ -149,10 +159,9 @@ async function start() {
           if (
             !connected ||
             decision === 'deny' ||
-            (decision === 'confirm' &&
-              !await review(method,req.params,channel.approvals,active))
+            (decision === 'confirm' && !(await review(method, req.params, channel.approvals, active)))
           ) {
-            if(decision==='confirm')status.textContent='操作未发送 · Not sent'
+            if (decision === 'confirm') status.textContent = '操作未发送 · Not sent'
             port1.postMessage(
               frame(K.CTRL_RPC_RES, {
                 id: req.id,
@@ -185,6 +194,7 @@ async function start() {
   }
 }
 void start().catch((error) => {
+  if (error?.message === 'Hub WebSocket unavailable') recover(1006)
   if (error?.message === 'access') forgetDrafts()
   retry.hidden = false
   status.textContent = errors[error?.message] ?? '连接失败 · Connection failed'

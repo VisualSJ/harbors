@@ -1,37 +1,128 @@
 import type { AgentHistoryPage } from '@harbor/contracts'
 
-export async function review(method:string,p:{sessionId:string;requestId:string;decision:string},snapshot:(id:string)=>Promise<unknown>,active:()=>boolean){
- const prefix=location.host+'\n'+method+'\n'
- if(method!=='agent.approve'){
- const fields = JSON.stringify(p)
- const names = ['model','agent','speed','safetyMode','nativeLaunchMode','permissions','sandboxMode','configId','approvalPolicy','codexNetwork'].filter(k=>fields.includes('"'+k+'":'))
- return confirm(prefix+'修改配置 / Change configuration: '+names.join(', ')+'\n可能改变运行权限 · May change execution rights. Values hidden.')
- }
- const {sessionId,requestId,decision}=p
- if(!['allow','deny'].includes(decision)||![sessionId,requestId].every(v=>typeof v==='string' && /^[\w.:/-]{1,256}$/.test(v)))return false
- async function current(){
- const page=await snapshot(sessionId) as AgentHistoryPage
- if(page.sessionId!==sessionId)throw Error('session')
- const item=page.pendingApprovals?.find(e=>e.sessionId===sessionId && e.event.type==='approval.requested' && e.event.requestId===requestId)
- if(!item || item.event.type!=='approval.requested')throw Error('expired')
- return {key:JSON.stringify(item),summary:[item.event.action,item.event.title].join(' · ').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' ').slice(0,180)}
- }
- try{
- const first=await current()
- if(!active()||!confirm(prefix+(decision==='allow'?'允许 ALLOW':'拒绝 DENY')+'\nSession: '+sessionId+'\nRequest: '+requestId+'\n'+first.summary))return false
- return (await current()).key===first.key
- }catch{return false}
+export async function review(
+  method: string,
+  p: { sessionId: string; requestId: string; decision: string },
+  snapshot: (id: string) => Promise<unknown>,
+  active: () => boolean
+) {
+  const prefix = location.host + '\n' + method + '\n'
+  if (method !== 'agent.approve') {
+    const fields = JSON.stringify(p)
+    const names = [
+      'model',
+      'agent',
+      'speed',
+      'safetyMode',
+      'nativeLaunchMode',
+      'permissions',
+      'sandboxMode',
+      'configId',
+      'approvalPolicy',
+      'codexNetwork'
+    ].filter((k) => fields.includes('"' + k + '":'))
+    return confirm(
+      prefix +
+        '修改配置 / Change configuration: ' +
+        names.join(', ') +
+        '\n可能改变运行权限 · May change execution rights. Values hidden.'
+    )
+  }
+  const { sessionId, requestId, decision } = p
+  if (
+    !['allow', 'deny'].includes(decision) ||
+    ![sessionId, requestId].every((v) => typeof v === 'string' && /^[\w.:/-]{1,256}$/.test(v))
+  )
+    return false
+  async function current() {
+    const page = (await snapshot(sessionId)) as AgentHistoryPage
+    if (page.sessionId !== sessionId) throw Error('session')
+    const item = page.pendingApprovals?.find(
+      (e) =>
+        e.sessionId === sessionId && e.event.type === 'approval.requested' && e.event.requestId === requestId
+    )
+    if (!item || item.event.type !== 'approval.requested') throw Error('expired')
+    return {
+      key: JSON.stringify(item),
+      summary: [item.event.action, item.event.title]
+        .join(' · ')
+        .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, ' ')
+        .slice(0, 180)
+    }
+  }
+  try {
+    const first = await current()
+    if (
+      !active() ||
+      !confirm(
+        prefix +
+          (decision === 'allow' ? '允许 ALLOW' : '拒绝 DENY') +
+          '\nSession: ' +
+          sessionId +
+          '\nRequest: ' +
+          requestId +
+          '\n' +
+          first.summary
+      )
+    )
+      return false
+    return (await current()).key === first.key
+  } catch {
+    return false
+  }
 }
 
-export function recover(code:number|undefined){
- if(![1006,1012,1013].includes(Number(code)))return
- try{
- const key='harbor.boot.retry'
- const n=Number(sessionStorage.getItem(key))
- if(!(n>=0 && n<5))return
- sessionStorage.setItem(key,String(n+1))
- const retry=()=>location.reload()
- window.addEventListener('online',retry,{once:true})
- setTimeout(retry,1500*2**n)
- }catch{}
+export function recover(code: number | undefined) {
+  if (![1006, 1012, 1013].includes(Number(code))) return
+  try {
+    const key = 'harbor.boot.retry'
+    const n = Number(sessionStorage.getItem(key))
+    if (!(n >= 0 && n < 5)) return
+    sessionStorage.setItem(key, String(n + 1))
+    const retry = () => location.reload()
+    window.addEventListener('online', retry, { once: true })
+    setTimeout(retry, 1500 * 2 ** n)
+  } catch {}
+}
+
+export function offer(data: unknown, active: () => boolean) {
+  if (document.querySelector('dialog')) return
+  const dialog = document.createElement('dialog')
+  const action = document.createElement('a')
+  const cancel = document.createElement('button')
+  cancel.textContent = '关闭 / Close'
+  cancel.onclick = () => dialog.close()
+  if (typeof data === 'string') {
+    if (!/^https:\/\//i.test(data) || data.length > 2048) return
+    const url = new URL(data)
+    if (url.username || url.password) return
+    action.href = url.href
+    action.rel = 'noopener noreferrer'
+    action.target = '_blank'
+    action.textContent = '打开外部链接 / Open external link: ' + url.href
+  } else if (
+    data &&
+    typeof data === 'object' &&
+    'blob' in data &&
+    data.blob instanceof Blob &&
+    data.blob.size <= 64 * 1024 * 1024
+  ) {
+    const name = String((data as { name?: string }).name)
+      .replace(/[^\w. -]/g, '_')
+      .slice(0, 100)
+    action.download = /\.(txt|pdf|png|jpe?g|webp|mp3|mp4|wav|ogg)$/i.test(name) ? name : name + '.bin'
+    action.href = URL.createObjectURL(data.blob.slice(0, data.blob.size, 'application/octet-stream'))
+    action.textContent = '保存文件 / Save: ' + action.download + ' (' + data.blob.size + ' bytes)'
+  } else return
+  action.onclick = (e) => {
+    if (!active()) e.preventDefault()
+    dialog.close()
+  }
+  dialog.onclose = () => {
+    if (action.download) setTimeout(() => URL.revokeObjectURL(action.href), 1000)
+    dialog.remove()
+  }
+  dialog.append(action, cancel)
+  document.body.append(dialog)
+  dialog.showModal()
 }

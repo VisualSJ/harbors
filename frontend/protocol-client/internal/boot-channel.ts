@@ -33,7 +33,10 @@ export async function authenticate(status: HTMLElement) {
     endpoint.hubWsUrl !== 'wss://' + location.host + '/ws'
   )
     throw Error('target')
-  let access = await hubBrowserAccess(endpoint.mode === 'pair' ? 'request' : 'status', 'Browser-' + crypto.randomUUID().slice(0,8))
+  let access = await hubBrowserAccess(
+    endpoint.mode === 'pair' ? 'request' : 'status',
+    'Browser-' + crypto.randomUUID().slice(0, 8)
+  )
   while (access.state === 'pending') {
     status.textContent = '请在主机核对短码 · Verify on host  ' + access.code
     await new Promise((resolve) => setTimeout(resolve, 800))
@@ -64,10 +67,13 @@ export function session(socket: SocketLike, destroyed: (code?: number) => void) 
     if (receive && !pending) return receive(bytes)
     const decoded = new FrameDecoder().push(bytes)
     if (!decoded.ok) return close()
-    let offset=0
+    let offset = 0
     for (const f of decoded.value) {
-      const raw=bytes.slice(offset,offset+=5+f.payload.length)
-      if (f.kind !== FRAME_KIND.CTRL_RPC_RES || !pending) { receive?.(raw); continue }
+      const raw = bytes.slice(offset, (offset += 5 + f.payload.length))
+      if (f.kind !== FRAME_KIND.CTRL_RPC_RES || !pending) {
+        receive?.(raw)
+        continue
+      }
       try {
         const reply = JSON.parse(new TextDecoder().decode(f.payload))
         if (reply.id === pending.id) pending.finish(reply.result)
@@ -137,7 +143,7 @@ export function session(socket: SocketLike, destroyed: (code?: number) => void) 
         throw Error('access')
       return result
     },
-    approvals: (sessionId:string) => request('agent.subscribe', {sessionId,paged:true,limit:1}),
+    approvals: (sessionId: string) => request('agent.subscribe', { sessionId, paged: true, limit: 1 }),
     resource: (params: unknown) => request('workbench.resource', params),
     attach(handler: (bytes: Uint8Array) => void) {
       if (closed || receive || pending) throw Error('session')

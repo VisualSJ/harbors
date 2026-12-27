@@ -36,8 +36,24 @@ function loader() {
             }
           })
         }
+        document.addEventListener(
+          'click',
+          (e) => {
+            if (!(e.target instanceof Element)) return
+            const link = e.target.closest('a[href]')
+            if (link instanceof HTMLAnchorElement && link.target === '_blank') {
+              e.preventDefault()
+              event.ports[1]!.postMessage(link.href)
+            }
+          },
+          true
+        )
         Object.defineProperty(window, '__harborSession', {
-          value: { port, negotiated: event.data.negotiated }
+          value: {
+            port,
+            save: (blob: Blob, name: string) => event.ports[1]!.postMessage({ blob, name }),
+            negotiated: event.data.negotiated
+          }
         })
         const style = document.createElement('style')
         style.textContent = new TextDecoder().decode(event.data.files[1])
@@ -57,3 +73,4 @@ function loader() {
 }
 
 loader()
+export {}
