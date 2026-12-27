@@ -1039,10 +1039,11 @@
 .hb-chat__working {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   max-width: 100%;
   min-width: 0;
   padding: 3px 6px;
+  padding-inline-start: 10px;
   font-size: var(--chat-text-sm);
   color: var(--chat-fg-faint);
 }
