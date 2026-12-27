@@ -41,13 +41,13 @@ module.exports = {
     {
       name: 'harness-no-fixtures',
       severity: 'error',
-      from: { path: '^tests/.*[-/]harness[.]tsx?$' },
-      to: { path: '^tests/.*[-/]fixture[.]tsx?$' }
+      from: { path: '^tests/(?:.*[-/]harness[.]tsx?$|harness(?:es)?/|.*/harness(?:es)?/)' },
+      to: { path: '^tests/(?:.*[-/]fixture[.]tsx?$|fixtures?/|.*/fixtures?/)' }
     },
     {
       name: 'helpers-no-test-cases',
       severity: 'error',
-      from: { path: '^tests/.*[-/](harness|fixture)[.]tsx?$' },
+      from: { path: '^tests/(?:.*[-/](harness|fixture)[.]tsx?$|(?:harness(?:es)?|fixtures?)/|.*/(?:harness(?:es)?|fixtures?)/)' },
       to: { path: '^tests/.*[.]test[.]tsx?$' }
     },
 

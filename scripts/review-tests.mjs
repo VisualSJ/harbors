@@ -27,6 +27,8 @@ const rules = [
   ['删除或改写用例', /^-\s*(?:it|test|describe|suite)\b/m],
   ['断言', /\b(?:expect|assert)\b|[.]to[A-Z]\w*\s*\(/],
   ['超时', /timeout|\bsetTimeout\b|}\s*,\s*[0-9][0-9_]*/i],
+  ['新增固定等待，核对完成条件', /^\+.*(?:new Promise.*setTimeout|(?:sleep|delay)\(\d)/m],
+  ['新增否定断言，核对观察终点', /^\+.*[.]not[.](?:toHaveBeenCalled|toContain|toBeDefined)/m],
   ['重试', /\bretry\b|retryCount|retries/i],
   ['跳过或聚焦', /\b(skip|skipIf|runIf|todo|only|allowOnly|passWithNoTests)\b/],
   ['覆盖范围', /\b(include|exclude|coverage|sources|all|perFile)\b|istanbul ignore|[.]test[.]/],

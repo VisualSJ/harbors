@@ -51,6 +51,8 @@ if (process.env.MOCK_ARGV_LOG) {
 }
 
 if (process.env.MOCK_REJECT_EFFORT === '1' && process.argv.includes('--effort')) {
+  // Simulate a cold CLI that parses flags after the ordinary silent-start deadline.
+  if (process.env.MOCK_COLD_START) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120)
   process.stderr.write("error: unknown option '--effort'\n");
   process.exit(1);
 }
@@ -570,7 +572,7 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
     }
   })
 
-  it('routes <1.0.0 Claude CLI to legacy-stream without --effort and falls back when --effort is rejected', async () => {
+  it.each(['warm', 'cold'])('routes <1.0.0 to legacy and falls back exactly once on %s --effort rejection', async (start) => {
     const dir = await makeTempDir('hb-claude-legacy-')
     const wsDir = path.join(dir, 'ws')
     await mkdir(wsDir, { recursive: true })
@@ -609,6 +611,7 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
     // 2. Unknown `--effort` startup stderr automatically retries via legacy-stream without `--effort`
     clearCliVersionCache()
     const fallbackLog = path.join(dir, 'fallback-argv.jsonl')
+    const stdinLog = path.join(dir, 'fallback-stdin.jsonl')
     const fallbackRes = await adapter.spawnStructured({
       sessionId: 'sess-claude-fb',
       workspaceId: 'ws-1',
@@ -618,6 +621,8 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
       env: {
         MOCK_CLAUDE_VERSION: '1.0.2 (Claude Code)',
         MOCK_REJECT_EFFORT: '1',
+        MOCK_COLD_START: start === 'cold' ? 'yes' : '',
+        MOCK_STDIN_LOG: stdinLog,
         MOCK_ARGV_LOG: fallbackLog
       }
     })
@@ -627,5 +632,14 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
     const argRows2 = await waitForArgs(fallbackLog, 2)
     expect(argRows2[0]).toContain('--effort')
     expect(argRows2[1]).not.toContain('--effort')
+    const events: AgentEvent[] = []
+    fallbackRes.value.onEvent(event => events.push(event))
+    expect((await fallbackRes.value.sendTurn('only once')).ok).toBe(true)
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      type: 'turn.finished', outcome: 'completed'
+    })))
+    const input = (await readFile(stdinLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(input.filter(frame => frame.type === 'user')).toHaveLength(1)
+    expect(JSON.stringify(input)).toContain('only once')
   })
 })

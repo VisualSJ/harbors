@@ -4,6 +4,9 @@ import { resolveExpectedSecurityTestFiles, runVitestGate } from './run-security-
 const worker = 'tests/unit/server/rpc-dispatcher/worker-config-isolation.test.ts'
 const core = [
   worker,
+  'tests/e2e/multi-hub-failover.test.ts',
+  'tests/unit/agent-adapters/claude-adapter/claude-generational-upgrade.test.ts',
+  'tests/unit/server/instant-reliable-send.test.ts',
   'tests/unit/frontend/workbench/session-reconnect.test.tsx',
   'tests/unit/server/bootstrap/personal-automation.test.ts',
   'tests/e2e/bot-delegation.test.ts',
@@ -12,7 +15,11 @@ const core = [
 ]
 
 function sample() {
-  const files = [worker, 'tests/unit/server/rpc-dispatcher/worker-model.test.ts', 'tests/unit/core/worker/dispatch.test.ts']
+  const files = [
+    worker, 'tests/unit/server/rpc-dispatcher/worker-model.test.ts', 'tests/unit/core/worker/dispatch.test.ts',
+    'tests/unit/server/bootstrap/bot-sync.test.ts', 'tests/unit/frontend/workbench/session-reconnect.test.tsx',
+    'tests/unit/agent-adapters/plugin-loader/custom-adapter-packages.test.ts'
+  ]
   const shuffled = runVitestGate({
     mode: 'shuffle', expectedFiles: files, args: [...files, '--sequence.shuffle.tests', '--sequence.seed=42']
   })
@@ -30,8 +37,10 @@ function sample() {
 const args = process.argv.slice(2)
 if (args[0] === '--sample') {
   process.exitCode = sample()
-} else if (args.length) {
-  // Preserve local Vitest filters. CI and pnpm check invoke the full gate without arguments.
+} else if (args[0] === '--watch') {
+  process.exitCode = runVitestGate({ mode: 'watch', args: args.slice(1) })
+} else if (args.length && args[0] !== '--regression') {
+  // Preserve local Vitest filters. CI and pnpm check run security in its dedicated gate.
   process.exitCode = runVitestGate({ mode: 'filtered', args })
 } else {
   const files = globSync(['tests/unit/**/*.test.{ts,tsx}', 'tests/e2e/**/*.test.ts'])
@@ -40,7 +49,8 @@ if (args[0] === '--sample') {
     'tests/unit/pty/session-runtime/session-runtime.test.ts :: PtyRuntime clears an actual PTY and restores ANSI output after reattaching'
   ] : []
   process.exitCode = runVitestGate({
-    mode: 'regression', args: [], allowedSkips,
-    expectedFiles: [...new Set([...core, ...files, ...resolveExpectedSecurityTestFiles()])]
+    mode: 'regression', allowedSkips,
+    args: args.length ? ['pty', 'unit', 'component', 'integration', 'e2e'].flatMap(name => ['--project', name]) : [],
+    expectedFiles: [...new Set([...core, ...files, ...(args.length ? [] : resolveExpectedSecurityTestFiles())])]
   })
 }

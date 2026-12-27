@@ -16,9 +16,24 @@ Harbors 遵循**“高信噪比、低维护成本、拒绝过度测试、严堵�
 
 ### 全量与定向运行
 
-- 无筛选的 `pnpm test`、`pnpm test:main` 和 `pnpm test:security` 按各自范围核对必跑文件与实际执行报告。缺失、空套件、跳过、待办、聚焦执行或重试掩盖失败均需处理。仅 Windows 下已有两条 PTY 平台例外，原厂 CLI 探测单列。
+- 无筛选的 `pnpm test`、`pnpm test:regression`、`pnpm test:main` 和 `pnpm test:security` 按各自范围核对必跑文件与实际执行报告。缺失、空套件、跳过、待办、聚焦执行或重试掩盖失败均需处理。仅 Windows 下已有两条 PTY 平台例外，原厂 CLI 探测单列。
 - `pnpm test <测试文件>` 用于定向复现。`pnpm test:sample` 用种子 42 乱序抽检并分开执行两个指定场景。按名称过滤时，报告中的其他用例可能显示为跳过。核对目标用例实际通过，不能用筛选结果替代全量报告。
-- 回归运行器隔离 `HOME`、`HARBOR_HOME` 和 `USERPROFILE`。多主机场景每启动一台就登记清理，下一台失败时也要回收已启动实例。隔离目录不能限制任意绝对路径访问，零外发仍按专项场景报告。
+- 回归运行器清除继承的 `HARBOR_*`，隔离 `HOME`、`HARBOR_HOME` 和 `USERPROFILE`。多主机场景每启动一台就登记清理，下一台失败时也要回收已启动实例。隔离目录不能限制任意绝对路径访问，零外发仍按专项场景报告。
+
+### 按运行环境选入口
+
+先执行 `pnpm build:full`。使用仓库命令，直接调用 Vitest 会绕过 HOME 隔离、禁止重试报告器及必跑清单。监听用 `pnpm test:watch`，退出后清理临时目录。原厂探测单独运行。
+
+| 命令 | 默认分组与用途 |
+| --- | --- |
+| `pnpm test:unit` | 其余模块规则、状态与解析，优先保持离线和可控输入 |
+| `pnpm test:component` | 前端 TSX 交互，模拟 DOM，真实服务场景单列 |
+| `pnpm test:integration` | 服务、适配器、CLI、脚本、存储、工作区、会话编排、真实 PTY 与守护进程重连 |
+| `pnpm test:e2e` | 多主机、跨进程等系统场景 |
+| `pnpm test:regression` | 以上四组，核对文件清单。先跑 PTY，最后跑 E2E，减少进程竞争 |
+| `pnpm test` | 无筛选时含以上回归及安全项目。统一检查使用 regression 和单独安全门禁，避免重复运行整组安全用例 |
+
+分组按[配置](../../../vitest.config.ts)的路径匹配，属于运行调度。混合文件按较重依赖安排，新增真实进程场景时核对分组。报告以每条断言实际观察到的边界为准。单组定向命令不能替代统一检查。零外发保留独立构建产物扫描和隔离运行，安全全量仍验证该套件。回归门禁拒绝同一文件重复收集。CI 作业摘要列出失败文件及最慢十个文件，跨次比较时按 Node 版本、同名文件和首次执行核对，并行耗时不可相加。
 
 ### 本地与 CI 验证入口
 
@@ -26,9 +41,9 @@ Harbors 遵循**“高信噪比、低维护成本、拒绝过度测试、严堵�
 | --- | --- | --- |
 | `pnpm check:docs` | [知识库结构与记录](documentation-rules.md#5-文档健康度检查清单) | CI 和 `pnpm check` 在构建前执行。内容与实现的一致性仍需评审 |
 | `pnpm check:frontend-async` | [前端异步与会话导航](development-workflow.md#前端异步与会话导航)静态检查 | CI 单列执行并已纳入 `pnpm check`；另测慢响应乱序、目标切回、组件卸载、会话未就绪与重复点击 |
-| `pnpm check` | 提交前的全量构建、类型、架构、兼容、回归、零外发与安全检查 | CI 分步执行，已内置完整前后端构建，详见[开发流程](development-workflow.md) |
-| `pnpm test:main` | 逐文件覆盖率和总耗时 | CI 另跑，本地可单独运行，详见下节 |
-| `pnpm test:sample` | 关键用例乱序和独立运行 | CI 抽检。复现时保留种子和首次失败，不用重跑覆盖失败结论 |
+| `pnpm check` | 提交前的全量构建、类型、架构、兼容、回归、零外发、安全、主流程与乱序检查 | CI 分步执行，已内置完整前后端构建，详见[开发流程](development-workflow.md) |
+| `pnpm test:main` | 逐文件覆盖率和总耗时 | 已纳入本地统一检查，CI 单列，详见下节 |
+| `pnpm test:sample` | 关键用例乱序和独立运行 | 本地统一检查与 CI 均抽检。复现时保留种子和首次失败，不用重跑覆盖失败结论 |
 | `pnpm review:tests --base <基线提交>` | 变更摘要 | PR 提示，供评审核对。选用本次变更前的基线，避免合入后与自身比较 |
 
 CI 作业失败与远端仓库的合并保护分别核实。原厂 CLI、真实浏览器和真机走查仍需单列。
@@ -47,9 +62,7 @@ CI 作业失败与远端仓库的合并保护分别核实。原厂 CLI、真实�
 修改[Worker 配置继承](../../design/features/worker.md)或[派发重试](../../protocol/wire-protocol.md)时，从仓库根目录运行以下定向验证，再执行全量门禁。
 
 ```bash
-pnpm exec vitest run tests/unit/server/rpc-dispatcher/worker-config-isolation.test.ts tests/unit/server/rpc-dispatcher/worker-model.test.ts tests/unit/core/worker/dispatch.test.ts --sequence.shuffle.tests --sequence.seed=42
-pnpm exec vitest run worker-config-isolation -t 'executes a repeated local Worker request only once'
-pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resumes with Worker edits on follow-up'
+pnpm test:sample
 ```
 
 - 配置决策用固定输入和明确期望验证。集成场景再核对模拟 Agent 实际启动参数、会话持久化结果及续派后保留的人工修改。
@@ -64,7 +77,7 @@ pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resu
 | **L2. 架构边界门禁** | `pnpm check:arch` (`depcruise`) | 按源码解析跨包及类型导入，检查未解析引用、八个顶层包的隔离、内部单向依赖和私有目录边界 | — |
 | **L3. 核心不变量 & 失败路径单测** | `pnpm test` (`vitest`) | ① 协议帧编解码与上限拒绝；② 安全边界（路径防误删、Token 常量时间校验、Socket 权限）；③ 适配器**早退崩溃/缺二进制**报错捕获；④ 状态机、Reducer、**失败路径错误暴露**（`sendTurn` 报错不得静默）；⑤ **i18n 双语字典 Key 100% 对齐** | 样式像素细节、无意义 Mock 调用次数断言、脆弱的定时器精度 |
 | **L4. 真实本机 CLI 探测** | `pnpm test:real-cli` | 跳过未安装项。对 agy 执行 ACP v1 初始化，对 Codex 和 Claude 仅执行 `--version` | 版本探测不能证明对话参数或会话恢复可用。禁止调用付费模型 |
-| **L5. 端到端冒烟 & 实机双路径走查** | `tests/e2e/` + 浏览器走查 | 真实拉起 `server` → Unix Socket / WebSocket 鉴权 → 真实 PTY + AgentEvent 流转；UI 改动后**必走失败路径（已退出会话、未安装 CLI、报错横幅）+ 正常路径 + 双语（ZH/EN）+ 双主题（Dark/Warm）** | 不把所有单元测试边界搬进笨重 E2E |
+| **L5. 端到端冒烟 & 实机双路径走查** | `tests/e2e/` + 浏览器走查 | 真实拉起 `server` → Unix Socket / WebSocket 鉴权 → 真实 PTY + AgentEvent 流转；UI 改动按影响范围补充专项检查，仍须走失败路径（已退出会话、未安装 CLI、报错横幅）+ 正常路径 + 双语（ZH/EN）+ 双主题（Dark/Warm） | 不把所有单元测试边界搬进笨重 E2E |
 
 ---
 
@@ -80,7 +93,7 @@ pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resu
 3. **四条编写约束**：
    - 调用真实代码，最小化 Mock；
    - 用 1～2 条核心不变量替代 10 条重复样例；
-   - 单元测试离线秒级完成（目标 `< 5s`）；
+   - 离线单元测试按单个文件在 CI 同一 Node 版本的 Vitest 执行耗时观察，目标 `< 5s`，超过时评审慢因。集成与 E2E 按场景比较，主流程仍执行 60 秒硬门禁；
    - 一键全量门禁：`pnpm check`。
 
 ---
@@ -100,6 +113,8 @@ pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resu
 ```
 
 ---
+
+样式改动重点核对窄屏和主题，文案核对双语和溢出，交互核对禁用与失败反馈，异步状态补乱序、卸载和恢复，权限与数据变更核对拒绝路径、隔离和持久化。按 PR 模板写明实际环境和未验证范围。
 
 ## 4. 大规模迭代后的专项复查清单
 

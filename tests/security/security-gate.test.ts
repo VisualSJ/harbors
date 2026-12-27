@@ -89,6 +89,16 @@ describe('SEC-12 security test gate evaluator', () => {
     expect(evaluate('todo')).toMatchObject({ ok: false, todoTests: 1 })
   })
 
+  it('rejects duplicate project collection even when both reports pass', () => {
+    const name = 'tests/unit/example.test.ts'
+    const suite = { name, status: 'passed', assertionResults: [{ status: 'passed' }] }
+    const result = evaluateSecurityTestReport({
+      success: true, numPassedTests: 2, testResults: [suite, suite]
+    }, { expectedFiles: [name] })
+    expect(result.ok).toBe(false)
+    expect(result.errors).toContain('Duplicate test suite: ' + name)
+  })
+
   it('fails when 0 test cases were executed', () => {
     const emptyReport: VitestJsonReport = {
       numTotalTestSuites: 2,

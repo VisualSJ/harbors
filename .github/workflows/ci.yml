@@ -80,7 +80,7 @@ jobs:
         run: pnpm check:frontend-async
 
       - name: Run Vitest suite
-        run: pnpm test
+        run: pnpm test:regression
 
       - name: Run zero-egress verification gate (SEC-01)
         run: pnpm test:zero-egress

@@ -15,6 +15,16 @@ export const shared = {
 // the daemon and multi-host suites compete for process launch resources.
 const pty = 'tests/unit/pty/session-runtime/session-runtime.test.ts'
 
+// Keep colocated tests discoverable. Route process, service and storage suites
+// before assigning the remaining files by environment.
+const integration = [
+  'tests/unit/{cli,pty,scripts,server}/**/*.test.{ts,tsx}',
+  'tests/unit/agent-adapters/**/*.test.ts',
+  'tests/unit/core/{storage,agent-supervisor,workspace}/**/*.test.ts',
+  'tests/unit/frontend/workbench/session-reconnect.test.tsx'
+]
+const component = 'tests/unit/frontend/**/*.test.tsx'
+
 export default defineConfig({
   ...shared,
   test: {
@@ -24,10 +34,31 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: 'regression',
+          name: 'unit',
           sequence: { groupOrder: 1 },
-          include: ['tests/unit/**/*.test.{ts,tsx}', 'tests/e2e/**/*.test.ts'],
-          exclude: [pty]
+          include: ['tests/unit/**/*.test.{ts,tsx}'],
+          exclude: [...integration, component]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'component', sequence: { groupOrder: 1 },
+          include: [component], exclude: integration
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'integration', sequence: { groupOrder: 1 },
+          include: integration, exclude: [pty]
+        }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'e2e', sequence: { groupOrder: 2 },
+          include: ['tests/e2e/**/*.test.ts']
         }
       },
       {

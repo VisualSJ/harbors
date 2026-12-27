@@ -705,7 +705,9 @@ describe('ADR-0023 Graceful Drain: 3-state session handover, refcounted dispose(
 
       // Hot-update triggers drainHandleIfIdle -> stopHandle throws once, must NOT spin infinitely via setImmediate!
       agentRegistry.register(v2.adapter)
-      await new Promise((resolve) => setTimeout(resolve, 60))
+      await vi.waitFor(() => expect(stopCalls).toBe(1))
+      // Cross the immediate queue where a failed drain used to reschedule itself.
+      await new Promise<void>(resolve => setImmediate(resolve))
       expect(stopCalls).toBe(1)
 
       // Allow clean stop during teardown

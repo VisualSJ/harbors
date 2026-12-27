@@ -36,6 +36,9 @@ export interface ClaudeAdapterOptions {
 }
 
 const DEFAULT_STARTUP_FALLBACK_TIMEOUT_MS = 60
+// Cold CLIs can reject a flag well after spawn. Only the initial, pre-input
+// compatibility probe can safely switch drivers. Never replay a sent turn.
+const EFFORT_NEGOTIATION_TIMEOUT_MS = 1000
 
 const CLAUDE_MANIFEST: AgentAdapterManifest = {
   kind: 'claude',
@@ -132,7 +135,10 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
 
       const modernRes = await spawnModernClaudeSession(options, {
         resolvedCommand: resolvedBinary,
-        startupFallbackTimeoutMs
+        startupFallbackTimeoutMs,
+        effortProbeTimeoutMs: adapterOptions.startupFallbackTimeoutMs === undefined
+          ? EFFORT_NEGOTIATION_TIMEOUT_MS
+          : startupFallbackTimeoutMs
       })
       if (modernRes.ok) {
         return ok(modernRes.value)

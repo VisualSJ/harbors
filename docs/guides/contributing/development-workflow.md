@@ -83,7 +83,7 @@ pnpm install --frozen-lockfile
 | `pnpm check:compat` | 校验版本号对齐、`COMPAT_STEPS` 连续性与 V1 样本 |
 | `pnpm check:frontend-async` | 校验前端异步闭包、目标切换版本戳与统一会话打开约束，见[检查脚本](../../../scripts/check-frontend-async.mjs) |
 | `pnpm check:docs` | 离线检查本地链接、图片、锚点、索引和归档记录，见[维护规范](documentation-rules.md#5-文档健康度检查清单) |
-| `pnpm check` | 提 PR 前统一门禁（含 `check:docs`、`build:full`、`check:tests`、`check:arch`、`check:compat`、`check:frontend-async`、`test`、`test:zero-egress`、`test:security`） |
+| `pnpm check` | 提 PR 前统一门禁（含 `check:docs`、`build:full`、`check:tests`、`check:arch`、`check:compat`、`check:frontend-async`、`test:regression`、`test:zero-egress`、`test:security`、`test:main`、`test:sample`） |
 | `pnpm test:main` / `pnpm test:sample` | 主流程 100% 覆盖率校验 / 关键用例乱序与独立抽检 |
 | `pnpm review:tests --base <ref>` | 生成测试与门禁变更摘要，供评审核对 |
 

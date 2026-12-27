@@ -9,7 +9,7 @@ it('checks each Worker edge against its level without circular imports', () => {
   const config = '.dependency-cruiser.cjs'
   const cruise = () => spawnSync(process.execPath, [
     resolve('node_modules/dependency-cruiser/bin/dependency-cruise.mjs'),
-    '--config', config, '--output-type', 'json', 'core'
+    '--config', config, '--output-type', 'json', 'core', 'tests'
   ], { cwd, encoding: 'utf8' })
   try {
     copyFileSync(config, join(cwd, config))
@@ -25,9 +25,19 @@ it('checks each Worker edge against its level without circular imports', () => {
       writeFileSync(join(cwd, 'core', to, 'index.ts'), 'export {}')
       writeFileSync(join(cwd, 'core', from, to + '.ts'), `import '../${to}/index.js'`)
     }
+    for (const dir of ['harness', 'fixtures']) mkdirSync(join(cwd, 'tests', dir), { recursive: true })
+    writeFileSync(join(cwd, 'tests/example.test.ts'), 'export {}')
+    writeFileSync(join(cwd, 'tests/fixtures/install.ts'), "import '../example.test.js'")
+    writeFileSync(join(cwd, 'tests/harness/host.ts'), "import '../fixtures/install.js'")
+    writeFileSync(join(cwd, 'tests/example-harness.ts'), 'export {}')
+    writeFileSync(join(cwd, 'tests/example-fixture.ts'), "import './example-harness.js'")
     const result = cruise()
     const { violations } = JSON.parse(result.stdout).summary
-    expect(violations).toHaveLength(5)
+    expect(violations).toHaveLength(7)
+    expect(violations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from: 'tests/fixtures/install.ts', rule: expect.objectContaining({ name: 'helpers-no-test-cases' }) }),
+      expect.objectContaining({ from: 'tests/harness/host.ts', rule: expect.objectContaining({ name: 'harness-no-fixtures' }) })
+    ]))
     for (const [from, to, level] of edges) {
       if (level === null) continue
       expect(violations).toContainEqual(expect.objectContaining({

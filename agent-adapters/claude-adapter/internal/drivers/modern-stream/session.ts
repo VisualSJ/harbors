@@ -243,6 +243,7 @@ export async function waitForClaudeStartupReadiness(
     fn?.()
   }
 
+  let finishDrain: (() => void) | undefined
   let exitDrainTimer: ReturnType<typeof setTimeout> | null = null
 
   const unsubStdout = proc.onStdout((chunk) => {
@@ -260,6 +261,7 @@ export async function waitForClaudeStartupReadiness(
       clearTimeout(exitDrainTimer)
       exitDrainTimer = null
     }
+    finishDrain?.()
     closed = true
     exitCode = code
     exitSignal = signal
@@ -303,6 +305,7 @@ export async function waitForClaudeStartupReadiness(
 
   if (proc.isExited() && !closed) {
     await new Promise<void>((resolve) => {
+      finishDrain = resolve
       exitDrainTimer = setTimeout(() => {
         closed = true
         resolve()
@@ -1148,6 +1151,7 @@ export async function spawnModernClaudeSession(
   options: StructuredAgentSpawnOptions,
   driverOpts: {
     readonly resolvedCommand: string
+    readonly effortProbeTimeoutMs: number
     readonly startupFallbackTimeoutMs: number
   }
 ): Promise<ModernClaudeSpawnOutcome> {
@@ -1185,7 +1189,10 @@ export async function spawnModernClaudeSession(
   }
   const proc = spawned.value
 
-  const probe = await waitForClaudeStartupReadiness(proc, driverOpts.startupFallbackTimeoutMs)
+  const negotiatingEffort = !options.argsOverride && args.includes('--effort')
+  const probe = await waitForClaudeStartupReadiness(
+    proc, negotiatingEffort ? driverOpts.effortProbeTimeoutMs : driverOpts.startupFallbackTimeoutMs
+  )
   if (!probe.ok) {
     return { ok: false, error: probe.error }
   }
@@ -1194,8 +1201,8 @@ export async function spawnModernClaudeSession(
     const stderr = probe.value.bufferedStderr
     const detail = stderr.length > 0 ? `: ${stderr}` : ''
     const fallbackToLegacy =
-      !options.argsOverride &&
-      Boolean(options.effort) &&
+      negotiatingEffort &&
+      !probe.value.bufferedStdout.some(chunk => chunk.data.byteLength > 0) &&
       isUnsupportedEffortFlagError(stderr)
     return {
       ok: false,
