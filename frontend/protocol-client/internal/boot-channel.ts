@@ -33,7 +33,7 @@ export async function authenticate(status: HTMLElement) {
     endpoint.hubWsUrl !== 'wss://' + location.host + '/ws'
   )
     throw Error('target')
-  let access = await hubBrowserAccess(endpoint.mode === 'pair' ? 'request' : 'status', 'Browser')
+  let access = await hubBrowserAccess(endpoint.mode === 'pair' ? 'request' : 'status', 'Browser-' + crypto.randomUUID().slice(0,8))
   while (access.state === 'pending') {
     status.textContent = '请在主机核对短码 · Verify on host  ' + access.code
     await new Promise((resolve) => setTimeout(resolve, 800))
@@ -56,18 +56,22 @@ export function session(socket: SocketLike, destroyed: (code?: number) => void) 
     destroyed(code)
   }
   socket.onclose = (event) => close(event.code)
-  socket.onerror = () => close()
+  // The close event carries the transport vs policy distinction.
+  socket.onerror = null
   socket.onmessage = ({ data }) => {
     if (closed) return
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer)
-    if (receive) return receive(bytes)
+    if (receive && !pending) return receive(bytes)
     const decoded = new FrameDecoder().push(bytes)
     if (!decoded.ok) return close()
+    let offset=0
     for (const f of decoded.value) {
-      if (f.kind !== FRAME_KIND.CTRL_RPC_RES || !pending) continue
+      const raw=bytes.slice(offset,offset+=5+f.payload.length)
+      if (f.kind !== FRAME_KIND.CTRL_RPC_RES || !pending) { receive?.(raw); continue }
       try {
         const reply = JSON.parse(new TextDecoder().decode(f.payload))
         if (reply.id === pending.id) pending.finish(reply.result)
+        else receive?.(raw)
       } catch {
         close()
       }
@@ -75,7 +79,7 @@ export function session(socket: SocketLike, destroyed: (code?: number) => void) 
   }
   function request(method: string, params: unknown) {
     return new Promise<unknown>((resolve, reject) => {
-      if (pending || closed || receive) return reject(Error('session'))
+      if (pending || closed || (receive && method !== 'agent.subscribe')) return reject(Error('session'))
       const id = 'boot-' + ++serial
       const timer = setTimeout(() => pending?.finish(), 15000)
       pending = {
@@ -133,6 +137,7 @@ export function session(socket: SocketLike, destroyed: (code?: number) => void) 
         throw Error('access')
       return result
     },
+    approvals: (sessionId:string) => request('agent.subscribe', {sessionId,paged:true,limit:1}),
     resource: (params: unknown) => request('workbench.resource', params),
     attach(handler: (bytes: Uint8Array) => void) {
       if (closed || receive || pending) throw Error('session')

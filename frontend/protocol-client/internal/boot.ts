@@ -1,3 +1,4 @@
+import { review, recover } from './boot-controls.js'
 import { bridgePolicy } from './bridge-policy.js'
 import { forgetDrafts, tabDrafts } from './boot-drafts.js'
 import {
@@ -49,6 +50,7 @@ async function start() {
       forgetDrafts()
     }
     ended = true
+    recover(code)
     clearTimeout(timeout)
     port1.close()
     child?.remove()
@@ -110,7 +112,7 @@ async function start() {
         [port2, storage.port2]
       )
     }
-    port1.onmessage = ({ data }) => {
+    port1.onmessage = async ({ data }) => {
       try {
         if (!active() || data?.seq !== ++sequence || !(data.bytes instanceof Uint8Array))
           return channel.close()
@@ -126,6 +128,7 @@ async function start() {
             f.kind === K.CTRL_RPC_REQ
               ? JSON.parse(new TextDecoder().decode(f.payload))
               : unpackAttachment(f.payload, false, true)
+          if (String(req.id).startsWith('boot-')) return channel.close()
           if (!connected && req.method === 'hello' && f.kind === K.CTRL_RPC_REQ) {
             connected = true
             clearTimeout(timeout)
@@ -137,6 +140,7 @@ async function start() {
             channel.attach((bytes) => (active() ? port1.postMessage(bytes) : channel.close()))
             status.textContent =
               'Harbors · ' + assets.version + (assets.saved ? '' : ' · 缓存不可用 / Cache unavailable')
+            try { sessionStorage.removeItem('harbor.boot.retry') } catch {}
             status.dataset.bytes = String(assets.transferred)
             return
           }
@@ -146,12 +150,13 @@ async function start() {
             !connected ||
             decision === 'deny' ||
             (decision === 'confirm' &&
-              !confirm('允许当前主机操作？ Allow on this host?\n' + location.host + '\n' + method))
+              !await review(method,req.params,channel.approvals,active))
           ) {
+            if(decision==='confirm')status.textContent='操作未发送 · Not sent'
             port1.postMessage(
               frame(K.CTRL_RPC_RES, {
                 id: req.id,
-                error: { code: 'UNAUTHORIZED', message: 'Use host controls' }
+                error: { code: 'UNAUTHORIZED', message: '操作未发送 · Not sent' }
               })
             )
             return
