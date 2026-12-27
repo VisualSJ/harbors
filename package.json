@@ -32,7 +32,7 @@
     "build:gateway": "pnpm --filter @harbor/hub... build",
     "release:gateway": "pnpm build:gateway && node scripts/pack-release.mjs --target hub --gateway --smoke",
     "build:hub": "pnpm --filter @harbor/hub... --filter @harbor/frontend... build",
-    "build:full": "pnpm --filter @harbor/hub... --filter @harbor/server... --filter @harbor/cli... --filter @harbor/frontend... build",
+    "build:full": "pnpm --filter @harbor/hub... --filter @harbor/server... --filter @harbor/cli... --filter @harbor/frontend... build && node scripts/build-workbench.mjs",
     "pack:hub": "node scripts/pack-release.mjs --target hub",
     "pack:full": "node scripts/pack-release.mjs --target full",
     "pack:all": "node scripts/pack-release.mjs --target all",

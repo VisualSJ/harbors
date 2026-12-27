@@ -1,3 +1,4 @@
+import { loadWorkbench } from './workbench.js'
 import { singleIceNetwork } from './direct-mdns.js'
 import { createDeltaBatch, deltaKey } from './delta-batch.js'
 import {
@@ -193,6 +194,7 @@ interface PendingBrowserHandshake {
 }
 
 interface ActiveBrowserSession {
+  assetRequests?: number
   direct?: ReturnType<typeof createDirectPath>
   flush(): boolean
   sendWireBytes(bytes: Uint8Array): boolean
@@ -236,6 +238,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const keyOf = (hubId: string, deviceId: string, channelId: string) => `${hubId}:${deviceId}:${channelId}`
 
   const localVersion = deps.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  let assets: ReturnType<typeof loadWorkbench> | undefined
   const supported = deps.capabilities ??
     (deps.directFactory ? [...SERVER_CAPABILITIES, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] : SERVER_CAPABILITIES)
   const localMaxFrameBytes = Math.min(deps.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
@@ -644,6 +647,21 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           session.conn.trusted = true
           deps.devices.touchActiveDevice?.(session.deviceId)
 
+          if (req.method === 'workbench.resource') {
+            session.assetRequests = (session.assetRequests ?? 0) + 1
+            if (packed || session.hubId !== 'official' || !session.conn.capabilities.includes('host-workbench-v1') ||
+                session.assetRequests > 180 || session.conn.recheckAuthorization?.()) {
+              session.destroy(true, 4003, 'Resource access denied')
+              return
+            }
+            try {
+              assets ??= loadWorkbench(deps.identity.nodeId)
+              sendReply({ id: req.id, result: assets(req.params) })
+            } catch {
+              sendReply({ id: req.id, error: createHarborError('UNAVAILABLE', 'Workbench unavailable') })
+            }
+            continue
+          }
           const required = requiredRpcCapability(req.method, req.params)
           if (required && !session.conn.capabilities.includes(required)) {
             sendReply({ id: req.id, error: createHarborError('UNAVAILABLE', 'RPC capability not negotiated') })
@@ -829,7 +847,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
 
         const relayNeg = deps.getRelayNegotiation?.(hubId)
-        const localCapabilities = supported.filter(cap => cap !== DIRECT_FULL ||
+        const localCapabilities = [...supported, ...(hubId === 'official' && !deps.capabilities ? ['host-workbench-v1'] : [])].filter(cap => cap !== DIRECT_FULL ||
           (hubId === 'official' && relayNeg?.effectiveCapabilities?.includes(DIRECT_FULL)))
         const neg = negotiateProtocol({
           layer: 'e2ee',
