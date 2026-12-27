@@ -1,18 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="#0b2449">
+  <title>Harbors</title>
   <style>
-    .bg { fill: #111620; stroke: #29364d; }
-    .fg { stroke: #e6edf7; }
-    .accent { fill: #68b5ff; }
-    @media (prefers-color-scheme: light) {
-      .bg { fill: #f1ede1; stroke: #d7cdb8; }
-      .fg { stroke: #1f1b16; }
-      .accent { fill: #1f6f6d; }
+    .tile { fill: #fff; }
+    @media (prefers-color-scheme: dark) {
+      svg { fill: #fff; }
+      .tile { fill: #0b2449; }
     }
   </style>
-  <rect class="bg" x="1" y="1" width="30" height="30" rx="7" stroke-width="1.5" />
-  <circle class="accent" cx="16" cy="8" r="2.6" />
-  <path class="fg" d="M16 10.8V24.2" stroke-width="2.6" stroke-linecap="round" />
-  <path class="fg" d="M11 14.5H21" stroke-width="2.6" stroke-linecap="round" />
-  <path class="fg" d="M7.8 18.2C7.8 22.1 11.4 24.5 16 24.5C20.6 24.5 24.2 22.1 24.2 18.2" stroke-width="2.6" stroke-linecap="round" />
-  <path class="fg" d="M6.4 19.6L8 17.8L9.8 19.2M25.6 19.6L24 17.8L22.2 19.2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  <rect class="tile" width="128" height="128" rx="30"/>
+  <path fill-rule="evenodd" d="M57 47a17 17 0 1 1 14 0v38q-8 2-14 7zM64 22a7.5 7.5 0 1 0 0 15 7.5 7.5 0 1 0 0-15"/>
+  <path d="M46 63v14h-7a9 9 0 0 0 0 18h14q-7 8-10 17C24 109 13 98 13 83c0-12 8-20 19-20z"/>
+  <path fill="#00ad9e" d="M82 63h13c13 0 20 9 20 20s-9 20-21 20h-9q-11 0-17 10H47c5-15 19-26 37-26h8a5 5 0 0 0 0-10H82z"/>
 </svg>
