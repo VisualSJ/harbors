@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentPluginsResult } from '@harbor/contracts'
 import { AgentPicker, formatRejectedAdapterOptions } from '../../../../frontend/agent-ui/index.js'
 import { t } from '../../../../frontend/design-system/index.js'
-import { AgentAdaptersPage, joinBrowseChildPath } from '../../../../frontend/feature-agent/index.js'
+import { AgentAdaptersPage, joinBrowseChildPath, usagePlugin } from '../../../../frontend/feature-agent/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
@@ -151,6 +151,59 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
     }
   })
 
+  it('opens the marketplace in the preview, merges updates and keeps cached results during a slow check', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    const updates = SAMPLE_SNAPSHOT.catalog.slice(0, 2).map(agent => ({
+      id: agent.kind, displayName: agent.displayName, description: agent.description,
+      localVersion: agent.version!, remoteVersion: '1.0.0', adapterApiVersion: '1.0',
+      status: 'update_available' as const, downloadUrl: 'https://example.org/' + agent.kind,
+      sha256: 'a'.repeat(64), size: 45
+    }))
+    const snapshot = { ...SAMPLE_SNAPSHOT, updates, checkedAt: '2026-10-05T10:00:00Z' }
+    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({ ok: true, value: snapshot })
+    vi.spyOn(useAgentsStore.getState(), 'loadQuotas').mockResolvedValue(undefined)
+    let fail!: () => void
+    const check = vi.spyOn(useAgentsStore.getState(), 'checkPluginUpdates')
+      .mockImplementationOnce(() => new Promise(resolve => {
+        fail = () => resolve({ ok: false, error: { code: 'UNAVAILABLE', message: 'GitHub timeout' } })
+      }))
+      .mockResolvedValue({ ok: true, value: snapshot })
+    const install = vi.spyOn(useAgentsStore.getState(), 'installOnlinePlugin').mockResolvedValue({ ok: true, value: snapshot })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    const View = usagePlugin.page.View
+    try {
+      await act(async () => root.render(<View active />))
+      expect(check).not.toHaveBeenCalled()
+      await act(async () => document.querySelector<HTMLElement>('v-button[aria-label="Install agent"],v-button[aria-label="安装 Agent"]')!.click())
+      expect(document.querySelector('.hb-agent-preview .hb-agent-shop')).toBeTruthy()
+      expect(document.querySelector('.hb-modal')).toBeNull()
+      const toolbar = document.querySelector('.hb-agent-preview .hb-adapters-toolbar__actions')!
+      expect(toolbar.querySelectorAll('v-button')).toHaveLength(3)
+      expect(toolbar.closest('details')).toBeNull()
+      expect(toolbar.compareDocumentPosition(document.querySelector('.hb-agent-shop')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(document.querySelectorAll('.hb-agent-shop__row')).toHaveLength(3)
+      expect(document.querySelector('.hb-agent-shop__row')?.textContent).toContain('v0.1.6 → v1.0.0')
+      const retry = document.querySelector<HTMLElement>('.hb-agent-shop__check')!
+      await act(async () => { retry.click(); await vi.advanceTimersByTimeAsync(5100) })
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(document.querySelector('.hb-agent-shop__notice')?.textContent).toContain('GitHub')
+      await act(async () => fail())
+      expect(document.querySelector('.hb-agent-shop__notice details')?.hasAttribute('open')).toBe(false)
+      expect(document.querySelectorAll('.hb-agent-shop__row')).toHaveLength(3)
+      await act(async () => retry.click())
+      expect(check).toHaveBeenCalledTimes(2)
+      await act(async () => document.querySelectorAll<HTMLElement>('.hb-agent-shop__bar v-button')[2]!.click())
+      expect(document.querySelectorAll('.hb-agent-shop__row')).toHaveLength(2)
+      await act(async () => document.querySelector<HTMLElement>('.hb-agent-shop__bar .hb-btn--primary')!.click())
+      expect(install.mock.calls.map(([entry]) => entry.id)).toEqual(['codex', 'claude'])
+    } finally {
+      act(() => root.unmount())
+      vi.useRealTimers()
+    }
+  })
+
   it('checks only on request and pins the chosen online package in the install dialog', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const empty = { ...SAMPLE_SNAPSHOT, catalog: [] }
@@ -170,7 +223,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
         root.render(<AgentAdaptersPage installOnly onInstalled={onInstalled} target="" close={() => {}} status={() => {}} />)
       })
       expect(call).not.toHaveBeenCalled()
-      await act(async () => document.querySelector<HTMLElement>('.hb-agent-shop > v-button')!.click())
+      await act(async () => document.querySelector<HTMLElement>('.hb-agent-shop__check')!.click())
       expect(call).toHaveBeenCalledWith('agent.plugins', { action: 'checkUpdates' }, 75000)
       await act(async () => document.querySelector<HTMLElement>('.hb-agent-shop__row v-button')!.click())
       expect(call).toHaveBeenCalledWith('agent.plugins', {

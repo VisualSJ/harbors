@@ -172,6 +172,8 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
     expect(calls).toBe(0)
     const checked = await manager.checkUpdates(true)
     expect(checked.ok && checked.value.updates?.[0]?.sha256).toBe(sha256)
+    expect(checked.ok && checked.value.checkedAt).toEqual(expect.any(String))
+    expect((await manager.snapshot(true)).checkedAt).toBe(checked.ok && checked.value.checkedAt)
     expect(calls).toBe(2)
     const changed = await manager.installOnline(entry.id, true, undefined, { ...entry, version: '0.9.0' })
     expect(!changed.ok && changed.error.code).toBe('CONFLICT')

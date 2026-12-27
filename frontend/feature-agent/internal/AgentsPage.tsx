@@ -6,10 +6,11 @@ import { useAgentsStore } from '../../state-agents/index.js'
 import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { computeQuotaAlertTone, formatQuotaPercent, QuotaCard } from './QuotaMenu.js'
 import { AgentInstall } from '../../agent-ui/index.js'
-import { AgentManagementDialog } from './AgentAdaptersPage.js'
+import { AgentAdaptersPage, AgentManagementDialog } from './AgentAdaptersPage.js'
 import { UsageStats } from './UsageStats.js'
 import './agents-page.css'
 
+const MARKET = '@market'
 const HOST_DETAIL = '@host'
 
 export function AgentsEntry({ active, activeHost = '', onSelect }: {
@@ -80,7 +81,9 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '' }: {
   const names = new Map(catalog.map(entry => [entry.kind, entry.displayName]))
   if (!plugins?.snapshot) for (const [id, item] of quotas) if (!names.has(id)) names.set(id, item.displayName || id)
   const kind = selection?.id ?? chosenKind ?? catalog.find(entry => entry.installed)?.kind ?? names.keys().next().value
-  const isHost = kind === HOST_DETAIL || !kind || (!names.has(kind) && !!plugins?.snapshot)
+  const market = kind === MARKET
+  const marketTitle = l('Agent 商城', 'Agent marketplace')
+  const isHost = !market && (kind === HOST_DETAIL || !kind || (!names.has(kind) && !!plugins?.snapshot))
   const navigate = (id: string, target: string) => {
     setFolded(prev => ({ ...prev, [target]: false }))
     if (slots?.navigation) {
@@ -106,7 +109,7 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '' }: {
   const installLabel = l('安装 Agent', 'Install agent')
   const add = canInstall && <Tooltip content={installLabel} dismissOnClick>
     <v-button type="button" className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
-      aria-label={installLabel} onClick={() => setDialog({ host })}><PlusIcon size={16} aria-hidden /></v-button>
+      aria-label={installLabel} onClick={() => navigate(MARKET, host)}><PlusIcon size={16} aria-hidden /></v-button>
   </Tooltip>
   const refresh = <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
     aria-label={t('quota.refreshAll')} title={t('quota.refreshAll')}
@@ -152,7 +155,7 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '' }: {
     })}
   </NavigationTree>
   return <>
-    {slots ? <FeatureContent title={isHost ? current?.name : kind && names.get(kind)} explorer={explorer} toolbar={<>{refresh}{add}</>} /> : <>{add}{explorer}</>}
+    {slots ? <FeatureContent title={market ? marketTitle : isHost ? current?.name : kind && names.get(kind)} explorer={explorer} toolbar={market ? null : <>{refresh}{add}</>} /> : <>{add}{explorer}</>}
     {dialog && dialog.host === host && !offline && <AgentManagementDialog
       key={JSON.stringify(dialog)} host={host} hostName={current?.name} detailKind={dialog.kind}
       onClose={() => setDialog(undefined)}
@@ -162,12 +165,17 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '' }: {
       }} />}
     <div className="hb-agent-preview" key={JSON.stringify([host, kind])}>
       <div className="hb-agent-preview__body">
-        {offline ? <Banner>{t('quota.hostOffline')}</Banner> : plugins?.error && <Banner variant="danger">{plugins.error}</Banner>}
-        {isHost ? <>
+        {offline ? <Banner>{t('quota.hostOffline')}</Banner> : !(market && canInstall) && plugins?.error && <Banner variant="danger">{plugins.error}</Banner>}
+        {market ? <>
+          <header><h2>{marketTitle}</h2><Badge variant="neutral">{current?.name ?? host}</Badge></header>
+          {canInstall ? <AgentAdaptersPage target={host} installOnly marketplace
+            close={() => navigate(HOST_DETAIL, host)} status={() => {}} />
+            : !offline && !loading && plugins?.snapshot && <Banner>{l('请联系主机管理员安装插件。', 'Ask the host administrator to install plugins.')}</Banner>}
+        </> : isHost ? <>
           <header><h2>{current?.name ?? host}</h2>
             <Badge variant={offline ? 'neutral' : 'success'}>{offline ? t('nodes.offline') : l('在线', 'Online')}</Badge>
             {canInstall && <v-button type="button" className="hb-btn hb-btn--secondary hb-btn--sm" size="sm"
-              onClick={() => setDialog({ host })}><PlusIcon size={14} aria-hidden />{installLabel}</v-button>}
+              onClick={() => navigate(MARKET, host)}><PlusIcon size={14} aria-hidden />{installLabel}</v-button>}
           </header>
           <p>{host ? l('远程主机', 'Remote host') : l('本机', 'Local host')} · Harbors {plugins?.snapshot?.harborVersion ?? '—'} · {names.size} Agents</p>
           {!offline && !loading && plugins?.snapshot && names.size === 0 && <EmptyState compact

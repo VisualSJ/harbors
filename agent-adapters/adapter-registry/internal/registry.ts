@@ -595,6 +595,7 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
     return result.ok ? ok({ ...result.value, transfers: transferSnapshot() }) : result
   }
 
+  let checkedAt: string | undefined
   let lastManagedSnapshot: AgentPluginsResult | undefined
   async function buildSnapshot(canManageLocal: boolean): Promise<AgentPluginsResult> {
     const catalog = await registry.catalog()
@@ -616,7 +617,7 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       harborVersion,
       canManageLocal,
       ...(canManageLocal ? { transfers: transferSnapshot() } : {}),
-      ...(updates ? { updates } : {})
+      ...(updates ? { updates, checkedAt } : {})
     }
     if (canManageLocal) lastManagedSnapshot = snapshot
     return snapshot
@@ -853,6 +854,7 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
         return runExclusive(async () => {
           await performScan(false)
           lastVerifiedIndex = fetched.value.index
+          checkedAt = new Date().toISOString()
           return ok(await buildSnapshot(canManageLocal))
         })
       })
