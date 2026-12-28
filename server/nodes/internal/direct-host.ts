@@ -27,6 +27,17 @@ export async function createHostPeer(events: Parameters<DirectFactory>[0], testP
     if (state === 'open') responder?.close()
     if (state === 'open')
       events.open({
+        isLan() {
+          // A local offer alone says nothing about the pair chosen by ICE.
+          if (!responder) return false
+          try {
+            const pair = pc.iceTransports[0]?.getSelectedCandidatePair()
+            return !!pair && responder.matchesPair(pair.local.address, pair.local.port, pair.remote.address)
+          } catch {
+            // Diagnostics must never interrupt a working data channel.
+            return false
+          }
+        },
         send: (b) => dc.send(Buffer.from(b)),
         buffered: () => dc.bufferedAmount
       })

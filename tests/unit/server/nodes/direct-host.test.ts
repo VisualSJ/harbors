@@ -21,7 +21,9 @@ const dc = {
   send: vi.fn(),
   bufferedAmount: 120
 }
+const selected = vi.fn()
 const pc = {
+  iceTransports: [{ getSelectedCandidatePair: selected }],
   connectionStateChange: eventSource<string>(),
   createDataChannel: vi.fn(() => dc),
   createOffer: vi.fn(async () => ({ type: 'offer', sdp: 'host' })),
@@ -62,7 +64,8 @@ it('allocates no peer after cancellation and configures only the negotiated ICE 
     [true, undefined, DIRECT_STUN],
     [true, 3479, 'stun:127.0.0.1:3479']
   ] as const) {
-    const peer = await createHostPeer({ ...listener(), fullIce }, port)
+    const events = listener()
+    const peer = await createHostPeer({ ...events, fullIce }, port)
     expect(built).toHaveBeenLastCalledWith(
       expect.objectContaining({
         iceLite: !fullIce,
@@ -73,6 +76,11 @@ it('allocates no peer after cancellation and configures only the negotiated ICE 
       })
     )
     expect(await peer.describe()).toBe('host')
+    if (!fullIce) {
+      dc.stateChanged.emit('open')
+      expect(events.open.mock.calls[0]![0].isLan?.()).toBe(false)
+      expect(selected).not.toHaveBeenCalled()
+    }
     await peer.accept('answer')
     expect(pc.setRemoteDescription).toHaveBeenLastCalledWith({ type: 'answer', sdp: 'answer' })
     peer.close()
@@ -84,7 +92,8 @@ it('allocates no peer after cancellation and configures only the negotiated ICE 
 it('closes the LAN listener when the channel opens and forwards binary messages only', async () => {
   const events = listener()
   const close = vi.fn()
-  vi.mocked(listenLocal).mockReturnValueOnce({ candidate: 'a=candidate:local', close })
+  const matchesPair = vi.fn(() => true)
+  vi.mocked(listenLocal).mockReturnValueOnce({ candidate: 'a=candidate:local', close, matchesPair })
   const peer = await hostDirect({ ...events, localName: 'temporary.local' })
   expect(await peer.describe()).toBe('host\r\na=candidate:local\r\n')
   expect(listenLocal).toHaveBeenCalledWith('host', 'temporary.local', events.current)
@@ -96,6 +105,12 @@ it('closes the LAN listener when the channel opens and forwards binary messages 
   expect(close).toHaveBeenCalledOnce()
   const pipe = events.open.mock.calls[0]![0]
   expect(pipe.buffered()).toBe(120)
+  expect(pipe.isLan?.()).toBe(false)
+  selected.mockImplementationOnce(() => { throw Error('ICE stats unavailable') })
+  expect(pipe.isLan?.()).toBe(false)
+  selected.mockReturnValueOnce({ local: { address: '192.168.42.9', port: 56789 }, remote: { address: '192.168.42.21' } })
+  expect(pipe.isLan?.()).toBe(true)
+  expect(matchesPair).toHaveBeenCalledWith('192.168.42.9', 56789, '192.168.42.21')
   pipe.send(Uint8Array.of(42))
   expect(dc.send).toHaveBeenCalledWith(Buffer.of(42))
   dc.onMessage.emit(Buffer.of(7))

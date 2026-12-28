@@ -1,4 +1,4 @@
-import { ConnectionCards, type AccessKind } from './ConnectionOverview.js'
+import { ConnectionCards, CurrentConnection, type AccessKind } from './ConnectionOverview.js'
 import { useT } from '../../design-system/index.js'
 import { useCallback, useContext, useEffect, useState } from 'react'
 import type { SettingsPageProps } from '../../plugin-api/index.js'
@@ -71,6 +71,7 @@ export function ConnectionSettingsPage({
   }
   return (
     <>
+      {!target && <CurrentConnection path={hub?.connectionPath} />}
       {hub && <div className="hb-nodes-row">
         {(['nodes', 'access'] as const).map(key =>
           <v-button className="hb-btn hb-btn--secondary" key={key} disabled={activeTab === key}

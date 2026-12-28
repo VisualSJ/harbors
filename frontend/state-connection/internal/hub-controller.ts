@@ -66,6 +66,8 @@ export function useHubStatusController(enabled: boolean, host = ''): HubStatusCo
       syncActiveInviteWithStatus(res.value)
       setError('')
     } else {
+      // A path change may have triggered this read. Keep the form, not a stale route.
+      setStatus(prev => prev?.connectionPath ? { ...prev, connectionPath: undefined } : prev)
       setError(res.error.message)
     }
   }, [enabled, host, syncActiveInviteWithStatus])

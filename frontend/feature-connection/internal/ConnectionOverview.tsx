@@ -1,7 +1,8 @@
 import type { HubStatus } from '@harbor/contracts'
-import { useState, type ReactNode } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import {
   Banner,
+  StatusDot,
   ChevronRightIcon,
   CopyButton,
   WifiIcon,
@@ -9,8 +10,8 @@ import {
   ServerIcon,
   useT
 } from '../../design-system/index.js'
-import type { HubStatusController } from '../../state-connection/index.js'
-import { describeHubLinkState } from './connection-helpers.js'
+import { RemotePausedContext, useConnectionRuntime, type HubStatusController } from '../../state-connection/index.js'
+import { connectionTone, describeHubLinkState } from './connection-helpers.js'
 
 export type AccessKind = 'node' | 'device'
 
@@ -84,12 +85,43 @@ function LanScope({ hub, controller }: { hub: HubStatus; controller: HubStatusCo
   )
 }
 
+export function CurrentConnection({ path }: { path?: HubStatus['connectionPath'] }) {
+  const t = useT()
+  const { conn, reconnectPaused } = useConnectionRuntime()
+  const remotePaused = useContext(RemotePausedContext)
+  const state = connectionTone(conn.state, t)
+  const paused = conn.state !== 'connected' && (remotePaused || reconnectPaused)
+  function label() {
+    if (paused) return t('conn.pausedShort')
+    if (conn.state !== 'connected') return state.label
+    switch (conn.endpointKind ?? path) {
+      case 'loopback': return t('conn.local')
+      case 'ws': return t('hub.pathWs')
+      case 'lan': return t('hub.pathLan')
+      case 'p2p-lan': return t('hub.pathLanP2p')
+      case 'p2p': return t('hub.pathP2p')
+      case 'official': return t('hub.official')
+      case 'custom': return t('hub.pathCustom')
+      default: return t('hub.pathUnknown')
+    }
+  }
+  return (
+    <span className="hb-current-connection" role="status" aria-atomic="true">
+      <StatusDot tone={paused ? 'warning' : state.tone} pulse={!paused && state.pulse} />
+      {t('hub.currentPath')}
+      <b>{label()}</b>
+    </span>
+  )
+}
+
 export function Networks({
+  current,
   controller,
   official,
   custom,
   website
 }: {
+  current?: ReactNode
   controller: HubStatusController
   official: ReactNode
   custom: ReactNode
@@ -137,6 +169,7 @@ export function Networks({
     <>
       <div className="hb-network-title">
         <strong>{t('hub.networks')}</strong>
+        {current}
         <small>{t('hub.netHint')}</small>
       </div>
       <section className="hb-networks">

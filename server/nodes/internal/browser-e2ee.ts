@@ -51,6 +51,7 @@ import {
   type E2eeChannel,
   type HarborError,
   type HubAuthorizedDevice,
+  type HubStatus,
   type HubEnvelopePayload,
   type ProtocolCompatError,
   type RpcRequest,
@@ -198,6 +199,7 @@ interface PendingBrowserHandshake {
 
 interface ActiveBrowserSession {
   assetRequests?: number
+  reportedPath?: HubStatus['connectionPath']
   direct?: ReturnType<typeof createDirectPath>
   flush(): boolean
   sendWireBytes(bytes: Uint8Array): boolean
@@ -294,6 +296,12 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       action,
       params
     })
+  }
+
+  function browserPath(session: ActiveBrowserSession): NonNullable<HubStatus['connectionPath']> {
+    if (session.hubId === 'lan') return 'lan'
+    if (session.hubId !== 'official') return 'custom'
+    return session.direct?.transport ?? 'official'
   }
 
   function openAuthorizedSession(
@@ -436,6 +444,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
     if (binary && negotiation.effectiveCapabilities.includes(DIRECT) && deps.directFactory) {
       session.direct = createDirectPath({
+        onPathChange() {
+          // Only invalidate this browser's snapshot, after frame replay has finished.
+          if (session.closed || !session.reportedPath || conn.recheckAuthorization()) return
+          const path = browserPath(session)
+          if (session.reportedPath === path) return
+          session.reportedPath = path
+          conn.sendEvent({ kind: 'hub', payload: { type: 'hub.changed' } })
+        },
         safeNetwork: singleIceNetwork,
         fullIce: () => negotiation.effectiveCapabilities.includes(DIRECT_FULL) && conn.capabilities.includes(DIRECT_FULL),
         roam: () => negotiation.effectiveCapabilities.includes(DIRECT_ROAM) && conn.capabilities.includes(DIRECT_ROAM),
@@ -728,7 +744,12 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           }
 
           const response = await deps.bridge.onRpcRequest(session.conn, req)
-          if (!session.closed && !session.conn.recheckAuthorization?.()) sendReply(response)
+          if (session.closed || session.conn.recheckAuthorization?.()) continue
+          if ((req.method === RPC_METHOD.HUB_STATUS || req.method === RPC_METHOD.HUB_MANAGE) &&
+              !response.error && response.result && typeof response.result === 'object') {
+            session.reportedPath = browserPath(session)
+            sendReply({ ...response, result: { ...response.result, connectionPath: session.reportedPath } })
+          } else sendReply(response)
           continue
         }
 

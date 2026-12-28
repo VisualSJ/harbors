@@ -5,6 +5,8 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   INVITE_TTL_MS,
+  createHarborError,
+  err,
   ok,
   type DaemonAutostartResult,
   type HubInviteResult,
@@ -910,6 +912,87 @@ it('flattens the selected LAN IPs and relays, with separate node and browser tic
       expect(manage).toHaveBeenLastCalledWith({action:'createInvite',kind,host:'100.64.0.12',hubId:'lan'},'target')
       expect(document.querySelector('.hb-connection-invite code')?.textContent).toContain('100.64.0.12/#pair=' + kind)
     }
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('shows this browser’s current transport separately from the switches and the relay RTT', async () => {
+  const { t } = await import('../../../../frontend/design-system/index.js')
+  const { root, container } = mountContainer()
+  const conn: connection.ConnectionSnapshot = {
+    state: 'connected', wsUrl: 'wss://example.test/ws', serverInfo: null, error: null
+  }
+  const hub = makeHubStatus(Date.now(), {
+    lanCandidates: [], directEnabled: true, officialOnline: true, officialRttMs: 1234
+  })
+  const controller: connection.HubStatusController = {
+    busy: false, error: '', runManage: vi.fn(), refreshInvite: vi.fn(), clearActiveInvite: vi.fn()
+  }
+  function render(path?: HubStatus['connectionPath'], host = '', snapshot = conn, paused = false) {
+    act(() => {
+      connection.publishConnectionRuntime({
+        conn: snapshot, reconnectPaused: paused, remote: true, connectionKey: 'session',
+        localName: 'local', writableHosts: [], nodes: null, catalogItems: {}
+      })
+      root.render(<AccessSettingsTab unified host={host} conn={snapshot}
+        controller={{ ...controller, status: { ...hub, connectionPath: path } }} onStateChange={() => {}}/>)
+    })
+    return container.querySelector('.hb-network-title [role="status"]')?.textContent
+  }
+  try {
+    expect(render('official')).toContain(t('hub.official'))
+    const toggle = container.querySelectorAll<HTMLElement>('.hb-network-row > v-button')[1]!
+    act(() => toggle.click())
+    expect(render('p2p')).toContain(t('hub.pathP2p'))
+    expect(container.querySelector('.hb-network-body:not([hidden]) [data-testid="hub-official-card"]')).not.toBeNull()
+    expect(render('p2p-lan')).toContain(t('hub.pathLanP2p'))
+    expect(render('p2p-lan')).not.toMatch(/1234|192\.168|example\.test/)
+    expect(render('official')).toContain(t('hub.official'))
+    expect(render('custom')).toContain(t('hub.pathCustom'))
+    expect(render('lan')).toContain(t('hub.pathLan'))
+    expect(render()).toContain(t('hub.pathUnknown'))
+    expect(render('p2p', 'other')).toBeUndefined()
+    expect(render('p2p', '', { ...conn, endpointKind: 'loopback' })).toContain(t('conn.local'))
+    expect(render(undefined, '', { ...conn, endpointKind: 'ws' })).toContain(t('hub.pathWs'))
+    const offline = { ...conn, state: 'reconnecting' as const }
+    expect(render('p2p', '', offline)).toContain(t('conn.reconnecting'))
+    expect(render('p2p', '', offline, true)).toContain(t('conn.pausedShort'))
+    expect(controller.runManage).not.toHaveBeenCalled()
+  } finally {
+    act(() => root.unmount())
+    connection.resetConnectionRuntime()
+  }
+})
+
+it('clears a stale route after a failed refresh and recovers on the next session event', async () => {
+  const hub = makeHubStatus(Date.now(), { connectionPath: 'p2p', lanCandidates: [] })
+  const refresh = vi.spyOn(connectionService, 'hubStatus')
+    .mockResolvedValueOnce(ok(hub))
+    .mockResolvedValueOnce(err(createHarborError('TIMEOUT', 'Status unavailable')))
+    .mockResolvedValueOnce(ok({ ...hub, connectionPath: 'official' }))
+  let notify!: () => void
+  vi.spyOn(connectionService, 'onHubChanged').mockImplementation(cb => {
+    notify = cb
+    return () => {}
+  })
+  let controller!: connection.HubStatusController
+  function Harness() {
+    controller = useHubStatusController(true)
+    return null
+  }
+  const { root } = mountContainer()
+  try {
+    await act(async () => { root.render(<Harness />) })
+    expect(controller.status?.connectionPath).toBe('p2p')
+    await act(async () => notify())
+    expect(controller.status?.connectionPath).toBeUndefined()
+    expect(controller.status?.nodeId).toBe(hub.nodeId)
+    expect(controller.error).toBe('Status unavailable')
+    await act(async () => notify())
+    expect(controller.status?.connectionPath).toBe('official')
+    expect(controller.error).toBe('')
+    expect(refresh).toHaveBeenCalledTimes(3)
   } finally {
     act(() => root.unmount())
   }

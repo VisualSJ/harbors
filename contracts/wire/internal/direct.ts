@@ -23,6 +23,8 @@ export function directLocalName(token: string): string {
 
 type Packet = { seq: number; data: Uint8Array }
 export interface DirectPipe {
+  /** Observational only. Never expose the selected ICE addresses to a caller. */
+  isLan?(): boolean
   send(bytes: Uint8Array): void
   buffered(): number
 }
@@ -142,6 +144,7 @@ const MAX_HOST_LEAD = 5000
 // One instance per authenticated E2EE channel. ACKs travel only over the
 // fingerprint-bound reliable ordered DataChannel. Replay uses original seals.
 export function createDirectPath(options: {
+  onPathChange?: () => void
   safeNetwork?: () => boolean
   fullIce?: () => boolean
   roam?: () => boolean
@@ -178,6 +181,7 @@ export function createDirectPath(options: {
     clearTimeout(watchdog)
     watchdog = undefined
     const old = peer
+    if (pipe && replay && options.onPathChange) queueMicrotask(options.onPathChange)
     peer = pipe = partial = undefined
     token = ''
     answered = negotiating = false
@@ -281,6 +285,7 @@ export function createDirectPath(options: {
           clearTimeout(timeout)
           firstFrame = true
           pipe = p
+          if (options.onPathChange) queueMicrotask(options.onPathChange)
         },
         message(b) {
           if (token === id)
@@ -323,6 +328,10 @@ export function createDirectPath(options: {
     // A delayed relay replay may follow delivery over the DataChannel.
     duplicate(seq: number) {
       return lastDirect > 0 && seq > 0 && seq <= lastDirect
+    },
+    get transport(): 'p2p-lan' | 'p2p' | undefined {
+      if (!pipe) return undefined
+      return pipe.isLan?.() ? 'p2p-lan' : 'p2p'
     },
     get active() {
       return !!pipe

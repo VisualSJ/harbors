@@ -99,6 +99,7 @@ const manager = createBrowserE2eeManager({
     onConnect() {},
     onDisconnect() {},
     async onRpcRequest(_, req) {
+      if (req.method === 'hub.status') return { id: req.id, result: { directEnabled: enabled } }
       requests.push(req.params.id)
       return { id: req.id, result: req.params }
     },
@@ -228,6 +229,18 @@ try {
     return (await client.connect()).ok
   }, nodeId)
   assert.ok(result, 'E2EE connection failed')
+  await page.evaluate(() => {
+    window.routeChanges = 0
+    client.onServerEvent(event => { if (event.kind === 'hub') window.routeChanges++ })
+  })
+  async function checkRoute(expected, changes) {
+    if (changes) await page.waitForFunction(count => window.routeChanges >= count, changes, { timeout: 5000 })
+    const actual = await page.evaluate(async () => {
+      const result = await client.call('hub.status', {}, 5000)
+      return [result.value?.connectionPath, window.routeChanges]
+    })
+    assert.deepEqual(actual, [expected, changes])
+  }
   async function round(id) {
     const elapsed = await page.evaluate(async (id) => {
       const start = performance.now()
@@ -247,6 +260,7 @@ try {
   }
   console.log(browser.version())
   await round('relay')
+  await checkRoute('official', 0)
   assert.equal(rtc, undefined)
   if (fullIce) assert.equal(browserStun.count() + hostStun.count(), 0)
   enabled = true
@@ -256,6 +270,7 @@ try {
     assert.equal(aliases.size, 1)
     assert.ok(!active)
     await round('blocked')
+    await checkRoute('official', 0)
     assert.equal(direct, 0)
     console.log('Blocked mDNS stayed on relay')
   } else {
@@ -263,6 +278,7 @@ try {
     await delay(100)
     const before = relay
     await round('direct')
+    await checkRoute(localOnly ? 'p2p-lan' : 'p2p', 1)
     assert.equal(relay, before)
     assert.ok(direct > 262144)
     console.log('direct inbound bytes', direct, 'relay data bytes during direct', relay - before)
@@ -271,6 +287,7 @@ try {
     for (let i = 0; i < 50 && active; i++) await delay(100)
     assert.ok(!active)
     await round('fallback')
+    await checkRoute('official', 2)
     assert.ok(relay > before)
     assert.equal(interrupt, false)
     await page.evaluate(() => {
@@ -282,9 +299,11 @@ try {
       console.log('Local STUN binding requests', hostStun.count(), browserStun.count())
       assert.ok(hostStun.count() && browserStun.count())
     }
+    await checkRoute(localOnly ? 'p2p-lan' : 'p2p', 3)
     enabled = false
     manager.updateDirect(false)
     await round('disabled')
+    await checkRoute('official', 4)
     const beforeRetry = (hostStun?.count() ?? 0) + (browserStun?.count() ?? 0)
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
     await delay(1200)
