@@ -1,0 +1,57 @@
+// @vitest-environment happy-dom
+import { it, expect, vi, afterEach } from 'vitest'
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+it('accepts only the parent, isolates storage, routes links and cleans up failed modules', async () => {
+  const child = { addEventListener: vi.fn() } as unknown as Window
+  vi.stubGlobal('window', child)
+  vi.stubGlobal('parent', {})
+  const listen = vi.spyOn(document, 'addEventListener')
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('data:text/javascript,throw%20Error()')
+  const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  await import('../../../../frontend/protocol-client/internal/boot-loader.js')
+  const receive = vi.mocked(child.addEventListener).mock.calls[0]![1] as unknown as (
+    e: unknown
+  ) => Promise<void>
+  const p = { postMessage: vi.fn() },
+    storage = { postMessage: vi.fn() }
+  await receive({ source: null })
+  await receive({ source: parent, ports: [p] })
+  expect(p.postMessage).not.toHaveBeenCalled()
+  await receive({
+    source: parent,
+    ports: [p, storage],
+    data: {
+      initial: [
+        ['harbor.layout.x', 'layout'],
+        ['harbor.draft.x', 'draft'],
+        ['secret', 's']
+      ],
+      files: [new Uint8Array(), new Uint8Array()]
+    }
+  })
+  expect(p.postMessage).toHaveBeenCalledWith('failed')
+  expect(revoke).toHaveBeenCalledOnce()
+  const local = child.localStorage
+  expect(local.getItem('secret')).toBeNull()
+  expect(local.length).toBe(1)
+  expect(local.getItem(local.key(0)!)).toBe('draft')
+  expect(local.key(3)).toBeNull()
+  local.setItem('other', 'not persisted')
+  local.setItem('harbor.draft.x', 'note')
+  local.removeItem('harbor.draft.x')
+  child.sessionStorage.clear()
+  expect(storage.postMessage).toHaveBeenCalledTimes(3)
+  const click = listen.mock.calls.find((c) => c[0] === 'click')![1] as (e: unknown) => void
+  click({ target: null })
+  click({ target: document.body })
+  const a = document.createElement('a')
+  a.href = 'https://example.invalid'
+  a.target = '_blank'
+  click({ target: a, preventDefault: vi.fn() })
+  expect(storage.postMessage).toHaveBeenCalledWith(a.href)
+  child.__harborSession!.save(new Blob(), 'x')
+  expect(storage.postMessage).toHaveBeenCalledWith(expect.objectContaining({ name: 'x' }))
+})

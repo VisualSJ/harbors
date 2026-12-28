@@ -16,7 +16,12 @@ import {
 import type { RuntimeDiagnostics } from '@harbor/core'
 import { authorizeAction } from '../../auth/index.js'
 
+import { managementView, remoteView } from './management-view.js'
+
 export interface Peer {
+  readonly localAdminSource?: boolean
+  readonly managedAgent?: boolean
+  readonly managedSessionId?: string
   readonly id?: string
   readonly deviceId?: string
   readonly trusted?: boolean
@@ -102,6 +107,11 @@ export function recheckAuthorization(
   return undefined
 }
 
+export function localAdmin(conn: Peer) {
+  return conn.localAdminSource === true && conn.deviceId === undefined && conn.trusted !== false &&
+    !conn.managedAgent && !conn.managedSessionId && (conn.clientKind === 'frontend' || conn.clientKind === 'cli')
+}
+
 function identifier(params: unknown, name: string) {
   if (!params || typeof params !== 'object') return undefined
   const value = (params as Record<string, unknown>)[name]
@@ -130,6 +140,14 @@ export function guardRequests<C extends Peer>(
     }
     const policy = RPC_POLICIES[method as RpcMethod]
     const source = endpoint(conn)
+    const local = localAdmin(conn)
+    const input = asParamsRecord(params)
+    const management = method === 'hub.manage' || method === 'hub.status' || method === 'node.manage' || method === 'node.status'
+    const localOnly = !local && management && (
+      (input?.action === 'setDirect' && input.enabled === true) || input?.action === 'setInviteHost' ||
+      ((input?.action === 'invite' || input?.action === 'createInvite') &&
+        (input.hubId !== 'official' || input.kind === 'node' || method === 'node.manage'))
+    )
     const subject: AuthzContext['subject'] =
       source === 'device'
         ? {
@@ -159,7 +177,8 @@ export function guardRequests<C extends Peer>(
     if (method === RPC_METHOD.DIAGNOSTICS_READ) {
       if (rejection) return { id, error: rejection }
       const page = diagnostics.read((params ?? {}) as { after?: number; limit?: number })
-      return { id, result: { ...page, runtime: runtime() } satisfies DiagnosticsSnapshot }
+      const snapshot = { ...page, runtime: runtime() } satisfies DiagnosticsSnapshot
+      return { id, result: local ? snapshot : remoteView(snapshot) }
     }
 
     const trace = createTrace(request.trace)
@@ -177,10 +196,13 @@ export function guardRequests<C extends Peer>(
       let response: RpcResponse
       if (rejection) {
         response = { id, error: rejection }
+      } else if (localOnly) {
+        response = { id, error: createHarborError('UNAUTHORIZED', 'Local access required') }
       } else {
         try {
           diagnostics.record({ ...ids, source: 'server', target: 'service', phase: 'dispatched' })
           response = await dispatch(conn, request)
+          if (management) response = managementView(response, local)
         } catch {
           response = {
             id,

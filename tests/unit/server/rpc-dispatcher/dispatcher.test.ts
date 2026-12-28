@@ -788,3 +788,90 @@ it('projects updatedAt from the latest history timestamp before compact task.lis
   expect(projectedNewer.history).not.toEqual([])
   expect(projectedNewer.updatedAt).toBe(5_000)
 })
+
+it('requires transport provenance to enable direct and strips nested network data at RPC egress', async () => {
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage: createMemoryStorage(), eventBus, ptyRuntime })
+  const status = {
+    directEnabled: false, lanUrls: ['http://192.168.1.5'], lanInterfaces: [{ name: 'en4', address: '192.168.1.5' }],
+    devices: [{ ip: 'fd00::1' }], upstreams: [{ url: 'wss://private.local', lastError: 'failed on en4' }],
+    peers: [{ address: '192.168.1.5', nested: { relatedAddress: '192.168.1.5' } }]
+  }
+  const onHubRequest = vi.fn(async () => ok(status))
+  const metadata = {
+    pid: 9, bootId: 'boot-9', protocolVersion: 1, startedAtMs: 123,
+    wsUrl: 'ws://192.168.1.5:4311/ws', socketPath: '/private/fixture.sock'
+  }
+  const dispatcher = createRpcDispatcher({
+    ptyRuntime, workspaceService: {} as IWorkspaceService, sessionService, agentSupervisor: {} as IAgentSupervisor,
+    botService: createBotService({ storage: createMemoryStorage(), eventBus, sessionService, botsRootDir: '/unused' }),
+    eventBus, onHubRequest, onNodeRequest: async () => status,
+    getMetadata: () => metadata, onShutdown() {}
+  })
+  onTestFinished(() => dispatcher.dispose())
+  const local = { ...createConnection('local'), localAdminSource: true }
+  const remote = { ...local, trusted: true, deviceId: 'device' }
+  const daemon = (conn: DispatcherConnection) => dispatcher.handler.onRpcRequest(conn, {
+    id: 'daemon', method: RPC_METHOD.DAEMON_STATUS, params: {}
+  })
+  expect((await daemon(local)).result).toMatchObject(metadata)
+  expect((await daemon(remote)).result).toEqual({
+    running: true, protocolVersion: 1, startedAtMs: 123, activeSessions: 0, activePtySessions: 0
+  })
+  const set = (conn: DispatcherConnection, enabled: boolean) => dispatcher.handler.onRpcRequest(conn, {
+    id: 'direct', method: RPC_METHOD.HUB_MANAGE, params: { action: 'setDirect', enabled }
+  })
+  for (const conn of [remote, { ...remote, deviceId: 'peer-host' }, { ...local, managedAgent: true }, createConnection('unknown')]) {
+    expect((await set(conn, true)).error?.code).toBe('UNAUTHORIZED')
+  }
+  expect(onHubRequest).not.toHaveBeenCalled()
+  expect((await set(local, true)).result).toMatchObject({ ...status, canEnableDirect: true })
+  for (const reply of [await set(remote, false), ...await Promise.all([RPC_METHOD.HUB_STATUS, RPC_METHOD.NODE_STATUS]
+    .map(method => dispatcher.handler.onRpcRequest(remote, { id: 'status', method, params: {} })))]) {
+    expect(reply.result).toMatchObject({ canEnableDirect: false, lanUrls: [] })
+    expect(JSON.stringify(reply)).not.toMatch(/192\.168|fd00|en4|private\.local/)
+  }
+})
+
+it('binds task and module restrictions to the authenticated workbench connection only', async () => {
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage: createMemoryStorage(), eventBus, ptyRuntime })
+  const tasks = createTaskService(':memory:')
+  const onTasksChanged = vi.fn()
+  const plugins = vi.fn(async () => [{ id: 'task', revision: 'private' }])
+  const manageAgentPlugins = vi.fn()
+  const dispatcher = createRpcDispatcher({
+    tasks, onTasksChanged, plugins, manageAgentPlugins, eventBus, ptyRuntime, sessionService,
+    agentSupervisor: {} as IAgentSupervisor, workspaceService: {} as IWorkspaceService,
+    getMetadata: () => { throw Error('unexpected') }, onShutdown: () => {}
+  })
+  onTestFinished(() => { dispatcher.dispose(); tasks.close(); sessionService.dispose() })
+  const shell: DispatcherConnection = {
+    ...createConnection('shell'), deviceId: 'device', trusted: true, clientKind: 'remote', hostWorkbench: true
+  }
+  const cli: DispatcherConnection = { ...createConnection('local'), transport: 'unix', clientKind: 'cli' }
+  dispatcher.handler.onConnect(shell)
+  dispatcher.handler.onConnect(cli)
+  const call = (conn: DispatcherConnection, method: string, params: Record<string, unknown>) =>
+    dispatcher.handler.onRpcRequest(conn, { id: 'read', method, params })
+  const task = tasks.command({
+    action: 'create', fields: { title: 'assigned', assigneeBotId: '@' + 'c'.repeat(64) + '/worker' }
+  })
+  const start = { action: 'start', id: task.id, version: task.version }
+  expect((await call(shell, 'task.change', { ...start, hostWorkbench: false })).error).toBeDefined()
+  expect((await call(shell, 'task.change', start)).error?.message).toContain('Remote task')
+  expect(tasks.list()).toEqual([task])
+  expect(tasks.readyForBot()).toEqual([])
+  expect(onTasksChanged).not.toHaveBeenCalled()
+  expect((await call(cli, 'task.change', start)).error).toBeUndefined()
+  expect(tasks.readyForBot().map(row => row.id)).toEqual([task.id])
+  expect(onTasksChanged).toHaveBeenCalledOnce()
+  expect((await call(shell, 'daemon.plugins', { action: 'status', businessVersion: 1, dir: '/private' })).error).toBeDefined()
+  expect((await call(shell, 'agent.plugins', { action: 'reload' })).error).toBeDefined()
+  expect((await call(shell, 'agent.plugins', { action: 'list' })).result).toMatchObject({ canManageLocal: false })
+  expect(manageAgentPlugins).not.toHaveBeenCalled()
+  expect(plugins).not.toHaveBeenCalled()
+  expect((await call(cli, 'daemon.plugins', { action: 'status' })).result).toEqual([{ id: 'task', revision: 'private' }])
+})

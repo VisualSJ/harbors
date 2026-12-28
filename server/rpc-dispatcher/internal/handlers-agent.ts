@@ -1,3 +1,4 @@
+import { adapterMetadata } from './workbench-reads.js'
 import { conversationHistory } from './session-history.js'
 import { workerDirectory } from '@harbor/core'
 import { randomUUID } from 'node:crypto'
@@ -297,6 +298,7 @@ export function createAgentHandlers(
     [RPC_METHOD.AGENT_CATALOG]: async ({ id }) => rpcOk(id, await agentSupervisor.catalog()),
 
     [RPC_METHOD.AGENT_PLUGINS]: async ({ id, params, conn }) => {
+      if (conn.hostWorkbench) return adapterMetadata(id, params)
       const parsed = AgentPluginsParamsSchema.safeParse(params)
       if (!parsed.success) {
         return rpcErr(

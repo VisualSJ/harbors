@@ -119,7 +119,7 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
             compatTag: 'harbor.compat.v1',
             protocolVersion: 1,
             wireVersion: 1,
-            bootId: 'boot-local-1',
+            bootId: '11111111-1111-4111-8111-111111111111',
             clientKind: 'frontend',
             capabilities: ['binary-frames', 'fenced-write', 'chat-attachments'],
             authenticated: true

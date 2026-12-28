@@ -1,4 +1,8 @@
+import { DIAL_DEFERRED, foreground, onWake } from './retry.js'
+import { forgetDrafts } from './boot-drafts.js'
+import { browserDirect, supportsLocalIce, watchNetwork } from './direct-browser.js'
 import {
+  DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, officialBrowserOrigin,
   BINARY_RELAY,
   OFFICIAL_HUB_NAME,
   relayHostNodeId,
@@ -25,7 +29,7 @@ import {
   FrameDecoder,
   generateEd25519KeyPair,
   generateX25519KeyPair,
-  HUB_CAPABILITIES, matchesHubWelcome,
+  GATEWAY_WIRE_VERSION, HUB_CAPABILITIES, matchesHubWelcome,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
   isPrivateOrLoopbackHostname,
   isValidHex64,
@@ -58,6 +62,9 @@ import {
 } from './relay-allowlist.js'
 
 export interface HubCompatRuntimeOptions {
+  readonly signal?: AbortSignal
+  readonly deadline?: number
+  readonly manual?: boolean
   readonly protocolVersion?: number
   readonly capabilities?: readonly string[]
   readonly compatSteps?: readonly CompatStep<any, any>[]
@@ -224,6 +231,7 @@ interface StoredIdbIdentityRecord {
 }
 
 export interface SocketLike {
+  authenticatedDeviceId?: string
   readyState: number
   negotiated?: { readonly wireVersion: number; readonly capabilities: readonly string[]; readonly maxFrameBytes: number }
   binaryType?: BinaryType
@@ -259,6 +267,7 @@ interface LiveHubE2eeSession {
   readonly compatSteps: readonly CompatStep<any, any>[]
   readonly effectiveCapabilities: readonly string[]
   readonly relayBuildMismatch: boolean
+  release?: () => void
   adopted: boolean
   closed: boolean
   closeCode?: number
@@ -273,7 +282,24 @@ let hostPickerRequested = false
 const transientHostNames = new Map<string, string>()
 let liveAuthorizedSession: LiveHubE2eeSession | null = null
 let pendingStateOverride: LanAccess | null = null
-let pendingSocketCleanup: (() => void) | null = null
+// A single browser tab owns one target and one handshake. Invalidate before
+// closing: close handlers may run synchronously in embedded transports.
+type Attempt = { target: string; url: string; cancel?: () => void }
+let attempt: Attempt | undefined
+function cancelAttempt() {
+  const previous = attempt
+  attempt = undefined
+  pendingStateOverride = null
+  previous?.cancel?.()
+}
+function releaseSession() {
+  const previous = liveAuthorizedSession
+  liveAuthorizedSession = null
+  if (previous && !previous.closed) {
+    if (previous.release) previous.release()
+    else previous.ws.close(1000, 'target switched')
+  }
+}
 const hubTargetListeners = new Set<() => void>()
 
 function notifyHubTargetsChanged(): void {
@@ -331,7 +357,7 @@ export function consumePairFragmentFromLocation(): PairLinkPayload | null {
     }
     if (parsed.ok) {
       invalidRelayInvite = false
-      if (liveAuthorizedSession && liveAuthorizedSession.targetNodeId !== parsed.value.nodeId) {
+      if (inMemoryPairPayload?.inviteId !== parsed.value.inviteId || inMemoryPairPayload?.nodeId !== parsed.value.nodeId) {
         dropLiveHubSockets()
       }
       inMemoryPairPayload = parsed.value
@@ -811,17 +837,8 @@ function writeSelectedHubTargetId(nodeId: string | null): void {
 }
 
 function dropLiveHubSockets(): void {
-  pendingStateOverride = null
-  pendingSocketCleanup?.()
-  pendingSocketCleanup = null
-  if (liveAuthorizedSession && !liveAuthorizedSession.closed) {
-    try {
-      liveAuthorizedSession.ws.close(1000, 'target switched')
-    } catch {
-      // Ignore
-    }
-  }
-  liveAuthorizedSession = null
+  cancelAttempt()
+  releaseSession()
 }
 
 export function selectHubTarget(nodeId: string): boolean {
@@ -829,9 +846,7 @@ export function selectHubTarget(nodeId: string): boolean {
   if (!target) return false
   clearConsumedPairTicket()
   hostPickerRequested = false
-  if (liveAuthorizedSession && liveAuthorizedSession.targetNodeId !== nodeId) {
-    dropLiveHubSockets()
-  }
+  dropLiveHubSockets()
   writeSelectedHubTargetId(nodeId)
   notifyHubTargetsChanged()
   return true
@@ -868,6 +883,7 @@ export function readStoredHubTarget(nodeId?: string): StoredTargetBinding | null
 
 export function saveStoredHubTarget(binding: StoredTargetBinding): void {
   if (!matchesBrowserOrigin(binding)) return
+  if (attempt && (attempt.target !== binding.nodeId || attempt.url !== binding.hubWsUrl)) dropLiveHubSockets()
   const existing = listStoredHubTargets()
   const prev = existing.find((item) => item.nodeId === binding.nodeId)
   const resolvedName =
@@ -894,7 +910,7 @@ export function removeStoredHubTarget(nodeId: string): void {
   if (getSelectedHubTargetId() === nodeId) {
     writeSelectedHubTargetId(null)
   }
-  if (liveAuthorizedSession?.targetNodeId === nodeId) {
+  if (attempt?.target === nodeId || liveAuthorizedSession?.targetNodeId === nodeId) {
     dropLiveHubSockets()
   }
   if (next.length === 0) {
@@ -1019,15 +1035,18 @@ export async function hubBrowserAccess(
   deviceName?: string,
   compatOptions: HubCompatRuntimeOptions = {}
 ): Promise<LanAccess> {
+  const { signal, deadline } = compatOptions
+  if (signal?.aborted) throw Error('Access cancelled')
+  const endpoint = resolveHubEndpointConfig()
+  if (attempt && (attempt.target !== endpoint.targetNodeId || attempt.url !== endpoint.hubWsUrl)) dropLiveHubSockets()
   // If a live pending socket already received a decision from the host, surface it immediately!
   if (action === 'status' && pendingStateOverride) {
     const current = pendingStateOverride
-    if (current.state === 'authorized' || current.state === 'denied' || current.state === 'expired') {
+    if (current.state !== 'pending') {
       pendingStateOverride = null
     }
     if (current.state === 'pending' && current.expiresAtMs && current.expiresAtMs <= Date.now()) {
-      pendingSocketCleanup?.()
-      pendingSocketCleanup = null
+      cancelAttempt()
       pendingStateOverride = null
       clearSessionPairStorageOnly()
       return { state: 'expired' }
@@ -1035,7 +1054,6 @@ export async function hubBrowserAccess(
     return current
   }
 
-  const endpoint = resolveHubEndpointConfig()
   if (!endpoint.targetNodeId) {
     return { state: 'unpaired' }
   }
@@ -1068,28 +1086,33 @@ export async function hubBrowserAccess(
     }
   }
 
+  if (action === 'status' && liveAuthorizedSession?.targetNodeId === targetNodeId &&
+      liveAuthorizedSession.hubWsUrl === hubWsUrl && !liveAuthorizedSession.closed &&
+      liveAuthorizedSession.ws.readyState === WebSocket.OPEN) return { state: 'authorized' }
+
+  dropLiveHubSockets()
+  const owner: Attempt = { target: targetNodeId, url: hubWsUrl }
+  attempt = owner
   const signer = await getOrCreateBrowserDeviceSigner()
-
-  if (
-    action === 'status' &&
-    liveAuthorizedSession &&
-    liveAuthorizedSession.targetNodeId === targetNodeId &&
-    !liveAuthorizedSession.closed &&
-    liveAuthorizedSession.ws.readyState === WebSocket.OPEN
-  ) {
-    return { state: 'authorized' }
+  if (attempt !== owner || signal?.aborted) throw Error('Access cancelled')
+  while (action === 'status' && !compatOptions.manual && !foreground()) {
+    // The access monitor owns its wake events. The standalone bootstrap
+    // waits here without scheduling another reload or pairing request.
+    if (signal) throw DIAL_DEFERRED
+    await new Promise<void>((resolve, reject) => {
+      const stop = onWake(() => { stop(); resolve() })
+      owner.cancel = () => { stop(); reject(Error('Access cancelled')) }
+    })
+    if (attempt !== owner) throw Error('Access cancelled')
+    owner.cancel = undefined
   }
+  if (deadline !== undefined && Date.now() >= deadline) throw Error('Retry deadline')
 
-  // If action === 'status' and we only have a fresh #pair link (not yet requested & not previously paired),
-  // check whether this browser's public key is already authorized; if Hub rejects admission before pairing request,
-  // report 'unpaired' cleanly so the user can click "请求访问" (or confirm their device name).
   const useInvite =
     action === 'request'
       ? Boolean(endpoint.inviteId && endpoint.oneTimeSecret)
       : Boolean(endpoint.inviteId && !readStoredHubTarget(targetNodeId))
 
-  pendingSocketCleanup?.()
-  pendingSocketCleanup = null
 
   return new Promise<LanAccess>((resolve, reject) => {
     let settled = false
@@ -1109,50 +1132,52 @@ export async function hubBrowserAccess(
       return
     }
 
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      try {
-        ws.close()
-      } catch {
-        // Ignore
-      }
-      reject(new Error('Hub connection timed out'))
-    }, 8000)
-
-    const finish = (result: LanAccess, keepAlive = false) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      if (!keepAlive) {
-        try {
-          ws.close(1000, 'status check complete')
-        } catch {
-          // Ignore
-        }
-      }
-      resolve(result)
+    const abort = () => {
+      if (attempt === owner) cancelAttempt()
     }
-
-    const fail = (message: string, compatError?: ProtocolCompatError) => {
-      if (settled) return
-      settled = true
+    signal?.addEventListener('abort', abort, { once: true })
+    let active = true
+    const owns = () => active && attempt === owner
+    const retire = () => {
+      active = false
       clearTimeout(timer)
-      try {
-        ws.close()
-      } catch {
-        // Ignore
-      }
-      if (compatError) {
-        lastHubCompatError = compatError
-        reject(new HubCompatFailureError(compatError))
-      } else {
-        reject(new Error(message))
-      }
+      signal?.removeEventListener('abort', abort)
+      owner.cancel = undefined
+    }
+    const finish = (result: LanAccess, keepAlive = false) => {
+      if (!owns()) return
+      clearTimeout(timer)
+      if (!keepAlive) retire()
+      if (settled) pendingStateOverride = result
+      else resolve(result)
+      settled = true
+      if (!keepAlive) ws.close(1000, 'status check complete')
+    }
+    const fail = (message: string, compatError?: ProtocolCompatError) => {
+      if (!owns()) return
+      if (settled) return finish({ state: 'expired' })
+      retire()
+      if (compatError) lastHubCompatError = compatError
+      reject(compatError ? new HubCompatFailureError(compatError) : Error(message))
+      ws.close()
+    }
+    const timer = setTimeout(() => fail('Hub connection timed out'), 8000)
+    owner.cancel = () => {
+      retire()
+      if (!settled) reject(Error('Access cancelled'))
+      ws.close()
     }
 
     const localVersion = compatOptions.protocolVersion ?? COMPAT_PROTOCOL_VERSION
-    const localCapabilities = compatOptions.capabilities ?? CLIENT_CAPABILITIES
+    const officialTarget = isValidHex64(targetNodeId) &&
+      safeOriginKey() === officialBrowserOrigin(targetNodeId) && hubWsUrl === defaultHubWsUrl()
+    // Workbench delivery also works over Relay when WebRTC is disabled by policy.
+    const outerVersion = officialTarget ? GATEWAY_WIRE_VERSION : localVersion
+    const directCapabilities = officialTarget && typeof RTCPeerConnection === 'function'
+      ? [DIRECT, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
+      : []
+    const localCapabilities = compatOptions.capabilities ??
+      (officialTarget ? [...CLIENT_CAPABILITIES, 'host-workbench-v1', ...directCapabilities] : CLIENT_CAPABILITIES)
     const compatSteps = compatOptions.compatSteps ?? COMPAT_STEPS
     const relayCapabilityRequirements =
       { ...compatOptions.relayCapabilityRequirements, ...CAPABILITY_RELAY_REQUIREMENTS }
@@ -1166,47 +1191,48 @@ export async function hubBrowserAccess(
     let negotiatedEffectiveCaps: readonly string[] = canonicalizeE2eeCapabilities(localCapabilities)
 
     ws.onerror = () => {
-      if (!settled) fail('Hub WebSocket unavailable')
+      fail('Hub WebSocket unavailable')
     }
 
     ws.onclose = (ev) => {
-      if (!settled) {
-        if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && ev.reason === HUB_CLOSE_REASON_INVITE_EXPIRED) {
-          clearSessionPairStorageOnly()
-          finish({ state: 'expired', reason: HUB_CLOSE_REASON_INVITE_EXPIRED }, false)
-          return
-        }
-        if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && action === 'status') {
-          // NEVER synthesize 4003 revoked from Hub 4001; preserve existing pairing!
-          finish({
-            state: 'unpaired',
-            authFailed: true,
-            ambiguousAdmission: true,
-            reason: ev.reason || 'Hub unauthorized (4001)'
-          }, false)
-          return
-        }
-        if (ev.code === WS_CLOSE_CODES.HOST_OFFLINE) {
-          finish({ state: 'unpaired', hostOffline: true, reason: ev.reason || 'Target host offline (4005)' }, false)
-          return
-        }
-        if (ev.code === WS_CLOSE_CODES.AUTH_FAILED) {
-          finish({ state: 'unpaired', authFailed: true, reason: ev.reason || 'Authentication failed (4006)' }, false)
-          return
-        }
-        if (ev.code === WS_CLOSE_CODES.LAN_STOPPED) {
-          fail('Target host stopped LAN/Hub access')
-          return
-        }
-        if (ev.code === WS_CLOSE_CODES.PROTOCOL_ERROR) {
-          fail(ev.reason ? `Hub connection closed (4002): ${ev.reason}` : 'Hub connection closed (4002)')
-          return
-        }
-        fail(ev.reason ? `Hub connection closed (${ev.code}): ${ev.reason}` : `Hub connection closed (${ev.code})`)
+      if (!owns()) return
+      if (settled) return finish({ state: 'expired' })
+      if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && ev.reason === HUB_CLOSE_REASON_INVITE_EXPIRED) {
+        clearSessionPairStorageOnly()
+        finish({ state: 'expired', reason: HUB_CLOSE_REASON_INVITE_EXPIRED }, false)
+        return
       }
+      if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && action === 'status') {
+        // NEVER synthesize 4003 revoked from Hub 4001; preserve existing pairing!
+        finish({
+          state: 'unpaired',
+          authFailed: true,
+          ambiguousAdmission: true,
+          reason: ev.reason || 'Hub unauthorized (4001)'
+        }, false)
+        return
+      }
+      if (ev.code === WS_CLOSE_CODES.HOST_OFFLINE) {
+        finish({ state: 'unpaired', hostOffline: true, reason: ev.reason || 'Target host offline (4005)' }, false)
+        return
+      }
+      if (ev.code === WS_CLOSE_CODES.AUTH_FAILED) {
+        finish({ state: 'unpaired', authFailed: true, reason: ev.reason || 'Authentication failed (4006)' }, false)
+        return
+      }
+      if (ev.code === WS_CLOSE_CODES.LAN_STOPPED) {
+        fail('Target host stopped LAN/Hub access')
+        return
+      }
+      if (ev.code === WS_CLOSE_CODES.PROTOCOL_ERROR) {
+        fail(ev.reason ? `Hub connection closed (4002): ${ev.reason}` : 'Hub connection closed (4002)')
+        return
+      }
+      fail(ev.reason ? `Hub connection closed (${ev.code}): ${ev.reason}` : `Hub connection closed (${ev.code})`)
     }
 
     ws.onmessage = (ev) => {
+      if (!owns()) return
       let msg: HubServerMessage
       try {
         if (typeof ev.data !== 'string') return fail('Binary before authorization')
@@ -1234,7 +1260,7 @@ export async function hubBrowserAccess(
             capabilities: msg.capabilities ?? [],
             ...(msg.maxFrameBytes !== undefined ? { maxFrameBytes: msg.maxFrameBytes } : {})
           },
-          { layer: 'hub', localVersion }
+          { layer: 'hub', localVersion: outerVersion }
         )
         if (!parsedChallenge.ok) {
           fail(parsedChallenge.error.message, {
@@ -1245,7 +1271,7 @@ export async function hubBrowserAccess(
         }
         const hubNeg = negotiateProtocol({
           layer: 'hub',
-          localVersion,
+          localVersion: outerVersion,
           remoteVersion: parsedChallenge.value.protocolVersion,
           localCapabilities: HUB_CAPABILITIES,
           remoteCapabilities: parsedChallenge.value.capabilities
@@ -1266,7 +1292,7 @@ export async function hubBrowserAccess(
           .sign(challengePayload)
           .then((signature) => {
             const openState = typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1
-            if (settled || ws.readyState !== openState) return
+            if (!owns() || settled || ws.readyState !== openState) return
             ws.send(
               JSON.stringify({
                 type: 'hub.auth_client',
@@ -1276,7 +1302,7 @@ export async function hubBrowserAccess(
                 targetNodeId,
                 ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {}),
                 compatTag: COMPAT_PROTOCOL_TAG,
-                protocolVersion: localVersion,
+                protocolVersion: outerVersion,
                 capabilities: [...HUB_CAPABILITIES],
                 maxFrameBytes: MAX_HUB_FRAME_BYTES
               })
@@ -1292,17 +1318,17 @@ export async function hubBrowserAccess(
         if (welcomed || !challengeVersion || !relayCapabilities || !relayMaxFrameBytes ||
             !matchesHubWelcome(msg, {
               effectiveCapabilities: relayCapabilities, maxFrameBytes: relayMaxFrameBytes,
-              wireVersion: Math.min(localVersion, challengeVersion)
+              wireVersion: Math.min(outerVersion, challengeVersion)
             }, 'client', signer.deviceId, challengeVersion)) {
           const error = createProtocolCompatError({
-            code: 'INVALID_NEGOTIATION', layer: 'hub', localVersion, upgradeTarget: 'hub',
+            code: 'INVALID_NEGOTIATION', layer: 'hub', localVersion: outerVersion, upgradeTarget: 'hub',
             message: 'Hub welcome does not match the negotiated connection'
           })
           return fail(error.message, error)
         }
         if (!relayCapabilities.includes('e2ee-relay')) {
           const error = createProtocolCompatError({
-            code: 'CAPABILITY_PATH_UNSUPPORTED', layer: 'hub', localVersion, upgradeTarget: 'hub',
+            code: 'CAPABILITY_PATH_UNSUPPORTED', layer: 'hub', localVersion: outerVersion, upgradeTarget: 'hub',
             message: 'Hub cannot forward encrypted channels'
           })
           return fail(error.message, error)
@@ -1350,7 +1376,7 @@ export async function hubBrowserAccess(
         if (!settled) {
           finish({ state: 'unpaired', hostOffline: true, reason: 'Target host is currently offline on this Hub' }, false)
         } else if (pendingStateOverride?.state === 'pending') {
-          pendingStateOverride = { state: 'expired', hostOffline: true }
+          finish({ state: 'expired', hostOffline: true })
         }
         return
       }
@@ -1565,7 +1591,7 @@ export async function hubBrowserAccess(
             .sign(initSignPayload)
             .then((mySignature) => {
               const openState = typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1
-              if (settled || ws.readyState !== openState) return
+              if (!owns() || settled || ws.readyState !== openState) return
               ws.send(
                 JSON.stringify({
                   type: 'hub.relay',
@@ -1588,21 +1614,7 @@ export async function hubBrowserAccess(
         if (payload.kind === 'e2ee.state') {
           if (payload.state === 'authorized' && derivedE2ee) {
             const now = Date.now()
-            clearConsumedPairTicket()
-            saveStoredHubTarget({
-              nodeId: targetNodeId,
-              hubWsUrl,
-              pairedAtMs: now,
-              lastConnectedAtMs: now,
-              ...(responderName ? { name: responderName } : {})
-            })
-            if (liveAuthorizedSession && liveAuthorizedSession.ws !== ws && !liveAuthorizedSession.closed) {
-              try {
-                liveAuthorizedSession.ws.close()
-              } catch {
-                // Ignore
-              }
-            }
+            retire()
             const session: LiveHubE2eeSession = {
               deviceId: signer.deviceId,
               ws,
@@ -1620,12 +1632,45 @@ export async function hubBrowserAccess(
               closed: false
             }
             liveAuthorizedSession = session
-            pendingSocketCleanup = null
-            if (!settled) {
-              finish({ state: 'authorized' }, true)
-            } else {
-              pendingStateOverride = { state: 'authorized' }
+            // Approval can arrive between status polls. Keep ownership of the
+            // channel until bindToSession replaces these handlers.
+            const endHandoff = (revoked: boolean) => {
+              if (attempt !== owner || liveAuthorizedSession !== session || session.adopted) return
+              session.closed = true
+              liveAuthorizedSession = null
+              if (revoked) {
+                if (officialTarget) forgetDrafts()
+                removeStoredHubTarget(targetNodeId)
+                if (!attempt && !getSelectedHubTargetId()) pendingStateOverride = { state: 'denied', revoked: true }
+              } else {
+                pendingStateOverride = { state: 'unpaired', ambiguousAdmission: true }
+              }
+              ws.close()
             }
+            ws.onclose = ws.onerror = () => endHandoff(false)
+            ws.onmessage = event => {
+              if (typeof event.data !== 'string') return
+              let message: HubServerMessage
+              try { message = JSON.parse(event.data) } catch { return }
+              if (message?.type !== 'hub.relay' || message.fromId !== targetNodeId ||
+                  (message.toId !== undefined && message.toId !== session.deviceId) ||
+                  message.channelId !== channelId || message.payload?.kind !== 'e2ee.close') return
+              endHandoff(message.payload.code === WS_CLOSE_CODES.REVOKED)
+            }
+            clearConsumedPairTicket()
+            saveStoredHubTarget({
+              nodeId: targetNodeId,
+              hubWsUrl,
+              pairedAtMs: now,
+              lastConnectedAtMs: now,
+              ...(responderName ? { name: responderName } : {})
+            })
+            if (attempt !== owner || liveAuthorizedSession !== session) {
+              reject(Error('Access cancelled'))
+              return
+            }
+            if (settled) pendingStateOverride = { state: 'authorized' }
+            else resolve({ state: 'authorized' })
             return
           }
 
@@ -1638,13 +1683,6 @@ export async function hubBrowserAccess(
               expiresAtMs: payload.expiresAtMs
             }
             pendingStateOverride = pendingStatus
-            pendingSocketCleanup = () => {
-              try {
-                ws.close(1000, 'cleanup pending pairing')
-              } catch {
-                // Ignore
-              }
-            }
             finish(pendingStatus, true)
             return
           }
@@ -1652,7 +1690,6 @@ export async function hubBrowserAccess(
           const hostConfirmedRevoke = payload.state === 'revoked'
           if (hostConfirmedRevoke) {
             clearConsumedPairTicket()
-            removeStoredHubTarget(targetNodeId)
           } else if (payload.state === 'denied' || payload.state === 'expired') {
             // Immediately clear sessionStorage['harbor.hub.activePair.v1'] on denied/expired!
             clearSessionPairStorageOnly()
@@ -1662,16 +1699,9 @@ export async function hubBrowserAccess(
             ...(hostConfirmedRevoke ? { revoked: true } : {}),
             ...(payload.reason ? { reason: payload.reason } : {})
           }
-          if (!settled) {
-            finish(nextAccess, false)
-          } else {
-            pendingStateOverride = nextAccess
-            try {
-              ws.close(1000, 'pairing decided')
-            } catch {
-              // Ignore
-            }
-          }
+          finish(nextAccess)
+          if (hostConfirmedRevoke) removeStoredHubTarget(targetNodeId)
+
         }
       }
     }
@@ -1699,12 +1729,48 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
   }
 
   function bindToSession(session: LiveHubE2eeSession): void {
+    virtualSocket.authenticatedDeviceId = session.deviceId
     virtualSocket.negotiated = {
       wireVersion: session.wireVersion, capabilities: session.effectiveCapabilities, maxFrameBytes: session.maxFrameBytes
     }
     session.adopted = true
     const { ws, e2ee, targetNodeId, channelId } = session
     const binary = session.effectiveCapabilities.includes(BINARY_RELAY)
+    const direct = binary && session.effectiveCapabilities.includes(DIRECT) &&
+      safeOriginKey() === officialBrowserOrigin(targetNodeId) && session.hubWsUrl === defaultHubWsUrl() && typeof RTCPeerConnection !== 'undefined'
+      ? createDirectPath({
+          fullIce: () => session.effectiveCapabilities.includes(DIRECT_FULL),
+          roam: () => session.effectiveCapabilities.includes(DIRECT_ROAM),
+          mdns: () => session.effectiveCapabilities.includes(DIRECT_MDNS) && supportsLocalIce(),
+          host: false, channel: e2ee, factory: browserDirect, maxBytes: session.maxFrameBytes,
+          allowed: () => !session.closed && readyState === 1 && ws.readyState === WebSocket.OPEN,
+          relay(packet) {
+            if (session.closed || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) return false
+            try {
+              ws.send(encodeBinaryRelay(targetNodeId, channelId, { kind: 'e2ee.frame', ...packet }))
+              return true
+            } catch { return false }
+          },
+          fatal() {
+            if (session.closed) return
+            virtualSocket.close(4002, 'Relay write failed')
+            virtualSocket.onclose?.({ code: 4002, reason: 'Relay write failed' })
+          },
+          receive(packet) {
+            const opened = e2ee.open(packet.seq, packet.data)
+            if (!opened.ok) return false
+            try {
+              const data = transformIncomingControlFrames(opened.value, session.localVersion, session.wireVersion, session.compatSteps)
+              virtualSocket.onmessage?.({data})
+            } catch {
+              virtualSocket.close(4002, 'Invalid direct frame')
+              virtualSocket.onclose?.({ code: 4002, reason: 'Invalid direct frame' })
+            }
+            return true
+          }
+        }) : undefined
+    const unwatch = direct && session.effectiveCapabilities.includes(DIRECT_ROAM)
+      ? watchNetwork(() => direct.retry()) : undefined
     let pingSeq = 1
     let missedPongs = 0
     let lastTickMs = Date.now()
@@ -1728,6 +1794,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
 
     const stopHeartbeat = () => {
+      if (session.closed || readyState === 3) { unwatch?.(); direct?.stop(false) }
       if (pingTimer !== undefined) {
         clearInterval(pingTimer)
         pingTimer = undefined
@@ -1770,9 +1837,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
           if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) return
           missedPongs += 1
           if (missedPongs >= HUB_MAX_MISSED_PONGS) {
-            stopHeartbeat()
             readyState = 3
             session.closed = true
+            stopHeartbeat()
             if (liveAuthorizedSession === session) liveAuthorizedSession = null
             try {
               ws.close(1000, 'Hub heartbeat timeout')
@@ -1832,7 +1899,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       }
       if (ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) throw new RangeError('Relay backpressure')
       try {
-        if (binary) {
+        if (direct) {
+          if (!direct.send(e2ee.sealBytes(outboundBytes))) throw Error('Relay write failed')
+        } else if (binary) {
           ws.send(encodeBinaryRelay(targetNodeId, channelId, { kind: 'e2ee.frame', ...e2ee.sealBytes(outboundBytes) }))
         } else {
           ws.send(JSON.stringify({
@@ -1877,8 +1946,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       }
     }
 
+    session.release = () => virtualSocket.close()
     ws.onmessage = (ev) => {
-      if (readyState !== 1) return
+      if (liveAuthorizedSession !== session || readyState === 3) return
       let msg: HubServerMessage
       try {
         if (typeof ev.data === 'string') msg = JSON.parse(ev.data) as HubServerMessage
@@ -1893,6 +1963,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         return
       }
 
+      // Keep the handoff's recipient check when the virtual socket takes over.
+      if (msg.type === 'hub.relay' && msg.toId !== undefined && msg.toId !== session.deviceId) return
+      if (readyState !== 1 && !(msg.type === 'hub.relay' && msg.payload?.kind === 'e2ee.close')) return
       missedPongs = 0
       clearPongTimer()
 
@@ -1924,6 +1997,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         resolveProbes(true)
         const payload = msg.payload
         if (payload.kind === 'e2ee.frame') {
+          if (direct?.duplicate(payload.seq)) return
           const opened = e2ee.open(payload.seq, payload.data)
           if (!opened.ok) {
             readyState = 3
@@ -1939,6 +2013,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
             virtualSocket.onclose?.({ code: 4002, reason: opened.error.message })
             return
           }
+          if (direct?.control(opened.value)) return
           let inboundBytes: Uint8Array
           try {
             inboundBytes = transformIncomingControlFrames(
@@ -1998,7 +2073,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
 
     ws.onerror = () => {
-      virtualSocket.onerror?.()
+      if (liveAuthorizedSession === session) virtualSocket.onerror?.()
     }
 
     ws.onclose = (ev) => {
@@ -2034,8 +2109,11 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     })
   }
 
+  const selected = resolveHubEndpointConfig()
   if (
     liveAuthorizedSession &&
+    liveAuthorizedSession.targetNodeId === selected.targetNodeId &&
+    liveAuthorizedSession.hubWsUrl === selected.hubWsUrl &&
     !liveAuthorizedSession.adopted &&
     !liveAuthorizedSession.closed &&
     liveAuthorizedSession.ws.readyState === WebSocket.OPEN
@@ -2045,9 +2123,14 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
   }
 
   // Otherwise establish a fresh Ed25519 + X25519 reconnect session automatically!
-  void hubBrowserAccess('status', undefined, compatOptions)
-    .then((status) => {
-      if (readyState !== 0) return
+  const opening = hubBrowserAccess('status', undefined, compatOptions)
+  const owner = attempt
+  virtualSocket.close = () => {
+    readyState = 3
+    if (owner && attempt === owner) cancelAttempt()
+  }
+  void opening.then((status) => {
+      if (readyState !== 0 || owner !== attempt) return
       if (
         status.state === 'authorized' &&
         liveAuthorizedSession &&
@@ -2069,7 +2152,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       virtualSocket.onclose?.({ code, reason: status.reason ?? `Device state: ${status.state}` })
     })
     .catch((errObj) => {
-      if (readyState !== 0) return
+      if (readyState !== 0 || owner !== attempt) return
       readyState = 3
       if (errObj instanceof HubCompatFailureError) {
         lastHubCompatError = errObj.compatError

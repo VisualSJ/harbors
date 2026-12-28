@@ -53,9 +53,25 @@ CI 作业失败与远端仓库的合并保护分别核实。原厂 CLI、真实�
 安装依赖后，在仓库根目录执行 `pnpm test:main`。它直接加载工作区源码，无需先构建。运行器为本次测试创建临时 HOME 和 HARBOR_HOME，结束后清理。测试不依赖已启动的 Harbors 或真实模型。
 
 - [主流程配置](../../../tests/vitest.main.ts) 维护完整源码文件清单和用例入口。覆盖鉴权、LAN 连接、多主机路由、项目目录、终端控制、Agent 事件解析、会话同步与交互、历史索引与恢复、Bot 指令同步、Worker 通知、任务依赖和状态记录。
+- 远程访问的主流程覆盖每主机域名隔离、附件与历史编解码、合批发送前的撤权检查、直连协商与回退、主机和浏览器 WebRTC 适配、临时 mDNS、工作台资源检查、远程管理信息脱敏、可信引导、沙箱通信、审批、草稿和缓存。单测使用受控时钟、网络和文件夹具。跨设备、真实 NAT 和浏览器权限仍需单独验收。
 - Istanbul 对清单内每个文件分别要求行覆盖率和分支覆盖率达到 100%。文件缺失、覆盖率不足、用例失败或运行时间达到 60 秒时命令失败。耗时包含 Vitest 启动、执行、覆盖率统计和清理。报告见 `coverage/coverage-summary.json`。
 - 模块单测和专用夹具放在 `tests/unit/<层>/<模块>/`，保持与源码相同的目录层次。生产代码不引用测试。端到端测试及配套环境、真实 CLI 探测分别放在 `tests/e2e/` 和 `tests/real-cli/`。
 - 全量回归执行 `pnpm check`，覆盖其余 UI、服务编排和真实进程。macOS 上的 TLS 用例需要 PATH 中优先使用 OpenSSL 3。
+
+### 远程工作台浏览器回归
+
+使用 Node 24 和本机 Chrome，在临时目录安装与 CI 一致的 `playwright-core@1.61.1`。将 `PLAYWRIGHT_CORE` 设为该目录下 `node_modules/playwright-core` 的绝对路径，必要时用 `CHROME_PATH` 指定 Chrome。准备好依赖后在仓库根目录按顺序执行下列命令。
+
+```sh
+pnpm release:gateway
+pnpm release:bootstrap
+pnpm verify:bootstrap
+pnpm build:full
+node scripts/check-workbench.mjs
+node scripts/check-workbench.mjs --direct
+```
+
+第一轮核对中继、审批、下载、重连、冻结后撤权和损坏资源拒绝。第二轮还需具备直连条件，确认 DataChannel 确实收到数据，中途断开后工作台仍能继续加载。测试使用独立临时身份和回环网关。切换标签后后台页应真实进入隐藏状态。在 macOS 和 Chrome 159 组合上，Playwright 1.66.1 的焦点模拟会使两个标签都报告可见。升级驱动时先复核这一条件，保留冻结与撤权断言。
 
 ### 实例：从产品承诺到独立回归
 

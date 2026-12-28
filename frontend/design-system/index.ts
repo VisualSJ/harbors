@@ -95,7 +95,7 @@ export {
   type ScopeIconProps
 } from './internal/ScopeIcon.js'
 export {
-  Banner,
+  Banner, RetryNotice,
   getBannerRole,
   type BannerProps,
   type BannerVariant,

@@ -644,7 +644,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           })
         }
         return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {
-          const updated = tasks.command(parsed.data, { kind: 'user' })
+          const updated = tasks.command(parsed.data, { kind: 'user', localOnly: conn.hostWorkbench === true })
           ctx.deps.onTasksChanged?.()
           return projectTask(updated, false)
         })

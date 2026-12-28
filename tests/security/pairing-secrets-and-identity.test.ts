@@ -52,6 +52,7 @@ import { createPeerHandshakeManager, type PendingSasApproval } from '../../serve
 import { readNodeSecrets, writeNodeSecrets } from '../../server/nodes/internal/secrets.js'
 import { createDefaultAuthzPort, createDeviceRegistry } from '../../server/auth/index.js'
 import {
+  getOrCreateBrowserDeviceIdentity,
   getOrCreateBrowserDeviceSigner,
   resetHubClientMemoryForTests
 } from '../../frontend/protocol-client/internal/hub-e2ee.js'
@@ -1155,6 +1156,61 @@ describe('M4 Browser WebCrypto non-extractable identity & same-origin PKCS#8 mig
     db.close()
     await expect(getOrCreateBrowserDeviceSigner()).rejects.toThrow()
     expect(await storedIdentity(open)).toEqual(broken)
+  })
+
+  it('closes a late database handle after a blocked open and retries with the original device', async () => {
+    secureBrowser()
+    const original = await getOrCreateBrowserDeviceSigner()
+    resetHubClientMemoryForTests()
+    const close = vi.fn()
+    const late = { result: { close } } as unknown as IDBOpenDBRequest
+    const open = vi.spyOn(indexedDB, 'open').mockReturnValueOnce(late)
+    try {
+      const pending = getOrCreateBrowserDeviceSigner()
+      late.onblocked!(new Event('blocked') as IDBVersionChangeEvent)
+      await expect(pending).rejects.toThrow('Identity database blocked')
+      late.onsuccess!(new Event('success'))
+      expect(close).toHaveBeenCalledOnce()
+      expect((await getOrCreateBrowserDeviceSigner()).deviceId).toBe(original.deviceId)
+    } finally {
+      open.mockRestore()
+    }
+  })
+
+  it('retains the old device when the browser cannot clone its key and retries without rotating it', async () => {
+    const open = secureBrowser()
+    const legacy = generateEd25519KeyPair()
+    const removeItem = vi.fn()
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify(legacy), removeItem })
+    const insert = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(() => {
+      throw new DOMException('Cannot clone CryptoKey', 'DataCloneError')
+    })
+    try {
+      await expect(getOrCreateBrowserDeviceSigner()).rejects.toThrow()
+      expect(removeItem).not.toHaveBeenCalled()
+      expect(await storedIdentity(open)).toBeUndefined()
+      const signer = await getOrCreateBrowserDeviceSigner()
+      expect(signer.deviceId).toBe(nodeIdFromPublicKey(legacy.publicKey))
+      expect((await storedIdentity(open)).deviceId).toBe(signer.deviceId)
+      expect(removeItem).toHaveBeenCalledOnce()
+    } finally {
+      insert.mockRestore()
+    }
+  })
+
+  it('rejects inconsistent legacy keys and never falls back to plaintext on an HTTPS origin', async () => {
+    const open = secureBrowser()
+    const legacy = { ...generateEd25519KeyPair(), publicKey: generateEd25519KeyPair().publicKey }
+    const removeItem = vi.fn()
+    const setItem = vi.fn()
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify(legacy), removeItem, setItem })
+    await expect(getOrCreateBrowserDeviceSigner()).rejects.toThrow('Invalid legacy device identity')
+    expect(await storedIdentity(open)).toBeUndefined()
+    vi.stubGlobal('window', { isSecureContext: false })
+    await expect(getOrCreateBrowserDeviceSigner()).rejects.toThrow('Secure context required')
+    expect(() => getOrCreateBrowserDeviceIdentity()).toThrow('restricted to insecure LAN')
+    expect(removeItem).not.toHaveBeenCalled()
+    expect(setItem).not.toHaveBeenCalled()
   })
 
   it('fails closed without IDB or on commit abort and preserves the legacy seed', async () => {

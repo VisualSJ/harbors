@@ -10,7 +10,7 @@ import {
   type TaskUnmergeRequest,
   type TaskUnmergeResult
 } from '@harbor/contracts'
-import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { foreground, onWake, sharedProtocolClient as client } from '../../protocol-client/index.js'
 
 export type HostedTask = TaskRecord & { host?: string }
 type Feed = { id: string; name: string; offline?: boolean }
@@ -74,7 +74,7 @@ export function useTaskList(
         synced: old?.synced,
         error: res.error.message || '读取失败'
       }))
-      return
+      return false
     }
     disabledOnHost.current = false
     const rows = res.value.map((t) => hostedTask('', { ...t, id: String(t.id) }))
@@ -89,14 +89,19 @@ export function useTaskList(
     let disposed = false
     let pending = false
     let dirty = false
+    let woke = false
     const trigger = (allowWhenDisabled = false) => {
-      if (disposed || (disabledOnHost.current && !allowWhenDisabled)) return
+      // A task event may overtake a read started before the tab was hidden.
+      if (pending && allowWhenDisabled) dirty = true
+      if (!foreground() || disposed || (disabledOnHost.current && !allowWhenDisabled)) return
       if (pending) {
         dirty = true
         return
       }
       pending = true
-      void refresh('').finally(() => {
+      void refresh('').catch(() => false).then(result => {
+        if (woke && result === false) dirty = true
+        woke = false
         pending = false
         if (dirty && !disabledOnHost.current) {
           dirty = false
@@ -107,7 +112,8 @@ export function useTaskList(
       })
     }
     trigger(true)
-    const timer = setInterval(() => trigger(false), 4000)
+    const stopWake = onWake(() => { if (pending) woke = true; else trigger(true) }, () => client.getConnectionSnapshot().state === 'connected')
+    const timer = setInterval(() => trigger(false), 120_000)
     const unsubscribe = client.onServerEvent((event) => {
       if (event.kind === 'settings') {
         trigger(true)
@@ -119,6 +125,7 @@ export function useTaskList(
     })
     return () => {
       disposed = true
+      stopWake()
       unsubscribe()
       clearInterval(timer)
       seq.current += 1

@@ -849,6 +849,7 @@ export function PreviewLightboxHost({
         downloadName = res.name || cleanPath.split('/').pop() || 'download'
       }
       if (controller.signal.aborted || !mountedRef.current) return
+      if (window.__harborSession) return window.__harborSession.save(blob, downloadName)
       const href = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = href
@@ -992,7 +993,7 @@ export function PreviewLightboxHost({
                 {l('关闭', 'Close')}
               </v-button>
               {!actionsOnly &&
-              data?.media === 'image' &&
+              !window.__harborSession && data?.media === 'image' &&
               isOpenableImageLink(data.url, cleanResourcePath ?? data.name) ? (
                 <a
                   className="hb-btn hb-btn--md"
@@ -1003,7 +1004,7 @@ export function PreviewLightboxHost({
                   {t('chat.imageOpenOriginal')}
                 </a>
               ) : null}
-              {!actionsOnly && !isWeb && data?.url ? (
+              {!actionsOnly && !isWeb && data?.url && !window.__harborSession ? (
                 <a
                   className="hb-btn hb-btn--md hb-btn--primary"
                   download={data.name}
@@ -1012,7 +1013,7 @@ export function PreviewLightboxHost({
                   <DownloadIcon size={14} aria-hidden />
                   <span>{l('下载文件', 'Download')}</span>
                 </a>
-              ) : !actionsOnly && !isWeb && data?.metaOnly ? (
+              ) : !actionsOnly && !isWeb && (data?.metaOnly || (window.__harborSession && data?.url)) ? (
                 <v-button className="hb-btn hb-btn--primary hb-btn--md"
                   disabled={downloading}
                   onClick={() => void triggerDownloadOnDemand()}

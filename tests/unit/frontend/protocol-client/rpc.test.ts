@@ -3,7 +3,8 @@ import {
   encodeJsonFrame, encodePtyDataPayload, type Result, type RpcRequest, type RpcResponse
 } from '@harbor/contracts'
 import { afterEach, expect, it, vi } from 'vitest'
-import { clientDiagnostics, createProtocolClient } from '../../../../frontend/protocol-client/index.js'
+import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
+import { clientDiagnostics, createProtocolClient, sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 
 function unwrap<T>(result: Result<T>) {
   if (!result.ok) throw new Error(result.error.message)
@@ -368,4 +369,204 @@ it('emits reconnecting state during automatic reconnect and deduplicates concurr
   expect((await slow).ok).toBe(false)
   expect((await forced).ok).toBe(true)
   client.disconnect()
+})
+
+it('preserves routed history cancellation and bounded recovery without trusting raw or nested calls', async () => {
+  Socket.helloOverride = { capabilities: ['binary-frames', 'fenced-write', 'chat-attachments', 'agent-events-v1'] }
+  vi.useFakeTimers()
+  const { client, ws } = await connected()
+  const host = 'e'.repeat(64)
+  const sessionId = '@' + host + '/s'
+  const controller = new AbortController()
+  const local = client.call('agent.subscribe', { sessionId: 'local' }, 100)
+  const remote = client.call('agent.subscribe', { sessionId, paged: true }, 100)
+  const history = client.callHost(host, 'agent.history', { sessionId }, 100, { signal: controller.signal })
+  const retry = client.call('agent.history', { sessionId, afterSeq: 1 }, 50, { retry: true })
+  controller.abort()
+  expect(await history).toMatchObject({ error: { code: 'CANCELLED' } })
+  await vi.advanceTimersByTimeAsync(50)
+  expect(ws.requests.map(r => r.method)).toEqual(['agent.subscribe', ...Array(4).fill('node.call')])
+  ws.reply(ws.requests[4]!, { result: { sessionId: 's' } })
+  expect(await retry).toMatchObject({ ok: true, value: { sessionId } })
+  await vi.advanceTimersByTimeAsync(50)
+  for (const result of await Promise.all([local, remote])) expect(result).toMatchObject({ error: { code: 'TIMEOUT' } })
+
+  const raw = { nodeId: host, input: { op: 'workbench', method: 'agent.history', params: { sessionId: 's' } } }
+  const options = { retry: true, signal: controller.signal }
+  const unsafe = [
+    client.call('node.call', raw, 100, options),
+    client.callHost(host, 'node.call', raw, 100, options),
+    client.callHost(host, 'agent.approve', { sessionId }, 100, options),
+    client.callHost(host, 'agent.sendTurn', { sessionId }, 100, options),
+    client.callHost(host, 'unknown', { sessionId }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, input: raw }, 100, options),
+    client.callHost(host, 'agent.subscribe', { sessionId, paged: 'yes' }, 100, options),
+    client.callHost(host, 'agent.subscribe', { sessionId, throughSeq: 1 }, 100, options),
+    client.callHost(host, 'agent.subscribe', { sessionId, beforeSeq: 1 }, 100, options),
+    client.callHost(host, 'agent.subscribe', { sessionId: '@' + host + '/all' }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, beforeSeq: 1, afterSeq: 0 }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, maxBytes: 0 }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, limit: 0 }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, limit: 0.5 }, 100, options),
+    client.callHost(host, 'agent.history', { sessionId, limit: '1' }, 100, options),
+    client.callHost(host, 'agent.history', {}, 100, options),
+    client.callHost(host, 'agent.history', { sessionId: '' }, 100, options),
+    client.callHost('invalid', 'agent.history', {}, 100, options)
+  ]
+  await vi.advanceTimersByTimeAsync(500)
+  for (const result of await Promise.all(unsafe)) expect(result).toMatchObject({ error: { code: 'OUTCOME_UNKNOWN' } })
+  expect(ws.requests).toHaveLength(5 + unsafe.length)
+  client.disconnect()
+})
+
+it('recovers retained routed and local subscriptions independently and stops on release', async () => {
+  Socket.helloOverride = { capabilities: ['binary-frames', 'fenced-write', 'chat-attachments', 'agent-events-v1'] }
+  vi.useFakeTimers()
+  const { client, ws } = await connected()
+  vi.spyOn(sharedProtocolClient, 'call').mockImplementation(client.call.bind(client))
+  vi.spyOn(sharedProtocolClient, 'getConnectionSnapshot').mockImplementation(() => client.getConnectionSnapshot())
+  const state = useAgentsStore.getState
+  const remote = '@' + 'd'.repeat(64) + '/s'
+  state().setHistoryConnected(true)
+  const leave = state().retainHistory(remote, 'live')
+  const local = state().retainHistory('local', 'live')
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ws.requests.map(r => r.method)).toEqual(['node.call', 'agent.subscribe'])
+    await vi.advanceTimersToNextTimerAsync()
+    await vi.advanceTimersToNextTimerAsync()
+    expect(ws.requests.slice(2).map(r => r.method)).toEqual(['node.call', 'agent.subscribe'])
+    leave()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ws.requests[4]).toMatchObject({ method: 'node.call', params: { input: { method: 'agent.unsubscribe' } } })
+    const empty = { events: [], fromSeq: 0, toSeq: 0, throughSeq: 0, gaps: [], hasNewer: false,
+      hasOlder: false, partialStart: false, partialEnd: false }
+    ws.reply(ws.requests[2]!, { result: { ...empty, sessionId: 's' } })
+    ws.reply(ws.requests[3]!, { ...empty, sessionId: 'local' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(state().historyBySession.local?.configReady).toBe(true)
+    expect(state().historyBySession[remote]?.configReady).not.toBe(true)
+    expect(ws.requests).toHaveLength(5)
+  } finally {
+    local()
+    state().reset()
+    client.disconnect()
+  }
+})
+
+it.each([undefined, 'bad'])('blocks workbench attachments before reading or sending with bootId %s', async bootId => {
+  const { HarborProtocolClient } = await import('../../../../frontend/protocol-client/index.js')
+  vi.stubGlobal('WebSocket', Socket)
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  const client = new HarborProtocolClient({ token: 'fixture' }, true)
+  const file = new File(['text'], 'note.txt', { type: 'text/plain' })
+  const slice = vi.spyOn(file, 'slice')
+  Socket.helloOverride = { bootId }
+  try {
+    expect((await client.connect()).ok).toBe(true)
+    for (const id of ['s', '@' + 'a'.repeat(64) + '/s']) {
+      const denied = client.uploadChatAttachment(id, file)
+      expect(fetch).not.toHaveBeenCalled()
+      expect(slice).not.toHaveBeenCalled()
+      expect(await denied).toMatchObject({ ok: false, error: { code: 'UNAVAILABLE' } })
+    }
+    expect(Socket.active.requests.map(r => r.method)).toEqual(['hello'])
+  } finally {
+    client.disconnect()
+  }
+})
+
+it('does not forward a pending workbench attachment to a replacement connection', async () => {
+  const { HarborProtocolClient } = await import('../../../../frontend/protocol-client/index.js')
+  vi.stubGlobal('WebSocket', Socket)
+  const client = new HarborProtocolClient({ token: 'fixture' }, true)
+  const remote = '@' + 'a'.repeat(64) + '/s'
+  const file = new File(['text'], 'note.txt', { type: 'text/plain' })
+  const chunk = file.slice()
+  vi.spyOn(file, 'slice').mockReturnValueOnce(chunk)
+  let release!: (bytes: ArrayBuffer) => void
+  const pending = new Promise<ArrayBuffer>(resolve => { release = resolve })
+  const read = vi.spyOn(chunk, 'arrayBuffer').mockReturnValueOnce(pending)
+  try {
+    Socket.helloOverride = { bootId: '11111111-1111-4111-8111-111111111111' }
+    expect((await client.connect()).ok).toBe(true)
+    const previous = Socket.active
+    const upload = client.uploadChatAttachment(remote, file)
+    expect(read).toHaveBeenCalledOnce()
+    client.disconnect()
+    Socket.helloOverride = { bootId: '22222222-2222-4222-8222-222222222222' }
+    expect((await client.connect()).ok).toBe(true)
+    const current = Socket.active
+    release(new ArrayBuffer(file.size))
+    await pending
+    expect(previous.requests.map(r => r.method)).toEqual(['hello'])
+    expect(current.requests.map(r => r.method)).toEqual(['hello'])
+    expect(await upload).toMatchObject({ ok: false, error: { code: 'UNAVAILABLE' } })
+
+    expect(client.sendPtyWrite(remote, 'x').ok).toBe(true)
+    expect(current.requests[1]).toMatchObject({ method: 'node.call', params: { input: { method: 'pty.write' } } })
+    current.reply(current.requests[1]!, { result: {} })
+    const fresh = client.uploadChatAttachment(remote, file)
+    await vi.waitFor(() => expect(current.requests[2]).toMatchObject({
+      method: 'node.call', params: { input: { method: 'attachment.upload', params: { name: 'note.txt', final: true } } }
+    }))
+    current.reply(current.requests[2]!, { result: { id: 'new-upload' } })
+    expect(await fresh).toMatchObject({ ok: true, value: { id: 'new-upload' } })
+    expect(current.requests).toHaveLength(3)
+  } finally {
+    client.disconnect()
+  }
+})
+
+it('blocks stale workbench writes at the socket while retaining reads and explicit recovery', async () => {
+  const { WebSocketServer, WebSocket } = await import('ws')
+  const { HarborProtocolClient } = await import('../../../../frontend/protocol-client/index.js')
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', resolve)
+    server.once('error', reject)
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('Loopback port unavailable')
+  vi.stubGlobal('WebSocket', WebSocket)
+  const client = new HarborProtocolClient({ wsUrl: 'ws://127.0.0.1:' + address.port + '/ws', token: 'fixture' }, true)
+  const valid = '11111111-1111-4111-8111-111111111111'
+  const received: string[] = []
+  let bootId: string | undefined = valid
+  server.on('connection', socket => socket.on('message', data => {
+    const frame = unwrap(new FrameDecoder().push(new Uint8Array(data as Buffer)))[0]!
+    if (frame.kind !== FRAME_KIND.CTRL_RPC_REQ) return void received.push('pty')
+    const request = unwrap(decodeJsonPayload<RpcRequest>(frame.payload))
+    received.push(request.method)
+    const result = request.method === 'hello' ? {
+      compatTag: 'harbor.compat.v1', protocolVersion: 1, wireVersion: 1, clientKind: 'frontend',
+      authenticated: true, bootId, capabilities: ['binary-frames', 'fenced-write']
+    } : {}
+    socket.send(unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, { id: request.id, result, trace: createTrace(request.trace) })))
+  }))
+  try {
+    const change = () => client.call('workspace.update', { workspaceId: 'previous', icon: 'anchor' })
+    expect((await client.connect()).ok).toBe(true)
+    expect((await change()).ok).toBe(true)
+    for (bootId of [undefined, 'bad']) {
+      client.disconnect()
+      expect((await client.connect()).ok).toBe(true)
+      expect((await change()).ok).toBe(false)
+      expect(client.sendPtyWrite('s', 'x').ok).toBe(false)
+      expect(client.sendPtyFencedWrite('s', 1, 'x').ok).toBe(false)
+      expect(client.sendPtyWrite('@' + 'a'.repeat(64) + '/s', 'x').ok).toBe(false)
+      expect((await client.sendAgentTurn('s', 'x')).ok).toBe(false)
+      expect((await client.call('workspace.list')).ok).toBe(true)
+    }
+    bootId = valid
+    expect((await client.connect()).ok).toBe(true)
+    expect(received).toEqual(['hello', 'workspace.update', 'hello', 'workspace.list', 'hello', 'workspace.list', 'hello'])
+    expect((await change()).ok).toBe(true)
+    expect(received.filter(m => m === 'workspace.update')).toHaveLength(2)
+  } finally {
+    client.disconnect()
+    for (const socket of server.clients) socket.terminate()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
 })

@@ -1,4 +1,5 @@
-import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
+import { portSocket } from './port.js'
+import { validWorkbenchBootId, isRoutedHistoryRead, targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import {
   consumeLastHubCompatError,
   createHubE2eeSocket,
@@ -19,7 +20,7 @@ import {
   randomUuid,
   resourceHost,
   checkCompatChainRange,
-  CLIENT_CAPABILITIES, validateHelloResult, requiredRpcCapability, intersectCapabilities,
+  DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, CLIENT_CAPABILITIES, validateHelloResult, requiredRpcCapability, intersectCapabilities,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   COMPAT_STEPS,
@@ -291,9 +292,9 @@ function isAllowedQueryWsEndpoint(url: string): boolean {
   }
 }
 
-export async function lanAccess(action: 'status' | 'request', name?: string): Promise<LanAccess> {
+export async function lanAccess(action: 'status' | 'request', name?: string, options?: HubCompatRuntimeOptions): Promise<LanAccess> {
   if (isHubClient()) {
-    return hubBrowserAccess(action, name)
+    return hubBrowserAccess(action, name, options)
   }
   if (!isLanClient() || !window.isSecureContext || location.protocol !== 'https:') {
     throw new Error('Trusted HTTPS required')
@@ -411,7 +412,7 @@ export class HarborProtocolClient {
   private readonly manualConnectListeners = new Set<() => void>()
   private snapshot: ConnectionSnapshot
 
-  constructor(initialConfig?: Partial<ProtocolClientConfig>) {
+  constructor(initialConfig?: Partial<ProtocolClientConfig>, private readonly workbench = false) {
     const defaults = readInitialConnectionConfig()
     this.localVersion = initialConfig?.protocolVersion ?? COMPAT_PROTOCOL_VERSION
     this.capabilities = []
@@ -570,7 +571,7 @@ export class HarborProtocolClient {
     let ws: SocketLike
     try {
       ws = hubMode
-        ? createHubE2eeSocket(hubCompatOptions)
+        ? portSocket() ?? createHubE2eeSocket(hubCompatOptions)
         : (new WebSocket(this.config.wsUrl) as unknown as SocketLike)
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Failed to open WebSocket'
@@ -627,7 +628,7 @@ export class HarborProtocolClient {
         const localBuildId = normalizeBuildId(this.config.localBuildId) ?? readLocalBuildId()
         const sameOriginDeployment = isSameOriginDeploymentWs(this.config.wsUrl, hubMode)
         const offered = ws.negotiated
-          ? intersectCapabilities(CLIENT_CAPABILITIES, ws.negotiated.capabilities).filter(cap =>
+          ? intersectCapabilities([...CLIENT_CAPABILITIES, DIRECT, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS], ws.negotiated.capabilities).filter(cap =>
             ws.negotiated?.wireVersion === this.localVersion || (cap !== 'attachment-bytes-v1' && cap !== 'history-keys-v1'))
           : [...CLIENT_CAPABILITIES]
         void this.sendRpcInternal<Record<string, unknown>>(
@@ -844,6 +845,12 @@ export class HarborProtocolClient {
       return attempt
     }
 
+  private hasWriteIdentity() {
+    const info = this.snapshot.serverInfo
+    return !this.workbench || (this.snapshot.state === 'connected' && info?.authenticated === true &&
+      validWorkbenchBootId(info.bootId))
+  }
+
   get chatAttachmentsSupported(): boolean {
     return this.snapshot.state === 'connected' && this.snapshot.serverInfo?.chatAttachments === true
   }
@@ -866,6 +873,8 @@ export class HarborProtocolClient {
   }
 
   async uploadChatAttachment(sessionId: SessionId, file: File, options?: FetchOptions): Promise<Result<ChatAttachmentMeta>> {
+    if (!this.hasWriteIdentity()) return err(createHarborError('UNAVAILABLE', 'Host identity unavailable'))
+    const owner = this.socket
     try {
       if (resourceHost(sessionId) || isHubClient()) {
         const id = randomUuid()
@@ -873,6 +882,7 @@ export class HarborProtocolClient {
         for (let offset = 0; offset < file.size; offset += chunk) {
           const bytes = new Uint8Array(await file.slice(offset,offset+chunk).arrayBuffer())
           options?.signal?.throwIfAborted()
+          if (owner !== this.socket) throw Error('Connection changed')
           const reply = await this.call<ChatAttachmentMeta | null>('attachment.upload', {
             sessionId, id, offset, data: this.hubModeActive && this.capabilities.includes('attachment-bytes-v1') ? bytes : ptyBase64(bytes), final:offset+chunk >= file.size,
             name:file.name, mimeType:file.type
@@ -967,7 +977,11 @@ export class HarborProtocolClient {
     } catch {
       return err(createHarborError('INVALID_ARGUMENT','不能跨主机操作资源'))
     }
-    const reply = await this.callDirect<RpcResponse>('node.call',{nodeId:host,input},timeoutMs??policy(method)?.timeoutMs, options)
+    // Only this wrapper knows the actual method. Raw node.call (including nested
+    // calls) never inherits read semantics from caller-controlled payloads.
+    const historyRead = isRoutedHistoryRead(host, method, input.params)
+    const reply = await this.callDirect<RpcResponse>('node.call', { nodeId: host, input },
+      timeoutMs ?? policy(method)?.timeoutMs, options, historyRead)
     if(!reply.ok)return reply
     if(reply.value?.error)return err(reply.value.error)
     if(!reply.value || !('result' in reply.value))return err(createHarborError('UNAVAILABLE','无效的主机响应'))
@@ -989,12 +1003,13 @@ export class HarborProtocolClient {
     method: RpcMethod | string,
     params?: unknown,
     timeoutMs = policy(method)?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
-    options?: RpcCallOptions
+    options?: RpcCallOptions,
+    routedRead = false
   ): Promise<Result<TResult>> {
     const socket = this.socket
-    const retry = options?.retry && policy(method)?.readonly && method !== RPC_METHOD.DIAGNOSTICS_READ
+    const retry = options?.retry && (routedRead || policy(method)?.readonly) && method !== RPC_METHOD.DIAGNOSTICS_READ
     const parent = options?.parent ?? (retry ? clientTrace() : undefined)
-    const send = () => this.sendRpcInternal<TResult>(method, params, timeoutMs, false, parent, options?.signal)
+    const send = () => this.sendRpcInternal<TResult>(method, params, timeoutMs, false, parent, options?.signal, routedRead)
     const first = await send()
     if (!first.ok && retry && !options?.signal?.aborted && this.socket === socket && this.isSocketWritable() &&
         (first.error.code === 'TIMEOUT' || first.error.code === 'UNAVAILABLE')) return send()
@@ -1002,7 +1017,7 @@ export class HarborProtocolClient {
   }
 
   private sendPty(sessionId: SessionId, kind: FrameKind, name: string, payload: () => Uint8Array): Result<void> {
-    if (!this.isSocketWritable()) {
+    if (!this.hasWriteIdentity() || !this.isSocketWritable()) {
       return err(createHarborError('UNAVAILABLE', 'WebSocket is not connected'))
     }
     if (!this.capabilities.includes('binary-frames') ||
@@ -1026,7 +1041,7 @@ export class HarborProtocolClient {
   }
 
   private remoteInput(method:string, sessionId:string, params:Record<string,unknown>) {
-    if(!this.isSocketWritable())return err(createHarborError('UNAVAILABLE','连接已断开'))
+    if(!this.hasWriteIdentity() || !this.isSocketWritable())return err(createHarborError('UNAVAILABLE','连接已断开'))
     void this.call(method,{sessionId,...params}).then(reply=>{
       if(!reply.ok)recordClientDiagnostic({source:'client',target:'server',name:method,phase:'failed',sessionId,code:reply.error.code})
     })
@@ -1090,13 +1105,17 @@ export class HarborProtocolClient {
     timeoutMs: number,
     allowDuringAuth: boolean,
     parent?: TraceContext,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    routedRead = false
   ): Promise<Result<TResult>> {
     const required = requiredRpcCapability(method, params)
     if (required && !this.capabilities.includes(required)) {
       return Promise.resolve(err(createHarborError('UNAVAILABLE', 'RPC capability not negotiated')))
     }
-    const read = policy(method)?.readonly === true
+    const read = routedRead || policy(method)?.readonly === true
+    if (!read && !this.hasWriteIdentity()) {
+      return Promise.resolve(err(createHarborError('UNAVAILABLE', 'Host identity unavailable')))
+    }
     const cancel = read ? signal : undefined
     const id = `rpc-${this.nextRpcId++}`
     const trace = method === RPC_METHOD.DIAGNOSTICS_READ ? undefined : clientTrace(parent)
@@ -1440,4 +1459,4 @@ export function createProtocolClient(
   return new HarborProtocolClient(initialConfig)
 }
 
-export const sharedProtocolClient = new HarborProtocolClient()
+export const sharedProtocolClient = new HarborProtocolClient(undefined, true)

@@ -19,7 +19,7 @@ const SESSION: SessionRecord = {
 }
 const id = SESSION.sessionId
 const state = useAgentsStore.getState
-const readOptions = expect.objectContaining({ retry: true, signal: expect.any(AbortSignal) })
+const readOptions = expect.objectContaining({ retry: false, signal: expect.any(AbortSignal) })
 const model = () => state().bySession[id]!
 const view = () => state().historyBySession[id]!
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
@@ -780,5 +780,60 @@ it('auto-heals an active && !ready channel via exponential backoff and cancels p
     ])
   } finally {
     vi.useRealTimers()
+  }
+})
+
+it.each(['TIMEOUT', 'UNAUTHORIZED', 'NOT_FOUND'] as const)('bounds gap repair for %s for forty minutes', async code => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    const call = rpc().mockResolvedValueOnce(ok(page([start]))).mockResolvedValue(err(createHarborError(code, 'fixture')))
+    const release = state().retainHistory(id, 'live')
+    await flush()
+    call.mockClear()
+    state().applyAgentEvent(delta(3))
+    await flush()
+    await vi.advanceTimersByTimeAsync(600000)
+    const count = code === 'TIMEOUT' ? 6 : 1
+    expect(call).toHaveBeenCalledTimes(count)
+    state().applyAgentEvent(delta(4))
+    await vi.advanceTimersByTimeAsync(1800000)
+    expect(call).toHaveBeenCalledTimes(count)
+    await state().retryHistory(id)
+    expect(call).toHaveBeenCalledTimes(count + 1)
+    release()
+  } finally { vi.useRealTimers() }
+})
+
+it('defers a hidden gap and isolates a rejected session from healthy live delivery', async () => {
+  const second = 'second'
+  state().seedFromSession({ ...SESSION, sessionId: second })
+  const call = rpc().mockResolvedValueOnce(ok(page([start])))
+    .mockResolvedValueOnce(ok(page([{ ...start, sessionId: second }], { sessionId: second })))
+    .mockResolvedValue(err(createHarborError('UNAUTHORIZED', 'denied')))
+  const release = state().retainHistory(id, 'live')
+  const releaseOther = state().retainHistory(second, 'live')
+  await flush()
+  const doc = Object.assign(new EventTarget(), { hidden: true })
+  const win = new EventTarget()
+  vi.stubGlobal('window', win)
+  vi.stubGlobal('document', doc)
+  try {
+    state().applyAgentEvent(delta(3))
+    await flush()
+    expect(call).toHaveBeenCalledTimes(2)
+    doc.hidden = false
+    doc.dispatchEvent(new Event('visibilitychange'))
+    win.dispatchEvent(new Event('online'))
+    await flush()
+    expect(view().error).toBe('denied')
+    state().applyAgentEvent({ ...delta(2, 'live'), sessionId: second })
+    state().applyAgentEvent(delta(4))
+    await flush()
+    expect(call).toHaveBeenCalledTimes(3)
+    expect(state().bySession[second]?.lastSeq).toBe(2)
+  } finally {
+    vi.unstubAllGlobals()
+    release()
+    releaseOther()
   }
 })

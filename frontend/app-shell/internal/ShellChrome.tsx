@@ -1,9 +1,10 @@
+import { layoutStorageKey } from '../../workbench/index.js'
 import { useContext, type ReactNode } from 'react'
-import { RemoteReconnectContext } from '../../state-connection/index.js'
+import { RemotePausedContext, RemoteReconnectContext } from '../../state-connection/index.js'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
-  Banner,
+  Banner, RetryNotice,
   BotIcon,
   CopyButton,
   EmptyState,
@@ -71,8 +72,10 @@ export interface ShellBannersProps {
   readonly remote: boolean
   readonly conn: ConnectionSnapshot
   readonly connectionKey: string
+  readonly paused?: boolean
   readonly showReconnectNotice?: boolean
   readonly syncFailed: boolean
+  readonly onRetrySync?: () => void
   readonly terminalError: string | null
   readonly bulkFailure: number
   readonly onOpenConnection: () => void
@@ -85,8 +88,8 @@ export function ShellBanners({
   remote,
   conn,
   connectionKey,
-  showReconnectNotice = false,
-  syncFailed,
+  paused, showReconnectNotice = false,
+  syncFailed, onRetrySync,
   terminalError,
   bulkFailure,
   onOpenConnection,
@@ -96,6 +99,7 @@ export function ShellBanners({
 }: ShellBannersProps) {
   const { t } = useI18n()
   const hasSession = Boolean(connectionKey)
+  const remotePaused = useContext(RemotePausedContext)
   const resumeRemote = useContext(RemoteReconnectContext)
   const triggerReconnect = () => {
     if (remote) return resumeRemote?.()
@@ -159,7 +163,7 @@ export function ShellBanners({
           {t('conn.buildMismatch')}
         </Banner>
       )}
-      {!hasSession && conn.compatError ? (
+      {paused || remotePaused ? <RetryNotice retry={triggerReconnect} /> : !hasSession && conn.compatError ? (
         <Banner
           layout="strip"
           variant="danger"
@@ -226,7 +230,8 @@ export function ShellBanners({
             <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
               size="sm"
               onClick={() => {
-                if (remote) sharedProtocolClient.disconnect()
+                if (onRetrySync) onRetrySync()
+                else if (remote) sharedProtocolClient.disconnect()
                 else triggerReconnect()
               }}
             >
@@ -234,7 +239,7 @@ export function ShellBanners({
             </v-button>
           }
         >
-          {t('layout.syncFailed')}
+          {t(layoutStorageKey(conn) ? 'layout.syncFailed' : 'layout.invalidIdentity')}
         </Banner>
       )}
       {connectionKey && terminalError && (

@@ -11,4 +11,6 @@
 | 3 | [兼容与迁移策略](compatibility-and-migration.md) | 旧版本、旧配置和已有连接如何过渡 |
 | 4 | [验证与可追溯矩阵](verification-matrix.md) | 哪些测试和门禁覆盖了该承诺，还有哪些证据缺口 |
 
+官方中继的 P2P 加速另见[直连安全与隐私边界](direct-privacy.md)。
+
 协议字段与错误见[通信协议](../protocol/README.md)，操作反馈见[产品设计](../design/README.md)。变更鉴权模型须记录[架构决策](../adr/README.md)。核验时区分设计要求、历史测试结果与本次实测。

@@ -198,12 +198,19 @@ function writeSha256Sums(outDir) {
     }
     const bytes = readFileSync(join(outDir, entry))
     const digest = createHash('sha256').update(bytes).digest('hex')
-    files.push(`${digest}  ${entry}`)
+    const line = `${digest}  ${entry}`
+    if (entry === 'harbor-bootstrap.tar.gz') {
+      // A gateway or host build must not bless a changed bootstrap archive.
+      const prior = readFileSync(join(outDir, 'SHA256SUMS'), 'utf8')
+        .split('\n').filter(row => row.endsWith('  ' + entry))
+      if (prior.length !== 1 || prior[0] !== line) throw Error('Bootstrap checksum mismatch')
+    }
+    files.push(line)
   }
   writeFileSync(join(outDir, 'SHA256SUMS'), files.join('\n') + '\n', 'utf8')
 }
 
-async function smokeTestHub(extractedDir, expectedBuildId) {
+async function smokeTestHub(extractedDir, expectedBuildId, gateway) {
   const child = spawn(
     process.execPath,
     ['hub/dist/cli.js', 'start', '--host', '127.0.0.1', '--port', '0', '--public'],
@@ -216,10 +223,10 @@ async function smokeTestHub(extractedDir, expectedBuildId) {
       const timer = setTimeout(() => reject(new Error(`hub smoke timeout. stdout=${output} stderr=${errOutput}`)), 10_000)
       child.stdout.on('data', chunk => {
         output += chunk.toString('utf8')
-        const m = /\(web:\s*(http:\/\/127\.0\.0\.1:\d+)\)/.exec(output)
+        const m = gateway ? /listening on ws:\/\/(127\.0\.0\.1:\d+)/.exec(output) : /\(web:\s*(http:\/\/127\.0\.0\.1:\d+)\)/.exec(output)
         if (m) {
           clearTimeout(timer)
-          resolvePromise(m[1])
+          resolvePromise(gateway ? 'http://' + m[1] : m[1])
         }
       })
       child.stderr.on('data', chunk => {
@@ -239,6 +246,10 @@ async function smokeTestHub(extractedDir, expectedBuildId) {
     }
 
     const indexRes = await fetch(`${httpUrl}/`)
+    if (gateway) {
+      if (indexRes.status !== 404 || existsSync(join(extractedDir, 'frontend'))) throw Error('Gateway contains web assets')
+      return
+    }
     if (!indexRes.ok) throw new Error(`/ returned HTTP ${indexRes.status}`)
     const html = await indexRes.text()
     if (!html.includes(`content="${expectedBuildId}"`)) {
@@ -320,9 +331,12 @@ async function packTarget({
   outDir,
   privateKeyPath,
   keyId,
-  smoke
+  smoke, gateway
 }) {
-  const spec = RELEASE_TARGETS[targetKey]
+  const spec = gateway ? {
+    ...RELEASE_TARGETS.hub, name: 'harbor-gateway', includeFrontend: false,
+    artifactDirs: ['contracts/dist', 'hub/dist']
+  } : RELEASE_TARGETS[targetKey]
   if (!spec) throw new Error(`Unknown release target "${targetKey}"`)
 
   const archiveStem = `${spec.name}-v${version}`
@@ -355,7 +369,28 @@ async function packTarget({
         throw new Error(`Missing built output "frontend/dist/index.html". Run pnpm build:${targetKey} first.`)
       }
       mkdirSync(join(stageDir, 'frontend'), { recursive: true })
-      cpSync(frontendDistSrc, join(stageDir, 'frontend/dist'), { recursive: true })
+      const web = join(stageDir, 'frontend/dist')
+      cpSync(frontendDistSrc, web, { recursive: true })
+      const manifest = join(web, 'workbench/manifest.json')
+      if (targetKey === 'full') {
+        if (!existsSync(manifest)) throw Error('Missing isolated workbench. Run pnpm build:full first.')
+        const metadata = readJson(manifest)
+        // Bind the executable itself to the release, including prerelease builds.
+        const script = join(web, 'workbench/app.js')
+        const source = readFileSync(script)
+        const entry = metadata.files[0]
+        if (entry.name !== 'app.js' || entry.digest !== sha256Hex(source) || entry.size !== source.length)
+          throw Error('Workbench build mismatch')
+        const stamped = Buffer.concat([
+          Buffer.from(`document.documentElement.dataset.harborRelease = ${JSON.stringify(version)};\n`),
+          source
+        ])
+        if (stamped.length > 8 * 1024 * 1024) throw Error('Workbench size')
+        writeFileSync(script, stamped)
+        entry.size = stamped.length
+        entry.digest = sha256Hex(stamped)
+        writeFileSync(manifest, JSON.stringify({ ...metadata, version }))
+      }
     }
 
     // 2. Populate zero-symlink third-party production node_modules + @harbor/* shims
@@ -467,7 +502,7 @@ async function packTarget({
         }
       }
       if (targetKey === 'hub') {
-        await smokeTestHub(extracted, buildId)
+        await smokeTestHub(extracted, buildId, gateway)
       } else {
         smokeTestFull(extracted, version)
       }
@@ -492,6 +527,7 @@ async function runCli() {
       'out-dir': { type: 'string', default: 'dist-release' },
       'private-key': { type: 'string' },
       'key-id': { type: 'string' },
+      gateway: { type: 'boolean' },
       smoke: { type: 'boolean', default: false },
       root: { type: 'string' }
     }
@@ -517,6 +553,7 @@ async function runCli() {
   const compatTag = contracts.COMPAT_PROTOCOL_TAG
   const protocolVersion = contracts.COMPAT_PROTOCOL_VERSION
 
+  if (values.gateway && values.target !== 'hub') throw Error('--gateway requires --target hub')
   const targets =
     values.target === 'all'
       ? ['hub', 'full']
@@ -537,6 +574,7 @@ async function runCli() {
       outDir,
       privateKeyPath: values['private-key'] ? resolve(values['private-key']) : undefined,
       keyId: values['key-id'],
+      gateway: values.gateway,
       smoke: values.smoke
     })
   }

@@ -1,3 +1,4 @@
+export * from './internal/direct.js'
 export * from './internal/relay-codec.js'
 export * from './internal/nodes.js'
 export * from './internal/e2ee.js'
@@ -106,3 +107,4 @@ export {
   type SecurityAuditStatus
 } from './internal/security-audit.js'
 export * from './internal/host-origin.js'
+export { WorkbenchModuleStatus, WorkbenchAdapterList, WORKBENCH_CHUNK, WorkbenchManifest } from './internal/workbench-assets.js'

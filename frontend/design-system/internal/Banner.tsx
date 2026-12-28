@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { useT } from './i18n.js'
 import type { HTMLAttributes, ReactNode } from 'react'
 
 export type BannerVariant = 'info' | 'warning' | 'danger' | 'success'
@@ -121,5 +123,24 @@ export function Banner({
       </div>
       {action !== undefined ? <div className="hb-banner__action">{action}</div> : null}
     </div>
+  )
+}
+
+export function RetryNotice({ retry }: { retry: () => void }) {
+  const [compact, setCompact] = useState(false)
+  const t = useT()
+  return (
+    <Banner role="status" layout="strip" variant="warning" data-testid="retry-paused" action={
+      <>
+        <v-button data-retry="" className="hb-btn hb-btn--secondary hb-btn--sm" onClick={retry}>
+          {t('conn.reconnect')}
+        </v-button>
+        {!compact && <v-button data-later="" className="hb-btn hb-btn--ghost hb-btn--sm" onClick={() => setCompact(true)}>
+          {t('conn.later')}
+        </v-button>}
+      </>
+    }>
+      {t(compact ? 'conn.pausedShort' : 'conn.paused')}
+    </Banner>
   )
 }

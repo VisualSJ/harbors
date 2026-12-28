@@ -101,6 +101,8 @@ interface StoredNodesState {
   accessEnabled?: Record<'node' | 'device', boolean>
   inviteHosts?: Partial<Record<'node' | 'device', string>>
   allowOfficial?: boolean
+  directEnabled?: boolean
+  directConsent?: string
   pairWebBaseUrl?: string
   discovery: boolean
   port: number
@@ -317,6 +319,21 @@ export function createNodes(options: CreateNodesOptions) {
   const now = () => (options.now ? options.now() : Date.now())
   const dir = join(options.dataDir, 'nodes')
   const statePath = join(dir, 'state.json')
+  const consentPath = join(dir, 'direct-consent.json')
+  function consentMatches(saved: StoredNodesState) {
+    try {
+      return saved.directEnabled === true && !!saved.allowOfficial && !!saved.directConsent &&
+        readPrivateJsonFile<{ nonce: string }>(consentPath).nonce === saved.directConsent
+    } catch { return false }
+  }
+  function stopDirect() {
+    directRevision++
+    state.directEnabled = false
+    delete state.directConsent
+    browserE2ee?.updateDirect(false)
+    // Independent tombstone if writing the main state or secrets fails.
+    try { writePrivateJsonAtomic(consentPath, {}) } catch { /* saveState still required */ }
+  }
   const isLanLoopback = Boolean(options.lanLoopbackOnly || options.loopbackOnly)
 
   let state: StoredNodesState = {
@@ -1230,6 +1247,7 @@ export function createNodes(options: CreateNodesOptions) {
     }
   })
 
+  let directRevision = 0
   let browserE2ee: ReturnType<typeof createBrowserE2eeManager> | undefined
 
   function getBrowserE2ee(): ReturnType<typeof createBrowserE2eeManager> | undefined {
@@ -1237,6 +1255,12 @@ export function createNodes(options: CreateNodesOptions) {
     const bridge = options.getBrowserBridge?.()
     if (!options.devices || !bridge || !options.authz) return undefined
     browserE2ee = createBrowserE2eeManager({
+      workbenchEnabled: () => !!state.allowOfficial && accessAllowed('device') &&
+        connectors.get(OFFICIAL_HUB_ID)?.url === OFFICIAL_HUB_URL && !!connectors.get(OFFICIAL_HUB_ID)?.isOnline(),
+      directFactory: async events => (await import('./direct-host.js')).hostDirect(events),
+      allowDirect: hubId => hubId === OFFICIAL_HUB_ID && state.directEnabled === true &&
+        !!state.allowOfficial && accessAllowed('device') && connectors.get(hubId)?.url === OFFICIAL_HUB_URL &&
+        !!connectors.get(hubId)?.isOnline(),
       identity: ensureIdentity(),
       devices: options.devices,
       bridge,
@@ -2103,6 +2127,7 @@ export function createNodes(options: CreateNodesOptions) {
       hasLanSecret: Boolean(secrets.lanSecret),
       ...(embeddedLanHub && autoLanInvite ? { lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
       allowOfficial: Boolean(state.allowOfficial),
+      ...(resolveOfficialEndpoints().wsUrl === OFFICIAL_HUB_URL ? { directEnabled: !!state.directEnabled } : {}),
       officialUrl: officialEndpoints.wsUrl,
       officialCanonicalHubKey: canonicalHubKeyForHub(OFFICIAL_HUB_ID),
       officialWebUrl,
@@ -2201,6 +2226,7 @@ export function createNodes(options: CreateNodesOptions) {
               syncAllHubPolicies()
               if (kind === 'node') for (const id of connectors.keys()) tryDialPairedPeersOnHub(id)
             } else {
+              if (kind === 'device') stopDirect()
               disconnectKind(kind)
               const stopped = !state.accessEnabled.node && !state.accessEnabled.device && embeddedLanHub
                 ? await stopEmbeddedLanHub() : undefined
@@ -2266,6 +2292,34 @@ export function createNodes(options: CreateNodesOptions) {
             )
           }
         }
+        case 'setDirect': {
+          const revision = ++directRevision
+          if (input.enabled) {
+            if (!accessAllowed('device') || !state.allowOfficial || resolveOfficialEndpoints().wsUrl !== OFFICIAL_HUB_URL) {
+              return err(createHarborError('CONFLICT','Official relay required'))
+            }
+            const audit = await recordManagedAudit({
+              actionClass: 'privilege_increase', category: 'hub', action: 'hub.direct.enable',
+              outcome: 'allowed', subject: 'local:admin', target: 'switch:directEnabled'
+            })
+            if (closed || !stillAuthorized() || (audit && !audit.ok) || !state.allowOfficial || revision !== directRevision) return err(createHarborError('UNAVAILABLE','Direct access unavailable'))
+          }
+          try {
+            if (input.enabled) {
+              const nonce = randomHex(16)
+              writePrivateJsonAtomic(consentPath, { nonce })
+              state.directConsent = nonce
+              state.directEnabled = true
+            } else stopDirect()
+            saveState()
+          } catch {
+            stopDirect()
+            emitHubChanged()
+            return err(createHarborError('UNAVAILABLE', 'Direct access stopped. Save failed. Check settings before restarting.'))
+          }
+          if (input.enabled) browserE2ee?.updateDirect(true)
+          return ok(buildHubStatus())
+        }
         case 'setOfficial': {
           if (input.enabled) {
             const auditRes = await recordManagedAudit({
@@ -2292,6 +2346,7 @@ export function createNodes(options: CreateNodesOptions) {
             return ok(buildHubStatus())
           }
           options.securityAudit?.markSwitchDisabled('allowOfficial')
+          stopDirect()
           state.allowOfficial = false
           autoOfficialInvite = undefined
           for (const [invId, inv] of [...invites]) {
@@ -3297,6 +3352,7 @@ export function createNodes(options: CreateNodesOptions) {
       state = stripSecretsForState({
         ...saved,
         allowOfficial: Boolean(saved.allowOfficial),
+        directEnabled: consentMatches(saved),
         upstreams: legacyUpstreams
       })
 

@@ -5,6 +5,28 @@ import { mainPatterns } from './main-patterns.mjs'
 import { shared } from '../vitest.config.js'
 
 const sources = [
+  ...[
+    'retry',
+    'bridge-policy',
+    'boot-drafts',
+    'boot-cache',
+    'boot-channel',
+    'port',
+    'boot',
+    'boot-loader',
+    'boot-controls'
+  ].map((name) => 'frontend/protocol-client/internal/' + name + '.ts'),
+  'server/nodes/internal/delta-batch.ts',
+  'contracts/wire/internal/host-origin.ts',
+  'contracts/wire/internal/relay-codec.ts',
+  'contracts/wire/internal/direct.ts',
+  'contracts/wire/internal/workbench-assets.ts',
+  'server/nodes/internal/direct-mdns.ts',
+  'server/nodes/internal/direct-host.ts',
+  'server/nodes/internal/workbench.ts',
+  'server/rpc-dispatcher/internal/management-view.ts',
+  'server/rpc-dispatcher/internal/workbench-reads.ts',
+  'frontend/protocol-client/internal/direct-browser.ts',
   'server/auth/internal/auth.ts',
   'frontend/state-connection/internal/lan-connection.ts',
   'frontend/protocol-client/internal/host.ts',
@@ -17,6 +39,7 @@ const sources = [
   'frontend/state-agents/internal/history-projection.ts',
   'server/bootstrap/internal/bot-sync.ts',
   'core/worker/internal/outbox.ts',
+  'core/task/internal/local-target.ts',
   'core/task/internal/domain.ts',
   'core/task/internal/record.ts'
 ]

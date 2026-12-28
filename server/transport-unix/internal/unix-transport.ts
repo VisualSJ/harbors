@@ -272,6 +272,7 @@ export async function startUnixTransport(
         const conn: UnixTransportConnection = {
           id: `unix_${randomUUID()}`,
           transport: 'unix',
+          localAdminSource: !identityFields.managedAgent,
           clientKind: parsedHello.data.clientKind,
           capabilities: intersectCapabilities(SERVER_CAPABILITIES, hello.value.capabilities),
           ...identityFields,

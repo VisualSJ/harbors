@@ -65,6 +65,10 @@ import {
   listStoredHubTargets,
   resolveHubEndpointConfig,
   saveStoredHubTarget,
+  foreground,
+  RetryBudget,
+  RECONNECT_TRIGGER_COOLDOWN_MS,
+  wakeGate,
   workbenchGrantKey,
   sharedProtocolClient,
   type ConnectionSnapshot
@@ -97,7 +101,6 @@ import { useSidebarOrder } from './sidebar-order.js'
 import {
   RECONNECT_NOTICE_DELAY_MS,
   RECONNECT_STABLE_RESET_MS,
-  RECONNECT_TRIGGER_COOLDOWN_MS,
   computeReconnectBackoffMs,
   computeTotalAttentionCount,
   delegationOrigin,
@@ -134,6 +137,7 @@ const projectScope = (id: string) => 'project:' + id
 export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlugin[] }) {
   const { t, locale } = useI18n()
   const remote = isLanClient()
+  const deferredStart = useRef(false)
   const [conn, setConn] = useState<ConnectionSnapshot>(() =>
     sharedProtocolClient.getConnectionSnapshot()
   )
@@ -147,6 +151,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
   const [showReconnectNotice, setShowReconnectNotice] = useState(false)
   const hasDaemonSession = Boolean(daemonIdentity)
+  const localConnected = !!daemonIdentity && layoutStorageKey(conn) === daemonIdentity
   const isConnConnected = conn.state === 'connected'
   useEffect(() => {
     if (!hasDaemonSession || isConnConnected) {
@@ -245,16 +250,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   // Unified fail-closed mutation gate (M3):
   // Retained catalogs remain browsable after writes become unavailable.
   const canMutateHost = useCallback((id?: string | null) => {
-    if (conn.state !== 'connected') return false
+    if (!daemonIdentity || layoutStorageKey(conn) !== daemonIdentity ||
+        layoutStorageKey(sharedProtocolClient.getConnectionSnapshot()) !== daemonIdentity) return false
     const h = resourceHost(id)
     if (!h) return true
     const peer = nodes.status?.peers.find((p) => p.nodeId === h)
     if (!peer || peer.workbench === false) return false
     return peer.linkState ? peer.linkState === 'connected' && !peer.paused : network.hosts.some((x) => x.id === h)
-  }, [conn.state, nodes.status, network.hosts])
+  }, [conn, daemonIdentity, nodes.status, network.hosts])
   const hasConfiguredPeers = network.peerHosts.length > 0
   const resourceLabel = hasConfiguredPeers ? hostLabel : undefined
   const resourceHostBadge = hasConfiguredPeers ? hostBadge : undefined
+  const retrySync = useRef<(() => void) | null>(null)
   const [syncFailed, setSyncFailed] = useState(false)
   const cancelPendingSessionRef = useRef<
     (matchSessionId?: string, notifyReason?: OpenSessionUnavailableReason) => void
@@ -316,7 +323,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [batchBusy, setBatchBusy] = useState(false)
-  const [hostModules, setHostModules] = useState<HostBusinessModules>(DEFAULT_HOST_BUSINESS_MODULES)
+  const [hostModules, setHostModules] = useState<HostBusinessModules>(
+    window.__harborSession ? { task: false, bot: false } : DEFAULT_HOST_BUSINESS_MODULES
+  )
   const hostModulesSeqRef = useRef(0)
 
   const refreshLocalHostModules = useCallback(async () => {
@@ -329,6 +338,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     if (seq !== hostModulesSeqRef.current) return
     if (res.ok) {
       setHostModules(projectHostBusinessModules(res.value))
+    } else if (window.__harborSession) {
+      setHostModules({ task: false, bot: false })
     }
   }, [])
 
@@ -374,6 +385,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   // Wire protocol client events and auto-connect on mount
   useEffect(() => {
     let currentIdentity: string | null = null
+    let identityRetryUntil = 0
     let disposed = false
     const clearTransientShellUi = () => {
       setSyncFailed(false)
@@ -384,6 +396,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       setBulkFailure(0)
     }
     const unsubConn = sharedProtocolClient.onConnectionState((snapshot) => {
+      retrySync.current = null
+      setSyncFailed(false)
       useAgentsStore.getState().setHistoryConnected(false)
       setConn(snapshot)
       if (snapshot.state !== 'connected') {
@@ -398,12 +412,19 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
         return
       }
-      setSyncFailed(false)
       const identity = layoutStorageKey(snapshot)
       if (!identity) {
+        useTerminalsStore.getState().clearAllWritable()
+        retrySync.current = () => {
+          if (disposed || snapshot !== sharedProtocolClient.getConnectionSnapshot() || Date.now() < identityRetryUntil) return
+          identityRetryUntil = Date.now() + RECONNECT_TRIGGER_COOLDOWN_MS
+          retrySync.current = null
+          void sharedProtocolClient.connect({ manual: true, reconnecting: true })
+        }
         setSyncFailed(true)
         return
       }
+      identityRetryUntil = 0
       const switchedDaemon = Boolean(currentIdentity && currentIdentity !== identity)
       if (switchedDaemon) {
         clientDiagnostics.reset()
@@ -420,22 +441,29 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setWorkspaceToRemove(null)
       }
       currentIdentity = identity
-      void Promise.all([
-        useWorkspacesStore.getState().loadWorkspaces(),
-        useBotsStore.getState().loadBots(),
-        useTerminalsStore.getState().loadSessions()
-      ]).then((results) => {
+      const synchronize = () => {
         if (disposed || snapshot !== sharedProtocolClient.getConnectionSnapshot()) return
-        if (!results.every(Boolean)) {
-          setSyncFailed(true)
-          return
-        }
-        reconcileAgentSessions()
-        useAgentsStore.getState().setHistoryConnected(true)
-        setSessionServerInfo(snapshot.serverInfo)
-        setDaemonIdentity(identity)
-        setReconnectEpoch((n) => n + 1)
-      })
+        retrySync.current = null
+        setSyncFailed(false)
+        void Promise.all([
+          useWorkspacesStore.getState().loadWorkspaces(),
+          useBotsStore.getState().loadBots(),
+          useTerminalsStore.getState().loadSessions()
+        ]).then((results) => {
+          if (disposed || snapshot !== sharedProtocolClient.getConnectionSnapshot()) return
+          if (!results.every(Boolean)) {
+            retrySync.current = synchronize
+            setSyncFailed(true)
+            return
+          }
+          reconcileAgentSessions()
+          useAgentsStore.getState().setHistoryConnected(true)
+          setSessionServerInfo(snapshot.serverInfo)
+          setDaemonIdentity(identity)
+          setReconnectEpoch((n) => n + 1)
+        })
+      }
+      synchronize()
       void useAgentsStore.getState().loadCatalog()
       void useAgentsStore.getState().loadPlugins()
       void refreshLocalHostModules()
@@ -521,10 +549,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     // The LAN gate owns connection attempts and checks the device grant before each one.
     const grantKey = remote ? undefined : workbenchGrantKey()
     const renew = (event: StorageEvent) => {
-      if (event.key === grantKey && event.newValue) void sharedProtocolClient.connect()
+      if (event.key !== grantKey || !event.newValue || !sharedProtocolClient.getConnectionSnapshot().needsLaunch) return
+      deferredStart.current = !foreground()
+      if (!deferredStart.current) void sharedProtocolClient.connect()
     }
     if (grantKey) window.addEventListener('storage', renew)
-    if (!remote) void sharedProtocolClient.connect()
+    deferredStart.current = !remote && !foreground()
+    if (!remote && !deferredStart.current) void sharedProtocolClient.connect()
 
     return () => {
       if (grantKey) window.removeEventListener('storage', renew)
@@ -538,6 +569,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       }
       peerPluginRefreshTimers.clear()
       useAgentsStore.getState().setHistoryConnected(false)
+      retrySync.current = null
       unsubConn()
       unsubEvents()
       unsubPty()
@@ -1059,7 +1091,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     navModeRef.current = 'replace'
     lastSyncedHashRef.current = nextHash
     if (mode === 'pop') return
-    const nextUrl = window.location.pathname + window.location.search + nextHash
+    const nextUrl = (window.location.protocol === 'about:' ? 'about:srcdoc' :
+      window.location.pathname + window.location.search) + nextHash
     if (mode === 'push') {
       if (claimOverlayFrameForNavigation()) {
         window.history.replaceState({ hbRoute: nextHash }, '', nextUrl)
@@ -1474,7 +1507,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           <PluginBoundary key={widget.id} fallback={null}>
             {widget.render({
               compact: true,
-              connected: conn.state === 'connected',
+              connected: localConnected,
               connectionKey,
               remote,
               localName,
@@ -1532,6 +1565,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const localWorkbench = typeof document !== 'undefined' && !!document.querySelector('meta[name="harbor-local"]')
 
   const [autoReconnecting, setAutoReconnecting] = useState(false)
+  const budget = useRef(new RetryBudget())
+  const [paused, setPaused] = useState(false)
+  const pause = () => {
+    lastReconnectTriggerAtRef.current = null
+    setPaused(true)
+    setAutoReconnecting(false)
+  }
   const reconnectAttemptRef = useRef(0)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastReconnectTriggerAtRef = useRef<number | null>(null)
@@ -1552,7 +1592,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [])
 
   const scheduleNextAutoReconnect = useCallback(() => {
-    if (remote || !mountedRef.current) return
+    if (remote || !mountedRef.current || deferredStart.current) return
     const snap = sharedProtocolClient.getConnectionSnapshot()
     if (
       snap.state === 'connected' ||
@@ -1566,17 +1606,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       setAutoReconnecting(false)
       return
     }
+    const remaining = budget.current.remaining()
+    if (!remaining) return pause()
     setAutoReconnecting(true)
-    if (typeof document !== 'undefined' && document.hidden) {
+    if (!foreground()) {
       clearReconnectTimer()
       return
     }
     if (reconnectTimerRef.current !== null || reconnectInFlightRef.current) return
-    const delayMs = computeReconnectBackoffMs(reconnectAttemptRef.current)
-    reconnectTimerRef.current = setTimeout(() => {
+    const delayMs = Math.min(remaining, computeReconnectBackoffMs(reconnectAttemptRef.current))
+    const timer = setTimeout(() => {
+      if (reconnectTimerRef.current !== timer) return
       reconnectTimerRef.current = null
       if (!mountedRef.current || remote) return
-      if (typeof document !== 'undefined' && document.hidden) return
+      if (!foreground()) return
       const current = sharedProtocolClient.getConnectionSnapshot()
       if (
         current.state === 'connected' ||
@@ -1586,8 +1629,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setAutoReconnecting(false)
         return
       }
+      if (!budget.current.take()) return pause()
+      const owner = budget.current
       reconnectInFlightRef.current = true
       void sharedProtocolClient.connect({ reconnecting: true }).then((res) => {
+        if (budget.current !== owner) return
         reconnectInFlightRef.current = false
         if (!mountedRef.current || remote) return
         const after = sharedProtocolClient.getConnectionSnapshot()
@@ -1600,6 +1646,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         scheduleNextAutoReconnect()
       })
     }, delayMs)
+    reconnectTimerRef.current = timer
   }, [remote, clearReconnectTimer])
 
   const triggerImmediateReconnect = useCallback(
@@ -1608,7 +1655,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       const snap = sharedProtocolClient.getConnectionSnapshot()
       if (snap.state === 'connected' || snap.revoked || snap.needsLaunch) return
       if (!sharedProtocolClient.getConfig().token) return
-      if (source === 'wake' && isUnrecoverableConnectionError(snap)) return
+      if (reconnectInFlightRef.current || snap.state === 'connecting' ||
+          snap.state === 'authenticating' || snap.state === 'reconnecting') return
+      if (source === 'wake' && (!foreground() || isUnrecoverableConnectionError(snap))) return
       const now = Date.now()
       if (
         lastReconnectTriggerAtRef.current !== null &&
@@ -1616,28 +1665,35 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       ) {
         return
       }
+      if (source === 'wake') {
+        if (!budget.current.take()) return pause()
+      } else {
+        budget.current.reset()
+        setPaused(false)
+      }
       lastReconnectTriggerAtRef.current = now
       reconnectAttemptRef.current = 0
       clearReconnectTimer()
       if (!isUnrecoverableConnectionError(snap)) {
         setAutoReconnecting(true)
       }
-      if (reconnectInFlightRef.current) return
+      // connect synchronously notifies manual listeners, invalidating the old owner.
+      const attempt = sharedProtocolClient.connect({ reconnecting: true, manual: source === 'manual' })
+      const owner = budget.current
       reconnectInFlightRef.current = true
-      void sharedProtocolClient
-        .connect({ reconnecting: true, manual: source === 'manual' })
-        .then((res) => {
-          reconnectInFlightRef.current = false
-          if (!mountedRef.current || remote) return
-          const after = sharedProtocolClient.getConnectionSnapshot()
-          if (res.ok || after.state === 'connected') return
-          if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(after)) {
-            setAutoReconnecting(false)
-            return
-          }
-          reconnectAttemptRef.current = 1
-          scheduleNextAutoReconnect()
-        })
+      void attempt.then((res) => {
+        if (owner !== budget.current) return
+        reconnectInFlightRef.current = false
+        if (!mountedRef.current || remote) return
+        const after = sharedProtocolClient.getConnectionSnapshot()
+        if (res.ok || after.state === 'connected') return
+        if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(after)) {
+          setAutoReconnecting(false)
+          return
+        }
+        reconnectAttemptRef.current = 1
+        scheduleNextAutoReconnect()
+      })
     },
     [remote, clearReconnectTimer, scheduleNextAutoReconnect]
   )
@@ -1645,15 +1701,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   useEffect(() => {
     if (remote) return
     if (conn.state === 'connected') {
+      setPaused(false)
       clearReconnectTimer()
       setAutoReconnecting(false)
       lastReconnectTriggerAtRef.current = null
       const stableTimer = setTimeout(() => {
+        budget.current.reset()
         reconnectAttemptRef.current = 0
       }, RECONNECT_STABLE_RESET_MS)
       return () => clearTimeout(stableTimer)
     }
     if (!sharedProtocolClient.getConfig().token || isUnrecoverableConnectionError(conn)) {
+      setPaused(false)
       clearReconnectTimer()
       setAutoReconnecting(false)
       return
@@ -1683,6 +1742,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   useEffect(() => {
     if (remote) return
     return sharedProtocolClient.onManualConnect(() => {
+      deferredStart.current = false
+      lastReconnectTriggerAtRef.current = Date.now()
+      budget.current = new RetryBudget()
+      reconnectInFlightRef.current = false
+      setPaused(false)
       reconnectAttemptRef.current = 0
       clearReconnectTimer()
     })
@@ -1693,12 +1757,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   useEffect(() => {
     if (remote) return
     let probing = false
-    const wake = () => {
-      if (document.hidden) {
-        clearReconnectTimer()
+    const hints = wakeGate(() => {
+      const snap = sharedProtocolClient.getConnectionSnapshot()
+      if (deferredStart.current) {
+        deferredStart.current = false
+        void sharedProtocolClient.connect()
         return
       }
-      const snap = sharedProtocolClient.getConnectionSnapshot()
       if (snap.needsLaunch || !sharedProtocolClient.getConfig().token) return
       if (snap.state !== 'connected') {
         if (!isUnrecoverableConnectionError(snap)) {
@@ -1714,12 +1779,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           }
         })
       }
+    })
+    const sleep = () => {
+      hints.reset()
+      lastReconnectTriggerAtRef.current = null
+      clearReconnectTimer()
     }
+    const wake = () => foreground() ? hints.wake() : sleep()
     document.addEventListener('visibilitychange', wake)
     window.addEventListener('online', wake)
+    window.addEventListener('offline', sleep)
     return () => {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', wake)
+      window.removeEventListener('offline', sleep)
     }
   }, [remote, clearReconnectTimer, triggerImmediateReconnect])
 
@@ -2026,7 +2099,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           <PluginBoundary key={widget.id} fallback={null}>
             {widget.render({
               compact: false,
-              connected: conn.state === 'connected',
+              connected: localConnected,
               connectionKey,
               remote,
               localName,
@@ -2040,7 +2113,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         ))}
       </div>
     ) : null
-  const localConnected = conn.state === 'connected'
   const botEmptyPlugin = activeShellPlugins.find((p) => p.renderBotEmptyState)
   const resolveSessionHostStatus = useCallback(
     (sessionId: string) => ({ hostOffline: !canMutateHost(sessionId) }),
@@ -2055,7 +2127,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         const expanded = explorer.isExpanded(key)
         if (expanded && !pickerMemory.has(key)) pickerMemory.set(key, {})
         return <ResourceRow key={id} name={name} expanded={expanded}
-          readOnly={localConnected && !isHostOffline(id) && !canMutateHost(id)}
+          readOnly={conn.state === 'connected' && !isHostOffline(id) && !canMutateHost(id)}
           toggle={() => explorer.expand(key, !expanded)} row={row}>
           {expanded && <SessionBranch feature={feature} id={id} name={name}
             sessions={sessions} sessionsById={sessionsById} workspacesById={workspacesById} botsById={botsById}
@@ -2120,8 +2192,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           remote={remote}
           conn={effectiveConn}
           connectionKey={connectionKey}
+          paused={paused}
           showReconnectNotice={showReconnectNotice}
           syncFailed={syncFailed}
+          onRetrySync={() => retrySync.current?.()}
           terminalError={terminalError}
           bulkFailure={bulkFailure}
           onOpenConnection={openConnection}
@@ -2234,7 +2308,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                       if (canMutateHost(id)) void useWorkspacesStore.getState().updateWorkspace(id, icon)
                     } : undefined}
                     hostOffline={!canMutateHost(activeWorkspace?.workspaceId)}
-                    connected={conn.state === 'connected'}
+                    connected={localConnected}
                     hasConnectionKey={Boolean(connectionKey)}
                     onOpenProject={handleOpenProjectModal}
                     onCreateBot={botEnabled ? handleOpenCreateBotModal : undefined}

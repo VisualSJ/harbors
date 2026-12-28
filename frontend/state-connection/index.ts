@@ -1,5 +1,6 @@
+export { onWake } from '../protocol-client/index.js'
 export {
-  RemoteReconnectContext,
+  RemotePausedContext, RemoteReconnectContext,
   watchLanAccess,
   type PairingState
 } from './internal/lan-connection.js'

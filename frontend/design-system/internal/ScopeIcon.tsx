@@ -1,4 +1,4 @@
-import { useState, type ComponentType, type ReactNode } from 'react'
+import { useEffect, useState, type ComponentType, type ReactNode } from 'react'
 
 import {
   AnchorIcon,
@@ -217,6 +217,9 @@ export function ScopeIconPicker({
   const { t } = useI18n()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isControlled = open !== undefined
+  useEffect(() => {
+    if (disabled && !isControlled) setUncontrolledOpen(false)
+  }, [disabled, isControlled])
   const actualOpen = !disabled && (isControlled ? open : uncontrolledOpen)
   const setOpen = (next: boolean) => {
     if (disabled) return
@@ -227,6 +230,7 @@ export function ScopeIconPicker({
   const effectiveKey = resolveScopeIconKey(kind, value, seed)
 
   const handleChoose = (next: ScopeIconKey | null) => {
+    if (!actualOpen) return
     onSelect(next)
     setOpen(false)
   }

@@ -7,7 +7,7 @@ import {
   type SessionRecord,
   type WorkspaceInfo
 } from '@harbor/contracts'
-import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { foreground, onWake, sharedProtocolClient as client } from '../../protocol-client/index.js'
 import { connectionService } from './rpc.js'
 
 export type NodePeer = NodeStatus['peers'][number]
@@ -98,9 +98,11 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
     let disposed = false
     let dirty = true
     let running = false
+    let woke = false
 
+    let timer: ReturnType<typeof setTimeout> | undefined
     async function update() {
-      if (running || client.getConnectionSnapshot().state !== 'connected') return
+      if (!foreground() || disposed || running || client.getConnectionSnapshot().state !== 'connected') return
       running = true
       dirty = false
       try {
@@ -111,6 +113,7 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
           setError('')
         }
       } catch (e) {
+        if (woke) dirty = true
         if (!disposed && client.getConnectionSnapshot().state === 'connected') {
           // Do not keep serving stale "N online" counts when node.status fails.
           setStatus(undefined)
@@ -118,24 +121,27 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
         }
       } finally {
         running = false
+        woke = false
+        if (dirty && timer === undefined) void update()
       }
     }
 
     void update()
     const off = connectionService.onNodeCatalogInvalidated(() => {
       dirty = true
+      if (timer === undefined) timer = setTimeout(() => {
+        timer = undefined
+        if (dirty) void update()
+      }, 500)
     })
-    let ticks = 0
-    const timer = setInterval(() => {
-      if (dirty || ++ticks >= 60) {
-        ticks = 0
-        void update()
-      }
-    }, 500)
+    const stopWake = onWake(() => { if (running) woke = true; else void update() }, () => client.getConnectionSnapshot().state === 'connected')
+    const calibration = setInterval(() => void update(), 120_000)
     return () => {
       disposed = true
       off()
-      clearInterval(timer)
+      stopWake()
+      clearTimeout(timer)
+      clearInterval(calibration)
     }
   }, [connection, isConnected, refresh, reconnectEpoch, targetHost])
 

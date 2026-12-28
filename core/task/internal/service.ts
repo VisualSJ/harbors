@@ -1,3 +1,4 @@
+import { assertLocalTargets } from './local-target.js'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -56,7 +57,7 @@ import {
 } from './record.js'
 
 export type TaskCommandActor =
-  | { readonly kind: 'user' }
+  | { readonly kind: 'user'; readonly localOnly?: boolean }
   | { readonly kind: 'local_admin' }
   | { readonly kind: 'managed_session'; readonly sessionId: string }
 
@@ -653,6 +654,14 @@ export function createTaskService(
 
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
     const actor: TaskCommandActor = rawActor ?? { kind: 'user' }
+    function commit(changes: { prev?: TaskRecord; next: TaskRecord }[], deleted: TaskRecord[] = []) {
+      if (actor.kind === 'user' && actor.localOnly) {
+        assertLocalTargets(localNodeId, rows, [
+          ...changes.flatMap(({ prev, next }) => prev ? [prev, next] : [next]), ...deleted
+        ])
+      }
+      commitLocal(changes, deleted)
+    }
     const historyAuthor =
       actor.kind === 'managed_session' ? formatTaskSessionAuthor(actor.sessionId) : 'user'
     if (actor.kind === 'managed_session') {
@@ -744,7 +753,7 @@ export function createTaskService(
       ) {
         created.status = 'in_progress'
       }
-      commitLocal([{ next: created }])
+      commit([{ next: created }])
       return structuredClone(rows.find((r) => r.id === created.id)!)
     }
 
@@ -767,7 +776,7 @@ export function createTaskService(
       ) {
         throw Error('请先解除指向该任务的子任务或前置依赖引用')
       }
-      commitLocal([], subtree)
+      commit([], subtree)
       return structuredClone(current)
     }
 
@@ -816,7 +825,7 @@ export function createTaskService(
         })
       }
       log(task, 'run_now', note, 'user', undefined, nowMs)
-      commitLocal([{ prev: prevSnap, next: task }])
+      commit([{ prev: prevSnap, next: task }])
       return structuredClone(rows.find((r) => r.id === task.id)!)
     }
 
@@ -1099,7 +1108,7 @@ export function createTaskService(
           if (input.sessionSnapshot) {
             const nextRefs = { ...(task.sessionRefs ?? {}), [sid]: input.sessionSnapshot }
             task.sessionRefs = nextRefs
-            commitLocal([{ prev: prevSnap, next: task }])
+            commit([{ prev: prevSnap, next: task }])
             return structuredClone(rows.find((r) => r.id === task.id)!)
           }
           return structuredClone(task)
@@ -1321,7 +1330,7 @@ export function createTaskService(
       }
     }
 
-    commitLocal([{ prev: prevSnap, next: task }, ...extraMutated])
+    commit([{ prev: prevSnap, next: task }, ...extraMutated])
     return structuredClone(rows.find((r) => r.id === task.id)!)
   }
 

@@ -22,3 +22,22 @@ export function extractWorkbenchHtmlBuildId(html: string): string | undefined {
   const scriptMatch = /\bsrc=["'](?:\.\/|\/)?assets\/([A-Za-z0-9._-]{1,128})\.js["']/i.exec(html)
   return scriptMatch?.[1]
 }
+
+import { z } from 'zod'
+
+export const WORKBENCH_CHUNK = 96 * 1024
+const asset = <T extends string>(name: T) => z.object({
+  name: z.literal(name), size: z.number().int().positive().max(8 * 1024 * 1024),
+  digest: z.string().regex(/^[a-f0-9]{64}$/)
+}).strict()
+export const WorkbenchManifest = z.object({
+  nodeId: z.string().regex(/^[a-f0-9]{64}$/),
+  version: z.string().regex(/^[a-zA-Z0-9._+-]{1,80}$/),
+  files: z.tuple([asset('app.js'), asset('app.css')])
+}).strict()
+
+// The same strict read shapes are checked by the shell and by the dispatcher.
+export const WorkbenchModuleStatus = z.object({
+  action: z.literal('status'), businessVersion: z.literal(1)
+}).strict()
+export const WorkbenchAdapterList = z.object({ action: z.literal('list') }).strict()

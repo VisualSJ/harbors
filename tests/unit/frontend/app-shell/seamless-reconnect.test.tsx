@@ -6,16 +6,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHarborError, err, hostKey, ok, RPC_METHOD } from '@harbor/contracts'
 import { AppShell, type ShellPlugin } from '../../../../frontend/app-shell/index.js'
 import { RemoteReconnectContext } from '../../../../frontend/state-connection/index.js'
-import { ShellBanners } from '../../../../frontend/app-shell/internal/ShellChrome.js'
+import { WorkspaceEmptyState, ShellBanners } from '../../../../frontend/app-shell/internal/ShellChrome.js'
 import { DeveloperTools } from '../../../../frontend/feature-developer/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
-import { useAgentsStore, useSessionQueue } from '../../../../frontend/state-agents/index.js'
+import { useAgentsStore, useAgentUsage, useSessionQueue } from '../../../../frontend/state-agents/index.js'
 import { useTaskList } from '../../../../frontend/state-tasks/index.js'
 import { useBotsStore } from '../../../../frontend/state-bots/index.js'
 import { useTerminalsStore } from '../../../../frontend/state-terminals/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
 
-import { LOCAL_SESSION, BOOT_1, BOOT_2, setupShellFixture } from './shell-fixture.js'
+import { LOCAL_WS, LOCAL_SESSION, BOOT_1, BOOT_2, setupShellFixture } from './shell-fixture.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -431,7 +431,10 @@ describe('AppShell seamless reconnect', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1)
       })
-      expect(connectSpy).toHaveBeenCalledTimes(1)
+      // The wake and its retry exhausted the fifth slot. A short success
+      // cannot start a sixth attempt even after the backoff would have elapsed.
+      expect(connectSpy).toHaveBeenCalledTimes(0)
+      expect(container.querySelector('[data-testid="retry-paused"]')).toBeTruthy()
 
       // Stable connection (>= 3000ms) DOES reset backoff counter back to 1000ms!
       await act(async () => {
@@ -552,4 +555,342 @@ it('routes the remote reconnect button through the active access check and hides
   } finally {
     act(() => root.unmount())
   }
+})
+
+it.each(['failure', 'idle', 'hidden', 'offline'])('bounds ten minutes of workbench activity: %s', async mode => {
+  const { emitSnapshot, connectSpy } = setupShellFixture()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const reads = vi.mocked(sharedProtocolClient.call)
+  const hosted = vi.spyOn(sharedProtocolClient, 'callHost').mockResolvedValue(ok([]))
+  const hidden = () => Object.defineProperty(document, 'hidden', { configurable: true, value: mode === 'hidden' })
+  try {
+    act(() => root.render(<AppShell plugins={[taskPlugin]} />))
+    const wsUrl = 'ws://127.0.0.1:4311/ws'
+    await act(async () => {
+      emitSnapshot({ state: 'connected', wsUrl, error: null, serverInfo: { authenticated: true, bootId: BOOT_1 } })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+    const failure = { state: 'error' as const, wsUrl, error: 'offline', serverInfo: null }
+    connectSpy.mockImplementation(async () => {
+      emitSnapshot(failure)
+      return err(createHarborError('UNAVAILABLE', 'offline'))
+    })
+    hidden()
+    if (mode === 'offline') vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    if (mode === 'failure') act(() => emitSnapshot({ ...failure, state: 'disconnected' }))
+    reads.mockClear()
+    hosted.mockClear()
+    connectSpy.mockClear()
+    await act(async () => { await vi.advanceTimersByTimeAsync(600000) })
+    const counts = () => [connectSpy.mock.calls.length, hosted.mock.calls.filter(c => c[1] === 'task.list').length,
+      reads.mock.calls.filter(c => c[0] === 'node.status').length]
+    expect(counts()).toEqual(mode === 'failure' ? [5, 0, 0] : mode === 'idle' ? [0, 5, 5] : [0, 0, 0])
+    if (mode === 'hidden' || mode === 'offline') {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      await act(async () => {
+        for (let i = 0; i < 10; i++) {
+          window.dispatchEvent(new Event('online'))
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+      })
+      expect(counts()).toEqual([0, 1, 1])
+    }
+    if (mode === 'failure') {
+      const paused = document.querySelector('[data-testid="retry-paused"]')!
+      expect(paused).toBeTruthy()
+      act(() => { (paused.querySelector('[data-later]') as HTMLElement).click() })
+      act(() => { for (let i = 0; i < 10; i++) window.dispatchEvent(new Event('online')) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1800000) })
+      expect(counts()).toEqual([5, 0, 0])
+      const button = document.querySelector('[data-testid="retry-paused"] [data-retry]') as HTMLElement
+      await act(async () => { button.click(); button.click() })
+      expect(connectSpy).toHaveBeenCalledTimes(6)
+    }
+  } finally {
+    act(() => root.unmount())
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  }
+})
+
+it('coalesces adjacent completed foreground reads but accepts new transitions and catalog changes', async () => {
+  const { emitSnapshot, probeSpy } = setupShellFixture()
+  const calls = vi.mocked(sharedProtocolClient.call)
+  const requests = vi.mocked(sharedProtocolClient.request)
+  const hosted = vi.spyOn(sharedProtocolClient, 'callHost').mockResolvedValue(ok([]))
+  const listeners = new Set<Parameters<typeof sharedProtocolClient.onServerEvent>[0]>()
+  vi.mocked(sharedProtocolClient.onServerEvent).mockImplementation(listener => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  })
+  let diagnostics = 0
+  function Tools() {
+    useAgentUsage('', 0, 1, undefined)
+    return <DeveloperTools visible connectionKey={BOOT_1}
+      readClient={() => ({ cursor: 0, dropped: 0, hasMore: false, records: [] })}
+      readServer={async () => {
+        diagnostics++
+        return ok({ cursor: 0, dropped: 0, hasMore: false, records: [],
+          runtime: { connections: 1, sessions: 1, subscriptions: 0 } })
+      }} />
+  }
+  const counts = () => [
+    hosted.mock.calls.filter(([, method]) => method === 'task.list').length,
+    calls.mock.calls.filter(([method]) => method === 'node.status').length,
+    probeSpy.mock.calls.length,
+    requests.mock.calls.filter(([method]) => method === 'agent.usage').length,
+    diagnostics
+  ]
+  const visibility = (hidden: boolean) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  try {
+    act(() => root.render(<><AppShell plugins={[taskPlugin]} /><Tools /></>))
+    await act(async () => {
+      emitSnapshot({ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+        serverInfo: { authenticated: true, bootId: BOOT_1 } })
+    })
+    act(() => visibility(true))
+    hosted.mockClear()
+    calls.mockClear()
+    probeSpy.mockClear()
+    requests.mockClear()
+    diagnostics = 0
+    await act(async () => { await vi.advanceTimersByTimeAsync(600000) })
+    expect(counts()).toEqual([0, 0, 0, 0, 0])
+    await act(async () => {
+      visibility(false)
+      for (let i = 0; i < 10; i++) {
+        await vi.advanceTimersByTimeAsync(25)
+        window.dispatchEvent(new Event('online'))
+      }
+    })
+    expect(counts()).toEqual([1, 1, 1, 1, 1])
+    await act(async () => {
+      online.mockReturnValue(false)
+      window.dispatchEvent(new Event('offline'))
+      await vi.advanceTimersByTimeAsync(25)
+      online.mockReturnValue(true)
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(counts()).toEqual([2, 2, 2, 2, 2])
+    await act(async () => {
+      visibility(true)
+      await vi.advanceTimersByTimeAsync(25)
+      visibility(false)
+    })
+    expect(counts()).toEqual([3, 3, 3, 3, 3])
+    await act(async () => {
+      for (const listener of [...listeners]) listener({ kind: 'node', payload: { type: 'node.changed', topic: 'catalog' } })
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    expect(counts()).toEqual([4, 4, 3, 3, 3])
+  } finally {
+    act(() => root.unmount())
+    visibility(false)
+  }
+  const final = counts()
+  window.dispatchEvent(new Event('online'))
+  await vi.advanceTimersByTimeAsync(1800000)
+  expect(counts()).toEqual(final)
+})
+
+it('resumes a dropped shell when a second offline transition canceled its scheduled retry', async () => {
+  const { emitSnapshot, connectSpy } = setupShellFixture()
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const wsUrl = 'ws://127.0.0.1:4311/ws'
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  try {
+    act(() => root.render(<AppShell />))
+    await act(async () => {
+      emitSnapshot({ state: 'connected', wsUrl, error: null, serverInfo: { authenticated: true, bootId: BOOT_1 } })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+    connectSpy.mockClear().mockImplementation(async () => {
+      emitSnapshot({ state: 'error', wsUrl, error: 'offline', serverInfo: null })
+      return err(createHarborError('UNAVAILABLE', 'offline'))
+    })
+    act(() => emitSnapshot({ state: 'disconnected', wsUrl, error: null, serverInfo: null }))
+    for (let n = 1; n <= 2; n++) {
+      await act(async () => {
+        online.mockReturnValue(false)
+        window.dispatchEvent(new Event('offline'))
+        await vi.advanceTimersByTimeAsync(25)
+        online.mockReturnValue(true)
+        window.dispatchEvent(new Event('online'))
+        await vi.advanceTimersByTimeAsync(25)
+        window.dispatchEvent(new Event('online'))
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(n)
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(connectSpy).toHaveBeenCalledTimes(5)
+    expect(document.querySelector('[data-testid="retry-paused"]')).toBeTruthy()
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'))
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(1800000)
+    })
+    expect(connectSpy).toHaveBeenCalledTimes(5)
+  } finally { act(() => root.unmount()) }
+})
+
+it.each(['failed', 'successful', 'sync', 'changed'] as const)('recovers a %s initial read on the original transport', async mode => {
+  const { emitSnapshot, connectSpy } = setupShellFixture()
+  const calls = vi.mocked(sharedProtocolClient.call)
+  const original = calls.getMockImplementation()!
+  const delayed = (value: unknown) => new Promise(resolve => setTimeout(() => resolve(
+    mode === 'failed' ? err(createHarborError('TIMEOUT', 'late')) : ok(value)), 10000))
+  let initial = true
+  calls.mockImplementation(async (method, ...args) => {
+    if (initial && method === (mode === 'sync' ? 'workspace.list' : 'node.status')) {
+      initial = false
+      if (mode === 'sync') return err(createHarborError('TIMEOUT', 'late'))
+      return delayed({ peers: [] }) as never
+    }
+    return original(method, ...args)
+  })
+  let taskReads = 0
+  vi.spyOn(sharedProtocolClient, 'callHost').mockImplementation(async (_, method) => {
+    if (method === 'task.list' && ++taskReads === 1 && mode !== 'sync') return delayed([]) as never
+    return ok([])
+  })
+  const listeners = new Set<Parameters<typeof sharedProtocolClient.onServerEvent>[0]>()
+  vi.mocked(sharedProtocolClient.onServerEvent).mockImplementation(listener => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  })
+  const history = vi.spyOn(useAgentsStore.getState(), 'setHistoryConnected')
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const visible = (hidden: boolean) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  try {
+    act(() => root.render(<AppShell plugins={[taskPlugin]} />))
+    await act(async () => emitSnapshot({ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 } }))
+    await advance(500)
+    if (mode === 'sync') {
+      const button = [...document.querySelectorAll<HTMLElement>('v-button')].find(el => /重连|重新连接|Reconnect/i.test(el.textContent ?? ''))!
+      expect(history).not.toHaveBeenCalledWith(true)
+      connectSpy.mockClear()
+      calls.mockClear()
+      await act(async () => { button.click(); button.click() })
+      await advance(1000)
+      expect(connectSpy).not.toHaveBeenCalled()
+      expect(history.mock.calls.filter(([connected]) => connected)).toHaveLength(1)
+      expect(calls.mock.calls.filter(([method]) => method === 'session.list')).toHaveLength(1)
+      expect(calls.mock.calls.some(([method]) => method === 'agent.sendTurn' || method === 'agent.approve')).toBe(false)
+    } else {
+      act(() => visible(true))
+      await advance(9000)
+      if (mode === 'changed') {
+        for (const listener of listeners) listener({ kind: 'node', payload: { type: 'node.changed', topic: 'tasks' } })
+        expect(taskReads).toBe(1)
+      }
+      act(() => visible(false))
+      await advance(109500)
+      const expected = mode === 'failed' ? 2 : 1
+      expect(taskReads).toBe(mode === 'changed' ? 2 : expected)
+      expect(calls.mock.calls.filter(([method]) => method === 'node.status')).toHaveLength(expected)
+    }
+  } finally {
+    act(() => root.unmount())
+    visible(false)
+  }
+})
+
+it.each([undefined, 'invalid'])('repeats HELLO once without accepting an invalid layout key %s', async bootId => {
+  const { emitSnapshot, connectSpy } = setupShellFixture()
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  try {
+    act(() => root.render(<AppShell plugins={[taskPlugin]} />))
+    await act(async () => emitSnapshot({ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId } }))
+    expect(document.body.textContent).toMatch(/启动标识|Host identity unavailable/)
+    const retry = [...document.querySelectorAll<HTMLElement>('v-button')].find(el => /重连|重新连接|Reconnect/i.test(el.textContent ?? ''))!
+    connectSpy.mockClear()
+    await act(async () => { retry.click(); retry.click() })
+    expect(connectSpy).toHaveBeenCalledOnce()
+    expect(connectSpy).toHaveBeenCalledWith({ reconnecting: true, manual: true })
+    await act(async () => {
+      emitSnapshot({ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+        serverInfo: { authenticated: true, bootId } })
+      await vi.advanceTimersByTimeAsync(275)
+    })
+    const again = [...document.querySelectorAll<HTMLElement>('v-button')].find(el => /重连|重新连接|Reconnect/i.test(el.textContent ?? ''))!
+    act(() => again.click())
+    expect(connectSpy).toHaveBeenCalledOnce()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); again.click() })
+    expect(connectSpy).toHaveBeenCalledTimes(2)
+  } finally { act(() => root.unmount()) }
+})
+
+it.each([undefined, 'bad'])('retains projects but blocks stale icon edits until identity is restored (%s)', async invalid => {
+  const { emitSnapshot } = setupShellFixture()
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const wsUrl = 'ws://127.0.0.1:4311/ws'
+  async function reconnect(bootId?: string) {
+    await act(async () => {
+      emitSnapshot({ state: 'disconnected', wsUrl, serverInfo: null, error: null })
+      emitSnapshot({ state: 'connected', wsUrl, serverInfo: { authenticated: true, bootId }, error: null })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+  }
+  const edit = () => document.querySelector<HTMLElement>('.hb-sidebar__icon-trigger')
+  const option = () => document.querySelector<HTMLElement>('.hb-scope-icon-picker__option:not(.hb-scope-icon-picker__option--default)')
+  const writes = () => vi.mocked(sharedProtocolClient.call).mock.calls.filter(([method]) => method === 'workspace.update')
+  try {
+    act(() => root.render(<AppShell />))
+    await reconnect(BOOT_1)
+    act(() => edit()!.click())
+    const stale = option()!
+    expect(stale).toBeTruthy()
+    await reconnect(invalid)
+    expect(useWorkspacesStore.getState().workspaces.some(w => w.workspaceId === 'ws-local')).toBe(true)
+    expect(edit()).toBeNull()
+    await act(async () => stale.click())
+    await reconnect(BOOT_1)
+    expect(writes()).toHaveLength(0)
+    act(() => edit()!.click())
+    await act(async () => option()!.click())
+    expect(writes()).toHaveLength(1)
+    await reconnect(BOOT_2)
+    await act(async () => stale.click())
+    expect(writes()).toHaveLength(1)
+  } finally { act(() => root.unmount()) }
+})
+
+it('requires an explicit new edit after project detail loses write access', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const change = vi.fn()
+  const show = (writable: boolean) => act(async () => root.render(<WorkspaceEmptyState
+    activeWorkspace={LOCAL_WS} onChangeIcon={change} hasWorkspaces connected={writable}
+    hostOffline={!writable} hasConnectionKey={false} onOpenProject={() => {}} />))
+  const open = () => act(async () => document.querySelector<HTMLElement>('.hb-project-home header v-button')!.click())
+  const options = () => document.querySelectorAll<HTMLElement>('.hb-scope-icon-picker__option')
+  try {
+    await show(true)
+    await open()
+    expect(options()).toHaveLength(24)
+    const stale = options()[0]!
+    await show(false)
+    expect(options()).toHaveLength(0)
+    await act(async () => stale.click())
+    await show(true)
+    expect(options()).toHaveLength(0)
+    await act(async () => stale.click())
+    expect(change).not.toHaveBeenCalled()
+    await open()
+    await act(async () => options()[0]!.click())
+    expect(change).toHaveBeenCalledOnce()
+  } finally { act(() => root.unmount()) }
 })

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   connectForm, ArrowUpRightIcon,
-  Banner,
+  Banner, RetryNotice,
   Field,
   LocaleToggle,
   ServerIcon,
@@ -14,7 +14,7 @@ import {
   assertRelayAuthorized,
   cancelActiveHubPairing,
   connectionService,
-  RemoteReconnectContext,
+  RemotePausedContext, RemoteReconnectContext,
   consumePairFragmentFromLocation,
   getBrowserIdentityStorageInfo,
   isHubClient,
@@ -222,7 +222,7 @@ function DevicePairing({
   const storageInfo = hubMode ? getBrowserIdentityStorageInfo() : null
   const isInsecureLan = hubMode && storageInfo?.storage === 'insecure-lan'
 
-  const [{ access, requesting, failed, error: pairingError, versionMismatch, ended, stopped }, setPairing] =
+  const [{ access, requesting, failed, paused, error: pairingError, versionMismatch, ended, stopped }, setPairing] =
     useState<PairingState>({})
   const [name, setName] = useState(
     () => navigator.userAgent.match(/iPhone|iPad|Android|Windows|Macintosh|Linux/i)?.[0] ?? 'Browser'
@@ -250,7 +250,7 @@ function DevicePairing({
   const savedTargets = hubMode ? listStoredHubTargets() : []
   const activeTargetKey = hubMode
     ? hubEndpoint && (hubEndpoint.mode === 'pair' || hubEndpoint.mode === 'connect') && hubEndpoint.targetNodeId
-      ? `${hubEndpoint.mode}:${hubEndpoint.targetNodeId}:${hubEndpoint.inviteId ?? ''}`
+      ? `${hubEndpoint.hubWsUrl}:${hubEndpoint.mode}:${hubEndpoint.targetNodeId}:${hubEndpoint.inviteId ?? ''}`
       : ''
     : 'legacy-lan'
   const relayCheck =
@@ -269,10 +269,17 @@ function DevicePairing({
     const session = connectionService.watchAccess(setPairing, () => onResetRef.current?.())
     connection.current = session
     const resume = () => {
-      if (location.hash.includes('pair=')) consumePairFragmentFromLocation()
-      if (!document.hidden) session.resume()
+      if (location.hash.includes('pair=')) {
+        consumePairFragmentFromLocation()
+        bumpHubTargets(n => n + 1)
+        return
+      }
+      session.wake()
     }
-    const offline = () => connectionService.disconnect()
+    const offline = () => {
+      session.sleep()
+      connectionService.disconnect()
+    }
     window.addEventListener('online', resume)
     window.addEventListener('offline', offline)
     window.addEventListener('pageshow', resume)
@@ -281,16 +288,16 @@ function DevicePairing({
       window.removeEventListener('online', resume)
       window.removeEventListener('offline', offline)
       window.removeEventListener('pageshow', resume)
-      window.removeEventListener('visibilitychange', resume)
+      document.removeEventListener('visibilitychange', resume)
       session.dispose()
       connection.current = null
     }
   }, [cryptoAvailable, activeTargetKey, relayBlocked])
 
-  if (cryptoAvailable && Boolean(activeTargetKey) && !relayBlocked && access?.state === 'authorized') {
+  if (cryptoAvailable && Boolean(activeTargetKey) && !relayBlocked && !versionMismatch && access?.state === 'authorized') {
     return (
       <RemoteReconnectContext.Provider value={() => connection.current?.resume()}>
-        {children}
+        <RemotePausedContext.Provider value={!!paused}>{children}</RemotePausedContext.Provider>
       </RemoteReconnectContext.Provider>
     )
   }
@@ -478,7 +485,7 @@ function DevicePairing({
           <strong>Harbors</strong>
           <span>{location.host}</span>
         </header>
-        <h1>{t(pending ? 'lan.waiting' : 'lan.pair')}</h1>
+        <h1>{t(pending ? 'lan.waiting' : failed && hubEndpoint?.mode === 'connect' ? 'hub.connectHost' : 'lan.pair')}</h1>
         {hubMode && targetDisplay && (
           <div className="hb-pair__target">
             <ServerIcon size={14} aria-hidden />
@@ -514,24 +521,19 @@ function DevicePairing({
           <Banner variant="danger">{t('lan.insecure')}</Banner>
         ) : (
           <>
-            {failed && (
+            {failed && !canPickSavedHosts && hubEndpoint?.targetNodeId && savedTargets.length === 1 && (
+              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
+                onClick={() => removeStoredHubTarget(hubEndpoint.targetNodeId!)}>
+                {t('hub.forgetHost')}
+              </v-button>
+            )}
+            {paused && <RetryNotice retry={() => connection.current?.resume()} />}
+            {failed && !paused && (
               <Banner
                 variant={versionMismatch ? 'danger' : 'warning'}
                 data-testid={versionMismatch ? 'lan-version-mismatch-banner' : undefined}
                 action={
                   <div className="hb-pair__host-actions">
-                    {canPickSavedHosts ? (
-                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={() => requestHubHostPicker()}>
-                        {t('hub.switchHost')}
-                      </v-button>
-                    ) : hubMode && hubEndpoint?.targetNodeId && savedTargets.length === 1 ? (
-                      <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                        size="sm"
-                        onClick={() => removeStoredHubTarget(hubEndpoint.targetNodeId!)}
-                      >
-                        {t('hub.forgetHost')}
-                      </v-button>
-                    ) : null}
                     <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => connection.current?.resume()}>
                       {t('workbench.retry')}
                     </v-button>
@@ -563,7 +565,7 @@ function DevicePairing({
                 )}
               </div>
             )}
-            {access && !pending && hubMode && hubEndpoint?.mode === 'connect' ? (
+            {failed ? null : access && !pending && hubMode && hubEndpoint?.mode === 'connect' ? (
               <div className="hb-pair__form">
                 <Banner variant="warning">{t('lan.ended')}</Banner>
                 <div className="hb-pair__host-actions">

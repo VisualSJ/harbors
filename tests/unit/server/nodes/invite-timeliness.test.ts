@@ -625,7 +625,12 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
     devices.close()
   })
 
-  it('renews long-lived active browser sessions past 30 days without being swept and immediately disconnects on admin revoke', async () => {
+  it.each(['revocation after 35 days', 'natural expiry'] as const)('drops outstanding and late replies on %s', async mode => {
+    const finite = mode === 'natural expiry'
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    let dispatched = 0
+    let trustedAfterAwait: boolean | undefined
     let clock = 1_700_000_000_000
     const hostKeyPair = generateEd25519KeyPair()
     const hostIdentity = {
@@ -649,7 +654,15 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
     const mgr = createBrowserE2eeManager({
       identity: hostIdentity,
       devices,
-      bridge: stubBridge(),
+      bridge: {
+        ...stubBridge(),
+        async onRpcRequest(conn, req) {
+          dispatched++
+          await pending
+          trustedAfterAwait = conn.trusted
+          return { id: req.id, result: 'late private response' }
+        }
+      },
       authz: createDefaultAuthzPort(),
       getLocalName: () => 'Host',
       getHubName: (id) => id,
@@ -671,6 +684,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       devices.approvePublicKey({
         publicKey: browserKey.publicKey,
         name: 'Long-Lived Phone',
+        ...(finite ? { expiresInDays: 36 } : {}),
         hubId: 'lan',
         hubName: 'LAN'
       })
@@ -752,10 +766,33 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       expect(disconnectedIds).toEqual([])
       expect(devices.listHubDevices().map((d) => d.deviceId)).toEqual([deviceId])
 
-      // Explicit revoke immediately disconnects with 4003 and removes device
+      const idle = devices.approvePublicKey({
+        publicKey: generateEd25519KeyPair().publicKey, name: 'Idle', hubId: 'lan', hubName: 'LAN', expiresInDays: 1
+      })
+      const call = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, { id: 'pending', method: 'session.list', params: {} })
+      if (!call.ok) throw Error('encode')
+      function send(bytes: Uint8Array) {
+        mgr.handleRelay('lan', deviceId, channelId, { kind: 'e2ee.frame', ...clientChannel.seal(bytes) })
+      }
+      send(call.value)
+      await Promise.resolve()
+      expect(dispatched).toBe(1)
       relays.length = 0
-      expect(devices.revoke(deviceId)).toBe(true)
-      expect(disconnectedIds).toEqual([deviceId])
+      if (!finite) {
+        expect(devices.revoke(deviceId)).toBe(true)
+        expect(disconnectedIds).toEqual([deviceId])
+      }
+      clock += 86_400_000
+      mgr.renewActiveDevices()
+      devices.sweep()
+      release()
+      await new Promise(resolve => setImmediate(resolve))
+      send(call.value)
+      await Promise.resolve()
+      expect(dispatched).toBe(1)
+      expect(trustedAfterAwait).toBe(false)
+      expect(relays.some(r => r.payload.kind === 'e2ee.frame')).toBe(false)
+      expect(disconnectedIds.sort()).toEqual([deviceId, idle.deviceId].sort())
       expect(relays.some((r) => r.payload.kind === 'e2ee.close' && r.payload.code === 4003)).toBe(true)
       expect(devices.listHubDevices()).toEqual([])
     } finally {

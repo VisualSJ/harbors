@@ -29,8 +29,13 @@
   "scripts": {
     "pack:agents": "pnpm --filter @harbor/agent-adapters... build && node scripts/pack-online-agents.mjs",
     "build": "pnpm build:full",
+    "build:bootstrap": "pnpm --filter @harbor/contracts build && node scripts/build-bootstrap.mjs",
+    "release:bootstrap": "pnpm build:bootstrap && tar -czf dist-release/harbor-bootstrap.tar.gz -C dist-release/bootstrap index.html boot.js && node scripts/bootstrap-sums.mjs --update",
+    "verify:bootstrap": "node scripts/bootstrap-sums.mjs",
+    "build:gateway": "pnpm --filter @harbor/hub... build",
+    "release:gateway": "pnpm build:gateway && node scripts/pack-release.mjs --target hub --gateway --smoke",
     "build:hub": "pnpm --filter @harbor/hub... --filter @harbor/frontend... build",
-    "build:full": "pnpm --filter @harbor/hub... --filter @harbor/server... --filter @harbor/cli... --filter @harbor/frontend... build",
+    "build:full": "pnpm --filter @harbor/hub... --filter @harbor/server... --filter @harbor/cli... --filter @harbor/frontend... build && node scripts/build-workbench.mjs",
     "pack:hub": "node scripts/pack-release.mjs --target hub",
     "pack:full": "node scripts/pack-release.mjs --target full",
     "pack:all": "node scripts/pack-release.mjs --target all",
@@ -79,6 +84,7 @@
     "react-dom": "^19.3.1",
     "typescript": "^5.8.0",
     "vitest": "^3.1.0",
+    "werift": "0.29.4",
     "ws": "^8.23.2"
   }
 }

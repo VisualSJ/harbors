@@ -33,3 +33,4 @@
 | [ADR-0021](./ADR-0021-personal-workbench.md) | 个人工作台的设备信任与原厂 Agent 配置 | Accepted | 2026-12-21 |
 | [ADR-0022](./ADR-0022-local-ipc.md) | 本机 Unix Socket 的信任边界与网络凭据分离 | Proposed（已实现，补录待评审） | 2026-12-24 |
 | [ADR-0023](./ADR-0023-agent-plugin-packaging-and-hot-update.md) | Agent 插件 `.harbor-agent` 单文件打包与免重启在线/本地热更机制 | Accepted | 2026-12-25 |
+| [ADR-0024](./ADR-0024-host-workbench.md) | 分离官方中继、可信引导与主机工作台 | Proposed | 2026-12-28 |

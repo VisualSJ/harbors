@@ -631,7 +631,8 @@ export async function startWsTransport(
   const formattedHost = actualHost.includes(':') ? `[${actualHost}]` : actualHost
   const wsUrl = `ws://${formattedHost}:${actualPort}/ws`
 
-  wss.on('connection', ws => bindWsConnection(ws, options))
+  wss.on('connection', (ws, req) => bindWsConnection(ws, options, undefined,
+    requireLoopbackHost && loopback(req.socket.remoteAddress ?? '')))
 
   return ok({
     host: actualHost,
@@ -659,7 +660,8 @@ export function bindWsConnection(
   device?: {
     readonly id: string
     authorized(): boolean
-  }
+  },
+  localAdminSource = false
 ): void {
   const { token } = options
   const authTimeoutMs = options.authTimeoutMs ?? 10_000
@@ -899,6 +901,7 @@ export function bindWsConnection(
       const conn: WsTransportConnection = {
         id: `ws_${randomUUID()}`,
         transport: 'ws',
+        localAdminSource: localAdminSource && !device && !parsedHello.data.managedAgent && !parsedHello.data.managedSessionId,
         clientKind: device ? 'remote' : parsedHello.data.clientKind,
         deviceId: device?.id,
         ...(device

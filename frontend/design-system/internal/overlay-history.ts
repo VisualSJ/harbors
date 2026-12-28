@@ -13,7 +13,7 @@ const overlayStack: OverlayEntry[] = []
 
 function currentUrl(): string {
   if (typeof window === 'undefined') return '/'
-  return window.location.pathname + window.location.search + window.location.hash
+  return window.location.protocol === 'about:' ? window.location.href : window.location.pathname + window.location.search + window.location.hash
 }
 
 function topOverlayIdInHistory(): string | undefined {

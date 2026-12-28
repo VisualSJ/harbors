@@ -313,7 +313,7 @@ export function useTextDraft(id: string | null, visible: boolean, options?: UseT
       }
     }
     pending.set(dKey, save)
-    if (value && !immediate) {
+    if (value && !immediate && !(typeof window !== 'undefined' && window.__harborSession)) {
       timers.set(dKey, setTimeout(save, 300))
     } else {
       save()

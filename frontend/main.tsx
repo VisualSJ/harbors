@@ -137,13 +137,15 @@ if (viewport) {
 
 const container = document.getElementById('root')
 if (container) {
+  const Gate = window.__harborSession ? ({ children }: { children: React.ReactNode }) => children : LanGate
+  if (window.__harborSession) void sharedProtocolClient.connect()
   createRoot(container).render(
     <StrictMode>
-      <LanGate onReset={resetClientStores}>
+      <Gate onReset={resetClientStores}>
         <AgentInstallerContext.Provider value={AgentManagementDialog}>
           <AppShell plugins={plugins} />
         </AgentInstallerContext.Provider>
-      </LanGate>
+      </Gate>
     </StrictMode>
   )
 }
