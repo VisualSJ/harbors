@@ -13,7 +13,8 @@ import { terminalPlugin } from '../../../../frontend/feature-terminal/index.js'
 import {
   availableSettings,
   resolveSettingsLocation,
-  settingsGroups
+  settingsGroups,
+  settingsLinks
 } from '../../../../frontend/feature-settings/internal/navigation.js'
 
 const local = { remote: false }
@@ -77,10 +78,7 @@ it('keeps settingsPlugin 100% pure (zero business sections) while each domain pl
   ])
   expect(agentPlugin.settings).toEqual([])
   expect(connectionPlugin.settings[0]?.target).toBe('host')
-  expect(connectionPlugin.settings[0]?.navigation?.tabs?.map((item) => item.tab)).toEqual([
-    'nodes',
-    'access'
-  ])
+  expect(settingsLinks(connectionPlugin.settings[0]!)).toEqual([{ label: 'prefs.devices' }])
   expect(resolveSettingsLocation({ section: 'autostart' }, connectionPlugin.settings)).toEqual({
     section: 'autostart'
   })

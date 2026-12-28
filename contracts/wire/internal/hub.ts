@@ -296,6 +296,9 @@ export interface HubStatus {
   readonly allowLan: boolean
   readonly accessEnabled?: Readonly<Record<'node' | 'device', boolean>>
   readonly inviteHosts?: Readonly<Partial<Record<'node' | 'device', string>>>
+  /** Missing on older hosts. Null denotes the legacy wildcard listener. */
+  readonly lanBindHosts?: readonly string[] | null
+  readonly lanCandidates?: readonly { readonly name: string; readonly address: string }[]
   readonly lanInterfaces?: readonly { readonly name: string; readonly address: string }[]
   readonly lanLinkState?: HubLinkState
   readonly lanLastError?: string
@@ -344,6 +347,7 @@ const optionalHubSecret = z
 export const HubManageParamsSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('setAccess'),
+    preserveLan: z.boolean().optional(),
     kind: z.enum(['node', 'device']),
     enabled: z.boolean()
   }).strict(),
@@ -355,6 +359,7 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('setLan'),
+      hosts: z.array(z.string().trim().min(1).max(64)).min(1).max(128).optional(),
       enabled: z.boolean(),
       host: z.string().trim().min(1).max(256).optional()
     })

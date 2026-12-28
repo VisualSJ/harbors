@@ -99,6 +99,7 @@ interface StoredNodesState {
   enabled: boolean
   allowLan?: boolean
   accessEnabled?: Record<'node' | 'device', boolean>
+  lanBindHosts?: string[]
   inviteHosts?: Partial<Record<'node' | 'device', string>>
   allowOfficial?: boolean
   directEnabled?: boolean
@@ -583,7 +584,7 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function inviteInterfaces() {
-    return listLanInterfaces().filter(i => !embeddedLanHub || embeddedLanBindHost === '0.0.0.0' || i.address === embeddedLanBindHost)
+    return listLanInterfaces().filter(i => !embeddedLanHub || embeddedLanBindHost === '0.0.0.0' || i.address === embeddedLanBindHost || state.lanBindHosts?.includes(i.address))
   }
 
   function invalidateLanInvites(kind: 'node' | 'device') {
@@ -1476,6 +1477,9 @@ export function createNodes(options: CreateNodesOptions) {
       if (requested && !inviteInterfaces().some(i => i.address === requested)) {
         return err(createHarborError('INVALID_ARGUMENT', '所选 IP 已不可用，请重新选择'))
       }
+      if (!requested && state.lanBindHosts && !inviteInterfaces().some(i => i.address === embeddedLanBindHost)) {
+        return err(createHarborError('INVALID_ARGUMENT', '所选 IP 已不可用，请重新选择'))
+      }
       const chosenHost = requested ?? (embeddedLanBindHost !== '0.0.0.0'
         ? embeddedLanBindHost : listLanHosts()[0] ?? '127.0.0.1')
       if (kind === 'device' && autoLanInvite) {
@@ -1624,7 +1628,7 @@ export function createNodes(options: CreateNodesOptions) {
     })
   }
 
-  async function startEmbeddedLanHub(preferredHost?: string): Promise<void> {
+  async function startEmbeddedLanHub(): Promise<void> {
     if (embeddedLanHub) return
     ensureIdentity()
     lanLinkState = 'starting'
@@ -1636,11 +1640,15 @@ export function createNodes(options: CreateNodesOptions) {
         upstreamSecrets: { ...secrets.upstreamSecrets }
       }
     }
-    const bindHost = isLanLoopback
-      ? '127.0.0.1'
-      : preferredHost && listLanHosts().includes(preferredHost)
-        ? preferredHost
-        : '0.0.0.0'
+    const selected = state.lanBindHosts
+    const candidates = listLanHosts()
+    if (selected && (!selected.length || selected.some(host => !candidates.includes(host)))) {
+      lanLinkState = 'config_invalid'
+      lanLastError = '所选局域网地址已不可用，请重新选择'
+      throw new Error(lanLastError)
+    }
+    const bindHost = isLanLoopback ? '127.0.0.1' : selected?.[0] ?? '0.0.0.0'
+    const additionalHosts = isLanLoopback ? [] : selected?.slice(1)
     const staticDir = resolveProductionFrontendDist(options.frontendDistDir)
     const desiredPort = isLanLoopback ? (state.port || 0) : (state.port || 8787)
     const tlsCertPath = options.lanTlsCertPath ?? process.env.HARBOR_LAN_TLS_CERT
@@ -1659,7 +1667,7 @@ export function createNodes(options: CreateNodesOptions) {
     let hub: HubServerHandle
     try {
       hub = await createHubServer({
-        host: bindHost,
+        host: bindHost, additionalHosts,
         port: desiredPort,
         secret: secrets.lanSecret,
         staticDir,
@@ -1674,7 +1682,7 @@ export function createNodes(options: CreateNodesOptions) {
       }
       try {
         hub = await createHubServer({
-          host: bindHost,
+          host: bindHost, additionalHosts,
           port: 0,
           secret: secrets.lanSecret,
           staticDir,
@@ -1830,11 +1838,11 @@ export function createNodes(options: CreateNodesOptions) {
 
   function ensureSweepTimer(): void {
     if (sweepTimer) return
-    let interfaces = JSON.stringify(inviteInterfaces())
+    let interfaces = JSON.stringify(listLanInterfaces())
     sweepTimer = setInterval(() => {
       if (closed) return
       const available = inviteInterfaces()
-      const next = JSON.stringify(available)
+      const next = JSON.stringify(listLanInterfaces())
       if (next !== interfaces) {
         interfaces = next
         for (const kind of ['node', 'device'] as const) {
@@ -2034,7 +2042,7 @@ export function createNodes(options: CreateNodesOptions) {
     const lanWsScheme = embeddedLanTlsActive ? 'wss' : 'ws'
     const lanUrls =
       embeddedLanHub && lanPort
-        ? (embeddedLanBindHost !== '0.0.0.0' ? [embeddedLanBindHost] : lanHosts).map(
+        ? (embeddedLanBindHost !== '0.0.0.0' ? inviteInterfaces().map(i => i.address) : lanHosts).map(
             (h) => `${lanScheme}://${h}:${lanPort}`
           )
         : []
@@ -2058,7 +2066,7 @@ export function createNodes(options: CreateNodesOptions) {
 
     const effectiveLanLinkState: HubLinkState = embeddedLanHub
       ? (connectors.get('lan')?.getLinkState() ?? lanLinkState)
-      : lanLinkState === 'failed' || lanLinkState === 'starting' || lanLinkState === 'unknown'
+      : lanLinkState === 'failed' || lanLinkState === 'starting' || lanLinkState === 'unknown' || lanLinkState === 'config_invalid'
         ? lanLinkState
         : 'disabled'
 
@@ -2117,6 +2125,8 @@ export function createNodes(options: CreateNodesOptions) {
       allowLan: Boolean(embeddedLanHub),
       accessEnabled: state.accessEnabled ?? { node: state.enabled, device: state.enabled },
       inviteHosts: { ...state.inviteHosts },
+      lanBindHosts: state.lanBindHosts ?? null,
+      lanCandidates: listLanInterfaces().filter(i => lanHosts.includes(i.address)),
       lanInterfaces: inviteInterfaces(),
       lanLinkState: effectiveLanLinkState,
       ...(lanLastError ? { lanLastError } : {}),
@@ -2214,7 +2224,7 @@ export function createNodes(options: CreateNodesOptions) {
             }
             if (enabled) {
               try {
-                if (!embeddedLanHub) {
+                if (!embeddedLanHub && !input.preserveLan) {
                   options.securityAudit?.clearSwitchDisabled('allowLan')
                   await startEmbeddedLanHub()
                 } else saveState()
@@ -2228,7 +2238,7 @@ export function createNodes(options: CreateNodesOptions) {
             } else {
               if (kind === 'device') stopDirect()
               disconnectKind(kind)
-              const stopped = !state.accessEnabled.node && !state.accessEnabled.device && embeddedLanHub
+              const stopped = !input.preserveLan && !state.accessEnabled.node && !state.accessEnabled.device && embeddedLanHub
                 ? await stopEmbeddedLanHub() : undefined
               const saved = stopped ? undefined : trySaveState()
               const failure = stopped?.saveError ?? (saved && !saved.ok ? saved.error : undefined)
@@ -2246,50 +2256,73 @@ export function createNodes(options: CreateNodesOptions) {
         }
         case 'setLan': {
           if (changingAccess) return err(createHarborError('CONFLICT', '接入设置正在更新，请稍后重试'))
-          if (input.enabled) {
-            if (input.host && !listLanHosts().includes(input.host)) {
-              return err(createHarborError('INVALID_ARGUMENT', '请选择有效的本机局域网地址'))
-            }
-            const auditRes = await recordManagedAudit({
-              actionClass: 'privilege_increase',
-              category: 'hub',
-              action: 'hub.setLan.enable',
-              outcome: 'allowed',
-              subject: 'local:admin',
-              target: 'switch:allowLan',
-              meta: { host: input.host ?? 'auto' }
-            })
-            if (auditRes && !auditRes.ok) {
-              return err(
-                createHarborError(
-                  'UNAVAILABLE',
-                  `安全审计写入失败，已拒绝开启局域网访问：${auditRes.error ?? 'audit write failed'}`
+          changingAccess = true
+          try {
+            if (input.enabled) {
+              const hosts = input.hosts ?? (input.host ? [input.host] : state.lanBindHosts)
+              const candidates = listLanHosts()
+              if ((input.host && input.hosts) || hosts?.some(host => !candidates.includes(host))) {
+                return err(createHarborError('INVALID_ARGUMENT', '请选择有效的本机局域网地址'))
+              }
+              const auditRes = await recordManagedAudit({
+                actionClass: 'privilege_increase',
+                category: 'hub',
+                action: 'hub.setLan.enable',
+                outcome: 'allowed',
+                subject: 'local:admin',
+                target: 'switch:allowLan',
+                meta: { host: hosts?.join(',') ?? 'auto' }
+              })
+              if (auditRes && !auditRes.ok) {
+                return err(
+                  createHarborError(
+                    'UNAVAILABLE',
+                    `安全审计写入失败，已拒绝开启局域网访问：${auditRes.error ?? 'audit write failed'}`
+                  )
+                )
+              }
+              const next = hosts && [...new Set(hosts)]
+              if (input.hosts && !state.accessEnabled) {
+                state.accessEnabled = { node: state.enabled, device: state.enabled }
+              }
+              if (next && JSON.stringify(next) !== JSON.stringify(state.lanBindHosts)) {
+                // Persist the reduced scope while stopped. Never fall back to a wildcard on error.
+                const stopped = await stopEmbeddedLanHub()
+                if (stopped.saveError) throw new Error(stopped.saveError)
+                state.lanBindHosts = next
+                saveState()
+                if (!stillAuthorized()) throw new Error('Device authorization revoked')
+              }
+              options.securityAudit?.clearSwitchDisabled('allowLan')
+              try {
+                await startEmbeddedLanHub()
+              } catch (error) {
+                if (embeddedLanHub) await stopEmbeddedLanHub()
+                emitHubChanged()
+                throw error
+              }
+              return ok(buildHubStatus())
+            } else {
+              const stopped = await stopEmbeddedLanHub()
+              const auditRes = await recordManagedAudit({
+                actionClass: 'privilege_reduction',
+                category: 'hub',
+                action: 'hub.setLan.disable',
+                outcome: stopped.saveError ? 'degraded' : 'allowed',
+                subject: 'local:admin',
+                target: 'switch:allowLan',
+                ...(stopped.saveError ? { reason: `state save failed: ${stopped.saveError}` } : {})
+              })
+              return ok(
+                withAuditDegraded(
+                  buildHubStatus(),
+                  auditRes,
+                  stopped.saveError ? `state persistence failed: ${stopped.saveError}` : undefined
                 )
               )
             }
-            options.securityAudit?.clearSwitchDisabled('allowLan')
-            if (!embeddedLanHub) {
-              await startEmbeddedLanHub(input.host)
-            }
-            return ok(buildHubStatus())
-          } else {
-            const stopped = await stopEmbeddedLanHub()
-            const auditRes = await recordManagedAudit({
-              actionClass: 'privilege_reduction',
-              category: 'hub',
-              action: 'hub.setLan.disable',
-              outcome: stopped.saveError ? 'degraded' : 'allowed',
-              subject: 'local:admin',
-              target: 'switch:allowLan',
-              ...(stopped.saveError ? { reason: `state save failed: ${stopped.saveError}` } : {})
-            })
-            return ok(
-              withAuditDegraded(
-                buildHubStatus(),
-                auditRes,
-                stopped.saveError ? `state persistence failed: ${stopped.saveError}` : undefined
-              )
-            )
+          } finally {
+            changingAccess = false
           }
         }
         case 'setDirect': {
@@ -2925,36 +2958,43 @@ export function createNodes(options: CreateNodesOptions) {
     if (changingAccess && (p.action === 'enable' || p.action === 'disable')) {
       throw new Error('接入设置正在更新，请稍后重试')
     }
-    if (p.action === 'enable') {
-      const auditRes = await recordManagedAudit({
-        actionClass: 'privilege_increase',
-        category: 'node',
-        action: 'node.enable',
-        outcome: 'allowed',
-        subject: 'local:admin',
-        target: 'switch:allowLan'
-      })
-      if (auditRes && !auditRes.ok) {
-        throw new Error(`安全审计写入失败，已拒绝开启远程接入：${auditRes.error ?? 'audit write failed'}`)
-      }
-      options.securityAudit?.clearSwitchDisabled('allowLan')
-      await startEmbeddedLanHub()
-      startEnabledUpstreams()
-      return buildNodeStatus()
-    }
+    if (p.action === 'enable' || p.action === 'disable') {
+      changingAccess = true
+      try {
+        if (p.action === 'enable') {
+          const auditRes = await recordManagedAudit({
+            actionClass: 'privilege_increase',
+            category: 'node',
+            action: 'node.enable',
+            outcome: 'allowed',
+            subject: 'local:admin',
+            target: 'switch:allowLan'
+          })
+          if (auditRes && !auditRes.ok) {
+            throw new Error(`安全审计写入失败，已拒绝开启远程接入：${auditRes.error ?? 'audit write failed'}`)
+          }
+          options.securityAudit?.clearSwitchDisabled('allowLan')
+          await startEmbeddedLanHub()
+          startEnabledUpstreams()
+          return buildNodeStatus()
+        }
 
-    if (p.action === 'disable') {
-      const stopped = await stopEmbeddedLanHub()
-      await recordManagedAudit({
-        actionClass: 'privilege_reduction',
-        category: 'node',
-        action: 'node.disable',
-        outcome: stopped.saveError ? 'degraded' : 'allowed',
-        subject: 'local:admin',
-        target: 'switch:allowLan',
-        ...(stopped.saveError ? { reason: `state save failed: ${stopped.saveError}` } : {})
-      })
-      return buildNodeStatus()
+        if (p.action === 'disable') {
+          const stopped = await stopEmbeddedLanHub()
+          await recordManagedAudit({
+            actionClass: 'privilege_reduction',
+            category: 'node',
+            action: 'node.disable',
+            outcome: stopped.saveError ? 'degraded' : 'allowed',
+            subject: 'local:admin',
+            target: 'switch:allowLan',
+            ...(stopped.saveError ? { reason: `state save failed: ${stopped.saveError}` } : {})
+          })
+          return buildNodeStatus()
+        }
+      } finally {
+        changingAccess = false
+      }
     }
 
     if (p.action === 'discover') {
@@ -3246,6 +3286,8 @@ export function createNodes(options: CreateNodesOptions) {
           typeof saved.enabled !== 'boolean' ||
           (saved.accessEnabled !== undefined &&
             (typeof saved.accessEnabled?.node !== 'boolean' || typeof saved.accessEnabled?.device !== 'boolean')) ||
+          (saved.lanBindHosts !== undefined && (!Array.isArray(saved.lanBindHosts) || !saved.lanBindHosts.length ||
+            saved.lanBindHosts.some(host => typeof host !== 'string' || !host || host === '0.0.0.0'))) ||
           (saved.inviteHosts !== undefined && (!saved.inviteHosts || typeof saved.inviteHosts !== 'object' ||
             Object.values(saved.inviteHosts).some(host => typeof host !== 'string'))) ||
           !saved.peers.every((p) => {

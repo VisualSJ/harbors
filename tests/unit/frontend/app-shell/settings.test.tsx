@@ -29,7 +29,7 @@ it('routes saved Bot locations to the editor on the original Bot home', () => {
   expect(botHomeLink({ section: 'appearance' })).toBeUndefined()
 })
 
-it('splits Devices & Connections into two tabs (nodes, access) and resolves autostart/phone/nodes/devices aliases on desktop and mobile', async () => {
+it('keeps legacy host views reachable and resolves autostart/phone/nodes/devices aliases on desktop and mobile', async () => {
   const mobileCtx = { remote: true }
   const desktopCtx = { remote: false }
   const sections = [...workbenchPlugin.settings, ...connectionPlugin.settings]

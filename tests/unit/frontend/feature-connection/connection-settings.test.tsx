@@ -877,3 +877,40 @@ it('requires local consent to enable direct access, allows turning it off and sc
     act(() => root.unmount())
   }
 })
+
+it('flattens the selected LAN IPs and relays, with separate node and browser tickets', async () => {
+  const { InviteDialog } = await import('../../../../frontend/feature-connection/internal/InviteDialog.js')
+  const { root } = mountContainer()
+  const now = Date.now()
+  const addresses = ['192.168.1.10', '192.168.2.10', '100.64.0.12'].map(address => ({name: 'en', address}))
+  const hub = makeHubStatus(now, {
+    lanCandidates: addresses, lanInterfaces: [addresses[0]!, addresses[2]!],
+    lanBindHosts: [addresses[0]!.address, addresses[2]!.address],
+    accessEnabled: { node: true, device: true }
+  })
+  const manage = vi.spyOn(connectionService, 'hubManage').mockImplementation(async input => {
+    if (input.action !== 'createInvite') throw Error('expected invitation')
+    return ok({ ...hub, invite: {
+      inviteId: 'pair', hubId: input.hubId!, hubName: 'LAN', kind: input.kind,
+      url: 'http://' + input.host + '/#pair=' + input.kind,
+      expiresAtMs: now + INVITE_TTL_MS, serverTimeMs: now
+    } })
+  })
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
+  try {
+    for (const kind of ['node', 'device'] as const) {
+      await act(async () => root.render(<InviteDialog key={kind} target="target" hub={hub} kind={kind} close={() => {}}/>))
+      await settle()
+      const selector = document.querySelector('.hb-connection-invite v-select')!
+      const values = (selector as unknown as {options: {value: string}[]}).options.map(option => option.value)
+      expect(values).toEqual(['lan:192.168.1.10', 'lan:100.64.0.12', 'official', 'hub:hub_nas'])
+      expect(document.querySelector('.hb-connection-invite code')?.textContent).toContain('192.168.1.10')
+      act(() => { selector.dispatchEvent(new CustomEvent('change', {detail:{value:values[1]}})) })
+      await settle()
+      expect(manage).toHaveBeenLastCalledWith({action:'createInvite',kind,host:'100.64.0.12',hubId:'lan'},'target')
+      expect(document.querySelector('.hb-connection-invite code')?.textContent).toContain('100.64.0.12/#pair=' + kind)
+    }
+  } finally {
+    act(() => root.unmount())
+  }
+})

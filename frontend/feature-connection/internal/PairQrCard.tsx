@@ -3,6 +3,7 @@ import { Badge, Banner, CopyButton, useT } from '../../design-system/index.js'
 import { formatInviteCountdown, useInviteCountdown, useRefreshAndCopy } from './invite-countdown.js'
 
 export function PairQrCard({
+  node,
   url,
   expiresAtMs,
   serverTimeMs,
@@ -11,6 +12,7 @@ export function PairQrCard({
   busy,
   onRefresh
 }: {
+  readonly node?: boolean
   readonly url: string
   readonly expiresAtMs?: number
   readonly serverTimeMs?: number
@@ -91,7 +93,7 @@ export function PairQrCard({
             {t('hub.inviteExpiredHint')}
           </p>
         ) : (
-          <p>{t(qr === null ? 'lan.manual' : 'lan.scan')}</p>
+          <p>{t(node ? 'hub.nodeCopy' : qr === null ? 'lan.manual' : 'lan.scan')}</p>
         )}
         {warning && (
           <Banner variant="warning" data-testid="invite-pair-web-warning">
