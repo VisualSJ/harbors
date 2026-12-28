@@ -53,3 +53,9 @@ it('rejects task permission flags before sending a command', async () => {
   expect((await task('run-now', mode)).exitCode).toBe(2)
   expect(call).not.toHaveBeenCalled()
 })
+
+it('passes a single LAN bind address to the daemon', async () => {
+  const host = '192.0.2.10'
+  await runHubCommand({ subcommand: 'lan', flags: { host }, json: true, positionals: ['on'] })
+  expect(call).toHaveBeenCalledWith('hub.manage', { action: 'setLan', enabled: true, host })
+})
