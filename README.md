@@ -28,10 +28,10 @@ Harbors brings your agents, terminals, and machines into a single **local-first 
 
 | What you get | Traditional multi-terminal setup | Harbors |
 | :--- | :--- | :--- |
-| **Native agent experience** | Rigid wrapper workflows or scattered raw terminals | **Zero prompt injection** in project sessions. Switch each agent's native permission modes (`Plan` / `Request Review` / `Accept Edits` / `Auto` / `Turbo`) from the composer bar, with `/` & `$` skill completion, `@` file references, and CLI shortcuts. |
+| **Native agent experience** | Rigid wrapper workflows or scattered raw terminals | Ordinary project chats use repository instructions. Switch each agent's native permission modes (`Plan` / `Request Review` / `Accept Edits` / `Auto` / `Turbo`) from the composer bar, with `/` & `$` skill completion, `@` file references, and CLI shortcuts. |
 | **Persistent sessions & terminals** | Closing a window or disconnecting interrupts your view | Headless background daemon (`node:sqlite` + `@xterm/headless`) keeps agent sessions and POSIX PTY terminals alive across browser reloads and daemon restarts. |
 | **Reusable Bots & Worker delegation** | Copy-pasting preferences and rules into every new chat | **Persistent Bots** maintain transparent `SOUL.md` / `MEMORY.md` files and can dispatch isolated project **Workers** or delegate 1-hop tasks to another Bot. |
-| **Multi-host & mobile parity** | Separate machines are siloed; mobile views are read-only | Pair multiple developer machines over mutual TLS 1.3. Authorized phone browsers get **100% feature parity** with desktop, including terminal helper keys (`Esc`, `Tab`, `Ctrl+C`, arrows). |
+| **Multi-host and mobile access** | Separate machines are hard to manage from a phone | Pair your own devices. Desktop and mobile support equivalent actions through the same access path. The [official isolated workspace](./docs/security/permission-matrix.md) limits host management. |
 | **Optional Kanban extension** | Heavyweight task trackers tightly coupled to chats | Built-in personal Kanban (`todo` / `in_progress` / `done` / `cancelled`) is completely decoupled — optionally assign a Bot to start a clean chat when dependencies finish, or disable the plugin entirely. |
 
 ---
@@ -91,14 +91,14 @@ pnpm start
 ```mermaid
 flowchart LR
     User["Developer (Desktop Web / CLI / Mobile LAN)"] --> Chat["Native Agent Session / Persistent Bot"]
-    Chat -->|"Zero-injection coding & terminal"| Proj["Project / Git Worktree"]
+    Chat -->|"Project chats and terminals"| Proj["Project / Git Worktree"]
     Chat -->|"Local Worker / 1-hop Bot delegation"| Worker["Worker Session / Remote Bot"]
     Worker --> Proj
     Worker -->|"Persistent Outbox result"| Chat
     User -. "Optional decoupled plugin" .-> Kanban["Task Kanban (List / Board / Tree)"]
 ```
 
-- **Zero-injection project sessions**: Harbors never injects hidden system prompts into your project coding sessions — repository instructions (`CLAUDE.md`, `AGENTS.md`, etc.) and native agent approval cards behave identically to running the official CLI directly.
+- **Project context**. Ordinary project chats use repository instructions without Bot memory. Side questions include the selected text and recent conversation context. Bot and Task can be enabled independently. Bot owns Worker delegation.
 - **Daemon lifecycle control**:
   - `harbor daemon status` — inspect running daemon & socket health
   - `harbor daemon restart` — hot-restart daemon while preserving active sessions and terminals
@@ -123,16 +123,16 @@ All commands support `--json`, `--home <path>`, `-h` / `--help`, and `-v` / `--v
 
 ## Architecture
 
-Harbors enforces a strict **8-layer unidirectional DAG** across workspace packages using TypeScript Project References (`tsc -b`) and `dependency-cruiser`:
+Harbors enforces a strict **five-level (eight-package) unidirectional DAG** across workspace packages using TypeScript Project References (`tsc -b`) and `dependency-cruiser`:
 
 ```text
 harbors/
-├── contracts/       L0   @harbor/contracts      Zero-dependency schemas, events, ports, 11-capability authz & wire codecs (Zod)
+├── contracts/       L0   @harbor/contracts      Zero-dependency schemas, events, ports, identity contracts & wire codecs (Zod)
 ├── pty/             L1-A @harbor/pty            Headless POSIX PTY engine, VT snapshot (@xterm/headless) & flow control
 ├── agent-adapters/  L1-B @harbor/agent-adapters Adapters for Claude Code, Codex, Antigravity, ACP & .harbor-agent plugins
-├── hub/             L1-C @harbor/hub            Stateless E2EE relay & built-in static host (optional --no-web blind relay)
+├── hub/             L1-C @harbor/hub            E2EE gateway with deployment-specific web hosting
 ├── core/            L2   @harbor/core           Domain services: SQLite storage, workspace, session, worker, bot & isolated task
-├── server/          L3   @harbor/server         Composition root & daemon: E2EE v2, 11-cap authz, audit logs, optional LAN TLS & RPC
+├── server/          L3   @harbor/server         Composition root & daemon: E2EE v2, authorization, audit logs, optional LAN TLS & RPC
 ├── cli/             L4-A @harbor/cli            `harbor` CLI client (connects to server over Unix domain socket)
 ├── frontend/        L4-B @harbor/frontend       React 19 + Vite 6 + xterm.js workbench (standalone trusted origin or local WB)
 ├── tests/                Unit, E2E, security (SEC-01..SEC-12), and real-CLI integration suites (Vitest)
@@ -141,9 +141,9 @@ harbors/
 
 ### Security Architecture Highlights
 
-- **Default Zero-Egress & Single-Service Hub**: Daemon runs loopback-only by default (`allowLan = false`, `allowOfficial = false`). Standalone `harbor-hub` serves the bundled `frontend/dist` alongside the E2EE WebSocket relay by default (single-service, zero 404; browsers trust the Hub for initial static asset delivery while business data remains E2EE; local/LAN direct connections involve zero third parties). Pass `--no-web` (or `HARBOR_HUB_NO_WEB=1`) to run a pure WebSocket blind relay for split deployments or future standalone signed clients.
+- **Access paths**. LAN and official relay access are off by default. A self-hosted Hub may serve the UI. The official gateway forwards encrypted traffic. A trusted bootstrap page authenticates the browser and verifies the isolated workspace supplied by the target host. See [deployment modes](./docs/architecture/system-overview.md).
 - **Application-Layer E2EE v2 & Optional LAN TLS**: Remote browsers and paired hosts authenticate via Ed25519 identity keys, `#pair` zero-knowledge invites, bidirectional 6-digit SAS verification, and X25519 + HKDF-SHA256 + AES-256-GCM transcript-bound encryption. Embedded LAN Hub supports optional fail-closed local TLS (`0o600`, no symlinks, no silent HTTP fallback).
-- **11 Least-Privilege Capabilities & Audit Logging**: Remote devices are scoped by 11 explicit atomic capabilities plus decoupled `taskRead`/`syncTasks`, with tamper-evident JSONL security audit logging (`data/logs/security-audit.jsonl`, `0o600`, symlink-rejected, rotated 10MB×5/90 days).
+- **Device trust**. Pair only devices you control. A paired full workspace can run commands and manage the host. Managed agents have separate restrictions. Task ledger sharing is opt-in. See [access limits](./docs/security/permission-matrix.md).
 - **Release & Plugin Integrity**: Production builds inject SHA-384 Subresource Integrity (SRI) into `frontend/dist/index.html`, accompanied by Ed25519-signed `release-manifest.json` verification, SHA-256 integrity checks against `agents-index.json` for unsigned online `.harbor-agent` packages, and strict `0o700`/`0o600` symlink-free filesystem & caller-identity boundaries for Agent adapters.
 
 ### Development & Quality Gates
@@ -152,7 +152,7 @@ harbors/
 pnpm check                 # Full quality gate: check:docs -> build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security
 pnpm build                 # Build backend, CLI, and frontend bundle (with build-time SRI)
 pnpm check:docs            # Check documentation links, indexes, and record status
-pnpm check:arch            # Verify 8-layer unidirectional module & plugin boundaries
+pnpm check:arch            # Verify five-level (eight-package) unidirectional module & plugin boundaries
 pnpm check:compat          # Verify package version alignment, compat chain & V1 fixtures
 pnpm check:frontend-async  # Verify frontend async closure & session navigation invariants
 pnpm test:zero-egress      # Run static bundle scan + 3-layer zero-egress verification (SEC-01)

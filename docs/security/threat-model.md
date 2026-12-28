@@ -6,7 +6,7 @@
 
 ## 1. 八大安全领域设计原则
 
-Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DAG 物理边界（`.dependency-cruiser.cjs`）：
+Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 个包的五层单向 DAG 物理边界（`.dependency-cruiser.cjs`）：
 
 | 编号 | 安全领域 | 核心设计原则 |
 | :--- | :--- | :--- |
@@ -42,7 +42,9 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
   - 端到端加密保护通道内容。浏览器还依赖前端分发源可信，明文 HTTP 页面存在被替换风险，需明确提示。
   - 关闭 LAN 入口时以 `WS_CLOSE_CODES.LAN_STOPPED`（`4004`）关闭该入口的连接，其他路径保留，撤销设备时以 `WS_CLOSE_CODES.REVOKED`（`4003`）立即断开。
 
-### 模式 C：公网单服务托管 Hub（默认）与可选 `--no-web` 纯转发拆分演进（Standalone Web + Blind Relay）
+### 模式 C：普通自建 Hub 与独立前端
+
+以下单服务说明仅适用于普通自建入口。官方部署由网关转发密文，可信引导页验证身份和主机工作台资源，并隔离业务页面。见[引导页边界](direct-privacy.md)和[入口能力表](permission-matrix.md#入口能力表)。
 
 - **拓扑（默认单服务）**：`浏览器` ↔ `公网/自托管 harbor-hub（默认同时托管内置 frontend/dist 与 WSS E2EE 盲转发，HTTPS 保护传输）` ↔ `一台或多台主机 Daemon（出站 WSS）`。
 - **拓扑（可选拆分演进）**：`独立托管前端（scripts/serve-standalone-frontend.mjs 或静态 HTTPS 源，meta[name="harbor-mode"]="standalone-relay"）` ↔ `harbor-hub --no-web / HARBOR_HUB_NO_WEB=1（纯转发，非 /healthz 返回 404）` ↔ `一台或多台主机 Daemon（出站 WSS）`。

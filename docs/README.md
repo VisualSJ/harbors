@@ -16,7 +16,7 @@ Harbors 在本机和已连接的主机上管理项目、终端、Bot 与原生 A
 
 ## 使用与运维（`guides/usage/`）
 
-- 日常操作从[任务看板](guides/usage/tasks.md)或 [Bot 长期记忆与专题笔记](guides/usage/bot-memory.md)开始。维护本机历史数据见[离线精简旧任务](guides/usage/compact-tasks.md)。
+- 首次对话见[安装和使用 Agent](guides/usage/agents.md)。日常操作从[任务看板](guides/usage/tasks.md)或 [Bot 长期记忆与专题笔记](guides/usage/bot-memory.md)开始。维护本机历史数据见[离线精简旧任务](guides/usage/compact-tasks.md)。
 - 发布宿主或独立更新 Agent 插件，按[发版规范](../RELEASING.md)操作。插件包约束见[动态 Agent 插件系统](guides/contributing/agent-plugin-system.md)。
 
 ## 工程、架构与验证

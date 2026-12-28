@@ -117,7 +117,7 @@ harbor task pause b9c1
 harbor task resume b9c1
 harbor task unschedule b9c1
 
-# 可选：管理当前系统用户登录时自动在后台启动守护进程（也可从任一可信工作台管理目标主机）
+# 可选：管理当前系统用户登录时自动在后台启动守护进程（也可从具备管理能力的工作台管理目标主机）
 harbor daemon autostart status
 harbor daemon autostart enable
 harbor daemon autostart disable
@@ -133,4 +133,4 @@ harbor task unmerge --batch <batchId> [--keep-local-edits] [--dry-run]
 harbor task unmerge --from-node <nodeIdOrPrefix> [--keep-local-edits] [--dry-run]
 ```
 
-> **多主机与本机插件开关**：纯远程计算节点默认无需同步个人任务账本（甚至可通过 `pnpm run plugin disable task` 停用任务插件，仍可被主控台任务卡跨机绑定会话与指派 Bot）；主控台也可独立停用或启用个人任务看板。
+> **多主机与本机插件开关**：纯远程计算节点默认无需同步个人任务账本（甚至可在目标主机的功能模块设置中 停用任务插件，仍可被主控台任务卡跨机绑定会话与指派 Bot）；主控台也可独立停用或启用个人任务看板。

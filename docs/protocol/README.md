@@ -1,5 +1,7 @@
 # 通信与控制协议
 
+协议兼容范围见 [ADR-0020](../adr/ADR-0020-two-package-protocol-compatibility.md)。官方网关与可信引导页的部署边界见[系统概览](../architecture/system-overview.md)及[发布流程](../../RELEASING.md)。
+
 [知识库](../README.md) → 协议
 
 从调用入口选择契约页。变更时同时核对[契约定义](../../contracts/)、发送与接收两端、失败响应和兼容样本。

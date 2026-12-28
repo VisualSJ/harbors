@@ -148,7 +148,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 通过 `hub.status` 和 `hub.manage` 管理目标主机的接入路径。配对、短码和设备身份见[节点协议](nodes.md)，可信设备的管理范围见[操作边界](../security/permission-matrix.md)。E2EE v2 的握手记录绑定 `initiatorKind`、`channelId`、`inviteId` 和 `canonicalHubKey`。双方独立派生短码，`e2ee.state` 不传输明文短码。
 
-支持分类型接入的主机在 `hub.status` 返回 `accessEnabled`、`inviteHosts`（按 `node` 和 `device` 分组）及 `lanInterfaces`（网卡名称和 IPv4 地址）。`hub.manage` 的 `setAccess { kind, enabled }` 控制该类型在所有 Hub 上的接入与重连，关闭时清理该类型的连接、未决申请和邀请，保留已配对记录。`setInviteHost { kind, host }` 仅改变本机邀请地址，传 `null` 恢复自动选择。地址变化使对应类型的旧本机邀请失效。原有 `setLan` 仍管理共用监听服务。
+支持分类型接入的主机在 `hub.status` 返回 `accessEnabled`、`inviteHosts`（按 `node` 和 `device` 分组）及 `lanCandidates`（候选地址）、`lanBindHosts`（保存范围，null 表示旧版通配）和 `lanInterfaces`（当前邀请地址）。`hub.manage` 的 `setAccess { kind, enabled }` 控制该类型在所有 Hub 上的接入与重连，关闭时清理该类型的连接、未决申请和邀请，保留已配对记录。`setInviteHost { kind, host }` 仅改变本机邀请地址，传 `null` 恢复自动选择。地址变化使对应类型的旧本机邀请失效。`setLan` 可用 `hosts` 指定多个地址。独立切换接入时用 `setAccess` 的 `preserveLan: true` 保留监听设置。见[节点协议](nodes.md)。
 
 重连先取 `session.list` 和 `pendingApprovalCount`，按可见会话与 `afterSeq` 补齐记录。只恢复读取与订阅，写入结果未知时先核实。`terminal.attach` 返回当前连接的 `control` 状态，远端默认只读。用 `terminal.control { sessionId, action: 'take' | 'release' }` 接管或释放输入。`4003` 表示撤销或拒绝，`4004` 表示入口关闭。清理相应通道的状态，不重连已停用的入口。
 

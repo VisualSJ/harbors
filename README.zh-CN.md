@@ -6,7 +6,7 @@
 
 **本地优先的多机、多 Agent 协作与持久终端工作台**
 
-在同一工作台中统一调度隔离 Git Worktree、持久无头终端以及 **Claude Code**、**Codex**、**Antigravity**、**ACP** 等 Coding Agent，支持多机加密互联、手机浏览器全功能对等操作与可插拔任务看板。
+在同一工作台中统一调度隔离 Git Worktree、持久无头终端以及 **Claude Code**、**Codex**、**Antigravity**、**ACP** 等 Coding Agent，支持多机加密互联、手机浏览器访问与可独立启停的 Bot 和任务看板。
 
 [![CI](https://github.com/itharbors/harbors/actions/workflows/ci.yml/badge.svg)](https://github.com/itharbors/harbors/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
@@ -61,7 +61,7 @@ pnpm start
 ### 30 秒上手
 
 1. **添加项目或创建隔离 Worktree**：在工作台侧栏添加本地仓库，或运行 `harbor ws create my-feature --repo /path/to/repo`。
-2. 宿主不预装 Agent 插件。首次聊天前，在「Agents → ＋」为目标主机安装插件。升级前请先安装现有 Bot 和会话依赖的插件。
+2. 宿主不预装 Agent 插件。首次聊天前，在「Agents → ＋」为目标主机[安装插件并检查 CLI](./docs/guides/usage/agents.md)。升级前请先安装现有 Bot 和会话依赖的插件。
 
    **启动原生 Agent 会话或持久终端**：
    - 在项目下点击「新建对话」免弹窗直接开聊（首条消息懒启动，或点击「接续本机 CLI 会话」无缝续聊已有外部历史对话）；
@@ -88,11 +88,11 @@ Harbors 将多 Agent 会话、持久终端与多台开发机收敛为一个干�
 
 | 维度 | 传统多终端 Agent 方式 | Harbors 工作台 |
 | :--- | :--- | :--- |
-| **原生对话体验** | 被包装层强加审批流或散落纯文本终端 | **项目会话 100% 零提示词注入**；底栏直接切换各引擎原厂权限档位（`Plan` / `Request Review` / `Accept Edits` / `Auto` / `Turbo`），支持 `/`·`$` 技能补全、`@` 文件引用与原厂快捷键 |
+| **原生对话体验** | 被包装层强加审批流或散落纯文本终端 | 普通项目对话沿用仓库规则，不附加 Bot 记忆。旁路问答会携带选区与近期对话摘要；底栏直接切换各引擎原厂权限档位（`Plan` / `Request Review` / `Accept Edits` / `Auto` / `Turbo`），支持 `/`·`$` 技能补全、`@` 文件引用与原厂快捷键 |
 | **长期记忆与角色** | 每次新开会话重复贴个人偏好与跨仓约定 | **持久 Bot** 维护透明的 `SOUL.md` / `MEMORY.md` 与 `memory/*.md` 并同步 CLI 规则文件；项目规范完全归代码仓与原厂机制 |
 | **多 Agent 编排协同** | 在同一目录混跑多个 CLI，或跨机脚本失联 | **同主机项目 Worker + 同机/跨机一跳 Bot 委派**：异步持久化 Outbox 自动回报结果，内置一跳防环护栏 |
-| **多主机与跨端全对等** | 多台开发机各自孤立，移动端只能看不能操作 | TLS 1.3 双向证书将多台电脑汇聚到同一工作台；**已授权手机浏览器与桌面端业务功能 100% 对等**（配软键盘适配与终端快捷辅助键条） |
-| **可插拔任务看板扩展** | 待办系统与会话强绑定，不用也无法剥离 | **任务看板**完全解耦为可选扩展：既可做纯个人三栏看板，也可可选指派 Bot 自动开纯净对话并只读镜像进度，随时可通过 `pnpm run plugin disable task` 停用 |
+| **多主机与跨端使用** | 多台开发机各自孤立 | 同一入口下手机和电脑提供等效操作。官方隔离工作台的管理范围见[入口能力表](./docs/security/permission-matrix.md#入口能力表) |
+| **可选业务插件** | 按主机选择需要的功能 | Bot 和 Task 独立启停。Bot 管理 Worker 委派，Task 可独立用作个人看板。项目、Agent 对话和终端始终保留 |
 
 ---
 
@@ -101,7 +101,7 @@ Harbors 将多 Agent 会话、持久终端与多台开发机收敛为一个干�
 ```mermaid
 flowchart LR
     User["开发者 (桌面工作台 / CLI / 局域网手机)"] --> Chat["原生 Agent 会话 / 持久 Bot 对话"]
-    Chat -->|"零注入直接编码或终端操作"| Proj["项目 / Git Worktree (纯粹代码空间 + 原生代码仓规则)"]
+    Chat -->|"项目对话或终端操作"| Proj["项目 / Git Worktree (纯粹代码空间 + 原生代码仓规则)"]
     Chat -->|"同机项目 Worker / 1 跳 Bot 委派"| Worker["子会话 (同机项目 Worker / 同机或远端目标 Bot)"]
     Worker --> Proj
     Worker -->|"持久化 Outbox 结果通知"| Chat
@@ -193,24 +193,24 @@ harbor daemon stop [--preserve | --all]
 
 ## 代码与架构
 
-Harbors 使用 `pnpm` Workspace、TypeScript Project References（`tsc -b`）与 `dependency-cruiser` 静态门禁强制执行 **8 层单向 DAG 依赖边界**：
+Harbors 使用 `pnpm` Workspace、TypeScript Project References（`tsc -b`）与 `dependency-cruiser` 静态门禁强制执行 **8 个包、五层单向 DAG 依赖边界**：
 
 ```text
 harbors/
-├── contracts/       L0   @harbor/contracts      零依赖契约层：primitives、events、ports、11 项最小权限授权契约与 wire 编解码
+├── contracts/       L0   @harbor/contracts      零依赖契约层：primitives、events、ports、身份与授权契约与 wire 编解码
 ├── pty/             L1-A @harbor/pty            无头 PTY 引擎：process-spawn、vt-emulator、flow-control、foreground-probe、session-runtime
 ├── agent-adapters/  L1-B @harbor/agent-adapters 多 Agent 适配：antigravity/codex/claude/acp/generic-pty、显式信任门禁 plugin-loader
-├── hub/             L1-C @harbor/hub            无状态 E2EE 中继网关（默认托管内置前端单服务运行，支持 --no-web 纯转发拆分模式）
+├── hub/             L1-C @harbor/hub            E2EE 中继网关，按部署方式提供网页服务
 ├── core/            L2   @harbor/core           核心领域服务：storage (SQLite)、event-bus、workspace、session、agent-supervisor、worker、bot 及隔离的 task
-├── server/          L3   @harbor/server         唯一组合根与后台守护进程：E2EE v2、11 项授权裁决、安全审计日志、可选 LAN TLS 与 RPC
+├── server/          L3   @harbor/server         唯一组合根与后台守护进程：E2EE v2、身份与授权校验、安全审计日志、可选 LAN TLS 与 RPC
 ├── cli/             L4-A @harbor/cli            harbor CLI 客户端（运行时经 Unix Socket 连接 server）
 ├── frontend/        L4-B @harbor/frontend       React + Vite + xterm.js 工作台前端（独立可信前端或本机工作台）
 ├── tests/                单元测试、端到端、安全门禁（SEC-01~SEC-12）与真实 CLI 集成测试套件
 └── docs/                 系统架构、协议规范、威胁模型、产品与交互设计、ADR 与开发指南
 ```
 
-> 除 `server/` 作为唯一组合根可汇聚下层模块外，其余各层严禁跨层越权或静态互引；详见 [8 层模块边界规范](./docs/architecture/module-boundaries.md)。
-> 安全设计默认采用 **零外连、单服务 Hub（默认托管内置网页且业务数据全程 E2EE；浏览器访问 Hub 网页即信任该 Hub 首次静态分发，本机/局域网直连零第三方；保留 `--no-web` / `HARBOR_HUB_NO_WEB=1` 纯转发 + 独立签名客户端作为未来演进路径）、应用层 E2EE v2、可选 fail-closed LAN TLS、11 项最小权限模型、结构化安全审计日志（`security-audit.jsonl`）、构建期 SRI + Ed25519 签名清单、插件防降级/吊销与适配器 `trusted-plugins.json` 显式信任门禁**。
+> 除 `server/` 作为唯一组合根可汇聚下层模块外，其余各层严禁跨层越权或静态互引；详见 [8 个包、五层模块边界规范](./docs/architecture/module-boundaries.md)。
+> 只配对自己掌控的设备。完整工作台可执行命令并管理主机。受管 Agent 单独受限，任务账本共享独立开启。局域网与官方中继默认关闭。普通自建 Hub 可托管网页。官方网关转发密文，可信引导页认证并校验主机提供的隔离工作台。详见[系统概览](./docs/architecture/system-overview.md)和[设备信任](./docs/security/permission-matrix.md)。
 
 ### 本地开发与质量门禁
 
@@ -218,7 +218,7 @@ harbors/
 pnpm check                 # 一键运行完整质量门禁（check:docs -> build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security）
 pnpm build                 # 全量构建后端、CLI 与前端（自动注入 SHA-384 SRI）
 pnpm check:docs            # 检查文档链接、索引与记录状态
-pnpm check:arch            # dependency-cruiser 8 层单向 DAG 边界检查
+pnpm check:arch            # dependency-cruiser 8 个包、五层单向 DAG 边界检查
 pnpm check:compat          # 版本号对齐、兼容链连续性与 V1 冻结样本检查
 pnpm check:frontend-async  # 前端异步闭包与会话导航约束静态检查
 pnpm test:zero-egress      # 静态产物扫描 + 三层零外连自动化门禁 (SEC-01)
