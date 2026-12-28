@@ -98,7 +98,7 @@ flowchart LR
     User -. "Optional decoupled plugin" .-> Kanban["Task Kanban (List / Board / Tree)"]
 ```
 
-- **Project context**. Ordinary project chats use repository instructions without Bot memory. Side questions include the selected text and recent conversation context. Bot and Task can be enabled independently. Bot owns Worker delegation.
+- **Project context**. Ordinary project chats use repository instructions without Bot memory. Side questions include the selected text and recent conversation context. Bot and Task can be enabled independently. Bot owns Worker delegation. Disabling a plugin preserves its data. Active dispatches or unresolved reports can block shutdown. Re-enable Bot to refresh its catalog and resume report reconciliation.
 - **Daemon lifecycle control**:
   - `harbor daemon status` — inspect running daemon & socket health
   - `harbor daemon restart` — hot-restart daemon while preserving active sessions and terminals

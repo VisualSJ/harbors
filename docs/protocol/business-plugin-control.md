@@ -63,12 +63,15 @@
 - [业务插件组合器](../../server/bootstrap/internal/business-plugins.ts) 将 `task` 与 `bot` 作为源码与生命周期分别隔离的业务能力装配。自动开聊取决于执行主机的能力。
   - `task` 提供 `task.manage` 能力，维护本机个人漫游任务账本、HLC 增量合并及个人定时/循环待办 `scheduler` 作业；即使停用 `bot`，个人任务创建、流转、备注、归档、跨主力机账本同步与回滚以及循环生成个人待办仍完整可用。
   - `bot` 提供 `bot.execute` 能力并独占 Worker 结果通知 `reports` 作业；即使远端纯计算服务器停用了 `task` 插件，其 Bot 对话、同机项目 Worker、一跳 Bot 委派与持久终端仍完整可用，且依然支持被主控台上的任务卡跨机绑定为活书签或通过确定性 `reservedSessionId` 跨机指派启动普通原生对话。
+- 每次启用 Task 都有独立的同步周期。停用时取消待发同步，旧请求返回后不得写账本、更新时钟偏差、继续分页或向其他节点传播。重新启用后从当前版本向量重新同步。
+- 工作台依据本机插件状态清空或重新加载本机 Bot 目录，丢弃旧连接和停用前的迟到结果。远端候选按各自的工作台连接和目录筛选，实际启动仍由目标主机校验。
 - Worker 回报按父会话、`dispatchId` 和 `seq` 独立核对去重，与 `task` 插件状态无关。
 
 ---
 
 | 运行条件 | 验收结果 |
 | --- | --- |
+| 本机两项均停用 | 重启后可打开项目、使用已安装且就绪的 Agent、操作终端 |
 | 本机仅启用 task | 编辑、账本同步和循环生成继续，本机 Bot 自动开聊等待 |
 | 本机仅启用 bot | Worker 回报和普通委派可用，任务管理不可用 |
 | 来源启用 task，目标仅启用 bot，未共享账本 | 来源预留会话号委派，目标无需任务执行器，响应丢失只查状态 |
@@ -76,5 +79,6 @@
 
 ## 5. 验证基线
 
+- [同步竞态](../../tests/unit/server/bootstrap/task-sync.test.ts)、[工作台目录恢复](../../tests/unit/frontend/app-shell/seamless-reconnect.test.tsx)和[双关重启](../../tests/e2e/session-lifecycle.test.ts)分别覆盖旧响应失效、跨主机指派候选与内置会话可用性。
 - **存储与进程切换**：[business-selection.test.ts](../../tests/e2e/business-selection.test.ts) 覆盖原子改名前后中断与目录同步失败；[business-plugins.test.ts](../../tests/unit/server/bootstrap/business-plugins.test.ts) 的验收范围应包括旧查询兼容、错误版本、过期写、额外字段、未经认证的管理请求拒绝、四种启停组合独立作业热切换与重建运行时、损坏文件及重新启用后的状态恢复。
 - **独立编排与迟到去重**：[standalone-worker.test.ts](../../tests/unit/server/bootstrap/standalone-worker.test.ts) 验证无任务服务安装时 Worker 恢复与回报仍只投递一次且重启不重发。
