@@ -329,13 +329,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       return batch.push(bytes)
     }
     function transmit(rawFrame: Uint8Array): boolean {
-      if (session.closed) return false
-      const live = deps.devices.authorizePublicKey(publicKey)
-      if (!isLiveTrustedDevice(live, deviceId)) {
-        session.conn.trusted = false
-        session.destroy(true, 4003, 'Device trust expired or revoked')
-        return false
-      }
+      // Recheck the grant generation even for queued events falling back to WSS.
+      if (conn.recheckAuthorization()) return false
       if (!fitsRelayFrame(rawFrame.length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes, binary)) return false
       if (session.direct) {
         const sent = session.direct.send(e2ee.sealBytes(rawFrame))
@@ -361,6 +356,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
         if (deps.securityAudit?.isDeviceRevoked(deviceId)) {
           session.conn.trusted = false
+          session.destroy(true, 4003, 'Device authorization revoked')
           return createHarborError('UNAUTHORIZED', 'Device authorization revoked')
         }
         const live = deps.devices.authorizePublicKey(publicKey)
@@ -457,7 +453,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         },
         maintain: () => hubId === 'official' && conn.capabilities.includes(CONTINUITY),
         lost: () => {},
-        end: () => session.destroy(false),
+        end: code => session.destroy(false, code),
         safeNetwork: singleIceNetwork,
         fullIce: () => negotiation.effectiveCapabilities.includes(DIRECT_FULL) && conn.capabilities.includes(DIRECT_FULL),
         roam: () => negotiation.effectiveCapabilities.includes(DIRECT_ROAM) && conn.capabilities.includes(DIRECT_ROAM),

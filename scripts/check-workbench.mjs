@@ -149,6 +149,16 @@ experiment: try {
     ])
     const full = join(stage, 'harbors-v' + release)
     if (corrupt) writeFileSync(join(full, 'frontend/dist/workbench/app.js'), 'throw Error("unverified")')
+    // This experiment exercises continuity of an existing channel only.
+    // Do not publish mDNS records or contact a STUN service on the test network.
+    if (continuity) {
+      const hostPeer = join(full, 'server/dist/nodes/internal/direct-host.js')
+      const source = readFileSync(hostPeer, 'utf8')
+      const factory = 'events => createHostPeer(events);'
+      assert.ok(source.includes(factory))
+      writeFileSync(hostPeer, source.replace(factory,
+        'events => { if (events.fullIce) throw Error("Unexpected STUN"); return createHostPeer({...events,localName:undefined}) };'))
+    }
     const connector = full + '/server/dist/nodes/internal/hub-connector.js'
     const original = readFileSync(connector, 'utf8')
     assert.ok(original.includes('new WebSocket(options.url,'))
@@ -234,7 +244,16 @@ experiment: try {
           RTCPeerConnection.prototype.createDataChannel = function (...args) {
             const channel = open.apply(this, args)
             window.rtc = channel
+            channel.receivedPong = false
+            channel.sentPong = false
+            const send = channel.send
+            channel.send = function (data) {
+              const result = send.call(this, data)
+              if (data.byteLength === 45 && data[4] === 2) this.sentPong = true
+              return result
+            }
             channel.addEventListener('message', (e) => {
+              if (e.data.byteLength === 45 && new Uint8Array(e.data)[4] === 130) channel.receivedPong = true
               window.directBytes += e.data.byteLength
               if (!keep && window.directBytes > 65536 && !window.cut) {
                 window.cut = true
@@ -565,10 +584,23 @@ experiment: try {
   async function verifyContinuity() {
     await page.bringToFront()
     const child = page.frames()[1]
+    await page.setViewportSize({ width: 1280, height: 850 })
+    await child.locator('[data-settings-entry]:visible').first().click()
+    await child.getByText(/^(Devices & connections|设备与连接)$/).first().click()
+    const badge = child.locator('.hb-network-title .hb-current-connection')
+    const expectPath = async direct => {
+      const label = direct ? /P2P direct|P2P 直连/ : /Official relay|官方中继/
+      await until(async () => label.test(await badge.innerText()))
+      assert.equal(page.frames()[1], child)
+    }
+    await expectPath(false)
     const enable = async () => {
       await a.call({ action: 'setDirect', enabled: true })
       await until(() => page.evaluate(() => window.rtc?.readyState === 'open'))
       await until(() => page.routeReplies > 0)
+      await expectPath(true)
+      await until(() => page.evaluate(() => window.rtc.sentPong && window.rtc.receivedPong))
+      console.log('Both RTC pongs observed')
       await delay(500)
     }
     const read = () => child.evaluate(() => window.checkRead())
@@ -580,6 +612,7 @@ experiment: try {
       if (disable) {
         await a.call({ action: 'setDirect', enabled: false })
         await until(() => page.evaluate(() => window.rtc.readyState === 'closed'))
+        await expectPath(false)
         await read()
         page.routeReplies = 0
         await enable()
@@ -638,7 +671,8 @@ experiment: try {
       await delay(3000)
       await read()
     }
-    console.log('Gateway stopped, attachment reads verified for ms', Date.now() - started)
+    await expectPath(true)
+    console.log('Gateway stopped, P2P badge and attachment reads verified for ms', Date.now() - started)
     hub = await createHubServer({ publicMode: true, host: '127.0.0.1', port, staticDir: null })
     for (let i = 0; !page.routeReplies && i < 100; i++) await delay(1000)
     assert.ok(page.routeReplies)
@@ -649,6 +683,7 @@ experiment: try {
     await page.evaluate(() => window.rtc.close())
     await until(() => page.evaluate(() => window.rtc.readyState === 'closed'))
     await read()
+    await expectPath(false)
     const rows = await child.evaluate(() => window.checkCall('task.list', {}))
     assert.deepEqual(rows.filter(row => row.title === 'continuity-once').map(row => row.id), [id])
     assert.equal(a.identityProbe.fixtureHellos, 4)

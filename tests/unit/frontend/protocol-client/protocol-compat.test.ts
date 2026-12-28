@@ -299,6 +299,7 @@ describe('frontend protocol-client compat & buildId behavior', () => {
         event: { type: 'message.delta', turnId: 't', messageId: 'm', role: 'assistant', delta: 'x' }
       }))
       const chunks: Uint8Array[] = []
+      let approvedAtMs = 1000
       let hostConn: BrowserVirtualConnection | undefined
       let browserWsRef: BridgeHubWs | undefined
 
@@ -317,6 +318,7 @@ describe('frontend protocol-client compat & buildId behavior', () => {
           allowedDeviceIds: () => [],
           approvePublicKey: () => { throw new Error('unused') },
           authorizePublicKey: (publicKey) => ({
+            approvedAtMs,
             deviceId: nodeIdFromPublicKey(publicKey),
             publicKey,
             name: 'Browser',
@@ -505,6 +507,12 @@ describe('frontend protocol-client compat & buildId behavior', () => {
           await vi.waitFor(() => expect(events.slice(1)).toEqual([
             ...history.slice(0, 5).map(payload => ({ kind: 'agent', payload })), end
           ]))
+          // Same device after a fresh approval. Pending events still belong to the old session.
+          const before = events.length
+          approvedAtMs++
+          hostConn?.sendEvent({ kind: 'hub', payload: { type: 'hub.changed' } })
+          await vi.waitFor(() => expect(hostConn?.trusted).toBe(false))
+          expect(events).toHaveLength(before)
         }
         return {
           connected,

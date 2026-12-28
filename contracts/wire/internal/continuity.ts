@@ -21,13 +21,20 @@ export function continuity(host: boolean, token: string, deps: {
   const key = utf8ToBytes(CONTINUITY + ':' + token)
   let tick = 0
   let pong = 0
+  let sentAt = 0
+  let confirmedAt = 0
   let route = 0
   let probeId = 0
   let accepted = 0
   let remote = 0
   let detached = false
   let stopped = false
-  const healthy = () => !stopped && pong > 0 && tick - pong < 3
+  // A suspended browser may miss every timer tick. An old pong cannot
+  // establish liveness on wake, even if no more ticks have run.
+  const healthy = () => {
+    const age = Date.now() - confirmedAt
+    return !stopped && pong > 0 && tick - pong < 3 && age >= 0 && age < 12000
+  }
   // Zero sequence distinguishes controls from DataChannel fragments.
   function sign(kind: number, id: number) {
     const data = new Uint8Array(45)
@@ -44,13 +51,14 @@ export function continuity(host: boolean, token: string, deps: {
     return healthy()
   }
   function probe() {
-    if (!host && tick) deps.relay(sign(3, ++probeId))
+    if (!stopped && !host && tick) deps.relay(sign(3, ++probeId))
   }
   function pulse() {
     if (stopped) return
     if (!deps.allowed()) return deps.end(4003)
     if (tick - pong >= 3) return deps.failed()
     try {
+      sentAt = Date.now()
       deps.rtc(sign(1, ++tick))
       probe()
       if (!host && !detached && tick - route > 3) {
@@ -81,8 +89,9 @@ export function continuity(host: boolean, token: string, deps: {
         }
       } else if (kind === 1 && view.getUint32(9) <= deps.received()) {
         deps.rtc(sign(2, id))
-      } else if (kind === 2 && id === tick && view.getUint32(9) <= deps.received()) {
+      } else if (kind === 2 && id === tick && id > pong && view.getUint32(9) <= deps.received()) {
         pong = id
+        confirmedAt = sentAt
       } else if (kind === 5) deps.end(id)
     },
     close(code: number) {

@@ -38,6 +38,7 @@ export function standbyRelay(session: {
     if (!hooks.current() || standby || retryTimer || waitForWake) return
     retryTimer = setTimeout(() => {
       retryTimer = undefined
+      if (!hooks.current()) return
       if (!hooks.healthy()) return hooks.fail()
       if (!foreground()) {
         waitForWake = onWake(() => {
@@ -87,7 +88,9 @@ export function standbyRelay(session: {
               || !hooks.healthy()) return failed()
           clearTimeout(retryTimer)
           standby = undefined
-          retryTimer = setTimeout(hooks.timeout, 10000)
+          retryTimer = setTimeout(() => {
+            if (hooks.current()) hooks.timeout()
+          }, 10000)
           hooks.adopt(candidate)
         } catch { failed() }
       }

@@ -150,6 +150,8 @@ pnpm build:full
 pnpm release:gateway
 pnpm release:bootstrap
 pnpm verify:bootstrap
+node scripts/check-direct.mjs
+node scripts/check-direct.mjs --legacy-host
 node scripts/check-workbench.mjs --continuity
 node scripts/check-workbench.mjs --continuity-disable
 node scripts/check-workbench.mjs --continuity-expiry
@@ -159,12 +161,13 @@ node scripts/check-workbench.mjs --direct
 
 | 故障 | 验收点 |
 | --- | --- |
+| 标准客户端与模拟旧主机 | 检查 E2EE 和 RPC hello 协商结果一致。支持续接的两端以独立控制帧确认备用路由。模拟旧主机不声明续接能力，仍可直连和回退，新增路由探测请求和应答均为零。 |
 | 浏览器 WSS、主机注册分别中断，浏览器收包黑洞 | 同一子页继续读附件，出现新的备用路由应答 |
-| 停止本地网关至少 90 秒 | 创建一条任务，观察原子页收到任务变更事件，反复读取并比对附件正文，超过浏览器原 85 秒心跳阈值 |
-| 同端口全新网关 | 备用恢复且 RTC 仍有业务流量，切断 RTC 后附件相同、任务只有一条、服务端业务 HELLO 未增加 |
+| 停止本地网关至少 90 秒 | 创建一条任务，观察原工作台收到变更事件，反复读取并比对附件正文。超过浏览器原 85 秒心跳阈值后，「当前连接」仍为 P2P 直连 |
+| 同端口全新网关 | 备用恢复且 RTC 仍有业务流量，切断 RTC 后同一工作台显示官方中继，附件相同、任务只有一条、服务端业务 HELLO 未增加 |
 | 双断后恢复 | 连续唤醒最多五次后暂停，网关恢复后一次手动操作重新建立业务连接 |
 | 关闭与到期 | disable 先关闭加速后读取附件，再重新开启并在无网关时关闭官方接入。expiry 在临时主机的授权检查入口注入已过期的记录，观察空闲通道终止，不代表等待真实授权自然到期。 |
 | 无网关撤权 | 子页销毁且引导提示核对授权 |
 | 受控单测 | standby.test.ts 覆盖慢签名、取消、错误协商、后台恢复和超时。direct.test.ts 验证反射、旧应答、错会话、序号缺口、丢 ACK、超时、授权失效及清理 |
 
-浏览器和主机都用临时身份。实验把 WSS 请求导向本地回环，主机使用临时解包副本，WebRTC 使用本机可用候选。必须观察到真实数据通道，不满足环境条件时实验失败。浏览器收包黑洞由驱动丢包模拟。此实验不覆盖生产网络、跨 NAT、移动设备或后台长期冻结。
+浏览器和主机都用临时身份。实验把 WSS 请求导向本地回环，主机使用临时解包副本，WebRTC 使用本机可用候选。三项连续性实验在解包副本中禁用主机 mDNS 应答器，拒绝外部 STUN。必须观察到真实数据通道和双向探活，不满足环境条件时实验失败。浏览器收包黑洞由驱动丢包模拟。此实验不覆盖生产网络、跨 NAT、移动设备或后台长期冻结。

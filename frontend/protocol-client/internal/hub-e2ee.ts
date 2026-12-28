@@ -1752,6 +1752,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       timeout: () => { if (!detach()) finish(1006) },
       adopt(candidate) {
         ws = session.ws = candidate
+        missedPongs = 0
         bindRelay(candidate)
         startHeartbeat()
         direct?.probe()
