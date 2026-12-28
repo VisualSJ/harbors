@@ -952,3 +952,31 @@ it('keeps a remote Bot selectable with local Bot disabled and fences stale lists
     act(() => root.unmount())
   }
 })
+
+it('restores a Bot route when its directory arrives after the core sessions', async () => {
+  const { emitSnapshot } = setupShellFixture()
+  window.history.replaceState(null, '', '#/bot/' + LOCAL_BOT.botId)
+  const call = vi.mocked(sharedProtocolClient.call)
+  const base = call.getMockImplementation()!
+  let finish!: () => void
+  const directory = new Promise<void>(resolve => { finish = resolve })
+  call.mockImplementation(async (method, params) => {
+    if (method === RPC_METHOD.BOT_LIST) await directory
+    return base(method, params)
+  })
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  try {
+    await act(async () => root.render(<AppShell plugins={[botPlugin]} />))
+    await act(async () => emitSnapshot({
+      state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 }
+    }))
+    expect(useBotsStore.getState().loadingBots).toBe(true)
+    expect(window.location.hash).toBe('#/bot/' + LOCAL_BOT.botId)
+    await act(async () => finish())
+    expect(useBotsStore.getState().activeBotId).toBe(LOCAL_BOT.botId)
+  } finally {
+    act(() => root.unmount())
+    window.history.replaceState(null, '', '/')
+  }
+})

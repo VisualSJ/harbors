@@ -328,6 +328,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
   const hostModulesSeqRef = useRef(0)
 
+  const [modulesResolved, setModulesResolved] = useState(false)
   const botAvailable = useRef(hostModules.bot)
   const applyModules = useCallback((modules: HostBusinessModules) => {
     if (botAvailable.current !== modules.bot) {
@@ -336,6 +337,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       else useBotsStore.getState().reset()
     }
     setHostModules(modules)
+    setModulesResolved(true)
   }, [])
   const refreshLocalHostModules = useCallback(async () => {
     if (sharedProtocolClient.getConnectionSnapshot().state !== 'connected') return
@@ -350,6 +352,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       applyModules(projectHostBusinessModules(res.value))
     } else if (window.__harborSession) {
       applyModules({ task: false, bot: false })
+    } else {
+      setModulesResolved(true)
     }
   }, [applyModules])
 
@@ -376,6 +380,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const catalog = useAgentsStore((s) => s.catalog)
 
+  const loadingBots = useBotsStore((s) => s.loadingBots)
   const localBots = useBotsStore((s) => s.bots)
   const bots = useMemo(()=>[...localBots,...network.bots],[localBots,network.bots])
   const activeBotId = useBotsStore((s) => s.activeBotId)
@@ -446,6 +451,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         useWorkspacesStore.getState().reset()
         useBotsStore.getState().reset()
         hostModulesSeqRef.current += 1
+        setModulesResolved(false)
         botAvailable.current = !window.__harborSession
         setHostModules(window.__harborSession ? { task: false, bot: false } : DEFAULT_HOST_BUSINESS_MODULES)
         setDaemonIdentity('')
@@ -763,14 +769,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     hosts.add(resourceHost(navigation.scope?.replace(/^(bot|project):/, '')))
     hosts.add(resourceHost(navigation.settings?.target))
     hosts.delete('')
-    return { navigation, hosts }
+    const route = parseRouteHash(window.location.hash)
+    const needsBot = route?.kind === 'bot' || (!route && navigation.scope?.startsWith('bot:'))
+    const needsModules = needsBot || (route?.kind === 'plugin' ? route.pluginId : navigation.page) === 'harbor.tasks'
+    return { navigation, hosts, needsBot, needsModules }
   }, [layoutKey, connectionKey])
   // Layout restoration prunes unknown resources. Wait for the saved peers' first catalog,
   // including publication of their sessions into the combined session store.
-  const waiting = restored !== connectionKey &&
+  const waitingForPeers =
     !nodes.error && saved && [...saved.hosts].some(host => !nodes.status ||
       (network.hosts.some(h => h.id === host) && (!network.items[host] ||
         network.items[host]?.catalog?.sessions.some(s => !sessionsById.has(s.sessionId)))))
+  // Restore Bot navigation only after its directory settles. Project startup
+  // must remain independent of slow or unavailable optional plugins.
+  const waiting = restored !== connectionKey && (waitingForPeers ||
+    (saved?.needsModules && !modulesResolved) || (saved?.needsBot && loadingBots))
   const pageExplorer = activePage?.feature?.kind === 'sessions' ? activePage.feature : undefined
   const activeScopeLabel = settingsOpen ? t('settings.title') : activePage
     ? t(pageExplorer?.label ?? activePage.label)
