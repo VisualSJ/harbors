@@ -68,6 +68,7 @@ function pair(
   mdns = false,
   roam = false,
   options: {
+    onPathChange?: () => void
     fullIce?: boolean
     safeNetwork?: () => boolean
     maxBytes?: number
@@ -109,6 +110,7 @@ function pair(
       createDirectPath({
         channel,
         host: i === 0,
+        onPathChange: i === 0 ? options.onPathChange : undefined,
         mdns: () => mdns,
         roam: () => roam,
         fullIce: () => !!options.fullIce,
@@ -131,13 +133,13 @@ function pair(
   )
   const host = paths[0]!,
     client = paths[1]!
-  async function connect() {
+  async function connect(isLan?: () => boolean) {
     host.start()
     await vi.advanceTimersByTimeAsync(1)
     expect(receive(1, relay.shift()!)).toBe(true)
     await vi.advanceTimersByTimeAsync(1)
     expect(receive(0, relay.shift()!)).toBe(true)
-    for (const e of events) e.open({ send: (b) => chunks.push(b), buffered: () => 0 })
+    for (const e of events) e.open({ isLan, send: (b) => chunks.push(b), buffered: () => 0 })
     expect(host.active && client.active).toBe(true)
   }
   return {
@@ -734,4 +736,21 @@ it('only tolerates a bounded initial lead and rejects gaps once direct delivery 
     x.host.stop(false)
     expect(vi.getTimerCount()).toBe(0)
   }
+})
+
+it('reports only an accepted channel and restores the relay after the ACK timeout', async () => {
+  vi.useFakeTimers()
+  const routes: Array<string | undefined> = []
+  const x = pair(false, false, { onPathChange: () => routes.push(x.host.transport) })
+  expect(x.host.transport).toBeUndefined()
+  await x.connect(() => true)
+  expect(routes).toEqual(['p2p-lan'])
+  x.send(7)
+  await vi.advanceTimersByTimeAsync(1801)
+  expect(routes).toEqual(['p2p-lan', undefined])
+  expect(x.host.active).toBe(false)
+  expect(x.relay).toHaveLength(1)
+  const y = pair()
+  await y.connect()
+  expect(y.client.transport).toBe('p2p')
 })

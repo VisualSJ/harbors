@@ -142,5 +142,12 @@ export function listenLocal(sdp: string, name: string, current: () => boolean) {
     close()
     return
   }
-  return { close, candidate: 'a=candidate:5 1 udp 2130706431 ' + name + ' ' + port + ' typ host' }
+  return {
+    close,
+    candidate: 'a=candidate:5 1 udp 2130706431 ' + name + ' ' + port + ' typ host',
+    matchesPair(local: string | null, localPort: number | null, remote: string | null) {
+      return local === address && localPort === port && !!remote && isIPv4(remote) &&
+        (numeric(remote) & mask) === (numeric(address) & mask)
+    }
+  }
 }

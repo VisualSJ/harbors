@@ -1,4 +1,4 @@
-import { Networks } from './ConnectionOverview.js'
+import { CurrentConnection, Networks } from './ConnectionOverview.js'
 import {
   HUB_SECRET_MIN_LENGTH,
   type DaemonAutostartResult,
@@ -799,7 +799,8 @@ export function AccessSettingsTab({
             </div>
         </article>
       )}
-      {unified ? <Networks controller={controller} official={official} custom={custom} website={website}/> :
+      {unified ? <Networks controller={controller} official={official} custom={custom} website={website}
+        current={!host && <CurrentConnection path={status?.connectionPath} />} /> :
         <>
           <div hidden={!showAccess}>{children}</div>
           <Disclosure summary={t('hub.sharedNetwork')} variant="card">

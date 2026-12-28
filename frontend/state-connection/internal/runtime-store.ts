@@ -4,6 +4,7 @@ import type { ConnectionPeerHost, NodeCatalogEntry, NodesController } from './no
 
 export interface ConnectionRuntimeSnapshot {
   readonly conn: ConnectionSnapshot
+  readonly reconnectPaused?: boolean
   readonly remote: boolean
   readonly connectionKey: string
   readonly localName: string
@@ -43,6 +44,7 @@ function getRuntimeSnapshot(): ConnectionRuntimeSnapshot {
 export function publishConnectionRuntime(next: ConnectionRuntimeSnapshot): void {
   if (
     currentSnapshot.conn === next.conn &&
+    currentSnapshot.reconnectPaused === next.reconnectPaused &&
     currentSnapshot.remote === next.remote &&
     currentSnapshot.connectionKey === next.connectionKey &&
     currentSnapshot.localName === next.localName &&

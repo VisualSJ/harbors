@@ -159,6 +159,7 @@ describe('frontend protocol-client compat & buildId behavior', () => {
     const sameRes = await sameClient.connect()
     expect(sameRes.ok).toBe(true)
     expect(sameClient.getConnectionSnapshot().buildMismatch).toBe(true)
+    expect(sameClient.getConnectionSnapshot().endpointKind).toBe('loopback')
     sameClient.disconnect()
 
     // External host + different buildId -> buildMismatch: false!
@@ -167,6 +168,7 @@ describe('frontend protocol-client compat & buildId behavior', () => {
     const extRes = await extClient.connect()
     expect(extRes.ok).toBe(true)
     expect(extClient.getConnectionSnapshot().buildMismatch).toBe(false)
+    expect(extClient.getConnectionSnapshot().endpointKind).toBe('ws')
     extClient.disconnect()
   })
 
@@ -341,6 +343,7 @@ describe('frontend protocol-client compat & buildId behavior', () => {
             return { meta, data: chunks[0] }
           },
           async onRpcRequest(_conn, req) {
+            if (req.method === RPC_METHOD.HUB_STATUS) return { id: req.id, result: { directEnabled: true } }
             if (req.method === RPC_METHOD.AGENT_HISTORY) return { id: req.id, result: { events: history } }
             receivedOnHost.push({ method: req.method, params: req.params })
             if (req.method === 'item.update') {
@@ -476,6 +479,10 @@ describe('frontend protocol-client compat & buildId behavior', () => {
             events
           }
         }
+        expect(client.getConnectionSnapshot().endpointKind).toBeUndefined()
+        expect(await client.call('hub.status', {})).toMatchObject({
+          ok: true, value: { directEnabled: true, connectionPath: 'custom' }
+        })
         const rpcParams =
           config.browserVersion === 2 ? { messageText: 'renamed-value' } : { prompt: 'renamed-value' }
         const rpcRes = await client.call<Record<string, unknown>>('item.update', rpcParams, 2000)

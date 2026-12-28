@@ -86,6 +86,12 @@ it('does not announce, limits replies to the subnet and expires or closes on can
   live = true
   const listener = listenLocal(sdp, alias, () => live)!
   expect(listener.candidate).not.toContain(address)
+  expect(listener.matchesPair(address, 56789, '192.168.42.21')).toBe(true)
+  expect(listener.matchesPair('192.168.42.8', 56789, '192.168.42.21')).toBe(false)
+  expect(listener.matchesPair(address, 12345, '192.168.42.21')).toBe(false)
+  for (const remote of [null, 'hidden.local', '192.168.20.10', '203.0.113.1']) {
+    expect(listener.matchesPair(address, 56789, remote)).toBe(false)
+  }
   expect(socket.setMulticastInterface).toHaveBeenCalledWith(address)
   expect(socket.setMulticastTTL).toHaveBeenCalledWith(1)
   const send = (ip = address) => socket.emit('message', question(), { address: ip, port: 5353 })
