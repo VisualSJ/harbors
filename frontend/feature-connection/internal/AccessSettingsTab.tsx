@@ -1,3 +1,4 @@
+import { Networks } from './ConnectionOverview.js'
 import {
   HUB_SECRET_MIN_LENGTH,
   type DaemonAutostartResult,
@@ -236,6 +237,7 @@ export function DaemonAutostartSection({
 
 export function AccessSettingsTab({
   children,
+  unified = false,
   showAccess = true,
   controller,
   host = '',
@@ -244,6 +246,7 @@ export function AccessSettingsTab({
 }: {
   readonly conn: ConnectionSnapshot
   readonly children?: React.ReactNode
+  readonly unified?: boolean
   readonly showAccess?: boolean
   readonly remote?: boolean
   readonly controller: HubStatusController
@@ -258,6 +261,7 @@ export function AccessSettingsTab({
   const deviceIp = status?.inviteHosts?.device
   const missingIp = Boolean(deviceIp && !status?.lanInterfaces?.some(i => i.address === deviceIp))
   const directSeq = useRef(0)
+  const [editing, setEditing] = useState<string>()
   const [addingHub, setAddingHub] = useState(false)
   const [hubName, setHubName] = useState('')
   const [hubUrl, setHubUrl] = useState('')
@@ -295,6 +299,9 @@ export function AccessSettingsTab({
   }, [pairWebDirty, busy, onStateChange])
 
   const cleanSecret = hubSecret.trim()
+  const original = status?.upstreams.find(u => u.hubId === editing)
+  const privateHub = !!cleanSecret || !!(original && !original.isPublic)
+  const needsSecret = !!(original && !original.isPublic && original.url !== hubUrl.trim() && !cleanSecret)
   const secretTooShort = cleanSecret.length > 0 && cleanSecret.length < HUB_SECRET_MIN_LENGTH
   const pendingCount = onReviewPendingSas ? status?.pending.length ?? 0 : 0
 
@@ -313,14 +320,14 @@ export function AccessSettingsTab({
   }
 
   async function handleAddHub() {
-    if (!hubName.trim() || !hubUrl.trim() || secretTooShort) return
+    if (!hubName.trim() || !hubUrl.trim() || secretTooShort || needsSecret) return
     const targetHost = host
     const ok = await runManage({
-      action: 'addUpstream',
+      ...(editing ? {action:'updateUpstream' as const, hubId:editing} : {action:'addUpstream' as const}),
       name: hubName.trim(),
       url: hubUrl.trim(),
       ...(cleanSecret ? { secret: cleanSecret } : {}),
-      visibility: cleanSecret ? hubVis : 'paired_only'
+      visibility: privateHub ? hubVis : 'paired_only'
     })
     if (!mountedRef.current || hostRef.current !== targetHost) return
     if (ok) {
@@ -328,12 +335,12 @@ export function AccessSettingsTab({
       setHubUrl('')
       setHubSecret('')
       setHubVis('paired_only')
+      setEditing(undefined)
       setAddingHub(false)
     }
   }
 
-  const networkSettings = (
-    <div className="hb-pref-form">
+  const lanCard = (
       <article className="hb-pref-card" data-testid="hub-lan-card">
         <div className="hb-pref-card__header">
           <div className="hb-pref-card__title-group">
@@ -368,6 +375,8 @@ export function AccessSettingsTab({
         )}
 
       </article>
+  )
+  const website = (
       <article className="hb-pref-card" data-testid="hub-pair-web-card">
         <div className="hb-pref-card__header">
           <div className="hb-pref-card__title-group">
@@ -409,6 +418,8 @@ export function AccessSettingsTab({
         </div>
       </article>
 
+  )
+  const official = (
       <article className="hb-pref-card" data-testid="hub-official-card">
         <div className="hb-pref-card__header">
           <div className="hb-pref-card__title-group">
@@ -470,7 +481,7 @@ export function AccessSettingsTab({
           <small className="hb-pref-card__desc">{status.officialLastError}</small>
         )}
 
-        {browserEnabled && status?.allowOfficial && status.officialOnline && (
+        {!unified && browserEnabled && status?.allowOfficial && status.officialOnline && (
           <>
             {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl) ? (
               <PairQrCard
@@ -515,6 +526,8 @@ export function AccessSettingsTab({
         )}
       </article>
 
+  )
+  const custom = (
       <section className="hb-pref-section" data-testid="hub-upstreams-section">
         <div className="hb-pref-card__header">
           <div>
@@ -524,7 +537,14 @@ export function AccessSettingsTab({
           <v-button className={`hb-btn hb-btn--${addingHub ? 'secondary' : 'primary'} hb-btn--sm`}
             size="sm"
             disabled={busy}
-            onClick={() => setAddingHub((v) => !v)}
+            onClick={() => {
+              setEditing(undefined)
+              setHubName('')
+              setHubUrl('')
+              setHubSecret('')
+              setHubVis('paired_only')
+              setAddingHub(v => !v)
+            }}
           >
             <PlusIcon size={14} aria-hidden />
             {t('hub.addHub')}
@@ -563,8 +583,8 @@ export function AccessSettingsTab({
               <Field label={t('hub.visibility')} htmlFor="hb-new-hub-vis">
                 <v-select className="hb-select hb-select--default"
                   id="hb-new-hub-vis"
-                  value={cleanSecret ? hubVis : 'paired_only'}
-                  disabled={!cleanSecret}
+                  value={privateHub ? hubVis : 'paired_only'}
+                  disabled={!privateHub}
                   onchange={({ detail: { value: v } }) => setHubVis(v as HubVisibility)}
                   options={[
                     { value: 'paired_only', label: t('hub.visPaired') },
@@ -573,6 +593,7 @@ export function AccessSettingsTab({
                 />
               </Field>
             </div>
+            {needsSecret && <Banner variant="warning">{t('hub.replaceSecret')}</Banner>}
             {secretTooShort && (
               <p
                 className="hb-pref-validation-error"
@@ -585,7 +606,7 @@ export function AccessSettingsTab({
             <div className="hb-pref-card__actions">
               <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                 size="sm"
-                disabled={busy || !hubName.trim() || !hubUrl.trim() || secretTooShort}
+                disabled={busy || !hubName.trim() || !hubUrl.trim() || secretTooShort || needsSecret}
                 onClick={() => void handleAddHub()}
               >
                 {t('hub.saveHub')}
@@ -597,7 +618,7 @@ export function AccessSettingsTab({
           </div>
         )}
 
-        {browserEnabled && activeInvite && activeInvite.hubId !== 'lan' && activeInvite.hubId !== 'official' && (
+        {!unified && browserEnabled && activeInvite && activeInvite.hubId !== 'lan' && activeInvite.hubId !== 'official' && (
           <PairQrCard
             url={activeInvite.url}
             expiresAtMs={activeInvite.expiresAtMs}
@@ -647,7 +668,16 @@ export function AccessSettingsTab({
                     </Badge>
                   </div>
                   <div className="hb-pref-card__actions">
-                    {browserEnabled && u.online && u.enabled && (
+                    <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={busy || addingHub}
+                      onClick={() => {
+                        setEditing(u.hubId)
+                        setHubName(u.name)
+                        setHubUrl(u.url)
+                        setHubSecret('')
+                        setHubVis(u.visibility)
+                        setAddingHub(true)
+                      }}>{t('hub.edit')}</v-button>
+                    {!unified && browserEnabled && u.online && u.enabled && (
                       <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                         size="sm"
                         disabled={busy}
@@ -705,7 +735,6 @@ export function AccessSettingsTab({
           </ConfirmDialog>
         )}
       </section>
-    </div>
   )
 
   return (
@@ -740,7 +769,7 @@ export function AccessSettingsTab({
         </Banner>
       )}
 
-      {browserEnabled && status?.allowLan && !missingIp && (
+      {!unified && browserEnabled && status?.allowLan && !missingIp && (
         <article className="hb-pref-card" data-testid="browser-pairing">
             {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl) ? (
               <PairQrCard
@@ -770,10 +799,13 @@ export function AccessSettingsTab({
             </div>
         </article>
       )}
-      <div hidden={!showAccess}>{children}</div>
-      <Disclosure summary={t('hub.sharedNetwork')} variant="card">
-        {networkSettings}
-      </Disclosure>
+      {unified ? <Networks controller={controller} official={official} custom={custom} website={website}/> :
+        <>
+          <div hidden={!showAccess}>{children}</div>
+          <Disclosure summary={t('hub.sharedNetwork')} variant="card">
+            <div className="hb-pref-form">{lanCard}{website}{official}{custom}</div>
+          </Disclosure>
+        </>}
     </div>
   )
 }

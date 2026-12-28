@@ -32,6 +32,8 @@ export {
   List as TaskListIcon,
   CircleAlert as CircleAlertIcon,
   Clock as ClockIcon,
+  Cloud as CloudIcon,
+  Wifi as WifiIcon,
   ChevronDown as ChevronDownIcon,
   ChevronLeft as ChevronLeftIcon,
   Download as DownloadIcon,

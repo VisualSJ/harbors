@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import {
   Badge,
-  ConfirmDialog,
+  ConfirmDialog, ChevronRightIcon, GlobeIcon,
   useI18n,
   useT
 } from '../../design-system/index.js'
@@ -137,12 +137,14 @@ export function PendingSasSection({
 }
 
 export function AuthorizedBrowsersSection({
-  controller
+  controller, compact
 }: {
+  readonly compact?: boolean
   readonly controller: HubStatusController
 }) {
   const t = useT()
   const { status, busy, runManage } = controller
+  const [expanded, setExpanded] = useState('')
   const currentDeviceId = getBrowserIdentityStorageInfo().deviceId
   const devices = status?.devices ?? []
   const [confirmRevoke, setConfirmRevoke] = useState<{
@@ -155,9 +157,9 @@ export function AuthorizedBrowsersSection({
 
   return (
     <section className="hb-pref-section" data-testid="hub-authorized-browsers">
-      <h4 className="hb-pref-section__title">{t('hub.browsersTitle')}</h4>
+      {!compact && <h4 className="hb-pref-section__title">{t('hub.browsersTitle')}</h4>}
       {devices.length === 0 ? (
-        <div className="hb-pref-empty">{t('hub.noBrowsers')}</div>
+        compact ? null : <div className="hb-pref-empty">{t('hub.noBrowsers')}</div>
       ) : (
         <div className="hb-pref-section">
           {devices.map((device) => {
@@ -171,7 +173,18 @@ export function AuthorizedBrowsersSection({
             const parsedExpiry = expiryValid ? parseExpiryDaysInput(rawExpiry) : undefined
 
             return (
-              <article key={device.deviceId} className="hb-pref-card">
+              <div key={device.deviceId}>
+                {compact && <v-button className="hb-node-device" aria-expanded={expanded === device.deviceId}
+                  onClick={() => setExpanded(expanded === device.deviceId ? '' : device.deviceId)}>
+                  <GlobeIcon size={20}/>
+                  <span className="hb-node-info"><strong><bdi>{device.name}</bdi></strong>
+                    {device.deviceId === currentDeviceId ? t('hub.currentBrowser') : t('hub.viaRoute', {hub:device.hubName})}
+                  </span>
+                  <Badge variant={showExpiryWarn ? 'warning' : 'neutral'}>
+                    {remainingDays === Infinity ? t('hub.noExpiry') : t(showExpiryWarn ? 'hub.expirySoonBadge' : 'hub.daysLeft', {days:remainingDays})}
+                  </Badge><ChevronRightIcon size={16}/>
+                </v-button>}
+                {(!compact || expanded === device.deviceId) && <article className="hb-pref-card">
                 <div className="hb-pref-card__header">
                   <div className="hb-pref-card__title-group">
                     <span className="hb-pref-card__title">
@@ -256,7 +269,8 @@ export function AuthorizedBrowsersSection({
                     {t('hub.lastSeen', { time: new Date(device.lastSeenAtMs).toLocaleString() })}
                   </small>
                 )}
-              </article>
+              </article>}
+              </div>
             )
           })}
         </div>
@@ -352,10 +366,11 @@ export function BrowserSavedHostsSection({
 }
 
 export function DevicesSettingsTab({
-  hidePending, controller,
+  hidePending, controller, compact,
   close
 }: {
   readonly controller: HubStatusController
+  readonly compact?: boolean
   readonly hidePending?: boolean
   readonly close?: () => void
 }) {
@@ -365,7 +380,7 @@ export function DevicesSettingsTab({
   return (
     <div className="hb-pref-form">
       {!hidePending && <PendingSasSection controller={controller} />}
-      <AuthorizedBrowsersSection controller={controller} />
+      <AuthorizedBrowsersSection controller={controller} compact={compact} />
       {hubRemote && targets.length > 0 && (
         <BrowserSavedHostsSection
           targets={targets}

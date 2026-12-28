@@ -36,6 +36,7 @@ import { createHubWebHost } from '../../web-host/index.js'
 
 export interface HubServerOptions {
   readonly host?: string
+  readonly additionalHosts?: readonly string[]
   readonly port?: number
   readonly secret?: string
   readonly hostDomain?: string
@@ -185,7 +186,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     }
   }
 
-  const server: HttpServer | HttpsServer = options.tls
+  const makeListener = (): HttpServer | HttpsServer => options.tls
     ? createHttpsServer({ cert: options.tls.cert, key: options.tls.key }, (req, res) =>
         webHost.handleRequest(req, res)
       )
@@ -216,7 +217,12 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     }
   }
 
-  server.on('upgrade', (req, socket, head) => {
+  // Separate OS listeners share one router, rate limiter and WebSocket identity.
+  const hosts = [bindHost, ...(options.additionalHosts ?? [])]
+  const listeners = hosts.map(makeListener)
+  let ready = false
+  for (const server of listeners) server.on('upgrade', (req, socket, head) => {
+    if (!ready) return socket.destroy()
     const pathname = (req.url ?? '/').split('?')[0]
     if (pathname !== '/ws') {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
@@ -529,18 +535,30 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     })
   })
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(bindPort, bindHost, () => {
-      server.off('error', reject)
-      resolve()
-    })
-  })
-
-  const address = server.address()
-  if (!address || typeof address === 'string') {
-    server.close()
-    throw new Error('Failed to resolve Hub bound address')
+  const closeListeners = () => Promise.all(listeners.map(listener => new Promise<void>(resolve => {
+    listener.close(() => resolve())
+    listener.closeAllConnections()
+  })))
+  let port = bindPort
+  try {
+    for (const [index, listener] of listeners.entries()) {
+      await new Promise<void>((resolve, reject) => {
+        listener.once('error', reject)
+        listener.listen(port, hosts[index], () => {
+          listener.off('error', reject)
+          resolve()
+        })
+      })
+      const address = listener.address()
+      if (!address || typeof address === 'string') throw new Error('Failed to resolve Hub bound address')
+      port = address.port
+    }
+    ready = true
+  } catch (error) {
+    clearInterval(sweepTimer)
+    wss.close()
+    await closeListeners()
+    throw error
   }
 
   const displayHost =
@@ -558,13 +576,14 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
 
   return {
     host: bindHost,
-    port: address.port,
+    port,
     publicMode: isPublic,
-    httpUrl: `${httpScheme}://${displayHost}:${address.port}`,
-    wsUrl: `${wsScheme}://${displayHost}:${address.port}/ws`,
+    httpUrl: `${httpScheme}://${displayHost}:${port}`,
+    wsUrl: `${wsScheme}://${displayHost}:${port}/ws`,
     async close(closeCode = 1001): Promise<void> {
       if (closed) return
       closed = true
+      ready = false
       clearInterval(sweepTimer)
       router.closeAll(closeCode, closeCode === WS_CLOSE_CODES.LAN_STOPPED ? 'Host disabled access' : 'Hub shutting down')
       for (const client of wss.clients) {
@@ -578,12 +597,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
           client.terminate()
         }
       }
-      await new Promise<void>((resolve) => {
-        wss.close(() => {
-          server.close(() => resolve())
-          server.closeAllConnections?.()
-        })
-      })
+      await Promise.all([closeListeners(), new Promise<void>(resolve => wss.close(() => resolve()))])
     }
   }
 }

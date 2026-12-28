@@ -27,11 +27,7 @@ export const connectionPlugin = {
       navigation: {
         group: { label: 'prefs.general', order: 10 },
         order: 40,
-        icon: ServerIcon,
-        tabs: [
-          { tab: 'nodes', label: 'prefs.connectionNodes' },
-          { tab: 'access', label: 'prefs.connectionAccess' }
-        ]
+        icon: ServerIcon
       },
       keywords:
         '设备 连接 主机 节点 手机 局域网 配对 授权 浏览器 Hub E2EE SAS connection device host node phone LAN browser',

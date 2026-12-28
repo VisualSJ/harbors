@@ -181,3 +181,100 @@ p.hb-pref-validation-error {
   color: var(--accent-fg);
   font-size: var(--font-size-control);
 }
+
+/* The host settings pane can be narrow even on desktop. */
+.hb-connections { container-type: inline-size; }
+.hb-connections :is(.hb-networks, .hb-connection-list) {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+.hb-network-title, .hb-network-row, .hb-scope label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hb-network-title { flex-wrap: wrap; }
+.hb-network-title strong, .hb-connection-list h3 { font-size: 16px; color: var(--text-primary); }
+.hb-connections small, .hb-network-row span { color: var(--text-secondary); font-size: 13px; }
+.hb-network-row { padding: 6px 14px; min-height: 52px; }
+.hb-networks > div + div, .hb-connections .hb-node-device { border-top: 1px solid var(--border-subtle); }
+.hb-network-row > .hb-btn {
+  flex: 1;
+  min-width: 0;
+  justify-content: start;
+  white-space: normal;
+  height: auto;
+  text-align: start;
+}
+.hb-network-row span { margin-inline-start: auto; }
+.hb-network-row [aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.hb-network-body:not([hidden]), .hb-scope {
+  display: grid;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-subtle);
+}
+.hb-scope label { flex-wrap: wrap; min-height: 34px; }
+.hb-scope code { margin-inline-start: auto; }
+.hb-scope > .hb-btn { justify-self: end; }
+.hb-connect-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-block: 6px;
+}
+.hb-connect-cards article {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 20px 14px;
+  color: var(--accent-fg);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(135deg,var(--bg-panel),var(--accent-soft));
+}
+.hb-connect-cards article[data-kind=device] {
+  color: var(--success-fg);
+  border-color: var(--success-border);
+  background: linear-gradient(135deg,var(--bg-panel),var(--success-bg));
+}
+.hb-connect-cards article > svg {
+  width: min(68%, 164px);
+  height: 66px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  margin-top: 10px;
+}
+.hb-connect-cards v-switch { position: absolute; top: 12px; right: 12px; }
+.hb-connect-cards strong { font-size: 17px; color: var(--text-primary); }
+.hb-connect-cards small { flex: 1; margin-bottom: 6px; }
+.hb-connection-list { padding: 12px; }
+.hb-connection-list h3 { margin: 2px 8px 12px; }
+.hb-connection-list .hb-node-device { white-space: normal; height: auto; min-height: 58px; }
+.hb-connection-list .hb-node-info { text-align: start; font-size: 13px; color: var(--text-secondary); }
+.hb-connection-invite { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.hb-connection-invite .hb-lan-address { flex-direction: column; }
+.hb-connection-invite .hb-lan-stack { flex: auto; width: 100%; grid-template-columns: minmax(0, 1fr); }
+.hb-connection-invite .hb-pref-card__code code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hb-connection-invite .hb-select { max-width: 100%; }
+@container (max-width: 550px) {
+  .hb-connect-cards { grid-template-columns: 1fr; gap: 10px; }
+  .hb-connect-cards article { align-items: start; text-align: start; padding: 14px; }
+  .hb-connect-cards article > svg { position: absolute; bottom: 12px; right: 14px; width: 80px; height: 36px; }
+  .hb-connect-cards strong { padding-right: 52px; }
+  .hb-network-row { padding: 5px; gap: 4px; }
+  .hb-scope { padding: 2px; }
+  .hb-connection-list .hb-node-device { flex-wrap: wrap; gap: 6px; }
+}
+
+.hb-connect-cards article > .hb-btn { padding: 8px 20px; min-height: 36px; height: auto; white-space: normal; }
+.hb-connection-invite .hb-pref-card__code { flex-wrap: nowrap; }
+.hb-connection-invite .hb-pref-card__code code { min-width: 0; flex: 1; }
+.hb-connection-invite .hb-pref-card__code > :last-child { flex-shrink: 0; }
