@@ -110,6 +110,8 @@ interface FetchOptions {
 export type LocalImageFetchOptions = FetchOptions
 
 export interface ConnectionSnapshot {
+  /** Direct WebSocket entries only. Hub paths are reported per authenticated browser. */
+  readonly endpointKind?: 'loopback' | 'lan' | 'ws'
   readonly needsLaunch?: boolean
   readonly revoked?: boolean
   readonly lanStopped?: boolean
@@ -532,13 +534,15 @@ export class HarborProtocolClient {
 
     this.closeSocket(false)
 
+    let endpointKind: ConnectionSnapshot['endpointKind']
     if (!isLanClient()) {
       const endpoint = validateEndpoint(this.config.wsUrl)
       if (!endpoint.ok) {
         this.updateSnapshot({ state: 'error', wsUrl: '', error: endpoint.reason, serverInfo: null })
         return err(createHarborError(endpoint.code, endpoint.reason))
       }
-    }
+      endpointKind = endpoint.loopback ? 'loopback' : 'ws'
+    } else if (!hubMode) endpointKind = 'lan'
     if (!this.config.wsUrl) {
       const errorMsg = 'WebSocket URL is required'
       this.updateSnapshot({ state: 'error', wsUrl: '', error: errorMsg, serverInfo: null })
@@ -731,6 +735,7 @@ export class HarborProtocolClient {
           }
           this.updateSnapshot({
             state: 'connected',
+            endpointKind,
             wsUrl: this.config.wsUrl,
             error: null,
             compatError: null,

@@ -289,6 +289,8 @@ export interface HubInviteResult {
 }
 
 export interface HubStatus {
+  /** Route of the requesting E2EE browser only. Absent on older hosts and other transports. */
+  readonly connectionPath?: 'lan' | 'official' | 'custom' | 'p2p' | 'p2p-lan'
   readonly nodeId: string
   readonly publicKey: string
   readonly name?: string

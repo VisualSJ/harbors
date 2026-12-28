@@ -2096,6 +2096,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   useLayoutEffect(() => {
     publishConnectionRuntime({
       conn: effectiveConn,
+      reconnectPaused: paused,
       remote,
       connectionKey,
       localName,
