@@ -6,7 +6,7 @@ import {
   encodeRelayRpc,
   unpackAttachment,
   encodeHistoryResponse,
-  DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, type DirectFactory,
+  CONTINUITY, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, type DirectFactory,
   BINARY_RELAY,
   canonicalizeE2eeCapabilities,
   checkCompatChainRange,
@@ -198,6 +198,7 @@ interface PendingBrowserHandshake {
 }
 
 interface ActiveBrowserSession {
+  approvedAtMs?: number
   assetRequests?: number
   reportedPath?: HubStatus['connectionPath']
   direct?: ReturnType<typeof createDirectPath>
@@ -245,7 +246,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const localVersion = deps.protocolVersion ?? COMPAT_PROTOCOL_VERSION
   let assets: ReturnType<typeof loadWorkbench> | undefined
   const supported = deps.capabilities ??
-    (deps.directFactory ? [...SERVER_CAPABILITIES, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] : SERVER_CAPABILITIES)
+    (deps.directFactory ? [...SERVER_CAPABILITIES, CONTINUITY, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] : SERVER_CAPABILITIES)
   const localMaxFrameBytes = Math.min(deps.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
   const compatSteps = deps.compatSteps ?? COMPAT_STEPS
 
@@ -328,13 +329,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       return batch.push(bytes)
     }
     function transmit(rawFrame: Uint8Array): boolean {
-      if (session.closed) return false
-      const live = deps.devices.authorizePublicKey(publicKey)
-      if (!isLiveTrustedDevice(live, deviceId)) {
-        session.conn.trusted = false
-        session.destroy(true, 4003, 'Device trust expired or revoked')
-        return false
-      }
+      // Recheck the grant generation even for queued events falling back to WSS.
+      if (conn.recheckAuthorization()) return false
       if (!fitsRelayFrame(rawFrame.length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes, binary)) return false
       if (session.direct) {
         const sent = session.direct.send(e2ee.sealBytes(rawFrame))
@@ -360,10 +356,12 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
         if (deps.securityAudit?.isDeviceRevoked(deviceId)) {
           session.conn.trusted = false
+          session.destroy(true, 4003, 'Device authorization revoked')
           return createHarborError('UNAUTHORIZED', 'Device authorization revoked')
         }
         const live = deps.devices.authorizePublicKey(publicKey)
-        if (!isLiveTrustedDevice(live, deviceId)) {
+        if (!isLiveTrustedDevice(live, deviceId) ||
+            (session.helloCompleted && session.approvedAtMs !== live?.approvedAtMs)) {
           session.conn.trusted = false
           session.destroy(true, 4003, 'Device trust expired or revoked')
           return createHarborError('UNAUTHORIZED', 'Device trust expired or revoked')
@@ -424,6 +422,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       destroy(notifyRemote: boolean, code = 1000, reason = 'Closed', compatError?: ProtocolCompatError) {
         if (session.closed) return
         session.closed = true
+        session.direct?.finish(code)
         session.direct?.stop(false)
         batch.clear()
         session.conn.trusted = false
@@ -452,6 +451,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           session.reportedPath = path
           conn.sendEvent({ kind: 'hub', payload: { type: 'hub.changed' } })
         },
+        maintain: () => hubId === 'official' && conn.capabilities.includes(CONTINUITY),
+        lost: () => {},
+        end: code => session.destroy(false, code),
         safeNetwork: singleIceNetwork,
         fullIce: () => negotiation.effectiveCapabilities.includes(DIRECT_FULL) && conn.capabilities.includes(DIRECT_FULL),
         roam: () => negotiation.effectiveCapabilities.includes(DIRECT_ROAM) && conn.capabilities.includes(DIRECT_ROAM),
@@ -627,6 +629,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               return
             }
             session.conn.capabilities = rpcNeg.value.effectiveCapabilities
+            session.approvedAtMs = currentAuth?.approvedAtMs
             session.helloCompleted = true
             deps.bridge.onConnect(session.conn)
             sendReply({
@@ -821,6 +824,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     ): boolean {
       const mapKey = keyOf(hubId, fromId, channelId)
 
+      if (payload.kind === 'e2ee.init' && activeSessions.has(mapKey)) return true
       if (payload.kind === 'e2ee.init' && payload.initiatorKind === 'device') {
         let deviceId: string
         try {
@@ -1249,6 +1253,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           session.destroy(true, 4002, 'Binary not negotiated')
           return true
         }
+        if (session.direct?.route(payload.seq, payload.data)) return true
         if (session.direct?.duplicate(payload.seq)) return true
         const opened = session.e2ee.open(payload.seq, payload.data)
         if (!opened.ok) {
@@ -1273,6 +1278,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         awaitingApproval.delete(mapKey)
         const session = activeSessions.get(mapKey)
         if (session) {
+          if (session.direct?.healthy()) return true
           session.destroy(false)
           return true
         }
@@ -1290,6 +1296,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       }
       for (const [k, s] of activeSessions) {
         if (s.hubId === hubId && s.deviceId === clientId && (!channelId || s.channelId === channelId)) {
+          if (s.direct?.detach()) continue
           s.destroy(false)
           activeSessions.delete(k)
         }
@@ -1326,7 +1333,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       }
     },
 
-    disconnectHub(hubId: string, closeCode = 4004, notifyRemote = false): void {
+    disconnectHub(hubId: string, closeCode = 4004, notifyRemote = false, transportLoss = false): void {
       for (const [k, h] of [...handshakes]) {
         if (h.hubId === hubId) handshakes.delete(k)
       }
@@ -1335,6 +1342,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       }
       for (const [, session] of [...activeSessions]) {
         if (session.hubId === hubId) {
+          if (transportLoss && session.direct?.detach()) continue
           session.destroy(notifyRemote, closeCode, 'Hub disconnected')
         }
       }

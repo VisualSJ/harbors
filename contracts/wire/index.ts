@@ -1,3 +1,4 @@
+export * from './internal/continuity.js'
 export * from './internal/direct.js'
 export * from './internal/relay-codec.js'
 export * from './internal/nodes.js'

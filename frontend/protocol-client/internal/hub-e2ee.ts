@@ -1,8 +1,9 @@
+import { standbyRelay } from './standby.js'
 import { DIAL_DEFERRED, foreground, onWake } from './retry.js'
 import { forgetDrafts } from './boot-drafts.js'
 import { browserDirect, supportsLocalIce, watchNetwork } from './direct-browser.js'
 import {
-  DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, officialBrowserOrigin,
+  CONTINUITY, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, officialBrowserOrigin,
   BINARY_RELAY,
   OFFICIAL_HUB_NAME,
   relayHostNodeId,
@@ -256,7 +257,9 @@ export type HubGateMode = 'welcome' | 'pick' | 'pair' | 'connect'
 
 interface LiveHubE2eeSession {
   readonly deviceId: string
-  readonly ws: WebSocket
+  readonly signer: BrowserDeviceSigner
+  ws: WebSocket
+  healthy?: () => boolean
   readonly channelId: string
   readonly targetNodeId: string
   readonly hubWsUrl: string
@@ -1088,7 +1091,7 @@ export async function hubBrowserAccess(
 
   if (action === 'status' && liveAuthorizedSession?.targetNodeId === targetNodeId &&
       liveAuthorizedSession.hubWsUrl === hubWsUrl && !liveAuthorizedSession.closed &&
-      liveAuthorizedSession.ws.readyState === WebSocket.OPEN) return { state: 'authorized' }
+      (liveAuthorizedSession.healthy?.() || liveAuthorizedSession.ws.readyState === WebSocket.OPEN)) return { state: 'authorized' }
 
   dropLiveHubSockets()
   const owner: Attempt = { target: targetNodeId, url: hubWsUrl }
@@ -1174,7 +1177,7 @@ export async function hubBrowserAccess(
     // Workbench delivery also works over Relay when WebRTC is disabled by policy.
     const outerVersion = officialTarget ? GATEWAY_WIRE_VERSION : localVersion
     const directCapabilities = officialTarget && typeof RTCPeerConnection === 'function'
-      ? [DIRECT, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
+      ? [DIRECT, CONTINUITY, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
       : []
     const localCapabilities = compatOptions.capabilities ??
       (officialTarget ? [...CLIENT_CAPABILITIES, 'host-workbench-v1', ...directCapabilities] : CLIENT_CAPABILITIES)
@@ -1616,7 +1619,7 @@ export async function hubBrowserAccess(
             const now = Date.now()
             retire()
             const session: LiveHubE2eeSession = {
-              deviceId: signer.deviceId,
+              deviceId: signer.deviceId, signer,
               ws,
               channelId,
               targetNodeId,
@@ -1734,16 +1737,49 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       wireVersion: session.wireVersion, capabilities: session.effectiveCapabilities, maxFrameBytes: session.maxFrameBytes
     }
     session.adopted = true
-    const { ws, e2ee, targetNodeId, channelId } = session
+    let { ws } = session
+    const { e2ee, targetNodeId, channelId } = session
+    function finish(code: number) {
+      if (session.closed) return
+      virtualSocket.close(code)
+      if (code === 4003) removeStoredHubTarget(targetNodeId)
+      virtualSocket.onclose?.({ code, reason: 'Session ended' })
+    }
+    const standby = standbyRelay(session, {
+      current: () => liveAuthorizedSession === session && !session.closed,
+      healthy: () => !!direct?.healthy(),
+      fail: () => finish(1006),
+      timeout: () => { if (!detach()) finish(1006) },
+      adopt(candidate) {
+        ws = session.ws = candidate
+        missedPongs = 0
+        bindRelay(candidate)
+        startHeartbeat()
+        direct?.probe()
+      }
+    })
+    function detach() {
+      if (!direct?.detach()) return false
+      standby.cancel()
+      stopHeartbeat()
+      ws.onclose = ws.onmessage = ws.onerror = null
+      ws.close()
+      standby.repair()
+      return true
+    }
+
     const binary = session.effectiveCapabilities.includes(BINARY_RELAY)
     const direct = binary && session.effectiveCapabilities.includes(DIRECT) &&
       safeOriginKey() === officialBrowserOrigin(targetNodeId) && session.hubWsUrl === defaultHubWsUrl() && typeof RTCPeerConnection !== 'undefined'
       ? createDirectPath({
+          maintain: () => session.effectiveCapabilities.includes(CONTINUITY),
+          end: finish,
+          lost: () => { if (!detach()) finish(1006) },
           fullIce: () => session.effectiveCapabilities.includes(DIRECT_FULL),
           roam: () => session.effectiveCapabilities.includes(DIRECT_ROAM),
           mdns: () => session.effectiveCapabilities.includes(DIRECT_MDNS) && supportsLocalIce(),
           host: false, channel: e2ee, factory: browserDirect, maxBytes: session.maxFrameBytes,
-          allowed: () => !session.closed && readyState === 1 && ws.readyState === WebSocket.OPEN,
+          allowed: () => !session.closed && readyState === 1,
           relay(packet) {
             if (session.closed || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) return false
             try {
@@ -1753,8 +1789,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
           },
           fatal() {
             if (session.closed) return
-            virtualSocket.close(4002, 'Relay write failed')
-            virtualSocket.onclose?.({ code: 4002, reason: 'Relay write failed' })
+            finish(1006)
           },
           receive(packet) {
             const opened = e2ee.open(packet.seq, packet.data)
@@ -1769,6 +1804,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
             return true
           }
         }) : undefined
+    session.healthy = direct?.healthy
     const unwatch = direct && session.effectiveCapabilities.includes(DIRECT_ROAM)
       ? watchNetwork(() => direct.retry()) : undefined
     let pingSeq = 1
@@ -1794,13 +1830,13 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
 
     const stopHeartbeat = () => {
-      if (session.closed || readyState === 3) { unwatch?.(); direct?.stop(false) }
+      if (session.closed || readyState === 3) { standby.cancel(); unwatch?.(); direct?.stop(false) }
       if (pingTimer !== undefined) {
         clearInterval(pingTimer)
         pingTimer = undefined
       }
       clearPongTimer()
-      resolveProbes(false)
+      resolveProbes(!!direct?.healthy())
     }
 
     const sendHubPing = (): boolean => {
@@ -1837,6 +1873,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
           if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) return
           missedPongs += 1
           if (missedPongs >= HUB_MAX_MISSED_PONGS) {
+            if (detach()) return
             readyState = 3
             session.closed = true
             stopHeartbeat()
@@ -1853,6 +1890,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
 
     virtualSocket.probe = (timeoutMs = 5_000) => {
+      if (direct?.healthy()) return Promise.resolve(true)
       if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false)
       return new Promise<boolean>((resolve) => {
         let settled = false
@@ -1870,7 +1908,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
 
     virtualSocket.send = (rawBytes: Uint8Array | ArrayBuffer) => {
-      if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) {
+      if (readyState !== 1 || (!direct?.healthy() && ws.readyState !== WebSocket.OPEN)) {
         throw new Error('E2EE WebSocket is not open')
       }
       const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes)
@@ -1897,7 +1935,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       if (!fitsRelayFrame(outboundBytes.length, channelId, e2ee.lastSentSeq() + 1, session.maxFrameBytes, binary)) {
         throw new RangeError('Request exceeds relay frame limit')
       }
-      if (ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) throw new RangeError('Relay backpressure')
+      if (!direct?.active && ws.bufferedAmount > MAX_HUB_FRAME_BYTES * 2) throw new RangeError('Relay backpressure')
       try {
         if (direct) {
           if (!direct.send(e2ee.sealBytes(outboundBytes))) throw Error('Relay write failed')
@@ -1921,6 +1959,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       if (readyState === 3) return
       readyState = 3
       session.closed = true
+      direct?.finish(code)
       stopHeartbeat()
       if (liveAuthorizedSession === session) liveAuthorizedSession = null
       try {
@@ -1947,7 +1986,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
     }
 
     session.release = () => virtualSocket.close()
-    ws.onmessage = (ev) => {
+    const receiveRelay = (ev: MessageEvent) => {
       if (liveAuthorizedSession !== session || readyState === 3) return
       let msg: HubServerMessage
       try {
@@ -1975,6 +2014,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       }
 
       if (msg.type === 'hub.peer_offline' && msg.targetId === targetNodeId) {
+        if (detach()) return
         readyState = 3
         session.closed = true
         stopHeartbeat()
@@ -1997,6 +2037,12 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         resolveProbes(true)
         const payload = msg.payload
         if (payload.kind === 'e2ee.frame') {
+          if (direct?.route(payload.seq, payload.data)) {
+            if (direct.standby()) {
+              standby.verified()
+            }
+            return
+          }
           if (direct?.duplicate(payload.seq)) return
           const opened = e2ee.open(payload.seq, payload.data)
           if (!opened.ok) {
@@ -2050,6 +2096,7 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         }
 
         if (payload.kind === 'e2ee.close') {
+          if (direct?.healthy()) return
           const closeCode = payload.code ?? 1000
           if (payload.compatError) {
             lastHubCompatError = payload.compatError
@@ -2072,12 +2119,17 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
       }
     }
 
-    ws.onerror = () => {
-      if (liveAuthorizedSession === session) virtualSocket.onerror?.()
+    function bindRelay(socket: WebSocket) {
+      socket.onmessage = ev => { if (socket === ws && socket.onmessage) receiveRelay(ev) }
+      socket.onerror = () => {
+        if (socket === ws && liveAuthorizedSession === session && !direct?.healthy()) virtualSocket.onerror?.()
+      }
+      socket.onclose = ev => {
+        if (socket === ws && socket.onclose && readyState !== 3 && !detach()) relayClosed(ev)
+      }
     }
-
-    ws.onclose = (ev) => {
-      if (readyState === 3) return
+    bindRelay(ws)
+    function relayClosed(ev: CloseEvent) {
       readyState = 3
       session.closed = true
       stopHeartbeat()

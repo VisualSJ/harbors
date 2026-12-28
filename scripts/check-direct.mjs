@@ -16,7 +16,7 @@ import {
   encodeBinaryRelay,
   decodeBinaryRelay,
   randomHex,
-  DIRECT_FULL, HUB_CAPABILITIES,
+  CONTINUITY, ROUTE_PROBE, DIRECT, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, HUB_CAPABILITIES, SERVER_CAPABILITIES,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   MAX_HUB_FRAME_BYTES
@@ -73,7 +73,10 @@ const caps = {
   capabilities: [...HUB_CAPABILITIES],
   maxFrameBytes: MAX_HUB_FRAME_BYTES
 }
+const legacy = process.argv.includes('--legacy-host')
 let interrupt = false
+let routeRequests = 0
+let routeReplies = 0
 let socket,
   clientId,
   enabled = false,
@@ -84,6 +87,7 @@ let socket,
   attachment
 const requests = []
 const manager = createBrowserE2eeManager({
+  capabilities: legacy ? [...SERVER_CAPABILITIES, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] : undefined,
   identity: { ...key, nodeId },
   authz: { authorize: () => ({ allowed: true, code: 'ALLOWED', reason: 'fixture' }) },
   getCanonicalHubKey: () => deriveCanonicalHubKey({ url: OFFICIAL_HUB_URL }),
@@ -96,7 +100,7 @@ const manager = createBrowserE2eeManager({
   },
   bridge: {
     bootId: 'test',
-    onConnect() {},
+    onConnect(conn) { assert.equal(conn.capabilities.includes(CONTINUITY), !legacy, 'RPC continuity negotiation') },
     onDisconnect() {},
     async onRpcRequest(_, req) {
       if (req.method === 'hub.status') return { id: req.id, result: { directEnabled: enabled } }
@@ -118,7 +122,8 @@ const manager = createBrowserE2eeManager({
   sendRelay(_, toId, channelId, payload) {
     if (payload.kind === 'e2ee.frame' && typeof payload.data !== 'string') {
       const b = encodeBinaryRelay(toId, channelId, payload, nodeId)
-      relay += b.length
+      if (payload.seq === ROUTE_PROBE) routeReplies++
+      else relay += b.length
       socket.send(Buffer.from(b))
     } else socket.send(JSON.stringify({ type: 'hub.relay', fromId: nodeId, toId, channelId, payload }))
     return true
@@ -183,8 +188,11 @@ try {
   await page.routeWebSocket('**/*', (ws) => {
     socket = ws
     ws.onMessage((raw) => {
-      if (typeof raw !== 'string') relay += raw.length
       const msg = typeof raw === 'string' ? JSON.parse(raw) : decodeBinaryRelay(raw, false, MAX_HUB_FRAME_BYTES)
+      if (typeof raw !== 'string') {
+        if (msg.payload.seq === ROUTE_PROBE) routeRequests++
+        else relay += raw.length
+      }
       if (msg.type === 'hub.auth_client') {
         clientId = msg.clientId
         ws.send(
@@ -281,6 +289,9 @@ try {
     await checkRoute(localOnly ? 'p2p-lan' : 'p2p', 1)
     assert.equal(relay, before)
     assert.ok(direct > 262144)
+    assert.equal(routeRequests > 0, !legacy)
+    assert.equal(routeReplies > 0, !legacy)
+    console.log('Negotiated continuity', !legacy, 'standby requests', routeRequests, 'replies', routeReplies)
     console.log('direct inbound bytes', direct, 'relay data bytes during direct', relay - before)
     interrupt = true
     await round('cut-mid-upload')
@@ -309,6 +320,7 @@ try {
     await delay(1200)
     assert.equal((hostStun?.count() ?? 0) + (browserStun?.count() ?? 0), beforeRetry)
     assert.deepEqual(requests, ['relay', 'direct', 'cut-mid-upload', 'fallback', 'disabled'])
+    if (legacy) assert.equal(routeRequests + routeReplies, 0)
     if (withAlias) assert.equal(aliases.size, 2)
   }
   await page.evaluate(() => client.disconnect())

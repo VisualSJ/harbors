@@ -1,3 +1,4 @@
+import { continuity, ROUTE_PROBE } from './continuity.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { fitsRelayFrame } from './hub.js'
@@ -145,6 +146,9 @@ const MAX_HOST_LEAD = 5000
 // fingerprint-bound reliable ordered DataChannel. Replay uses original seals.
 export function createDirectPath(options: {
   onPathChange?: () => void
+  maintain?: () => boolean
+  lost?: () => void
+  end?: (code: number) => void
   safeNetwork?: () => boolean
   fullIce?: () => boolean
   roam?: () => boolean
@@ -160,6 +164,7 @@ export function createDirectPath(options: {
 }) {
   const { channel, host } = options
   const pending = new Map<number, Uint8Array>()
+  let live: ReturnType<typeof continuity> | undefined
   let bytes = 0
   let lastDirect = 0
   let firstFrame = true
@@ -180,6 +185,9 @@ export function createDirectPath(options: {
     clearTimeout(timeout)
     clearTimeout(watchdog)
     watchdog = undefined
+    const unavailable = live?.available === false
+    live?.stop()
+    live = undefined
     const old = peer
     if (pipe && replay && options.onPathChange) queueMicrotask(options.onPathChange)
     peer = pipe = partial = undefined
@@ -193,6 +201,7 @@ export function createDirectPath(options: {
     const retry = [...pending]
     pending.clear()
     bytes = 0
+    if (replay && unavailable) return options.fatal()
     if (replay)
       for (const [seq, data] of retry) {
         if (!options.relay({ seq, data })) {
@@ -210,6 +219,7 @@ export function createDirectPath(options: {
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
     const seq = view.getUint32(0)
     const size = view.getUint32(4)
+    if (!seq && live) return live.read(buf, false)
     if (!size) {
       if (buf.length !== 8 || pending.keys().next().value !== seq) return stop()
       bytes -= pending.get(seq)!.length
@@ -286,6 +296,12 @@ export function createDirectPath(options: {
           firstFrame = true
           pipe = p
           if (options.onPathChange) queueMicrotask(options.onPathChange)
+          if (options.maintain?.()) live = continuity(host, token, {
+            sent: channel.lastSentSeq, received: channel.lastReceivedSeq,
+            allowed: options.allowed, rtc: data => p.send(data),
+            relay: data => options.relay({ seq: ROUTE_PROBE, data }),
+            failed: fail, lost: options.lost!, end: options.end!
+          })
         },
         message(b) {
           if (token === id)
@@ -313,13 +329,23 @@ export function createDirectPath(options: {
     }
   }
   return {
+    standby: () => live?.available,
+    healthy: () => !!live?.healthy(),
+    detach: () => !!live?.lose(),
+    probe: () => live?.probe(),
+    finish: (code: number) => live?.close(code),
+    route(seq: number, data: string | Uint8Array) {
+      if (seq !== ROUTE_PROBE || typeof data === 'string') return false
+      live?.read(data, true)
+      return true
+    },
     start() {
       if (!host || token || !options.allowed()) return
       if (options.roam?.()) signal({ ready: true })
       void begin(randomHex(16), Date.now() + TTL)
     },
     retry() {
-      if (host || !ready || !options.allowed() || Date.now() - lastRetry < 10000) return
+      if (live?.healthy() || host || !ready || !options.allowed() || Date.now() - lastRetry < 10000) return
       lastRetry = Date.now()
       stop()
       signal({ retry: lastRetry })

@@ -20,7 +20,7 @@ import {
   randomUuid,
   resourceHost,
   checkCompatChainRange,
-  DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, CLIENT_CAPABILITIES, validateHelloResult, requiredRpcCapability, intersectCapabilities,
+  CONTINUITY, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, CLIENT_CAPABILITIES, validateHelloResult, requiredRpcCapability, intersectCapabilities,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   COMPAT_STEPS,
@@ -632,7 +632,7 @@ export class HarborProtocolClient {
         const localBuildId = normalizeBuildId(this.config.localBuildId) ?? readLocalBuildId()
         const sameOriginDeployment = isSameOriginDeploymentWs(this.config.wsUrl, hubMode)
         const offered = ws.negotiated
-          ? intersectCapabilities([...CLIENT_CAPABILITIES, DIRECT, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS], ws.negotiated.capabilities).filter(cap =>
+          ? intersectCapabilities([...CLIENT_CAPABILITIES, DIRECT, CONTINUITY, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS], ws.negotiated.capabilities).filter(cap =>
             ws.negotiated?.wireVersion === this.localVersion || (cap !== 'attachment-bytes-v1' && cap !== 'history-keys-v1'))
           : [...CLIENT_CAPABILITIES]
         void this.sendRpcInternal<Record<string, unknown>>(
