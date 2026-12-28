@@ -199,3 +199,30 @@ describe('state-connection catalog overlay anti-rollback & remote optimistic ups
     }
   })
 })
+
+it('keeps remote projects and sessions when the optional Bot catalog fails', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue({
+    state: 'connected', wsUrl: '', error: null, serverInfo: null
+  })
+  const session = { ...remoteSession, workspaceId: remoteWorkspace.workspaceId, botId: undefined }
+  vi.spyOn(client, 'callHost').mockImplementation(async (_, method) => {
+    if (method === 'bot.list') throw Error('Bot disabled')
+    return ok(method === 'workspace.list' ? [remoteWorkspace] : [session])
+  })
+  const status = makePeerStatus()
+  let latest!: ReturnType<typeof useNodeCatalog>
+  function Harness() {
+    latest = useNodeCatalog(status, 'conn', 0, bridge)
+    return null
+  }
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  try {
+    await act(async () => root.render(<Harness />))
+    expect(latest.bots).toEqual([])
+    expect(latest.workspaces).toEqual([remoteWorkspace])
+    expect(latest.sessions).toEqual([session])
+  } finally {
+    act(() => root.unmount())
+  }
+})

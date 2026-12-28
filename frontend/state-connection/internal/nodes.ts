@@ -170,19 +170,20 @@ export const NodesContext = createContext<NodesController | null>(null)
 
 async function readCatalog(peer: NodePeer): Promise<NodeCatalog> {
   const id = peer.nodeId
-  const [bots, workspaces, sessions] = await Promise.all([
-    client.callHost<BotRecord[]>(id, 'bot.list'),
+  const [botResult, workspaces, sessions] = await Promise.all([
+    client.callHost<BotRecord[]>(id, 'bot.list').catch(() => undefined),
     client.callHost<WorkspaceInfo[]>(id, 'workspace.list'),
     client.callHost<SessionRecord[]>(id, 'session.list', { includeArchived: true })
   ])
-  if (!bots.ok) throw Error(bots.error.message)
+  // A disabled or unavailable Bot service must not hide projects and terminals.
+  const bots = botResult?.ok && Array.isArray(botResult.value) &&
+    botResult.value.every(b => b && resourceHost(b.botId) === id && typeof b.name === 'string')
+    ? botResult.value : []
   if (!workspaces.ok) throw Error(workspaces.error.message)
   if (!sessions.ok) throw Error(sessions.error.message)
   if (
-    !Array.isArray(bots.value) ||
     !Array.isArray(workspaces.value) ||
     !Array.isArray(sessions.value) ||
-    bots.value.some((b) => resourceHost(b.botId) !== id || typeof b.name !== 'string') ||
     workspaces.value.some(
       (w) => resourceHost(w.workspaceId) !== id || typeof w.name !== 'string'
     ) ||
@@ -193,7 +194,7 @@ async function readCatalog(peer: NodePeer): Promise<NodeCatalog> {
     throw Error('设备返回的数据无效')
   }
   return {
-    bots: bots.value,
+    bots,
     workspaces: workspaces.value.filter((w) => w.workspaceId !== hostKey(id, '__harbor_bots__')),
     sessions: sessions.value
   }
@@ -397,7 +398,7 @@ export function useNodeCatalog(
       const data = items[p.nodeId]?.catalog
       if (connected(p)) hosts.push({ id: p.nodeId, name: peerName(p) })
       if (data) {
-        bots.push(...data.bots)
+        if (!items[p.nodeId]?.error) bots.push(...data.bots)
         workspaces.push(...data.workspaces)
         sessions.push(...data.sessions)
       }

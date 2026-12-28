@@ -174,13 +174,13 @@ it('parses memory hashes and overriddenInstructionFiles, sends only dirty fields
   expect(useBotsStore.getState().memoryConflictByBot[bot.botId]).toBeUndefined()
 })
 
-it('keeps manual work available only on explicit orchestration shutdown', async () => {
+it('does not infer plugin state from catalog error messages', async () => {
   useBotsStore.setState({ bots: [bot], activeBotId: bot.botId })
   vi.spyOn(sharedProtocolClient, 'call')
     .mockResolvedValueOnce(err(createHarborError('UNAVAILABLE', 'Disconnected')))
     .mockResolvedValueOnce(err(createHarborError('UNAVAILABLE', 'Orchestration unavailable. No work queued.')))
   const { loadBots } = useBotsStore.getState()
   expect(await loadBots()).toBe(false)
-  expect(await loadBots()).toBe(true)
-  expect(useBotsStore.getState()).toMatchObject({ bots: [], error: null })
+  expect(await loadBots()).toBe(false)
+  expect(useBotsStore.getState()).toMatchObject({ bots: [bot], error: 'Orchestration unavailable. No work queued.' })
 })
