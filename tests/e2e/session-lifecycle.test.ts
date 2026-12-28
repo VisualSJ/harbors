@@ -6,7 +6,7 @@ import { expect, it } from 'vitest'
 import { encodeHarborAgentPackage } from '../../agent-adapters/plugin-loader/index.js'
 import {
   FRAME_KIND, RPC_METHOD, decodeJsonPayload, decodePtyDataPayload,
-  type AgentEventEnvelope, type Result, type ServerEvent, type SessionLifecycleEvent,
+  type PluginStatus, type AgentEventEnvelope, type Result, type ServerEvent, type SessionLifecycleEvent,
   type SessionRecord, type TerminalSnapshot, type WorkspaceInfo
 } from '../../contracts/index.js'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
@@ -171,12 +171,26 @@ it('preserves a PTY session and its history through archive, restart and restore
   }
 }, 30_000)
 
-it('hot-updates .harbor-agent packages without replacing the PTY or breaking active sessions', async () => {
+it.each([false, true])('hot-updates .harbor-agent packages without replacing the PTY or breaking active sessions (both disabled=%s)', async disabled => {
   const home = await mkdtemp(join(tmpdir(), 'hb-pl-'))
   const repoPath = await mkdtemp(join(tmpdir(), 'hb-git-'))
   try {
     execFileSync('git', ['init', '-q', repoPath])
+    if (disabled) await withClients(home, async writer => {
+      for (const id of ['bot', 'task']) {
+        const rows = unwrap(await writer.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, { action: 'status', businessVersion: 1 }))
+        const row = rows.find(item => item.id === id)!
+        unwrap(await writer.call(RPC_METHOD.DAEMON_PLUGINS, {
+          action: 'setEnabled', businessVersion: 1, id, revision: row.revision,
+          generation: row.business!.generation, enabled: false
+        }))
+      }
+    })
     await withClients(home, async (writer, reader) => {
+      if (disabled) {
+        const rows = unwrap(await writer.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, { action: 'status', businessVersion: 1 }))
+        expect(rows.filter(row => row.business?.enabled === false)).toHaveLength(2)
+      }
       const installAdapterRelease = async (version: string, tag: string) => {
         const bundle = `
           import { appendFileSync } from 'node:fs'

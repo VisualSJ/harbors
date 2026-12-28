@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { DelegateStartRejected } from '../../../../server/nodes/index.js'
 import { remoteTaskLaunch } from '../../../../server/bootstrap/internal/business-plugins.js'
 import { NodeDelegateResult } from '@harbor/contracts'
@@ -111,7 +112,7 @@ it('inherits remote Bot permissions and records launchFailed to stop silent retr
     .mockRejectedValueOnce(new DelegateStartRejected('remote bot unavailable'))
     .mockResolvedValueOnce({ sessionId: 'remote-sess-1', hostName: 'BuildBox' })
 
-  const { host, tasks } = fixture(['task', 'bot'], {
+  const { host, tasks } = fixture(['task'], {
     localNodeId: () => 'b'.repeat(64),
     isLedgerPeer: () => false,
     isPeerOnline: () => true,
@@ -247,7 +248,8 @@ it('blocks managed Bot and Worker callers from invoking task.* RPC methods at th
   expect(tasks.list()).toHaveLength(2)
 })
 
-it.each(['active', 'archived'])('reopens the source journal and only probes a lost start reply (%s)', async management => {
+it.each([['active', false], ['archived', false], ['active', true]] as const)(
+  'reopens the source journal and only probes a lost start reply (%s, reassigned=%s)', async (management, legacy) => {
   const hostId = 'a'.repeat(64)
   const caller = { nodeId: 'b'.repeat(64) }
   let child: SessionRecord | undefined
@@ -279,8 +281,21 @@ it.each(['active', 'archived'])('reopens the source journal and only probes a lo
     isSessionRunning: () => false, startConversation: async () => null,
     startRemoteConversation, probeRemoteConversation
   }
-  const source = fixture(['task'], launcher)
-  const task = source.tasks.command({ action: 'create', fields: { title: 'Audit', assigneeBotId: `@${hostId}/B` } })
+  const dir = mkdtempSync(join(tmpdir(), 'hb-source-'))
+  if (legacy) {
+    const raw = new DatabaseSync(join(dir, 'state.db'))
+    raw.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)')
+    raw.prepare('INSERT INTO tasks(data) VALUES(?)').run(JSON.stringify({
+      title: 'Audit', status: 'todo', assigneeBotId: 'old', nativeLaunchMode: { agent: 'custom', value: 'review' }
+    }))
+    raw.close()
+  }
+  const source = fixture(['task'], launcher, dir)
+  const fields = { title: 'Audit', assigneeBotId: `@${hostId}/B` }
+  const task = legacy
+    ? source.tasks.command({ action: 'edit', id: source.tasks.list()[0]!.id, fields })
+    : source.tasks.command({ action: 'create', fields })
+  expect(task.nativeLaunchMode).toBeUndefined()
   source.tasks.command({ action: 'start', id: task.id })
   source.host.tick()
   await vi.waitFor(() => expect(createStructuredAgent).toHaveBeenCalledOnce())
@@ -305,6 +320,7 @@ it.each(['active', 'archived'])('reopens the source journal and only probes a lo
   }))
   restored.host.tick()
   expect(startRemoteConversation).toHaveBeenCalledOnce()
+  expect(startRemoteConversation.mock.calls[0]?.[5]).toBeUndefined()
   expect(createStructuredAgent).toHaveBeenCalledOnce()
   expect(probeRemoteConversation).toHaveBeenCalledTimes(2)
 })

@@ -10,6 +10,7 @@ import type { ISessionService } from '@harbor/core'
 export interface BotInstructionSyncControllerOptions {
   readonly eventBus: IEventBus
   readonly sessionService: ISessionService
+  readonly enabled?: () => boolean
   readonly onWarning?: (botId: BotId, message: string) => void
 }
 
@@ -17,6 +18,7 @@ export interface BotInstructionSyncController {
   attachBotService(botService: IBotService): void
   beforeSessionSpawn(session: SessionRecord): Promise<void>
   syncAllExistingBots(): Promise<void>
+  busy(): boolean
   dispose(): Promise<void>
 }
 
@@ -32,16 +34,18 @@ export function createBotInstructionSyncController(
 
   let botService: IBotService | null = null
   let disposed = false
+  let active = 0
   let inFlight: Promise<void> = Promise.resolve()
 
   async function syncSafely(botId: BotId, syncOptions?: SyncBotInstructionsOptions): Promise<void> {
-    if (disposed || !botService) return
+    if (disposed || options.enabled?.() === false || !botService) return
+    active++
     try {
       await botService.syncInstructions(botId, syncOptions)
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
       onWarning(botId, message)
-    }
+    } finally { active-- }
   }
 
   function runTrackedSync(botId: BotId, syncOptions?: SyncBotInstructionsOptions): Promise<void> {
@@ -60,6 +64,7 @@ export function createBotInstructionSyncController(
   })
 
   return {
+    busy: () => active > 0,
     attachBotService(service: IBotService): void {
       botService = service
     },
@@ -70,9 +75,12 @@ export function createBotInstructionSyncController(
     },
 
     async syncAllExistingBots(): Promise<void> {
-      if (disposed || !botService) return
-      const bots = botService.list()
-      await Promise.all(bots.map((bot) => runTrackedSync(bot.botId)))
+      if (disposed || options.enabled?.() === false || !botService) return
+      try {
+        await Promise.all(botService.list().map(bot => runTrackedSync(bot.botId)))
+      } catch (cause) {
+        onWarning('catalog', cause instanceof Error ? cause.message : String(cause))
+      }
     },
 
     dispose(): Promise<void> {

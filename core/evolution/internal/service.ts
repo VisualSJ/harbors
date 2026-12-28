@@ -380,6 +380,7 @@ export function createEvolutionService(deps: EvolutionServiceDeps): EvolutionSer
   }
 
   return {
+    busy: () => processing,
     notifyDispatchFinished(dispatch: WorkerDispatch): void {
       if (disposed) return
       if (dispatch.status !== 'completed' && dispatch.status !== 'failed') return

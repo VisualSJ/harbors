@@ -322,11 +322,8 @@ export const useBotsStore = create<BotsState>((set, get) => ({
       set({ loadingBots: false })
       return false
     }
-    // Only an explicit orchestration stop means an empty catalog. Transport
-    // errors and denied requests must still fail workspace reconciliation.
-    const disabled = !res.ok && res.error.code === 'UNAVAILABLE' &&
-      res.error.message === 'Orchestration unavailable. No work queued.'
-    const records = res.ok ? extractBotList(res.value) : disabled ? new Map<BotId, BotRecord>() : null
+    // Only daemon.plugins status can establish that this host disabled Bot.
+    const records = res.ok ? extractBotList(res.value) : null
     if (!records) {
       set({ loadingBots: false, error: res.ok ? 'Invalid bot.list response' : res.error.message })
       return false

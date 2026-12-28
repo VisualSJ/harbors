@@ -121,6 +121,7 @@ export function buildTaskSessionTitle(
 }
 
 interface Services {
+  openTasks?: () => ReturnType<typeof createTaskService>
   tasks?: ReturnType<typeof createTaskService>
   taskLauncher?: TaskBotLauncher
   workers: WorkerService
@@ -134,7 +135,7 @@ interface Services {
 // conversations or locks sessions; when assigned to a Bot, it only starts a 100%
 // ordinary native Bot conversation with the task title/description as first prompt.
 export function createBusinessPlugins(
-  { tasks, taskLauncher, workers, eventBus, hasLiveExecution, queue, recoverWorkers }: Services,
+  { tasks, openTasks, taskLauncher, workers, eventBus, hasLiveExecution, queue, recoverWorkers }: Services,
   enabled: readonly BusinessId[] = ['task', 'bot']
 ) {
   let notifications: ReturnType<typeof createWorkerNotifications> | undefined
@@ -184,7 +185,7 @@ export function createBusinessPlugins(
         completionBackoff.recordRunning(sid, host)
         void taskLauncher.probeRemoteConversation(host, bot, reserved).then(result => {
           if (claimed && runtime.available('task') && result?.sessionId === reserved && result.lastState === 'idle') {
-            tasks.completeCalendarRun(t.id, runId, sid)
+            tasks?.completeCalendarRun(t.id, runId, sid)
           }
         }).catch(() => {
           // An unavailable peer cannot establish completion. Retry with backoff.
@@ -419,15 +420,17 @@ export function createBusinessPlugins(
     {
       id: 'task',
       activate(scope) {
-        if (!tasks) throw Error('Task service unavailable')
+        tasks ??= openTasks?.()
+        const service = tasks
+        if (!service) throw Error('Task service unavailable')
         scope.provide('task.manage', 1)
         scope.guard(() => {
           if (launchingTasks.size > 0) throw Error('Task Bot conversation launch in progress')
-          tasks.handoff()
+          service.handoff()
         })
         scope.job('scheduler', () => {
           reconcileCalendarBotRuns()
-          tasks.tick()
+          service.tick()
           dispatchReadyBotTasks()
         })
       }
@@ -483,6 +486,7 @@ export function createBusinessPlugins(
       (method === 'agent.create' && (params.createdBySessionId !== undefined || params.botId !== undefined)) ||
       (method === 'agent.sendTurn' && !stop && !!(session?.botId || session?.createdBySessionId || params.fromBotSession)) ||
       (approving && !!(session?.botId || session?.createdBySessionId)) ||
+      (method === 'settings.save' && params.scope === 'bot') ||
       (method === 'memory.manage' && !!params.bot)
     if (execution) ensureReady()
     if (execution && !runtime.supports('bot.execute', 1)) throw Error('Orchestration unavailable. No work queued.')

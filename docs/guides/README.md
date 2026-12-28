@@ -2,7 +2,7 @@
 
 [知识库](../README.md) → 指南
 
-初次安装见[快速开始](../../README.zh-CN.md#快速开始)。这里按要完成的操作查找步骤。
+首次开聊见[安装和使用 Agent](usage/agents.md)。初次安装见[快速开始](../../README.zh-CN.md#快速开始)。这里按要完成的操作查找步骤。
 
 ## 使用与运维
 
@@ -12,7 +12,7 @@
 | 连接多台主机并切换工作现场 | [多机节点互联](usage/multi-host-nodes.md) → [节点协议](../protocol/nodes.md) |
 | 管理任务、关联会话或维护旧数据 | [任务看板](usage/tasks.md) → [离线精简本机旧任务](usage/compact-tasks.md) |
 | 管理 Bot 的长期资料 | [长期记忆与专题笔记](usage/bot-memory.md) |
-| 发布宿主或内置 Agent 插件 | [发版规范](../../RELEASING.md) → [插件打包与热更决策](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md) |
+| 发布宿主或官方 Agent 插件 | [发版规范](../../RELEASING.md) → [插件打包与热更决策](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md) |
 
 ## 参与开发
 

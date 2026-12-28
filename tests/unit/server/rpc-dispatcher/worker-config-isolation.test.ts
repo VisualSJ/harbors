@@ -436,12 +436,18 @@ it('restores native launch modes and checks current adapter support', async () =
   })
   expect(nativeWorker.error).toBeUndefined()
   expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  const planWorker = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'native-plan-worker', method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: botNative.value.sessionId, workspaceId: 'ws-1', agent: 'codex', initialPrompt: 'safe' }
+  })
+  expect(planWorker.error).toBeUndefined()
+  expect(spawns.at(-1)?.safetyMode).toBe('plan')
   const crossNativeWorker = await dispatcher.handler.onRpcRequest(cli, {
     id: 'native-cross-worker', method: RPC_METHOD.WORKER_START,
     params: { fromBotSession: botNative.value.sessionId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'other engine' }
   })
   expect(crossNativeWorker.error?.code).toBe('CONFLICT')
-  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  expect(spawns.at(-1)?.safetyMode).toBe('plan')
   const native = await dispatcher.handler.onRpcRequest(ui, {
     id: 'native-create', method: RPC_METHOD.AGENT_CREATE,
     params: { workspaceId: 'ws-1', agentKind: 'claude', useDefaultAgent: true, lazy: true }
@@ -706,4 +712,22 @@ it('scopes network defaults to Codex, snapshots Bot overrides and excludes side 
   const side = await botService.createSession(id, 'Side', { sideOfSessionId: first.value.sessionId })
   if (!side.ok) throw new Error(side.error.message)
   expect(side.value.launch?.codexNetwork).toBeUndefined()
+})
+
+it('transfers compatible speed across engines and honors a one-shot speed without changing the parent', async () => {
+  const h = createWorkerHarness()
+  const bot = await createBotA(h)
+  const row = h.storage.defaults.list().find(r => r.id === bot.botId)!
+  h.storage.defaults.save({ ...row, values: { ...row.values, speed: 'fast' } })
+  const parent = await h.botService.createSession(bot.botId, 'speed')
+  if (!parent.ok) throw Error(parent.error.message)
+  for (const speed of [undefined, 'standard', undefined]) {
+    const result = await h.dispatcher.handler.onRpcRequest(h.cli, {
+      id: 'speed-' + h.spawns.length, method: RPC_METHOD.WORKER_START,
+      params: { fromBotSession: parent.value.sessionId, workspaceId: 'ws-1', agent: 'codex',
+        initialPrompt: 'speed ' + h.spawns.length, ...(speed ? { speed } : {}) }
+    })
+    expect(result.error).toBeUndefined()
+    expect(h.spawns.at(-1)?.speed).toBe(speed ?? 'fast')
+  }
 })

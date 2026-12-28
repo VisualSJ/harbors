@@ -60,6 +60,7 @@ interface SpawnCall {
   readonly kind: string
   readonly sessionId: string
   readonly model?: string
+  readonly speed?: string
   readonly effort?: string
   readonly safetyMode?: string
   readonly nativeLaunchMode?: string
@@ -75,6 +76,7 @@ function makeAdapter(
   const configCalls: { sessionId: string; id: string; value: string }[] = []
   const adapter: IAgentAdapter = {
     kind,
+    speedLevels: ['standard', 'fast'],
     supportsStructured: true,
     ...(kind === 'claude' ? { effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const } : {}),
     nativeLaunchModes: kind === 'claude' ? [{ value: 'native-special', name: 'Special' }] : [],
@@ -94,6 +96,7 @@ function makeAdapter(
         kind,
         sessionId: opts.sessionId,
         model: opts.model,
+        speed: opts.speed,
         effort: opts.effort,
         safetyMode: opts.safetyMode,
         nativeLaunchMode: opts.nativeLaunchMode,
@@ -257,6 +260,7 @@ export function createWorkerHarness(tasks?: RpcDispatcherDeps['tasks']) {
     {
       kind: 'codex',
       input: 'catalog',
+      speedLevels: ['standard', 'fast'],
       models: [{ name: 'gpt-5-codex', levels: ['low', 'medium', 'high', 'xhigh'] }]
     },
     {

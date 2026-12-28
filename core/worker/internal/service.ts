@@ -16,6 +16,7 @@ export const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 15 * 60 * 1000
 export const DEFAULT_AUTOMATED_APPROVAL_TIMEOUT_MS = 30 * 60 * 1000
 
 export interface WorkerWatchdogOptions {
+  readonly enabled?: () => boolean
   readonly idleTimeoutMs?: number
   readonly automatedApprovalTimeoutMs?: number
   readonly now?: () => number
@@ -536,7 +537,7 @@ export function createWorkerService(
     deferRecovery = false
   }
   function sweepWatchdog(override?: Partial<WorkerWatchdogOptions>): WorkerDispatch[] {
-    if (deferRecovery) return []
+    if (deferRecovery || watchdog?.enabled?.() === false) return []
     const now = (override?.now ?? nowFn)()
     const idleLimit =
       override?.idleTimeoutMs ?? watchdog?.idleTimeoutMs ?? DEFAULT_WORKER_IDLE_TIMEOUT_MS
@@ -632,7 +633,7 @@ export function createWorkerService(
   const off = bus.subscribe((e) => {
     // A standby may observe events before it owns the dispatch journal.
     // Replay persisted Agent facts during recover instead of mutating live claims.
-    if (deferRecovery) return
+    if (deferRecovery || watchdog?.enabled?.() === false) return
     if (e.kind === 'agent') {
       const { sessionId, seq, timestampMs, event } = e.payload
       lastActivityByWorker.set(sessionId, nowFn())

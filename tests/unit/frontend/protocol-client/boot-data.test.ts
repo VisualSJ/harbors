@@ -168,3 +168,26 @@ it('hands expiry from the unauthenticated page to the active grant without exten
   expect(vi.getTimerCount()).toBe(0)
   expect(raw).toBeNull()
 })
+
+it('limits plain text to the same grant across refresh, re-pairing and revocation', () => {
+  let raw: string | null = null
+  vi.stubGlobal('sessionStorage', {
+    getItem: () => raw,
+    setItem: (_: string, value: string) => { raw = value },
+    removeItem: () => { raw = null }
+  })
+  const open = (grant: number, boot: string) => tabDrafts('host', 'a'.repeat(64), grant, boot, Date.now() + 60000)
+  const first = open(1, 'old')
+  first.update('harbor.draft.s', 'unsent')
+  first.update('harbor.draft.attachment', { path: 'private' })
+  first.stop()
+  const refreshed = open(1, 'new')
+  expect(refreshed.initial()).toEqual([['harbor.draft.s', 'unsent']])
+  refreshed.stop()
+  const paired = open(2, 'new')
+  expect(paired.initial()).toEqual([])
+  paired.update('harbor.draft.s', 'later')
+  paired.stop()
+  forgetDrafts()
+  expect(open(2, 'new').initial()).toEqual([])
+})

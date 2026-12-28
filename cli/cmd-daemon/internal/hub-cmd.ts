@@ -132,7 +132,7 @@ export async function runHubCommand(input: HubCommandInput): Promise<HubCommandR
         if (toggle !== 'on' && toggle !== 'off') {
           return {
             exitCode: 2,
-            error: createHarborError('INVALID_ARGUMENT', 'Usage: harbor hub lan <on|off> [--json]')
+            error: createHarborError('INVALID_ARGUMENT', 'Usage: harbor hub lan <on|off> [--host IPv4] [--json]')
           }
         }
         const host = typeof input.flags.host === 'string' ? input.flags.host.trim() : undefined

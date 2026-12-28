@@ -39,7 +39,7 @@
 - **浏览器断线恢复**。公共 Hub 的普通 `4001` 可能表示目标离线。已有授权的工作台，或正常打开同一 Hub 下已保存主机的浏览器，遇到此类准入失败、`4005` 或 `hub.peer_offline` 时按原有退避策略复查授权。手动重连跳过等待，复用进行中的检查。只有授权成功才能恢复业务连接。重试不重新提交配对申请，明确拒绝、邀请过期和主机确认撤销按原流程处理。
 - **逐帧 AEAD 加密与网关权限边界**：
   - 握手建立后的业务帧（`hello / request / response / stream / ping / pong / changed` 及二进制终端/资源块）全部使用 AEAD（`ChaCha20-Poly1305` / `AES-256-GCM`）配合严格单调递增 64 位 `seq` 加密防重放；任何比特篡改或重放立即断开通道。
-  - 每次请求核验发起方身份、配对状态和目标归属。已配对浏览器均可使用完整工作台。hook 和受管 Agent 不得管理设备或批准配对。常规 Bot 编排沿用独立的会话身份校验。
+  - 每次请求核验发起方身份、配对状态和目标归属。配对后的可用操作仍取决于[访问入口](../security/permission-matrix.md#入口能力表)。hook 和受管 Agent 不得管理设备或批准配对。常规 Bot 编排沿用独立的会话身份校验。
 
 #### V1 可选中继编码与升级回退
 
@@ -81,9 +81,9 @@
 | 方法 | 输入与结果 |
 | --- | --- |
 | `hub.status` | 返回本机统一连接枢纽状态 `HubStatus`：含 `lanCandidates`（可选地址）、`lanBindHosts`（保存的范围，null 为旧版通配）、`lanInterfaces`（当前邀请地址）、本机 `nodeId`、展示名称、内置入口 `allowLan` 状态与局域网可达 URL、**官方云端中继状态**（`allowOfficial`、`officialUrl` 固定 `wss://relay.itharbors.com/ws`、`officialWebUrl` 为当前主机的 `https://<label>.relay.itharbors.com`、`officialOnline`、`officialRttMs?`、`officialLastError?`、`officialInviteUrl?`、`officialInviteExpiresAtMs?`）、所有自定义外部 `upstreams[]`（`hubId`、`name`、`url`、`visibility`、`online`、`rttMs`、`lastError?`）、待人工核对 6 位 SAS 的接入申请 `pending[]` 以及已授权浏览设备列表 `devices[]`（`deviceId`、`name`、`hubName`、`approvedAtMs`、可选 `expiresAtMs`） |
-| `hub.manage` | 本人经任一可信工作台调用：`action` 支持 `setAccess`（`kind`、`enabled`，可选 `preserveLan: true` 保留独立监听设置）、`setLan`（`enabled: boolean`，可选 `hosts: string[]` 指定非空本机地址集合，同一端口分别监听，共用 Hub 路由。省略时保留已有范围，旧版未配置时继续通配。改变范围先停止旧监听，失败不降级到通配）、`setOfficial`（`enabled: boolean`，一键开关官方云端中继 `relay.itharbors.com`）、`addUpstream`（`{ name, url, secret?, visibility? }`，`secret` 留空或省略表示连接 `--public` 公共 Hub）、`updateUpstream`（`{ hubId, name?, url?, secret?, enabled?, visibility? }`）、`removeUpstream`（`{ hubId }`）、`createInvite`（`{ hubId?: string, host?: string, kind?: 'node' \| 'device' }`，生成 120 秒单次有效 `#pair` 零知识网页链接与二维码数据）、`decidePairing`（`{ requestId, allow: boolean, expiresInDays?: number }`，核对 6 位 SAS 后批准本人设备/协作主机配对或拒绝）、`setDeviceExpiry`（`{ deviceId, expiresInDays? }`，调整浏览设备有效期）、`revokeDevice`（`{ deviceId }`，立即吊销公钥并以 `4003` 断开该浏览设备全部 E2EE 连接）。所有变更触发本机 `hub.changed` 事件 |
+| `hub.manage` | 本人经具备相应管理能力的入口调用，见[入口能力表](../security/permission-matrix.md#入口能力表)：`action` 支持 `setAccess`（`kind`、`enabled`，可选 `preserveLan: true` 保留独立监听设置）、`setLan`（`enabled: boolean`，可选 `hosts: string[]` 指定非空本机地址集合，同一端口分别监听，共用 Hub 路由。省略时保留已有范围，旧版未配置时继续通配。改变范围先停止旧监听，失败不降级到通配）、`setOfficial`（`enabled: boolean`，一键开关官方云端中继 `relay.itharbors.com`）、`addUpstream`（`{ name, url, secret?, visibility? }`，`secret` 留空或省略表示连接 `--public` 公共 Hub）、`updateUpstream`（`{ hubId, name?, url?, secret?, enabled?, visibility? }`）、`removeUpstream`（`{ hubId }`）、`createInvite`（`{ hubId?: string, host?: string, kind?: 'node' \| 'device' }`，生成 120 秒单次有效 `#pair` 零知识网页链接与二维码数据）、`decidePairing`（`{ requestId, allow: boolean, expiresInDays?: number }`，核对 6 位 SAS 后批准本人设备/协作主机配对或拒绝）、`setDeviceExpiry`（`{ deviceId, expiresInDays? }`，调整浏览设备有效期）、`revokeDevice`（`{ deviceId }`，立即吊销公钥并以 `4003` 断开该浏览设备全部 E2EE 连接）。所有变更触发本机 `hub.changed` 事件 |
 | `node.status` | 返回按 `nodeId` 全局唯一归并后的协作主机状态 `NodeStatus`：含本机身份、已配对协作主机列表（`online`、`activeHubId`、`activeHubName`、`rttMs`、`candidateHubCount`、`syncTasks` / `peerSyncTasks` 是否已双向开启「共享个人任务账本」）以及同 Hub 可发现的未配对候选主机 |
-| `node.manage` | 本人经任一可信工作台调用：`action` 为 `requestPeer`（向同 Hub 可发现主机或凭 `#pair` 邀请发起主机间 E2EE 协同申请）、`syncTasks`（`nodeId` 与 `enabled: boolean`，显式开关与该节点的个人任务账本对等同步）、`rename`（本机 `name`）、`defaultHost`（`nodeId`，空串表示当前电脑）、`pause`（`nodeId` 和 `paused`）、`revoke`（`nodeId`） |
+| `node.manage` | 本人经具备相应管理能力的入口调用，见[入口能力表](../security/permission-matrix.md#入口能力表)：`action` 为 `requestPeer`（向同 Hub 可发现主机或凭 `#pair` 邀请发起主机间 E2EE 协同申请）、`syncTasks`（`nodeId` 与 `enabled: boolean`，显式开关与该节点的个人任务账本对等同步）、`rename`（本机 `name`）、`defaultHost`（`nodeId`，空串表示当前电脑）、`pause`（`nodeId` 和 `paused`）、`revoke`（`nodeId`） |
 | `node.call` | 按目标 `nodeId` 路由，资源 ID 在目标主机解释。入口、返回值和重试条件见下表。 |
 | `node.changed` | 本机和已配对的浏览设备接收变更通知。`host` 指明来源，`topic` 为 `tasks`、`settings` 或 `catalog`。无 `topic` 时重读连接状态和资源。事件不含原始内容或凭据 |
 

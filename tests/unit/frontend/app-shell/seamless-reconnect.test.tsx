@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { botPlugin } from '../../../../frontend/feature-bot/index.js'
+import { publishLocalHostModules } from '../../../../frontend/app-shell/internal/HostModulesPage.js'
 import { taskPlugin } from '../../../../frontend/feature-task/index.js'
 import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -15,7 +17,7 @@ import { useBotsStore } from '../../../../frontend/state-bots/index.js'
 import { useTerminalsStore } from '../../../../frontend/state-terminals/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
 
-import { LOCAL_WS, LOCAL_SESSION, BOOT_1, BOOT_2, setupShellFixture } from './shell-fixture.js'
+import { LOCAL_BOT, LOCAL_WS, LOCAL_SESSION, BOOT_1, BOOT_2, setupShellFixture } from './shell-fixture.js'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -893,4 +895,88 @@ it('requires an explicit new edit after project detail loses write access', asyn
     await act(async () => options()[0]!.click())
     expect(change).toHaveBeenCalledOnce()
   } finally { act(() => root.unmount()) }
+})
+
+it('keeps a remote Bot selectable with local Bot disabled and fences stale lists across reactivation', async () => {
+  const { emitSnapshot } = setupShellFixture()
+  const peer = 'a'.repeat(64)
+  const remote = { ...LOCAL_BOT, botId: hostKey(peer, LOCAL_BOT.botId), name: 'Remote' }
+  const modules = (enabled: boolean) => [{
+    id: 'bot' as const, revision: 'builtin', rollback: false,
+    business: { version: 1 as const, enabled, generation: 'test', execution: enabled ? 1 as const : null }
+  }]
+  const call = vi.mocked(sharedProtocolClient.call)
+  const base = call.getMockImplementation()!
+  let finish!: () => void
+  let loads = 0
+  call.mockImplementation(async (method, params) => {
+    if (method === 'daemon.plugins') return ok(modules(false))
+    if (method === 'node.status') return ok({
+      enabled: true, nodeId: 'local', name: 'Local', pairingVersion: 3, discovery: false, port: 4310,
+      hosts: [], nearby: [], peers: [{ nodeId: peer, name: 'Peer', online: true, paused: false, workbench: true, supportsControl: true }]
+    })
+    if (method === 'bot.list' && ++loads === 1) {
+      await new Promise<void>(resolve => { finish = resolve })
+      return ok([{ ...LOCAL_BOT, name: 'Stale' }])
+    }
+    return base(method, params)
+  })
+  vi.spyOn(sharedProtocolClient, 'callHost').mockImplementation(async (_, method) =>
+    ok(method === 'bot.list' ? [remote] : []))
+  const page: ShellPlugin = {
+    id: 'harbor.tasks', label: 'nav.tasks', panels: [],
+    page: {
+      Entry: ({ onSelect }) => <button data-test="open" onClick={onSelect} />,
+      View: ({ assignees }) => <span data-test="choices">{assignees?.map(b => b.name).join(',')}</span>
+    }
+  }
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  try {
+    await act(async () => root.render(<AppShell plugins={[botPlugin, page]} />))
+    await act(async () => emitSnapshot({
+      state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 }
+    }))
+    await act(async () => vi.advanceTimersByTimeAsync(250))
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-test=open]')!.click())
+    const choices = () => document.querySelector('[data-test=choices]')?.textContent
+    expect(call).not.toHaveBeenCalledWith('agent.plugins', { action: 'checkUpdates' }, expect.anything())
+    expect(choices()).toBe('Remote')
+    await act(async () => publishLocalHostModules(modules(true)))
+    expect(choices()).toBe('LocalBot,Remote')
+    await act(async () => finish())
+    expect(choices()).toBe('LocalBot,Remote')
+    await act(async () => publishLocalHostModules(modules(false)))
+    expect(choices()).toBe('Remote')
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('restores a Bot route when its directory arrives after the core sessions', async () => {
+  const { emitSnapshot } = setupShellFixture()
+  window.history.replaceState(null, '', '#/bot/' + LOCAL_BOT.botId)
+  const call = vi.mocked(sharedProtocolClient.call)
+  const base = call.getMockImplementation()!
+  let finish!: () => void
+  const directory = new Promise<void>(resolve => { finish = resolve })
+  call.mockImplementation(async (method, params) => {
+    if (method === RPC_METHOD.BOT_LIST) await directory
+    return base(method, params)
+  })
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  try {
+    await act(async () => root.render(<AppShell plugins={[botPlugin]} />))
+    await act(async () => emitSnapshot({
+      state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 }
+    }))
+    expect(useBotsStore.getState().loadingBots).toBe(true)
+    expect(window.location.hash).toBe('#/bot/' + LOCAL_BOT.botId)
+    await act(async () => finish())
+    expect(useBotsStore.getState().activeBotId).toBe(LOCAL_BOT.botId)
+  } finally {
+    act(() => root.unmount())
+    window.history.replaceState(null, '', '/')
+  }
 })

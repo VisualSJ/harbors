@@ -1,7 +1,8 @@
 // Isolated package experiment. Patch only temporary extracted fixtures, replacing the dial and
 // selected host startup IDs. Keep the real authenticated HELLO and channel in the
 // extracted transport, retaining the official origin and transcript bindings.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -904,5 +905,6 @@ try {
   console.log('revoked, no unexpected HTTP requests')
 } finally {
   for (const fn of cleanup) await fn()
-  rmSync(root, { recursive: true, force: true })
+  // Chrome helpers may still flush profile files after the browser process exits.
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }

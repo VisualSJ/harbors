@@ -131,6 +131,8 @@ it('keeps the personal task board fully usable without orchestration and guards 
   expect(command({ action: 'pause', id: rule.id }).schedule?.paused).toBe(true)
   expect(command({ action: 'resume', id: rule.id }).schedule?.paused).toBeUndefined()
 
+  expect(() => host.admit('settings.save', { scope: 'bot' })).toThrow('unavailable')
+  expect(host.admit('settings.save', { scope: 'global' })).toBeUndefined()
   expect(() => host.admit('worker.start', {})).toThrow('unavailable')
   expect(() => host.admit('agent.create', { createdBySessionId: 'p' })).toThrow('unavailable')
   expect(() => host.admit('agent.sendTurn', { sessionId: 'w' })).toThrow('unavailable')

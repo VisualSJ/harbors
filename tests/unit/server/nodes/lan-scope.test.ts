@@ -77,3 +77,28 @@ it('persists the explicit LAN scope across restart and rejects unavailable addre
     rmSync(dataDir, { recursive: true, force: true })
   }
 })
+
+it.each(['host', 'hosts'] as const)('initializes fresh LAN access for %s', async (key) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'hb-scope-'))
+  const open = () =>
+    createNodes({
+      dataDir,
+      loopbackOnly: true,
+      lanLoopbackOnly: true,
+      changed() {},
+      execute: async () => ({}),
+      openWorkbench: () => ({ call: async () => ({}), close() {} })
+    })
+  const nodes = open()
+  try {
+    await nodes.restore()
+    const scope = key === 'host' ? { host: '127.0.0.1' } : { hosts: ['127.0.0.1'] }
+    expect(await nodes.manageHub({ action: 'setLan', enabled: true, ...scope })).toMatchObject({
+      ok: true,
+      value: { allowLan: true, accessEnabled: { node: key === 'host', device: key === 'host' } }
+    })
+  } finally {
+    await nodes.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})

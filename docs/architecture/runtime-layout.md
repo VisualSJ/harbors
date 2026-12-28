@@ -26,7 +26,7 @@
 │   │   ├── identity-id.json           # 本机节点 ID 校验记录，不能用于恢复密钥
 │   │   ├── identity.json              # 本机持久 Ed25519 身份密钥对 (0o600，禁软链 + O_NOFOLLOW，公钥 SHA-256 即 nodeId)
 │   │   ├── secrets.json               # 独立凭据文件：lanSecret 与 upstreams[].secret (0o600，禁软链 + O_NOFOLLOW + O_EXCL 原子替换)
-│   │   └── state.json                 # allowLan、默认关闭的 allowOfficial 开关、外部 Hub 元数据 (无密钥)、协作主机公钥及 syncTasks 状态 (0o600)
+│   │   └── state.json                 # lanBindHosts（保存的监听范围）、allowLan、默认关闭的 allowOfficial 开关、外部 Hub 元数据 (无密钥)、协作主机公钥及 syncTasks 状态 (0o600)
 │   ├── plugins/<plugin-id>/           # Agent 插件专属持久化数据目录 (ctx.dataDir, 0o700；跨热更与常规卸载保留，仅 --purge 删除)
 │   ├── removals/                      # 未完成 Worktree 删除意图记录（崩溃恢复用）
 │   └── logs/
@@ -141,4 +141,10 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 
 ## 多主机工作台
 
-[连接插件](../../frontend/feature-connection/internal/plugin.tsx) `harbor.connection` 在「设备与连接」注册接入与自启、多机互联、已授权设备三个子页。工作台聚合已配对主机的项目、Bot 和会话。远端离线时可展示已有目录快照，写操作仍须目标主机在线且可用。本机 daemon 负责转发，对端通过独立的分发器连接复用原有业务服务。终端附着和会话订阅随浏览器连接释放。工作区与会话的持久数据保留在所属主机；个人任务统一存入当前接入主机的本地漫游任务账本（纯计算节点默认不存个人任务、也不被轮询 `task.list`，仅双方显式双向开启「共享个人任务账本」的主力机之间经 HLC 增量同步）。授权、兼容范围与消息格式见[节点互联协议](../protocol/nodes.md)。
+[连接插件](../../frontend/feature-connection/internal/plugin.tsx) `harbor.connection` 在「设备与连接」同页展示申请、连接方式、互联、远程访问与设备。开机自启在通用分组。工作台聚合已配对主机的项目、Bot 和会话。远端离线时可展示已有目录快照，写操作仍须目标主机在线且可用。本机 daemon 负责转发，对端通过独立的分发器连接复用原有业务服务。终端附着和会话订阅随浏览器连接释放。工作区与会话的持久数据保留在所属主机；个人任务统一存入当前接入主机的本地漫游任务账本（纯计算节点默认不存个人任务、也不被轮询 `task.list`，仅双方显式双向开启「共享个人任务账本」的主力机之间经 HLC 增量同步）。授权、兼容范围与消息格式见[节点互联协议](../protocol/nodes.md)。
+
+## 局域网监听与存储排查
+
+先核对监听地址，再核对主机互联和远程访问开关，最后核对邀请地址。全新配置下，从界面应用监听地址仍需按需开启接入，CLI 首次开启局域网会同时打开两类接入。旧版通配与当前地址快照的差异见[连接指南](../guides/usage/lan-access.md)，状态字段见[节点协议](../protocol/nodes.md)。
+
+SQLite 使用 5000 毫秒的锁等待超时。持续遇到忙错误时检查并发写入和长事务，先核实上次写入结果，再决定是否重试。

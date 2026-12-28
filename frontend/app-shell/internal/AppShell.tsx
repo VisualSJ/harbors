@@ -328,22 +328,39 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
   const hostModulesSeqRef = useRef(0)
 
+  const [modulesResolved, setModulesResolved] = useState(false)
+  const botAvailable = useRef(hostModules.bot)
+  const applyModules = useCallback((modules: HostBusinessModules) => {
+    if (botAvailable.current !== modules.bot) {
+      botAvailable.current = modules.bot
+      if (modules.bot) void useBotsStore.getState().loadBots()
+      else useBotsStore.getState().reset()
+    }
+    setHostModules(modules)
+    setModulesResolved(true)
+  }, [])
   const refreshLocalHostModules = useCallback(async () => {
     if (sharedProtocolClient.getConnectionSnapshot().state !== 'connected') return
+    const connection = sharedProtocolClient.getConnectionSnapshot()
     const seq = ++hostModulesSeqRef.current
     const res = await sharedProtocolClient.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, {
       action: 'status',
       businessVersion: 1
     })
-    if (seq !== hostModulesSeqRef.current) return
+    if (seq !== hostModulesSeqRef.current || connection !== sharedProtocolClient.getConnectionSnapshot()) return
     if (res.ok) {
-      setHostModules(projectHostBusinessModules(res.value))
+      applyModules(projectHostBusinessModules(res.value))
     } else if (window.__harborSession) {
-      setHostModules({ task: false, bot: false })
+      applyModules({ task: false, bot: false })
+    } else {
+      setModulesResolved(true)
     }
-  }, [])
+  }, [applyModules])
 
-  useEffect(() => subscribeLocalHostModules(setHostModules), [])
+  useEffect(() => subscribeLocalHostModules(modules => {
+    hostModulesSeqRef.current++
+    applyModules(modules)
+  }), [applyModules])
 
   // Store selectors
   const localWorkspaces = useWorkspacesStore((s) => s.workspaces)
@@ -363,6 +380,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const catalog = useAgentsStore((s) => s.catalog)
 
+  const loadingBots = useBotsStore((s) => s.loadingBots)
   const localBots = useBotsStore((s) => s.bots)
   const bots = useMemo(()=>[...localBots,...network.bots],[localBots,network.bots])
   const activeBotId = useBotsStore((s) => s.activeBotId)
@@ -433,7 +451,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         useWorkspacesStore.getState().reset()
         useBotsStore.getState().reset()
         hostModulesSeqRef.current += 1
-        setHostModules(DEFAULT_HOST_BUSINESS_MODULES)
+        setModulesResolved(false)
+        botAvailable.current = !window.__harborSession
+        setHostModules(window.__harborSession ? { task: false, bot: false } : DEFAULT_HOST_BUSINESS_MODULES)
         setDaemonIdentity('')
         setSessionServerInfo(null)
         clearTransientShellUi()
@@ -447,7 +467,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setSyncFailed(false)
         void Promise.all([
           useWorkspacesStore.getState().loadWorkspaces(),
-          useBotsStore.getState().loadBots(),
           useTerminalsStore.getState().loadSessions()
         ]).then((results) => {
           if (disposed || snapshot !== sharedProtocolClient.getConnectionSnapshot()) return
@@ -463,6 +482,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           setReconnectEpoch((n) => n + 1)
         })
       }
+      if (botAvailable.current) void useBotsStore.getState().loadBots()
       synchronize()
       void useAgentsStore.getState().loadCatalog()
       void useAgentsStore.getState().loadPlugins()
@@ -560,6 +580,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return () => {
       if (grantKey) window.removeEventListener('storage', renew)
       disposed = true
+      hostModulesSeqRef.current++
       if (localPluginRefreshTimer !== null) {
         clearTimeout(localPluginRefreshTimer)
         localPluginRefreshTimer = null
@@ -748,14 +769,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     hosts.add(resourceHost(navigation.scope?.replace(/^(bot|project):/, '')))
     hosts.add(resourceHost(navigation.settings?.target))
     hosts.delete('')
-    return { navigation, hosts }
+    const route = parseRouteHash(window.location.hash)
+    const needsBot = route?.kind === 'bot' || (!route && navigation.scope?.startsWith('bot:'))
+    const needsModules = needsBot || (route?.kind === 'plugin' ? route.pluginId : navigation.page) === 'harbor.tasks'
+    return { navigation, hosts, needsBot, needsModules }
   }, [layoutKey, connectionKey])
   // Layout restoration prunes unknown resources. Wait for the saved peers' first catalog,
   // including publication of their sessions into the combined session store.
-  const waiting = restored !== connectionKey &&
+  const waitingForPeers =
     !nodes.error && saved && [...saved.hosts].some(host => !nodes.status ||
       (network.hosts.some(h => h.id === host) && (!network.items[host] ||
         network.items[host]?.catalog?.sessions.some(s => !sessionsById.has(s.sessionId)))))
+  // Restore Bot navigation only after its directory settles. Project startup
+  // must remain independent of slow or unavailable optional plugins.
+  const waiting = restored !== connectionKey && (waitingForPeers ||
+    (saved?.needsModules && !modulesResolved) || (saved?.needsBot && loadingBots))
   const pageExplorer = activePage?.feature?.kind === 'sessions' ? activePage.feature : undefined
   const activeScopeLabel = settingsOpen ? t('settings.title') : activePage
     ? t(pageExplorer?.label ?? activePage.label)
@@ -886,10 +914,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const agentBySession = useAgentsStore((s) => s.bySession)
   const taskAssignees = useMemo(
     () =>
-      botEnabled
-        ? bots.map((b) => ({ id: b.botId, name: b.name, host: resourceHost(b.botId), icon: b.icon, agentKind: b.agentKind }))
-        : [],
-    [bots, botEnabled]
+      bots.filter(b => resourceHost(b.botId) ? !isHostOffline(b.botId) : botEnabled)
+        .map((b) => ({ id: b.botId, name: b.name, host: resourceHost(b.botId), icon: b.icon, agentKind: b.agentKind })),
+    [bots, botEnabled, isHostOffline]
   )
   const taskWorkspaces = useMemo(
     () =>
@@ -959,7 +986,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               : s.botId
                 ? 'bot'
                 : 'project'
-        if (!botEnabled && (kind === 'bot' || kind === 'worker')) return []
+        if (!botEnabled && !resourceHost(s.sessionId) && (kind === 'bot' || kind === 'worker')) return []
         const botId = s.botId ?? s.createdByBotId
         const wsName =
           s.workspaceId !== BOT_INTERNAL_WORKSPACE_ID

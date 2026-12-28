@@ -21,7 +21,8 @@ export function nodeResources({
   admit,
   available = () => true,
   defaults,
-  tasks,
+  tasks: suppliedTasks,
+  getTasks,
   onTaskClockDrift,
   onTaskSynced,
   workspaceService,
@@ -31,6 +32,7 @@ export function nodeResources({
   workers
 }: Required<Pick<RpcDispatcherDeps, 'workspaceService' | 'botService' | 'sessionService' | 'agentSupervisor'>> &
   Pick<RpcDispatcherDeps, 'tasks' | 'workers' | 'defaults'> & {
+    getTasks?: () => RpcDispatcherDeps['tasks']
     admit?: RpcDispatcherDeps['admitBusiness']
     available?: (id: 'task' | 'bot') => boolean
     onTaskClockDrift?: (peerNodeId: string, driftMs?: number) => void
@@ -142,6 +144,7 @@ export function nodeResources({
       }
     }
 
+    const tasks = available('task') ? suppliedTasks ?? getTasks?.() : undefined
     if (input.op === 'list') {
       const workspaces = workspaceService.list().filter((w) => w.workspaceId !== '__harbor_bots__')
       const shared = new Set(workspaces.map((w) => w.workspaceId))

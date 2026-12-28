@@ -148,6 +148,7 @@ export interface EvolutionServiceDeps {
 }
 
 export interface EvolutionService {
+  busy?(): boolean
   notifyDispatchFinished(dispatch: WorkerDispatch): void
   notifyBotTurnFinished(sessionId: SessionId, seq: number): void
   getStatus(botId: BotId): Promise<EvolutionBotStatusSnapshot>

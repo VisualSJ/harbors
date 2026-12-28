@@ -364,20 +364,36 @@ it('ignores unbound turns and stops syncing after disposal', async () => {
   const eventBus = createEventBus()
   const storage = createSqliteStorage(':memory:')
   const sessionService = createSessionService({ storage, eventBus, ptyRuntime: createNoopPtyRuntime() })
-  const sync = createBotInstructionSyncController({ eventBus, sessionService })
+  let enabled = true
+  const sync = createBotInstructionSyncController({ eventBus, sessionService, enabled: () => enabled })
   const warn = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
   const syncInstructions = vi.fn().mockRejectedValue('offline')
   const bot = { botId: 'bot' } as import('@harbor/contracts').SessionRecord
   try {
     await sync.syncAllExistingBots()
     await sync.beforeSessionSpawn(bot)
-    sync.attachBotService({ syncInstructions } as unknown as IBotService)
+    enabled = false
+    const list = vi.fn(() => [bot])
+    sync.attachBotService({ syncInstructions, list } as unknown as IBotService)
+    await sync.syncAllExistingBots()
+    await sync.beforeSessionSpawn(bot)
+    expect(list).not.toHaveBeenCalled()
+    expect(syncInstructions).not.toHaveBeenCalled()
+    enabled = true
     await sync.beforeSessionSpawn({ ...bot, botId: undefined })
     eventBus.publish({ kind: 'agent', payload: {
       sessionId: 'missing', workspaceId: 'project', seq: 1, timestampMs: 1,
       event: { type: 'turn.finished', turnId: 't', outcome: 'completed' }
     } })
-    await sync.beforeSessionSpawn(bot)
+    for (const error of [new Error('invalid'), 'invalid']) {
+      list.mockImplementationOnce(() => { throw error })
+      await sync.syncAllExistingBots()
+    }
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(catalog): invalid'))
+    const pending = sync.beforeSessionSpawn(bot)
+    expect(sync.busy()).toBe(true)
+    await pending
+    expect(sync.busy()).toBe(false)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('(bot): offline'))
     sync.dispose()
     await sync.beforeSessionSpawn(bot)
