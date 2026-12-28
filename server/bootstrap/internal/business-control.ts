@@ -28,7 +28,7 @@ export function validateBusinessSelection(config: string) {
 
 export function createBusinessControl(config: string, releases: Request,
   boot: (enabled: BusinessId[]) => ReturnType<typeof createBusinessPlugins>,
-  notify?: () => void) {
+  notify?: (id: BusinessId) => void) {
   const file = join(config, 'business-v1.json')
   const initial: State = { version: 1, generation: randomUUID(), task: true, bot: true }
   let state = load(file, initial)
@@ -89,7 +89,7 @@ export function createBusinessControl(config: string, releases: Request,
       if (uncertain && state[id] === enabled) throw Error('Selection durability uncertain')
       const previous = state
       runtime.setEnabled(id, enabled, () => persist({ ...state, [id]: enabled, generation: randomUUID() }))
-      if (state !== previous) notify?.()
+      if (state !== previous) notify?.(id)
       if (uncertain) throw Error('Selection changed but durability uncertain. Check status before proceeding')
       return project(rows)
     } finally { changing = false }

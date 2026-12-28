@@ -71,7 +71,6 @@ export function fixture(enabled: BusinessId[], taskLauncher?: TaskBotLauncher, d
     closed = true
     host.close()
     releases.close()
-    tasks.close()
     workers.close()
     storage.close()
   }

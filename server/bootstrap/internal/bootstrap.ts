@@ -1,3 +1,4 @@
+import { createTaskSync } from './task-sync.js'
 import { installAgentCli } from './install-cli.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -332,6 +333,8 @@ export async function startHarborDaemon(
     _workerId: string,
     _reason: 'timeout' | 'approval_timeout'
   ) => {}
+  let botGeneration = 0
+  let botEnabled = () => false
   const workers = createWorkerService(
     paths.dbPath,
     eventBus,
@@ -351,6 +354,7 @@ export async function startHarborDaemon(
       return false
     },
     {
+      enabled: () => botEnabled(),
       idleTimeoutMs: options.workerWatchdog?.idleTimeoutMs,
       automatedApprovalTimeoutMs: options.workerWatchdog?.automatedApprovalTimeoutMs,
       isAutomatedParent: (parentId) => resolveAutomatedParent(parentId),
@@ -377,7 +381,10 @@ export async function startHarborDaemon(
     eventBus,
     ptyRuntime
   })
+  let sweepingDormantGc = false
+  let evolution: ReturnType<typeof createEvolutionService> | undefined
   const botSync = createBotInstructionSyncController({
+    enabled: () => botEnabled(),
     eventBus,
     sessionService
   })
@@ -559,10 +566,10 @@ export async function startHarborDaemon(
     pending: new Map(),
     isTaskPluginEnabled: () => taskPluginAvailable()
   }, agentRegistry, { securityAudit })
-  const { tasks, bots: botService, releases } = slots
+  const { bots: botService, releases } = slots
   resolveInheritedTaskId = ({ sessionId, createdBySessionId }) => {
     if (!taskPluginAvailable()) return undefined
-    const localNid = tasks.getNodeId()
+    const localNid = slots.tasks.getNodeId()
     const matchesSession = (t: import('@harbor/contracts').TaskRecord, sid: string): boolean => {
       if (t.archived) return false
       const ids = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
@@ -573,7 +580,7 @@ export async function startHarborDaemon(
         ids.some((item) => item === sid || (qualified !== undefined && item === qualified))
       )
     }
-    const all = tasks.list()
+    const all = slots.tasks.list()
     const direct = all.find((t) => matchesSession(t, sessionId))
     if (direct) return direct.id
     if (createdBySessionId) {
@@ -619,7 +626,7 @@ export async function startHarborDaemon(
   }
 
   const control = createBusinessControl(paths.configDir, releases.request, enabled => createBusinessPlugins({
-    tasks, workers, eventBus, recoverWorkers,
+    openTasks: () => slots.tasks, workers, eventBus, recoverWorkers,
     taskLauncher: {
       maxRunning: 4,
       localNodeId: () => nodes.nodeId(),
@@ -708,7 +715,7 @@ export async function startHarborDaemon(
         return { ...remoteTaskLaunch(res, reservedSessionId, botId), hostName: peer.alias || peer.name || hostId.slice(0, 8) }
       }
     },
-    hasLiveExecution: () => sessionService.listSessions().some(s =>
+    hasLiveExecution: () => botSync.busy() || sweepingDormantGc || !!evolution?.busy?.() || sessionService.listSessions().some(s =>
       (s.botId || s.createdByBotId) && s.management !== 'archived' &&
       (s.status === 'running' || s.status === 'waiting_input' || s.status === 'waiting_approval' ||
        !!agentSupervisor.pendingApprovalCount(s.sessionId))),
@@ -721,90 +728,30 @@ export async function startHarborDaemon(
       },
       send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
     }
-  }, enabled), () => {
+  }, enabled), id => {
+    if (id === 'task') {
+      resetTaskSync()
+      if (available('task')) {
+        configureTasks()
+        scheduleTaskSync()
+      }
+    } else {
+      botGeneration++
+      evolution?.dispose()
+      evolution = available('bot') ? createBotEvolution() : undefined
+      if (available('bot')) void botSync.syncAllExistingBots()
+    }
     eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
     eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'catalog' } })
     notifyNodes()
-    void botSync.syncAllExistingBots()
   })
   const business = control.runtime
   const { notifications, tick, available, admit } = business
+  botEnabled = () => available('bot')
   taskPluginAvailable = () => available('task')
   await botSync.syncAllExistingBots()
-  const syncingTaskPeers = new Set<string>()
-  const dirtyTaskPeers = new Set<string>()
-  let taskSyncDebounce: ReturnType<typeof setTimeout> | undefined
+  const { scheduleTaskSync, resetTaskSync } = createTaskSync(available, () => nodes, () => slots.tasks, tick)
 
-  function scheduleTaskSync(peerId?: string) {
-    if (peerId) {
-      dirtyTaskPeers.add(peerId)
-    }
-    if (taskSyncDebounce) return
-    taskSyncDebounce = setTimeout(() => {
-      taskSyncDebounce = undefined
-      const targets = dirtyTaskPeers.size > 0 ? [...dirtyTaskPeers] : undefined
-      dirtyTaskPeers.clear()
-      void syncTaskPeers(targets)
-    }, 60)
-    taskSyncDebounce.unref()
-  }
-
-  async function syncTaskPeers(targetIds?: readonly string[]) {
-    if (!available('task')) return
-    const nid = nodes.nodeId()
-    if (nid) tasks.setNodeId(nid)
-    const peers = nodes.ledgerPeers().filter((p) => !targetIds || targetIds.includes(p.nodeId))
-    for (const peer of peers) {
-      if (syncingTaskPeers.has(peer.nodeId)) {
-        dirtyTaskPeers.add(peer.nodeId)
-        continue
-      }
-      syncingTaskPeers.add(peer.nodeId)
-      try {
-        tasks.setSyncPeerEnabled(peer.nodeId, true)
-        const remoteCursor: Record<string, number> = {}
-        let pullMore = true
-        let changed = false
-        for (let round = 0; round < 20 && pullMore; round++) {
-          const outbound = tasks.exportSyncDelta(remoteCursor, 500)
-          const res = (await nodes.callPeer(peer.nodeId, {
-            op: 'taskSync',
-            versionVector: tasks.getVersionVector(),
-            ...(outbound.mutations.length > 0 ? { mutations: outbound.mutations } : {})
-          })) as {
-            versionVector: Record<string, number>
-            mutations: import('@harbor/contracts').TaskMutation[]
-            hasMore?: boolean
-            clockDriftMs?: number
-          }
-          if (!nodes.ledgerPeers().some((p) => p.nodeId === peer.nodeId)) break
-          if (res.clockDriftMs) nodes.setClockDrift(peer.nodeId, res.clockDriftMs)
-          for (const [k, v] of Object.entries(res.versionVector)) {
-            remoteCursor[k] = Math.max(remoteCursor[k] ?? 0, v)
-          }
-          if (res.mutations.length > 0) {
-            const applied = tasks.applySyncBatch(peer.nodeId, peer.name, res.mutations)
-            if (applied.clockDriftMs) nodes.setClockDrift(peer.nodeId, applied.clockDriftMs)
-            if (applied.applied) changed = true
-          }
-          pullMore = Boolean(res.hasMore || outbound.hasMore)
-        }
-        if (changed) {
-          // Commit completed before triggering Bot dispatch or relaying to other ledger peers.
-          tick()
-          nodes.publish('tasks')
-          const others = nodes.ledgerPeers().filter((p) => p.nodeId !== peer.nodeId).map((p) => p.nodeId)
-          if (others.length > 0) {
-            for (const otherId of others) scheduleTaskSync(otherId)
-          }
-        }
-      } catch {
-        // Transient peer disconnect or sync disabled; retry on next event/timer.
-      } finally {
-        syncingTaskPeers.delete(peer.nodeId)
-      }
-    }
-  }
 
   const browserAttachmentUploads = new Map<string, Map<string, AttachmentUploadState>>()
   let browserBridge: RemoteBrowserDispatcherBridge | undefined
@@ -834,7 +781,7 @@ export async function startHarborDaemon(
       admit,
       available,
       defaults: storage.defaults,
-      tasks,
+      getTasks: () => slots.tasks,
       onTaskClockDrift: (peerId, driftMs) => nodes.setClockDrift(peerId, driftMs),
       onTaskSynced: (fromPeerId) => {
         tick()
@@ -851,7 +798,7 @@ export async function startHarborDaemon(
     }),
     changed: (host, topic) => {
       const nid = nodes.nodeId()
-      if (nid) tasks.setNodeId(nid)
+      if (nid && available('task')) slots.tasks.setNodeId(nid)
       eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host, topic } })
       if (!topic || topic === 'tasks') scheduleTaskSync(host)
       clearUncertainBackoff(host)
@@ -870,15 +817,19 @@ export async function startHarborDaemon(
           syncTasks: initialAuthz?.syncTasks
         }
       ),
-    getLocalTaskCount: () => (available('task') ? tasks.list().length : 0)
+    getLocalTaskCount: () => (available('task') ? slots.tasks.list().length : 0)
   })
-  tasks.setPeerChecks({
-    isLedgerPeer: (hostId) => nodes.isLedgerPeer(hostId),
-    isPeerOnline: (hostId) => {
-      const peer = nodes.nodeStatus()?.peers.find((p) => p.nodeId === hostId)
-      return Boolean(peer && !peer.paused && peer.online && peer.workbench)
-    }
-  })
+  function configureTasks() {
+    if (available('task') && nodes.nodeId()) slots.tasks.setNodeId(nodes.nodeId())
+    slots.tasks.setPeerChecks({
+      isLedgerPeer: (hostId) => nodes.isLedgerPeer(hostId),
+      isPeerOnline: (hostId) => {
+        const peer = nodes.nodeStatus()?.peers.find((p) => p.nodeId === hostId)
+        return Boolean(peer && !peer.paused && peer.online && peer.workbench)
+      }
+    })
+  }
+  if (available('task')) configureTasks()
   let reconcilingRemote = false
   const uncertainBackoff = createUncertainBackoff()
   function clearUncertainBackoff(hostId?: string) {
@@ -886,6 +837,7 @@ export async function startHarborDaemon(
   }
   async function refreshRecoveredRemoteDispatches(targetHost?: string) {
     if (!available('bot')) return
+    const generation = botGeneration
     const candidates = workers
       .remoteByParent()
       .filter(
@@ -910,6 +862,7 @@ export async function startHarborDaemon(
           sessionId: onHostId(hostId, d.workerSessionId),
           afterSeq
         })) as NodeDelegateResult
+        if (generation !== botGeneration || !available('bot')) return
         if (res.status === 'waiting_approval' || res.status === 'waiting_input') {
           workers.noteRemoteRecovery(d.workerSessionId, d.dispatchId, res.status)
         } else if (res.status === 'completed' && typeof res.endSeq === 'number' && res.endSeq > afterSeq) {
@@ -918,12 +871,14 @@ export async function startHarborDaemon(
           workers.noteRemoteRecovery(d.workerSessionId, d.dispatchId, null)
         }
       } catch {
+        if (generation !== botGeneration || !available('bot')) return
         // Ignore transient peer status failures during background recovery refresh.
       }
     }
   }
   async function reconcileRemoteDispatches(targetDispatchId?: string, force = false) {
     if (!available('bot')) return
+    const generation = botGeneration
     if (reconcilingRemote && !targetDispatchId) return
     const openDispatches = targetDispatchId
       ? [workers.get(targetDispatchId)].filter((d): d is NonNullable<typeof d> => Boolean(d && !d.finishedAtMs && resourceHost(d.workerSessionId)))
@@ -965,6 +920,7 @@ export async function startHarborDaemon(
             sessionId: remoteSessionId,
             afterSeq: d.beforeSeq
           })) as NodeDelegateResult
+          if (generation !== botGeneration || !available('bot')) return
           // A running session alone cannot confirm a follow-up whose receipt
           // was lost. Keep it reconcilable with exponential backoff until a
           // result, interaction, or manual resolution arrives.
@@ -983,6 +939,7 @@ export async function startHarborDaemon(
             resultSummary: resultSummary ?? null
           })
         } catch {
+          if (generation !== botGeneration || !available('bot')) return
           if (d.status !== 'uncertain') {
             workers.syncRemote(d.dispatchId, {
               status: 'uncertain',
@@ -1100,7 +1057,7 @@ export async function startHarborDaemon(
         .listSessions()
         .filter((s) => s.management !== 'archived' && Boolean(s.cwd))
         .map((s) => s.cwd),
-      ...botService.list().map((b) => b.homePath),
+      ...(available('bot') ? botService.list().map(b => b.homePath) : []),
       paths.botsDir,
       paths.worktreesDir,
       join(paths.dataDir, 'chat-inputs'),
@@ -1124,7 +1081,7 @@ export async function startHarborDaemon(
     session: id => sessionService.getSession(id),
     history: id => storage.listAgentEvents(id)
   })
-  const evolution = process.env.HARBOR_DISABLE_EVOLUTION === '1'
+  const createBotEvolution = () => process.env.HARBOR_DISABLE_EVOLUTION === '1'
     ? undefined
     : createEvolutionService({
         getBot: (botId) => botService.get(botId),
@@ -1174,6 +1131,7 @@ export async function startHarborDaemon(
         getDispatch: (dispatchId) => workers.get(dispatchId),
         runReplyOnlyTurn: (req) => runReplyOnlyAdapterTurn(agentRegistry, req)
       })
+  if (available('bot')) evolution = createBotEvolution()
   const unsubscribeEvents = eventBus.subscribe(event => {
     if (event.kind === 'agent') {
       resources.observe(event.payload)
@@ -1214,7 +1172,6 @@ export async function startHarborDaemon(
   attachmentTimer.unref()
   const dormantArchiveMs =
     options.dormantWorkerArchiveMs ?? DEFAULT_DORMANT_WORKER_ARCHIVE_MS
-  let sweepingDormantGc = false
   async function sweepDormantWorkerArchiveGc() {
     if (sweepingDormantGc || dormantArchiveMs <= 0) return
     sweepingDormantGc = true
@@ -1252,7 +1209,7 @@ export async function startHarborDaemon(
   }
   const taskTimer = setInterval(() => {
     if (available('task')) {
-      const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
+      const versions = slots.tasks.list().map(t => t.id + ':' + t.version).join(',')
       if (versions !== taskVersions) {
         taskVersions = versions
         eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'tasks' } })
@@ -1264,9 +1221,9 @@ export async function startHarborDaemon(
     }
     if (available('bot')) {
       workers.sweepWatchdog()
+      void sweepDormantWorkerArchiveGc()
+      void reconcileRemoteDispatches()
     }
-    void sweepDormantWorkerArchiveGc()
-    void reconcileRemoteDispatches()
     tick()
   }, Math.min(1500, Math.max(50, Math.min(
     options.workerWatchdog?.idleTimeoutMs ?? 1500,
@@ -1370,7 +1327,7 @@ export async function startHarborDaemon(
       if (res.ok) notifyAgentPluginsChanged()
       return res
     },
-    tasks,
+    get tasks() { return available('task') ? slots.tasks : undefined },
     onTasksChanged: () => {
       tick()
       eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'tasks' } })
@@ -1378,7 +1335,7 @@ export async function startHarborDaemon(
       scheduleTaskSync()
     },
     getTaskSyncMeta: () => ({
-      nodeId: nodes.nodeId() || tasks.getNodeId(),
+      nodeId: nodes.nodeId() || slots.tasks.getNodeId(),
       localName: nodes.nodeStatus()?.name,
       clockDrifts: nodes.clockDrifts()
     }),
@@ -1430,7 +1387,7 @@ export async function startHarborDaemon(
     sessionService,
     agentSupervisor,
     botService,
-    evolution,
+    get evolution() { return evolution },
     eventBus,
     getMetadata: () => metadata,
     getProcessHostStatus: async () => {
@@ -1486,7 +1443,6 @@ export async function startHarborDaemon(
       const preserveHosted = processHostMode === 'external' && !stopHostOnShutdown
       unsubscribeEvents()
       clearTimeout(update)
-      releases.close()
       business?.close()
       const activeWs = wsServer
       const activeUnix = unixServer
@@ -1501,11 +1457,11 @@ export async function startHarborDaemon(
       browserAttachmentUploads.clear()
       deviceRegistry.close()
 
-      clearTimeout(taskSyncDebounce)
+      resetTaskSync()
       clearInterval(taskTimer)
       clearInterval(attachmentTimer)
       evolution?.dispose()
-      tasks.close()
+      releases.close()
       dispatcher.dispose()
       workers.close()
       await botSync.dispose()
@@ -1597,7 +1553,7 @@ export async function startHarborDaemon(
     await nodes.restore().catch((error) =>
       console.error('Node listener unavailable:', sanitizeLogArg(error))
     )
-    if (nodes.nodeId()) tasks.setNodeId(nodes.nodeId())
+    if (available('task') && nodes.nodeId()) slots.tasks.setNodeId(nodes.nodeId())
     scheduleTaskSync()
     await writePidMetadataAtomic(paths.runDir, paths.pidPath, metadata)
   } catch (cause) {

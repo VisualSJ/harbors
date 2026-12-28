@@ -17,10 +17,12 @@ it('recovers standalone Workers once without any task service installed', async 
     expect(options?.beforeSend?.()).toBe(true)
     return ok(undefined)
   })
+  const openTasks = vi.fn(() => { throw Error('Task service unavailable') })
   function open() {
     return createBusinessPlugins(
       {
         workers,
+        openTasks,
         eventBus,
         hasLiveExecution: () => false,
         queue: {
@@ -47,7 +49,11 @@ it('recovers standalone Workers once without any task service installed', async 
     storage.close()
     rmSync(dir, { recursive: true, force: true })
   })
+  expect(openTasks).not.toHaveBeenCalled()
   expect(() => host.setEnabled('task', true)).toThrow('unavailable')
+  expect(openTasks).toHaveBeenCalledOnce()
+  expect(host.available('task')).toBe(false)
+  expect(host.available('bot')).toBe(true)
   workers.start({
     workerSessionId: 'free',
     parentSessionId: 'p',
@@ -101,7 +107,18 @@ it('claims the outbox only after publication and a committed enable, without res
   })
   active.fail(dispatch.dispatchId, 'fixture')
   active.outbox.notify(dispatch, 8, 'failed')
-  expect(active.outbox.transition(dispatch.dispatchId, 8, 'pending', 'sending')).toBe(true)
+  const owner = createBusinessPlugins({
+    workers: active, eventBus, hasLiveExecution: () => false,
+    queue: { path, storage, send: vi.fn(), session: () => undefined }
+  }, ['bot'])
+  try {
+    expect(() => owner.setEnabled('bot', false)).toThrow('needs reconciliation')
+    expect(active.outbox.transition(dispatch.dispatchId, 8, 'pending', 'sending')).toBe(true)
+    expect(() => owner.setEnabled('bot', false)).toThrow('needs reconciliation')
+    expect(owner.available('bot')).toBe(true)
+  } finally {
+    owner.close()
+  }
   const db = new DatabaseSync(path)
   const status = () => db.prepare('SELECT status FROM worker_dispatch_notifications').get()?.status
   const workers = createWorkerService(path, eventBus, true)
@@ -147,6 +164,8 @@ it('claims the outbox only after publication and a committed enable, without res
   host.tick()
   expect(recoverWorkers).toHaveBeenCalledTimes(1)
   expect(status()).toBe('unknown')
+  expect(() => host.setEnabled('bot', false)).toThrow('needs reconciliation')
+  expect(host.available('bot')).toBe(true)
   expect(send).not.toHaveBeenCalled()
   expect(workers.prior('p', 'one')?.dispatchId).toBe(dispatch.dispatchId)
   expect(workers.byParent('p')).toHaveLength(1)

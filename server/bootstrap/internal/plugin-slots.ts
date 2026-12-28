@@ -25,13 +25,13 @@ export function createPluginSlots(
     close(): void
   }
 } {
-  const tasks = createTaskService(db)
+  let tasks: ReturnType<typeof createTaskService> | undefined
   const bots = createBotService(botOptions)
   const list = (): PluginStatus[] =>
     pluginIds.map((id) => ({ id, revision: 'builtin', rollback: false }))
 
   return {
-    tasks,
+    get tasks() { return tasks ??= createTaskService(db) },
     bots,
     releases: {
       async restore() {},
@@ -41,7 +41,7 @@ export function createPluginSlots(
           'Dynamic code patch plugins-v1 has been retired; only built-in task/bot status and setEnabled are supported'
         )
       },
-      close() {}
+      close() { tasks?.close() }
     }
   }
 }
