@@ -7,6 +7,7 @@ import { shared } from '../vitest.config.js'
 const sources = [
   ...[
     'retry',
+    'standby',
     'bridge-policy',
     'boot-drafts',
     'boot-cache',
@@ -20,6 +21,7 @@ const sources = [
   'contracts/wire/internal/host-origin.ts',
   'contracts/wire/internal/relay-codec.ts',
   'contracts/wire/internal/direct.ts',
+  'contracts/wire/internal/continuity.ts',
   'contracts/wire/internal/workbench-assets.ts',
   'server/nodes/internal/direct-mdns.ts',
   'server/nodes/internal/direct-host.ts',

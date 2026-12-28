@@ -29,10 +29,10 @@ async function until(test) {
   throw Error('Timed out')
 }
 
-try {
+experiment: try {
   const gateway = extract('harbor-gateway-v' + version)
   const { createHubServer } = await import(gateway + '/hub/dist/index.js')
-  const hub = await createHubServer({ publicMode: true, host: '127.0.0.1', port: 0, staticDir: null })
+  let hub = await createHubServer({ publicMode: true, host: '127.0.0.1', port: 0, staticDir: null })
   cleanup.unshift(() => hub.close())
   assert.match(hub.wsUrl, /^ws:\/\/127\.0\.0\.1:/)
   // Playwright's default focus emulation keeps background pages visible and prevents freezing.
@@ -48,10 +48,11 @@ try {
       '--user-data-dir=' + join(root, 'chrome'),
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE *.local',
       'about:blank'
-    ]
+    ], { stdio: ['ignore', 'ignore', 'pipe'] }
   )
   cleanup.unshift(async () => {
-    if (chrome.exitCode !== null || !chrome.pid) return
+    chrome.stderr.destroy()
+    if (chrome.exitCode !== null || chrome.signalCode !== null || !chrome.pid) return
     await new Promise((resolve) => {
       chrome.once('exit', resolve)
       chrome.kill()
@@ -72,7 +73,10 @@ try {
   cleanup.unshift(() => browser.close())
   extract('harbor-bootstrap')
   const context = browser.contexts()[0]
-  const direct = process.argv.includes('--direct')
+  const expiry = process.argv.includes('--continuity-expiry')
+  const disable = process.argv.includes('--continuity-disable')
+  const continuity = expiry || disable || process.argv.includes('--continuity')
+  const direct = continuity || process.argv.includes('--direct')
   if (!direct)
     await context.addInitScript(() =>
       Object.defineProperty(window, 'RTCPeerConnection', { value: undefined })
@@ -151,12 +155,20 @@ try {
     writeFileSync(
       connector,
       original.replace('new WebSocket(options.url,', 'new WebSocket(' + JSON.stringify(hub.wsUrl) + ',')
+        .replace('socket = new WebSocket(', continuity ? 'fixtureSocket = socket = new WebSocket(' : 'socket = new WebSocket(')
+        + (continuity ? '\nexport let fixtureSocket;\n' : '')
     )
     // Only change the startup IDs queued by this isolated test host.
     let identityProbe
     if (name === 'A' && !existing) {
       const host = join(full, 'server/dist/nodes/internal/browser-e2ee.js')
-      const source = readFileSync(host, 'utf8')
+      let source = readFileSync(host, 'utf8')
+      if (expiry) {
+        const trust = 'function isLiveTrustedDevice(rec, deviceId) {'
+        assert.ok(source.includes(trust))
+        source = source.replace(trust, trust + ' if (rec && expired) rec = {...rec, expiresAtMs: now() - 1};')
+          + '\nlet expired = false; export function expireFixture() { expired = true }\n'
+      }
       const branch = 'if (req.method === RPC_METHOD.HELLO) {'
       const field = 'bootId: deps.bridge.bootId,'
       const resource = "if (req.method === 'workbench.resource') {"
@@ -214,16 +226,17 @@ try {
     page.chunks = 0
     // Test driver multiplexes synthetic calls on the same unprivileged child port.
     if (!existing?.reuse)
-      await page.addInitScript(() => {
+      await page.addInitScript((keep) => {
         if (window === top) {
           if (!window.RTCPeerConnection) return
           window.directBytes = 0
           const open = RTCPeerConnection.prototype.createDataChannel
           RTCPeerConnection.prototype.createDataChannel = function (...args) {
             const channel = open.apply(this, args)
+            window.rtc = channel
             channel.addEventListener('message', (e) => {
               window.directBytes += e.data.byteLength
-              if (window.directBytes > 65536 && !window.cut) {
+              if (!keep && window.directBytes > 65536 && !window.cut) {
                 window.cut = true
                 channel.close()
               }
@@ -242,7 +255,7 @@ try {
           }
           return send.call(this, data, ...rest)
         }
-      })
+      }, continuity)
     const origin = new URL(invite.url).origin
     const secret = new URLSearchParams(new URL(invite.url).hash.slice(1)).get('pair')?.split('.').at(-1)
     if (secret) sensitive.push(secret)
@@ -271,8 +284,13 @@ try {
         page.dials = (page.dials ?? 0) + 1
         assert.ok(client.url() === origin.replace('https:', 'wss:') + '/ws')
         const ws = new WebSocket(hub.wsUrl)
+        page.blackholeSocket = () => { page.blackhole = ws }
         page.interrupt = () => client.close({ code: 1012 })
+        if (continuity) ws.on('error', () => ws.terminate())
         ws.on('message', (bytes, binary) => {
+          if (page.blackhole === ws) return
+          if (binary && bytes.readBigUInt64BE(4) === BigInt(Number.MAX_SAFE_INTEGER))
+            page.routeReplies = (page.routeReplies ?? 0) + 1
           inspect(bytes)
           if (bytes.includes('app.js')) unexpected.push('asset plaintext')
           if (page.cutDownload && bytes.length > 98000 && ++page.chunks === 2) {
@@ -285,7 +303,7 @@ try {
         // A WebSocket close follows queued frames, including the host's revocation.
         ws.on('close', (code) =>
           setTimeout(
-            () => client.close({ code: code >= 3000 && code < 5000 ? code : 1000 }),
+            () => client.close({ code: code >= 3000 && code < 5000 ? code : continuity && code === 1006 ? 1012 : 1000 }),
             page.slowRelay ? 70 : 0
           )
         )
@@ -414,6 +432,7 @@ try {
     return {
       page,
       identityProbe,
+      connector: continuity && await import(connector),
       bytes,
       origin,
       rpc,
@@ -459,7 +478,12 @@ try {
     const decoder = new TextDecoder()
     const pending = new Map()
     let terminal = ''
+    window.taskEvents = 0
     port.addEventListener('message', ({ data }) => {
+      if (data[4] === 3) {
+        const event = JSON.parse(decoder.decode(data.slice(5)))
+        if (event.payload?.type === 'node.changed' && event.payload.topic === 'tasks') window.taskEvents++
+      }
       if (data[4] === 129) terminal += decoder.decode(data.slice(5))
       if (data[4] !== 2 && data[4] !== 5) return
       const len = data[4] === 5 ? new DataView(data.buffer).getUint32(5) : 0
@@ -522,6 +546,11 @@ try {
     })
     const read = await call('attachment.read', { sessionId, id: file.id, offset: 0 })
     if (![btoa('workbench-test'), 'workbench-test'].includes(read.data)) throw Error('Attachment')
+    window.checkCall = call
+    window.checkRead = async () => {
+      const result = await call('attachment.read', { sessionId, id: file.id, offset: 0 })
+      if (![btoa('workbench-test'), 'workbench-test'].includes(result.data)) throw Error('Attachment')
+    }
     const term = await call('terminal.create', { workspaceId, cols: 80, rows: 24, command: '/bin/sh' })
     const sid = term.session.sessionId
     await call('terminal.attach', { sessionId: sid, cols: 80, rows: 24 })
@@ -533,6 +562,138 @@ try {
     if (!terminal.includes('TEST_PASSED')) throw Error('PTY')
     await call('terminal.kill', { sessionId: sid })
   }, { workspaceId: workspace.value.workspaceId, task: { id: remote.value.id, version: remote.value.version } })
+  async function verifyContinuity() {
+    await page.bringToFront()
+    const child = page.frames()[1]
+    const enable = async () => {
+      await a.call({ action: 'setDirect', enabled: true })
+      await until(() => page.evaluate(() => window.rtc?.readyState === 'open'))
+      await until(() => page.routeReplies > 0)
+      await delay(500)
+    }
+    const read = () => child.evaluate(() => window.checkRead())
+    await enable()
+    const before = await page.evaluate(() => window.directBytes)
+    await read()
+    assert.ok(await page.evaluate(() => window.directBytes) > before)
+    if (expiry || disable) {
+      if (disable) {
+        await a.call({ action: 'setDirect', enabled: false })
+        await until(() => page.evaluate(() => window.rtc.readyState === 'closed'))
+        await read()
+        page.routeReplies = 0
+        await enable()
+      }
+      await hub.close()
+      await until(async () => !(await a.call()).officialOnline)
+      await read()
+      if (expiry) a.identityProbe.expireFixture()
+      else await a.call({ action: 'setOfficial', enabled: false })
+      await until(() => page.frames().length === 1)
+      const text = await page.locator('output').innerText()
+      assert.match(text, expiry ? /Check device authorization/ : /Session ended/)
+      const after = page.dials
+      await delay(2000)
+      assert.equal(page.dials, after)
+      assert.equal(a.identityProbe.fixtureHellos, 4)
+      assert.deepEqual(unexpected, [])
+      console.log(expiry ? 'Injected grant expiry terminated offline session' : 'P2P fallback and offline official shutdown verified')
+      return
+    }
+    const interrupted = page.dials
+    page.routeReplies = 0
+    page.interrupt()
+    await until(() => page.dials > interrupted && page.routeReplies > 0)
+    await read()
+    console.log('Browser WSS replaced, same child and RTC')
+    page.routeReplies = 0
+    a.connector.fixtureSocket.terminate()
+    await until(() => page.routeReplies > 0)
+    await read()
+    console.log('Host WSS replaced')
+    page.routeReplies = 0
+    const dials = page.dials
+    page.blackholeSocket()
+    for (let i = 0; i < 40 && !page.routeReplies; i++) {
+      await delay(1000)
+      await read()
+    }
+    assert.ok(page.dials > dials && page.routeReplies > 0)
+    console.log('Blackholed WSS replaced')
+    const port = Number(new URL(hub.wsUrl).port)
+    const stop = async () => {
+      await hub.close()
+      await until(async () => !(await a.call()).officialOnline)
+      page.routeReplies = 0
+    }
+    await stop()
+    const started = Date.now()
+    const events = await child.evaluate(() => window.taskEvents)
+    const id = await child.evaluate(async () => (await window.checkCall('task.change',
+      { action: 'create', fields: { title: 'continuity-once' } })).id)
+    await until(() => child.evaluate(n => window.taskEvents > n, events))
+    console.log('Task event delivered without gateway')
+    const outage = 90000
+    while (Date.now() - started < outage) {
+      await delay(3000)
+      await read()
+    }
+    console.log('Gateway stopped, attachment reads verified for ms', Date.now() - started)
+    hub = await createHubServer({ publicMode: true, host: '127.0.0.1', port, staticDir: null })
+    for (let i = 0; !page.routeReplies && i < 100; i++) await delay(1000)
+    assert.ok(page.routeReplies)
+    await delay(300)
+    const bytes = await page.evaluate(() => window.directBytes)
+    await read()
+    assert.ok(await page.evaluate(() => window.directBytes) > bytes)
+    await page.evaluate(() => window.rtc.close())
+    await until(() => page.evaluate(() => window.rtc.readyState === 'closed'))
+    await read()
+    const rows = await child.evaluate(() => window.checkCall('task.list', {}))
+    assert.deepEqual(rows.filter(row => row.title === 'continuity-once').map(row => row.id), [id])
+    assert.equal(a.identityProbe.fixtureHellos, 4)
+    console.log('New gateway route, RTC cut, WSS attachment and single task verified')
+    await a.call({ action: 'setDirect', enabled: false })
+    page.routeReplies = 0
+    await enable()
+    const deviceId = (await a.call()).devices[0].deviceId
+    await stop()
+    await read()
+    const atLoss = page.dials
+    await page.evaluate(() => window.rtc.close())
+    await until(() => page.frames().length === 1)
+    for (let i = 1; i <= 5; i++) {
+      const loaded = page.waitForEvent('load')
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      await loaded
+      await page.locator('button').first().waitFor()
+      assert.equal(page.dials, atLoss + i)
+    }
+    assert.match(await page.locator('output').innerText(), /Automatic reconnect paused/)
+    hub = await createHubServer({ publicMode: true, host: '127.0.0.1', port, staticDir: null })
+    await until(async () => (await a.call()).officialOnline)
+    assert.equal(page.dials, atLoss + 5)
+    await page.locator('button').first().click()
+    await until(() => page.frames().length === 2)
+    await ready()
+    assert.equal(page.dials, atLoss + 6)
+    assert.equal(a.identityProbe.fixtureHellos, 5)
+    await until(() => page.routeReplies > 0)
+    await delay(500)
+    console.log('Both lost, paused after five attempts, one manual HELLO')
+    await stop()
+    await a.call({ action: 'revokeDevice', deviceId })
+    await until(() => page.frames().length === 1)
+    assert.ok((await page.locator('output').innerText()).includes('Check device authorization'))
+    assert.deepEqual(unexpected, [])
+    console.log('Offline revocation removed child')
+  }
+
+  if (continuity) {
+    await verifyContinuity()
+    break experiment
+  }
+
   const unchanged = await rpc.call('task.list', {})
   assert.ok(unchanged.ok)
   assert.deepEqual(unchanged.value.find(row => row.id === remote.value.id), remote.value)

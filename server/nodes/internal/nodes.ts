@@ -1257,11 +1257,10 @@ export function createNodes(options: CreateNodesOptions) {
     if (!options.devices || !bridge || !options.authz) return undefined
     browserE2ee = createBrowserE2eeManager({
       workbenchEnabled: () => !!state.allowOfficial && accessAllowed('device') &&
-        connectors.get(OFFICIAL_HUB_ID)?.url === OFFICIAL_HUB_URL && !!connectors.get(OFFICIAL_HUB_ID)?.isOnline(),
+        connectors.get(OFFICIAL_HUB_ID)?.url === OFFICIAL_HUB_URL,
       directFactory: async events => (await import('./direct-host.js')).hostDirect(events),
       allowDirect: hubId => hubId === OFFICIAL_HUB_ID && state.directEnabled === true &&
-        !!state.allowOfficial && accessAllowed('device') && connectors.get(hubId)?.url === OFFICIAL_HUB_URL &&
-        !!connectors.get(hubId)?.isOnline(),
+        !!state.allowOfficial && accessAllowed('device') && connectors.get(hubId)?.url === OFFICIAL_HUB_URL,
       identity: ensureIdentity(),
       devices: options.devices,
       bridge,
@@ -1398,7 +1397,7 @@ export function createNodes(options: CreateNodesOptions) {
           if (!online) {
             directoriesByHub.delete(hubId)
             peerHandshakes.dropHub(hubId)
-            getBrowserE2ee()?.disconnectHub(hubId, 1001, false)
+            getBrowserE2ee()?.disconnectHub(hubId, 1001, false, true)
           } else {
             tryDialPairedPeersOnHub(hubId)
           }
@@ -2236,8 +2235,8 @@ export function createNodes(options: CreateNodesOptions) {
               syncAllHubPolicies()
               if (kind === 'node') for (const id of connectors.keys()) tryDialPairedPeersOnHub(id)
             } else {
-              if (kind === 'device') stopDirect()
               disconnectKind(kind)
+              if (kind === 'device') stopDirect()
               const stopped = !input.preserveLan && !state.accessEnabled.node && !state.accessEnabled.device && embeddedLanHub
                 ? await stopEmbeddedLanHub() : undefined
               const saved = stopped ? undefined : trySaveState()
@@ -2379,6 +2378,9 @@ export function createNodes(options: CreateNodesOptions) {
             return ok(buildHubStatus())
           }
           options.securityAudit?.markSwitchDisabled('allowOfficial')
+          // Terminate on the authenticated path before disabling RTC can replay
+          // unacknowledged traffic to the now-disallowed transport.
+          browserE2ee?.disconnectHub(OFFICIAL_HUB_ID, 4004, true)
           stopDirect()
           state.allowOfficial = false
           autoOfficialInvite = undefined

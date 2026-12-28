@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import {
-  createDirectPath,
+  continuity, ROUTE_PROBE, createDirectPath,
   createE2eeChannel,
   directDescription,
   directLocalName,
@@ -69,6 +69,7 @@ function pair(
   roam = false,
   options: {
     onPathChange?: () => void
+    maintain?: boolean
     fullIce?: boolean
     safeNetwork?: () => boolean
     maxBytes?: number
@@ -111,6 +112,8 @@ function pair(
         channel,
         host: i === 0,
         onPathChange: i === 0 ? options.onPathChange : undefined,
+        maintain: () => !!options.maintain,
+        lost: vi.fn(), end: vi.fn(),
         mdns: () => mdns,
         roam: () => roam,
         fullIce: () => !!options.fullIce,
@@ -753,4 +756,118 @@ it('reports only an accepted channel and restores the relay after the ACK timeou
   const y = pair()
   await y.connect()
   expect(y.client.transport).toBe('p2p')
+})
+
+it('requires a live authenticated round trip and fails closed if both paths disappear', async () => {
+  vi.useFakeTimers()
+  const fatal = vi.fn()
+  const x = pair(false, false, { maintain: true, fatal })
+  expect(x.client.detach()).toBe(false)
+  await x.connect()
+  await Promise.resolve()
+  expect(x.client.healthy()).toBe(false)
+  expect(x.client.route(1, 'bad')).toBe(false)
+  expect(x.client.route(ROUTE_PROBE, 'bad')).toBe(false)
+  const ping = x.chunks[0]!
+  x.events[1]!.message(ping)
+  x.events[0]!.message(x.chunks.pop()!)
+  expect(x.host.healthy()).toBe(true)
+  expect(x.client.healthy()).toBe(false)
+  x.events[0]!.message(x.chunks[1]!)
+  x.events[1]!.message(x.chunks.pop()!)
+  expect(x.client.detach()).toBe(true)
+  expect(x.client.standby()).toBe(false)
+  x.client.retry()
+  x.client.probe()
+  expect(x.host.route(ROUTE_PROBE, x.relay.pop()!.data)).toBe(true)
+  expect(x.client.route(ROUTE_PROBE, x.relay.pop()!.data)).toBe(true)
+  expect(x.client.standby()).toBe(true)
+  x.host.finish(4003)
+  x.client.detach()
+  x.events[1]!.failed()
+  expect(fatal).toHaveBeenCalledOnce()
+  x.host.stop(false)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+function links() {
+  const rtc: Uint8Array[] = [], relay: Uint8Array[] = []
+  const deps = {
+    sent: () => 1, received: vi.fn(() => 1), allowed: vi.fn(() => true),
+    failed: vi.fn(), lost: vi.fn(), end: vi.fn(),
+    rtc: vi.fn((data: Uint8Array) => { rtc.push(data) }),
+    relay: vi.fn((data: Uint8Array) => { relay.push(data); return true })
+  }
+  const host = continuity(true, 'a'.repeat(32), deps)
+  const client = continuity(false, 'a'.repeat(32), deps)
+  return { host, client, rtc, relay, deps, stop: () => { host.stop(); client.stop() } }
+}
+
+it('rejects replay, reflection, damaged controls, wrong offer and delayed route replies', async () => {
+  vi.useFakeTimers()
+  const { host, client, rtc, relay, deps, stop } = links()
+  const other = continuity(false, 'b'.repeat(32), deps)
+  other.stop()
+  client.probe()
+  await Promise.resolve()
+  const probe = relay.shift()!
+  host.read(probe, true)
+  host.read(probe, true)
+  client.read(probe, true)
+  expect(relay).toHaveLength(1)
+  client.lose()
+  client.read(relay.pop()!, true)
+  expect(client.available).toBe(false)
+  client.probe()
+  host.read(relay.pop()!, true)
+  client.read(relay.pop()!, true)
+  expect(client.available).toBe(true)
+  host.close(4003)
+  const close = rtc.pop()!
+  const wrong = continuity(false, 'c'.repeat(32), deps)
+  wrong.read(close, false)
+  wrong.stop()
+  client.read(close, true)
+  host.read(close, false)
+  client.read(close.slice(1), false)
+  client.read(close, false)
+  expect(deps.end.mock.calls).toEqual([[4003]])
+  deps.allowed.mockReturnValue(false)
+  client.read(close, false)
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(deps.end).toHaveBeenCalledTimes(4)
+  stop()
+  other.read(close, false)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('expires RTC blackholes and repairs only the missing relay when RTC pongs continue', async () => {
+  vi.useFakeTimers()
+  const x = links()
+  await Promise.resolve()
+  x.deps.received.mockReturnValue(0)
+  x.host.read(x.rtc[1]!, false)
+  expect(x.rtc).toHaveLength(2)
+  await vi.advanceTimersByTimeAsync(12000)
+  expect(x.deps.failed).toHaveBeenCalledTimes(2)
+  x.stop()
+  const y = links()
+  await Promise.resolve()
+  for (let i = 0; i < 4; i++) {
+    const ping = y.rtc.pop()!
+    y.host.read(ping, false)
+    const reply = y.rtc.pop()!
+    y.deps.received.mockReturnValueOnce(0)
+    y.client.read(reply, false)
+    y.client.read(reply, false)
+    await vi.advanceTimersByTimeAsync(4000)
+  }
+  expect(y.deps.lost).toHaveBeenCalledOnce()
+  expect(y.client.healthy()).toBe(true)
+  y.deps.rtc.mockImplementation(() => { throw Error('closed') })
+  y.client.close(1000)
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(y.deps.failed).toHaveBeenCalled()
+  y.stop()
+  expect(vi.getTimerCount()).toBe(0)
 })

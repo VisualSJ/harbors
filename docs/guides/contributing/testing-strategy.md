@@ -140,3 +140,31 @@ pnpm test:sample
 2. **剔除伪断言与脆弱计时**：检查测试能否区分真实执行结果与输入回显、追踪标识是否真实非空；合并重复样例，确保静态扫描类测试（如禁止原生下拉框）在空扫描时直接失败。
 3. **跨端与隔离环境走查**：使用临时 SQLite 库与回环端口走查桌面端、窄屏抽屉与 CLI，覆盖草稿保留、启动失败重试、断线重连与并发抢答只落一次。
 4. **热路径工作量度量**：对列表同步、大帧分片解码、外部历史文件扫描等热路径测量实际读写次数或中位数耗时，防止重连全量广播或大文件全量读入退化。
+
+### 已建立直连的连续性实验
+
+使用本机 Chrome、Node 24、OpenSSL 3 和独立安装的 playwright-core 1.61.1。设置 PLAYWRIGHT_CORE 指向该包目录，非默认 Chrome 路径通过 CHROME_PATH 设置。保持官方 STUN 开关关闭。依次执行以下命令，实验期间不要重建包。
+
+```sh
+pnpm build:full
+pnpm release:gateway
+pnpm release:bootstrap
+pnpm verify:bootstrap
+node scripts/check-workbench.mjs --continuity
+node scripts/check-workbench.mjs --continuity-disable
+node scripts/check-workbench.mjs --continuity-expiry
+node scripts/check-workbench.mjs
+node scripts/check-workbench.mjs --direct
+```
+
+| 故障 | 验收点 |
+| --- | --- |
+| 浏览器 WSS、主机注册分别中断，浏览器收包黑洞 | 同一子页继续读附件，出现新的备用路由应答 |
+| 停止本地网关至少 90 秒 | 创建一条任务，观察原子页收到任务变更事件，反复读取并比对附件正文，超过浏览器原 85 秒心跳阈值 |
+| 同端口全新网关 | 备用恢复且 RTC 仍有业务流量，切断 RTC 后附件相同、任务只有一条、服务端业务 HELLO 未增加 |
+| 双断后恢复 | 连续唤醒最多五次后暂停，网关恢复后一次手动操作重新建立业务连接 |
+| 关闭与到期 | disable 先关闭加速后读取附件，再重新开启并在无网关时关闭官方接入。expiry 在临时主机的授权检查入口注入已过期的记录，观察空闲通道终止，不代表等待真实授权自然到期。 |
+| 无网关撤权 | 子页销毁且引导提示核对授权 |
+| 受控单测 | standby.test.ts 覆盖慢签名、取消、错误协商、后台恢复和超时。direct.test.ts 验证反射、旧应答、错会话、序号缺口、丢 ACK、超时、授权失效及清理 |
+
+浏览器和主机都用临时身份。实验把 WSS 请求导向本地回环，主机使用临时解包副本，WebRTC 使用本机可用候选。必须观察到真实数据通道，不满足环境条件时实验失败。浏览器收包黑洞由驱动丢包模拟。此实验不覆盖生产网络、跨 NAT、移动设备或后台长期冻结。
