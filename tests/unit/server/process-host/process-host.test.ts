@@ -1,3 +1,4 @@
+import { Socket } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,6 +24,40 @@ afterEach(async () => {
 })
 
 describe('process-host server & client', () => {
+  it('pauses a pipe for a slow controller and delivers the full stream after drain', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hb-slow-'))
+    cleanupFns.push(() => rm(dir, { recursive: true, force: true }))
+    const options = { socketPath: join(dir, 'host.sock'), token: 'test-slow-controller-token' }
+    const server = await startProcessHostServer(options)
+    if (!server.ok) throw Error(server.error.message)
+    cleanupFns.push(() => server.value.close(true))
+    const pause = vi.spyOn(server.value.manager, 'pausePipe')
+    const connect = vi.spyOn(Socket.prototype, 'connect')
+    const client = await connectProcessHost(options)
+    const reader = connect.mock.contexts[0] as Socket
+    connect.mockRestore()
+    if (!client.ok) throw Error(client.error.message)
+    cleanupFns.push(() => client.value.dispose())
+    const proc = await client.value.spawn({
+      sessionId: 'slow', kind: 'pipe', command: process.execPath, cwd: dir,
+      args: ['-e', "process.stdin.once('data', () => { process.stdin.pause(); process.stdout.end(Buffer.alloc(40 * 1024 * 1024)) })"]
+    })
+    if (!proc.ok) throw Error(proc.error.message)
+    let bytes = 0
+    proc.value.onData(chunk => { bytes += chunk.data.length })
+    reader.pause()
+    const written = proc.value.write('start')
+    try {
+      await vi.waitFor(() => expect(pause).toHaveBeenCalledWith('slow'), { timeout: 3000 })
+      expect(bytes).toBe(0)
+    } finally {
+      reader.resume()
+    }
+    expect((await written).ok).toBe(true)
+    await vi.waitFor(() => expect(bytes).toBe(40 * 1024 * 1024), { timeout: 5000 })
+    expect((await client.value.list()).ok).toBe(true)
+  }, 10000)
+
   it('survives controller disconnect / eviction and replays buffered pipe output from afterSeq', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hb-ph-test-'))
     cleanupFns.push(() => rm(dir, { recursive: true, force: true }))
@@ -80,6 +115,8 @@ describe('process-host server & client', () => {
     const seqAfterLine1 = chunksA[chunksA.length - 1]!.seq
     await procA.updateMeta({ turnId: 'turn-2' }, seqAfterLine1)
 
+    // Handover must also release a producer paused by the old socket.
+    server.manager.pausePipe('sess_handover')
     // Controller A prepares handover & disconnects WITHOUT killing child!
     await clientA.prepareHandover()
     await clientA.dispose()

@@ -510,6 +510,7 @@ export async function connectProcessHost(
         return ok(undefined)
       },
       async endStdin(sessionId) {
+        if (handles.get(sessionId) !== handle) return err(createHarborError('CONFLICT', 'Process replaced'))
         return rpc<void>(HOST_METHOD.END_STDIN, { sessionId })
       },
       async resize(sessionId, cols, rows) {
@@ -526,6 +527,7 @@ export async function connectProcessHost(
         return ok(res.value.info)
       },
       async kill(sessionId, signal) {
+        if (handles.get(sessionId) !== handle) return err(createHarborError('CONFLICT', 'Process replaced'))
         return rpc<void>(HOST_METHOD.KILL, { sessionId, signal })
       },
       async detach(sessionId) {
@@ -657,6 +659,7 @@ export function createInlineProcessHost(): IProcessHostClient {
         return manager.write(sessionId, data)
       },
       async endStdin(sessionId) {
+        if (handles.get(sessionId) !== handle) return err(createHarborError('CONFLICT', 'Process replaced'))
         return manager.endStdin(sessionId)
       },
       async resize(sessionId, cols, rows) {
@@ -667,6 +670,7 @@ export function createInlineProcessHost(): IProcessHostClient {
         return manager.updateMeta(sessionId, patch, ackSeq)
       },
       async kill(sessionId, signal) {
+        if (handles.get(sessionId) !== handle) return err(createHarborError('CONFLICT', 'Process replaced'))
         return manager.kill(sessionId, signal)
       },
       async detach(sessionId) {
