@@ -24,6 +24,7 @@ const sources = [
   'contracts/wire/internal/continuity.ts',
   'contracts/wire/internal/workbench-assets.ts',
   'server/nodes/internal/direct-mdns.ts',
+  'server/nodes/internal/direct-network.ts',
   'server/nodes/internal/direct-host.ts',
   'server/nodes/internal/workbench.ts',
   'server/rpc-dispatcher/internal/management-view.ts',

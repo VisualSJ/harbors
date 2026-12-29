@@ -101,6 +101,7 @@ it('does not announce, limits replies to the subnet and expires or closes on can
     send()
     vi.advanceTimersByTime(300)
   }
+  expect(listener.sawQuery()).toBe(true)
   expect(socket.send).toHaveBeenCalledTimes(3)
   vi.advanceTimersByTime(6000)
   listener.close()

@@ -288,8 +288,21 @@ export interface HubInviteResult {
   readonly pairWebWarning?: string
 }
 
+export interface DirectDiagnostics {
+  attempts: number
+  lastFailure?: 'timeout' | 'negotiation' | 'disconnected' | 'delivery'
+  fullIce: boolean
+  ipv4: boolean
+  ipv6: boolean
+  mdns: boolean
+  mdnsQuery: boolean
+  srflx: boolean
+  network?: { family: 4 | 6; scope: 'lan' | 'public' | 'unknown' }
+}
+
 export interface HubStatus {
   /** Route of the requesting E2EE browser only. Absent on older hosts and other transports. */
+  readonly directDiagnostics?: DirectDiagnostics
   readonly connectionPath?: 'lan' | 'official' | 'custom' | 'p2p' | 'p2p-lan'
   readonly nodeId: string
   readonly publicKey: string

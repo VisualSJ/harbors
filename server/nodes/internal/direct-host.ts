@@ -1,3 +1,4 @@
+import { selectedNetwork } from './direct-network.js'
 import { listenLocal } from './direct-mdns.js'
 import { DIRECT_STUN, type DirectFactory } from '@harbor/contracts'
 import { RTCPeerConnection, debug } from 'werift'
@@ -23,21 +24,24 @@ export async function createHostPeer(events: Parameters<DirectFactory>[0], testP
   pc.connectionStateChange.subscribe((state) => {
     if (['failed', 'disconnected', 'closed'].includes(state)) events.failed()
   })
+  function network() {
+    try {
+      const pair = pc.iceTransports[0]?.getSelectedCandidatePair()
+      if (!pair) return
+      const { local, remote } = pair
+      const lan = !!responder?.matchesPair(local.address, local.port, remote.address)
+      return selectedNetwork(local.address, remote.address, local.type, lan)
+    } catch {
+      // Stats must never interrupt the active channel.
+      return undefined
+    }
+  }
   dc.stateChanged.subscribe((state) => {
     if (state === 'open') responder?.close()
     if (state === 'open')
       events.open({
-        isLan() {
-          // A local offer alone says nothing about the pair chosen by ICE.
-          if (!responder) return false
-          try {
-            const pair = pc.iceTransports[0]?.getSelectedCandidatePair()
-            return !!pair && responder.matchesPair(pair.local.address, pair.local.port, pair.remote.address)
-          } catch {
-            // Diagnostics must never interrupt a working data channel.
-            return false
-          }
-        },
+        network,
+        isLan: () => network()?.scope === 'lan',
         send: (b) => dc.send(Buffer.from(b)),
         buffered: () => dc.bufferedAmount
       })
@@ -48,6 +52,7 @@ export async function createHostPeer(events: Parameters<DirectFactory>[0], testP
     else events.message(data)
   })
   return {
+    sawLocalQuery: () => !!responder?.sawQuery(),
     async describe() {
       await pc.setLocalDescription(await pc.createOffer())
       const sdp = pc.localDescription!.sdp

@@ -751,7 +751,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           if ((req.method === RPC_METHOD.HUB_STATUS || req.method === RPC_METHOD.HUB_MANAGE) &&
               !response.error && response.result && typeof response.result === 'object') {
             session.reportedPath = browserPath(session)
-            sendReply({ ...response, result: { ...response.result, connectionPath: session.reportedPath } })
+            sendReply({ ...response, result: { ...response.result, connectionPath: session.reportedPath,
+              directDiagnostics: session.direct?.diagnostics() } })
           } else sendReply(response)
           continue
         }

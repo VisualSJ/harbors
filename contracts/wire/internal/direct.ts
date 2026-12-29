@@ -1,7 +1,7 @@
 import { continuity, ROUTE_PROBE } from './continuity.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
-import { fitsRelayFrame } from './hub.js'
+import { fitsRelayFrame, type DirectDiagnostics } from './hub.js'
 import { randomHex, type E2eeChannel } from './e2ee.js'
 
 export const DIRECT_FULL = 'direct-full-v1'
@@ -26,6 +26,7 @@ type Packet = { seq: number; data: Uint8Array }
 export interface DirectPipe {
   /** Observational only. Never expose the selected ICE addresses to a caller. */
   isLan?(): boolean
+  network?(): DirectDiagnostics['network']
   send(bytes: Uint8Array): void
   buffered(): number
 }
@@ -38,6 +39,7 @@ export interface DirectEvents {
   failed(): void
 }
 export interface DirectPeer {
+  sawLocalQuery?(): boolean
   describe(remote?: string): Promise<string>
   accept(answer: string): Promise<void>
   close(): void
@@ -152,6 +154,7 @@ export function createDirectPath(options: {
   safeNetwork?: () => boolean
   fullIce?: () => boolean
   roam?: () => boolean
+  autoRetry?: () => boolean
   mdns?: () => boolean
   host: boolean
   channel: E2eeChannel
@@ -181,7 +184,30 @@ export function createDirectPath(options: {
   let watchdog: ReturnType<typeof setTimeout> | undefined
   let partial: { seq: number; data: Uint8Array; offset: number } | undefined
 
+  let recovery: ReturnType<typeof setTimeout> | undefined
+  let delay = 20000
+  let attempts = 0
+  let lastFailure: DirectDiagnostics['lastFailure']
+  let mdnsQuery = false
+  let candidates = { ipv4: false, ipv6: false, mdns: false, srflx: false }
+
+  function scheduleRecovery() {
+    clearTimeout(recovery)
+    if (host || !options.autoRetry || !ready || token) return
+    recovery = setTimeout(() => {
+      if (!ready || token || !options.allowed()) return
+      if (options.autoRetry?.() && Date.now() - lastRetry >= 10000) {
+        lastRetry = Date.now()
+        delay = Math.min(delay * 2, 300000)
+        signal({ retry: lastRetry })
+      }
+      scheduleRecovery()
+    }, delay)
+  }
+
   function stop(replay = true) {
+    if (!replay) ready = false
+    if (replay && pipe) lastFailure = 'delivery'
     clearTimeout(timeout)
     clearTimeout(watchdog)
     watchdog = undefined
@@ -189,9 +215,11 @@ export function createDirectPath(options: {
     live?.stop()
     live = undefined
     const old = peer
+    if (old?.sawLocalQuery?.()) mdnsQuery = true
     if (pipe && replay && options.onPathChange) queueMicrotask(options.onPathChange)
     peer = pipe = partial = undefined
     token = ''
+    scheduleRecovery()
     answered = negotiating = false
     try {
       old?.close()
@@ -278,13 +306,24 @@ export function createDirectPath(options: {
     }
     attemptFull = fullIce
     const local = options.mdns?.() ? id : undefined
+    clearTimeout(recovery)
+    attempts++
+    mdnsQuery = false
+    candidates = { ipv4: false, ipv6: false, mdns: false, srflx: false }
     token = id
     expires = until
     negotiating = true
     const localDeadline = Math.min(Date.now() + TTL, until)
-    timeout = setTimeout(() => stop(), localDeadline - Date.now())
+    timeout = setTimeout(() => {
+      lastFailure = 'timeout'
+      stop()
+    }, localDeadline - Date.now())
     const fail = () => {
-      if (token === id) stop()
+      if (token === id) {
+        const reason = pipe ? 'disconnected' : 'negotiation'
+        stop()
+        lastFailure = reason
+      }
     }
     try {
       const created = await options.factory({
@@ -294,6 +333,7 @@ export function createDirectPath(options: {
           if (token !== id || !options.allowed() || !answered || Date.now() >= localDeadline) return fail()
           clearTimeout(timeout)
           firstFrame = true
+          delay = 20000
           pipe = p
           if (options.onPathChange) queueMicrotask(options.onPathChange)
           if (options.maintain?.()) live = continuity(host, token, {
@@ -321,6 +361,16 @@ export function createDirectPath(options: {
       peer = created
       const description = await created.describe(offer)
       if (token !== id || !options.allowed() || Date.now() >= localDeadline) return fail()
+      if (host) {
+        for (const line of description.split(/\r?\n/)) {
+          if (!line.startsWith('a=candidate:')) continue
+          const address = line.split(' ')[4]
+          if (address?.endsWith('.local')) candidates.mdns = true
+          else if (address?.includes(':')) candidates.ipv6 = true
+          else if (address?.includes('.')) candidates.ipv4 = true
+          if (line.includes(' typ srflx')) candidates.srflx = true
+        }
+      }
       negotiating = false
       answered = !host
       signal({ token, expires, sdp: directDescription(description, host, local, fullIce) })
@@ -329,6 +379,13 @@ export function createDirectPath(options: {
     }
   }
   return {
+    diagnostics(): DirectDiagnostics | undefined {
+      if (!host || !attempts) return
+      return {
+        attempts, lastFailure, fullIce: attemptFull, ...candidates,
+        mdnsQuery: mdnsQuery || !!peer?.sawLocalQuery?.(), network: pipe?.network?.()
+      }
+    },
     standby: () => live?.available,
     healthy: () => !!live?.healthy(),
     detach: () => !!live?.lose(),
@@ -347,6 +404,7 @@ export function createDirectPath(options: {
     retry() {
       if (live?.healthy() || host || !ready || !options.allowed() || Date.now() - lastRetry < 10000) return
       lastRetry = Date.now()
+      delay = 20000
       stop()
       signal({ retry: lastRetry })
     },
@@ -383,6 +441,7 @@ export function createDirectPath(options: {
           if (!host && typeof msg.ready === 'boolean') {
             ready = msg.ready
             if (!ready) stop()
+            else scheduleRecovery()
             return true
           }
           if (host && Number.isSafeInteger(msg.retry) && Math.abs(Date.now() - msg.retry) < TTL &&
@@ -415,7 +474,7 @@ export function createDirectPath(options: {
         else if (peer && msg.token === token && msg.expires === expires && !answered && !negotiating) {
           answered = true
           void peer.accept(msg.sdp).catch(() => {
-            if (token === msg.token) stop()
+            if (token === msg.token) { lastFailure = 'negotiation'; stop() }
           })
         }
       } catch {

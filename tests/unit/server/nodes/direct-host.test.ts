@@ -79,7 +79,11 @@ it('allocates no peer after cancellation and configures only the negotiated ICE 
     if (!fullIce) {
       dc.stateChanged.emit('open')
       expect(events.open.mock.calls[0]![0].isLan?.()).toBe(false)
-      expect(selected).not.toHaveBeenCalled()
+      expect(selected).toHaveBeenCalledOnce()
+      selected.mockReturnValueOnce({
+        local: { address: '240e:1::2', port: 4321, type: 'host' }, remote: { address: '240e:1::3' }
+      })
+      expect(events.open.mock.calls[0]![0].network?.()).toEqual({ family: 6, scope: 'unknown' })
     }
     await peer.accept('answer')
     expect(pc.setRemoteDescription).toHaveBeenLastCalledWith({ type: 'answer', sdp: 'answer' })
@@ -93,9 +97,10 @@ it('closes the LAN listener when the channel opens and forwards binary messages 
   const events = listener()
   const close = vi.fn()
   const matchesPair = vi.fn(() => true)
-  vi.mocked(listenLocal).mockReturnValueOnce({ candidate: 'a=candidate:local', close, matchesPair })
+  vi.mocked(listenLocal).mockReturnValueOnce({ candidate: 'a=candidate:local', close, matchesPair, sawQuery: () => true })
   const peer = await hostDirect({ ...events, localName: 'temporary.local' })
   expect(await peer.describe()).toBe('host\r\na=candidate:local\r\n')
+  expect(peer.sawLocalQuery?.()).toBe(true)
   expect(listenLocal).toHaveBeenCalledWith('host', 'temporary.local', events.current)
   expect(pc.createDataChannel).toHaveBeenCalledWith('harbors', { negotiated: true, ordered: true, id: 0 })
   pc.connectionStateChange.emit('connected')

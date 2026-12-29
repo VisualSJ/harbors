@@ -166,7 +166,7 @@ it('prefers a negotiated local alias only after native support and cancels late 
       expect(pc.addIceCandidate).toHaveBeenCalledWith({ candidate: local.slice(2), sdpMid: '0' })
     if (mode === 'connected') dc.readyState = 'open'
     if (mode === 'close') p.close()
-    await vi.advanceTimersByTimeAsync(800)
+    await vi.advanceTimersByTimeAsync(1501)
     expect(pc.addIceCandidate).toHaveBeenCalledTimes(mode === 'fallback' ? 2 : mode === 'cancelled' ? 0 : 1)
     if (mode === 'fallback')
       expect(pc.addIceCandidate).toHaveBeenLastCalledWith({ candidate: fallback.slice(2), sdpMid: '0' })
@@ -193,4 +193,22 @@ it('does not renegotiate on identical links or when the page goes offline during
   vi.advanceTimersByTime(900)
   expect(retry).not.toHaveBeenCalled()
   stop?.()
+})
+
+it('still tries a late native mDNS candidate after starting public checks', async () => {
+  vi.useFakeTimers()
+  const { pc, peer, dc } = browserPeer(false, 'temporary.local')
+  const p = await peer
+  await p.describe('v=0\r\na=candidate:5 1 udp 42 temporary.local 5000 typ host\r\na=candidate:1 1 udp 42 8.8.8.8 5000 typ host\r\n')
+  await vi.advanceTimersByTimeAsync(1499)
+  expect(pc.addIceCandidate).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(pc.addIceCandidate).toHaveBeenCalledTimes(1)
+  dc.readyState = 'open'
+  pc.onicecandidate!({ candidate: { type: 'host', address: 'browser.local' } })
+  expect(pc.addIceCandidate).toHaveBeenCalledTimes(1)
+  dc.readyState = 'connecting'
+  pc.onicecandidate!({ candidate: { type: 'host', address: 'browser.local' } })
+  expect(pc.addIceCandidate).toHaveBeenLastCalledWith({ candidate: 'candidate:5 1 udp 42 temporary.local 5000 typ host', sdpMid: '0' })
+  p.close()
 })
