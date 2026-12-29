@@ -1,0 +1,68 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';worker-src 'none';media-src blob:;script-src 'self' blob: 'sha384-{{loaderHash}}';style-src 'unsafe-inline';connect-src 'self';img-src data: blob:;font-src data:;frame-src 'self';object-src 'none';base-uri 'none';form-action 'none'">
+<meta name="referrer"  content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="harbor-access" content="hub"><title>Harbors</title>
+<style>
+:root{color-scheme:dark;--sky:#071524;--ink:#f1f7ff;--sub:#aec2d6;--sea:#53daca;--panel:#152c41;--alert:#ffca87}
+@media(prefers-color-scheme:light){
+  :root{color-scheme:light;--sky:#f6fbfd;--ink:#0b2449;--sub:#405b72;--sea:#007970;--panel:#fff;--alert:#984b09}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--sky);color:var(--ink);font:15px/1.6 system-ui,sans-serif}
+main{position:relative;isolation:isolate;min-height:100vh;min-height:100dvh;display:grid;place-content:center;justify-items:center;padding:32px 20px min(19vh,164px);text-align:center;overflow:hidden;background:radial-gradient(ellipse at 50% 100%,#00ad9e20,transparent 68%)}
+.coast{position:absolute;bottom:0;left:0;width:100%;height:min(26vh,23vw);z-index:-1;color:var(--sea)}
+.beam{animation:light 3s ease-in-out infinite alternate}
+@keyframes light{from{opacity:.18}to{opacity:.9}}
+.mark{width:74px}
+h1{font-size:34px;letter-spacing:-1.5px;line-height:1.2;margin:10px 0 24px}
+output{max-width:27em;white-space:pre-line;color:var(--sub);overflow-wrap:anywhere}
+[data-state=loading] output:before,body:not([data-state]) output:before{content:"";display:block;height:3px;width:162px;border-radius:2px;margin:4px auto 16px;background:linear-gradient(var(--sea),var(--sea)) left/42% 100% no-repeat,#7fa6bb40;animation:sail 1.45s ease-in-out infinite alternate}
+@keyframes sail{to{background-position:right}}
+[data-state=pair] output{font:600 27px/1.8 ui-monospace,monospace;letter-spacing:.13em;color:var(--sea)}
+[data-state=pair] output::first-line{font:15px/2 system-ui,sans-serif;letter-spacing:normal;color:var(--sub)}
+[data-state=error] h1,[data-state=pair] h1{font-size:23px;letter-spacing:-.8px;margin:6px 0 18px}
+[data-state=error] .mark,[data-state=pair] .mark{width:48px}
+[data-state=error] output::first-line{font-weight:600;color:var(--alert)}
+footer{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+button{margin-top:20px;padding:9px 20px;min-height:44px;font:inherit;font-weight:600;border:0;border-radius:10px;background:var(--sea);color:var(--sky);cursor:pointer}
+button+button,dialog button{color:var(--ink);background:#8299b52b}
+button:hover{filter:brightness(1.1)}
+dialog{width:min(90vw,410px);padding:24px;background:var(--panel);border:0;border-radius:16px;overflow-wrap:anywhere}
+dialog::backdrop{background:#04132688}
+dialog a{display:block;color:var(--sea)}
+iframe{position:fixed;inset:0;width:100%;height:100%;border:0;visibility:hidden}
+[data-state=ready] iframe{visibility:visible}
+[data-state=ready] main{display:contents}
+[data-state=ready] main>:not(output),[data-state=ready] output:empty{display:none}
+[data-state=ready] output{position:fixed;z-index:1;top:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(90%,32em);border-radius:10px;box-shadow:0 5px 26px #00132638;background:var(--panel);color:var(--ink);padding:10px 16px;text-align:center;pointer-events:none}
+@media(max-aspect-ratio:4/5){.coast{height:36vw;width:122%;left:-10%}}
+@media(max-height:480px){small{position:static}.coast{opacity:.35}main{padding:20px}.mark{width:46px}}
+@media(prefers-reduced-motion:reduce){.beam,output:before{animation:none!important}}
+body[data-state] small{display:none}
+small{visibility:hidden;animation:help 0s 12s forwards;position:absolute;top:calc(50% + 110px);width:90%;color:var(--sub)}
+@keyframes help{to{visibility:visible}}
+</style>
+<script type="module" src="/boot.js" integrity="sha384-{{hash}}"></script></head>
+<body><main>
+<svg class="mark" viewBox="0 0 128 128" fill="currentColor" aria-hidden="true">
+<path fill-rule="evenodd" d="M57 47a17 17 0 1 1 14 0v38q-8 2-14 7zM64 22a7.5 7.5 0 1 0 0 15 7.5 7.5 0 1 0 0-15"/>
+<path d="M46 63v14h-7a9 9 0 0 0 0 18h14q-7 8-10 17C24 109 13 98 13 83c0-12 8-20 19-20z"/>
+<path fill="#00ad9e" d="M82 63h13c13 0 20 9 20 20s-9 20-21 20h-9q-11 0-17 10H47c5-15 19-26 37-26h8a5 5 0 0 0 0-10H82z"/>
+</svg>
+<h1>Harbors</h1>
+<output aria-live="polite">正在连接主机…</output>
+<small>加载时间过长，请检查网络并刷新页面。<br>Taking too long? Check your network and refresh.</small>
+<footer><button hidden>重新连接</button></footer>
+<svg class="coast" viewBox="0 0 960 200" preserveAspectRatio="none" fill="none" aria-hidden="true">
+<defs><linearGradient id="hb-fog"><stop stop-color="currentColor" stop-opacity=".22"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+<path fill="currentColor" opacity=".055" d="M0 101L78 89 125 100 211 81 313 117 417 126 594 124 708 98 753 101 854 69 960 94V200H0Z"/>
+<path fill="currentColor" opacity=".09" d="M0 92L74 105 98 101 163 110 212 109 248 126H0M627 126L715 117 804 96 864 109 960 76V126"/>
+<path class="beam" d="M133 60L438 5V93Z" fill="url(#hb-fog)"/>
+<path fill="currentColor" opacity=".32" d="M0 84L52 105 89 108 110 99 143 100 156 113 196 123H0Z"/>
+<g fill="currentColor"><path d="M115 103L120 69H132L137 104Z"/><path d="M114 65H138V69H114ZM117 54L126 46 135 54Z"/><path fill="var(--sky)" d="M119 79H133L134 85H118Z"/></g>
+<g stroke="currentColor" stroke-width="2"><path d="M120 65V55H132V65M126 47V42"/><circle cx="126" cy="60" r="2" fill="currentColor"/></g>
+<g stroke="currentColor" stroke-linecap="round" opacity=".52"><path d="M190 44q5-2 9 3 3-6 9-6M216 32q4-1 7 2 2-4 7-4M754 62q6-1 9 4 4-6 10-5"/>
+<path d="M0 126H960M72 133H170M90 140H149M112 148H137M54 155H110M134 164H172M184 134H222M253 151H315M674 145H716M742 136H904M810 157H842M854 147H928M592 174H713M278 185H356M15 181H76" opacity=".55"/></g>
+<g fill="currentColor" opacity=".7"><path d="M782 117H811L805 123H787ZM796 91V115H782ZM799 99L808 115H799Z"/></g>
+</svg>
+</main></body></html>

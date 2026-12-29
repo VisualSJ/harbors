@@ -281,7 +281,7 @@ it.each([
     if (official || scenario === 'handoff' || scenario === 'handoff-switch') {
       const key = 'harbor.boot.resume.v1'
       sessionData.set(key, 'draft')
-      const result = official ? authenticate({} as HTMLElement).catch(e => e.message) : hubBrowserAccess('status')
+      const result = official ? authenticate(vi.fn()).catch(e => e.message) : hubBrowserAccess('status')
       await delayed
       deliver('pending')
       await vi.advanceTimersByTimeAsync(1)

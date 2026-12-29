@@ -26,12 +26,12 @@ afterEach(() => {
 it('binds origin endpoint and fresh random pairing label', async () => {
   const id = 'a'.repeat(64),
     url = new URL(officialBrowserOrigin(id)),
-    status = {} as HTMLElement
+    onPair = vi.fn()
   vi.stubGlobal('location', new URL('https://invalid.test'))
-  await expect(authenticate(status)).rejects.toThrow('target')
+  await expect(authenticate(onPair)).rejects.toThrow('target')
   vi.stubGlobal('location', url)
   resolve.mockReturnValue({ targetNodeId: id, hubWsUrl: 'bad' })
-  await expect(authenticate(status)).rejects.toThrow('target')
+  await expect(authenticate(onPair)).rejects.toThrow('target')
   resolve.mockReturnValue({ targetNodeId: id, hubWsUrl: 'wss://' + url.host + '/ws', mode: 'pair' })
   location.hash = '#pair=fixture'
   vi.useFakeTimers()
@@ -42,7 +42,7 @@ it('binds origin endpoint and fresh random pairing label', async () => {
   const doc = Object.assign(new EventTarget(), { hidden: false })
   vi.stubGlobal('document', doc)
   vi.stubGlobal('window', new EventTarget())
-  const result = authenticate(status)
+  const result = authenticate(onPair)
   doc.hidden = true
   await vi.advanceTimersByTimeAsync(8000)
   expect(access).toHaveBeenCalledOnce()
@@ -51,22 +51,22 @@ it('binds origin endpoint and fresh random pairing label', async () => {
   await vi.advanceTimersByTimeAsync(800)
   expect(access.mock.calls.map(([action]) => action)).toEqual(['request', 'status', 'status'])
   expect(await result).toMatchObject({ id })
-  expect(status.textContent).toContain('42')
+  expect(onPair).toHaveBeenCalledWith('42')
   expect(access).toHaveBeenCalledWith('request', expect.stringMatching(/^Browser-[a-f0-9]{8}$/))
   location.hash = ''
   access.mockResolvedValueOnce({ state: 'authorized' })
-  await authenticate(status)
+  await authenticate(onPair)
   expect(access).toHaveBeenLastCalledWith('status', expect.any(String))
   resolve.mockReturnValue({ ...resolve(), mode: 'status' })
   access.mockResolvedValueOnce({ state: 'unpaired', ambiguousAdmission: true, authFailed: true })
-  await expect(authenticate(status)).rejects.toThrow('admission')
+  await expect(authenticate(onPair)).rejects.toThrow('admission')
   for (const state of ['expired', 'denied', 'unpaired']) {
     access.mockResolvedValueOnce({ state, revoked: state === 'unpaired', hostOffline: true })
-    await expect(authenticate(status)).rejects.toThrow('access')
+    await expect(authenticate(onPair)).rejects.toThrow('access')
   }
   for (const hostOffline of [true, false]) {
     access.mockResolvedValueOnce({ state: 'unpaired', hostOffline })
-    await expect(authenticate(status)).rejects.toThrow(hostOffline ? 'offline' : 'access')
+    await expect(authenticate(onPair)).rejects.toThrow(hostOffline ? 'offline' : 'access')
   }
 })
 function setup() {
@@ -167,7 +167,7 @@ it('reports interrupted approval and never resubmits the pairing', async () => {
   vi.stubGlobal('location', url)
   resolve.mockReturnValue({ targetNodeId: id, hubWsUrl: 'wss://' + url.host + '/ws', mode: 'pair' })
   access.mockClear().mockResolvedValueOnce({ state: 'pending' }).mockResolvedValueOnce({ state: 'expired' })
-  const pending = expect(authenticate({} as HTMLElement, Date.now() + 5000)).rejects.toThrow('interrupted')
+  const pending = expect(authenticate(vi.fn(), Date.now() + 5000)).rejects.toThrow('interrupted')
   await vi.advanceTimersByTimeAsync(800)
   await pending
   expect(access.mock.calls.map(([action]) => action)).toEqual(['status', 'status'])
