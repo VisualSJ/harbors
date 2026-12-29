@@ -28,9 +28,10 @@ async function launch(mode = '') {
   const listen = (key: string, f: () => void) => {
     events[key] = f
   }
+  vi.stubGlobal('navigator', { language: mode === 'zh' ? 'zh-CN' : 'en' })
   const status = { textContent: '', dataset: {} }
   const dialog = { append: vi.fn(), showModal: vi.fn() }
-  const retry = { onclick: vi.fn() }
+  const retry = { onclick: vi.fn(), after: vi.fn(), hidden: true }
   const post = vi.fn()
   const iframe = {
     onclick: vi.fn(),
@@ -62,7 +63,7 @@ async function launch(mode = '') {
     hidden: mode === "hidden", addEventListener: listen, removeEventListener: vi.fn(),
     querySelector: (s: string) => (s === 'output' ? status : s === 'button' ? retry : null),
     createElement: (tag: string) => tag === 'dialog' ? dialog : tag === 'a' ? {} : iframe,
-    body: { append: vi.fn() }
+    documentElement: {}, body: { dataset: {}, append: vi.fn() }
   })
   vi.stubGlobal(
     'confirm',
@@ -77,7 +78,7 @@ async function launch(mode = '') {
   if (mode === 'protocol') auth.mockRejectedValueOnce(Error('Hub connection closed (4002)'))
   if (mode === 'restart') auth.mockRejectedValueOnce(Error('Hub connection closed (1012)'))
   if (mode === 'admission') auth.mockRejectedValueOnce(Error('admission'))
-  if (mode === 'access') auth.mockRejectedValueOnce(Error('access'))
+  if (['access', 'interrupted', 'target'].includes(mode)) auth.mockRejectedValueOnce(Error(mode))
   const close = vi.fn()
   const attach = vi.fn()
   session.mockImplementation((_s, end) => {
@@ -97,6 +98,7 @@ async function launch(mode = '') {
   })
   download.mockImplementation(async () => {
     if (mode === 'bad') throw Error('unexpected')
+    if (mode === 'transfer' || mode === 'integrity') throw Error(mode)
     if (mode === 'disconnect') socket.readyState = 3
     return { saved: mode !== 'memory', version: 'v1' }
   })
@@ -131,6 +133,8 @@ it('tears down on navigation and expires the live shell', async () => {
   const z = await launch()
   await vi.advanceTimersByTimeAsync(15001)
   expect(z.close).toHaveBeenCalled()
+  expect(z.status.textContent).toContain('startup timed out')
+  expect(z.retry.hidden).toBe(false)
 })
 it('rejects stale credentials, failed downloads and late frame loads', async () => {
   for (const mode of ['expired', 'disconnect', 'bad', 'access']) {
@@ -205,7 +209,9 @@ it('drops malformed, replayed, oversized, shared and reserved frames', async () 
   }
   const x = await launch()
   await x.rpc('hello')
-  expect(x.status.textContent).toContain('v1')
+  expect(x.status.dataset).toMatchObject({ version: 'v1' })
+  expect(x.status.textContent).toBe('')
+  expect(document.body.dataset.state).toBe('ready')
   await x.ports[0]!.onmessage({ data: { seq: 1 } })
   expect(x.close).toHaveBeenCalled()
 })
@@ -227,6 +233,7 @@ it('ignores irrelevant hashes and late watchdog callbacks, closes on lost negoti
 
 it('continues backoff when the relay is still unreachable during authentication', async () => {
   const x = await launch('network')
+  expect(x.status.textContent).toContain('Reconnecting automatically')
   await vi.advanceTimersByTimeAsync(1499)
   expect(x.reload).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1)
@@ -258,7 +265,7 @@ it('isolates ambiguous admission until original expiry and clears a definite rej
 it('keeps a paused shell inert on resume and merges repeated manual actions', async () => {
   const x = await launch()
   x.close(1006)
-  expect(x.status.textContent).toContain('暂停')
+  expect(x.status.textContent).toContain('Automatic reconnect paused')
   x.iframe.onclick()
   expect(x.status.textContent).toContain('Reconnect paused')
   x.events.freeze!()
@@ -411,4 +418,81 @@ it('clears an expired grant even if the startup id is malformed', async () => {
   expect(removeItem).toHaveBeenCalledWith('harbor.boot.resume.v1')
   expect(download).not.toHaveBeenCalled()
   expect(x.post).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['transfer', 'Transfer interrupted'],
+  ['integrity', 'Verification failed'],
+  ['target', 'pairing code'],
+  ['interrupted', 'Pairing interrupted']
+])('keeps retry available after %s and never delivers unverified assets', async (mode, message) => {
+  const x = await launch(mode)
+  expect(document.body.dataset.state).toBe('error')
+  expect(x.status.textContent).toContain(message)
+  expect(x.retry.hidden).toBe(false)
+  expect(x.post).not.toHaveBeenCalled()
+  expect(document.body.append).not.toHaveBeenCalled()
+})
+
+it('clears transient notices without clearing a later authorization error', async () => {
+  const x = await launch('memory')
+  await x.rpc('hello')
+  expect(x.status.textContent).toContain('Cache unavailable')
+  await vi.advanceTimersByTimeAsync(6000)
+  expect(x.status.textContent).toBe('')
+  await x.ports[1]!.onmessage({ data: 'http://example.invalid' })
+  expect(x.status.textContent).toContain('Only HTTPS')
+  x.close(4003)
+  await vi.advanceTimersByTimeAsync(6000)
+  expect(document.body.dataset.state).toBe('error')
+  expect(x.status.textContent).toContain('Check device authorization')
+  expect(x.retry.hidden).toBe(false)
+})
+
+it('shows the Chinese launch stage until hello and restores the shell on disconnect', async () => {
+  const x = await launch('zh')
+  expect(x.status.textContent).toContain('正在打开工作台')
+  expect(x.retry.hidden).toBe(true)
+  await x.rpc('hello')
+  expect(document.body.dataset.state).toBe('ready')
+  expect(x.status.textContent).toBe('')
+  x.close(4002)
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+  expect(x.status.textContent).toContain('主机版本不兼容')
+  expect(x.retry.hidden).toBe(false)
+})
+
+it('keeps the short code on the trusted screen until pairing completes', async () => {
+  auth.mockImplementationOnce((onPair: (code: string) => void) => {
+    onPair('004273')
+    return new Promise(() => {})
+  })
+  const x = await launch()
+  expect(document.body.dataset.state).toBe('pair')
+  expect(x.status.textContent).toContain('004273')
+  expect(x.retry.hidden).toBe(true)
+  expect(download).not.toHaveBeenCalled()
+})
+
+it('keeps a disconnect during channel attachment from revealing the workbench', async () => {
+  const x = await launch()
+  x.attach.mockImplementationOnce(() => x.close(4003))
+  await x.rpc('hello')
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+  expect(document.body.dataset.state).toBe('error')
+  expect(x.status.textContent).toContain('Check device authorization')
+  expect(x.status.dataset).not.toHaveProperty('version')
+})
+
+it('ignores a late action notice after the connection closes during confirmation', async () => {
+  const x = await launch()
+  await x.rpc('hello')
+  vi.stubGlobal('confirm', () => {
+    x.close(4003)
+    return false
+  })
+  await x.rpc('settings.save')
+  expect(x.socket.send).not.toHaveBeenCalled()
+  expect(x.status.textContent).toContain('Check device authorization')
+  expect(document.body.dataset.state).toBe('error')
 })

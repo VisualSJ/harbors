@@ -73,6 +73,7 @@ experiment: try {
   cleanup.unshift(() => browser.close())
   extract('harbor-bootstrap')
   const context = browser.contexts()[0]
+  await context.addInitScript(() => Object.defineProperty(navigator, 'language', { value: 'en-US' }))
   const expiry = process.argv.includes('--continuity-expiry')
   const disable = process.argv.includes('--continuity-disable')
   const continuity = expiry || disable || process.argv.includes('--continuity')
@@ -360,7 +361,11 @@ experiment: try {
       )
       assert.equal(await child.evaluate(() => document.documentElement.dataset.harborRelease), release)
       const bytes = Number(await page.locator('output').getAttribute('data-bytes'))
-      assert.equal(await page.locator('output').innerText(), 'Harbors · ' + release)
+      assert.equal(await page.locator('output').getAttribute('data-version'), release)
+      assert.equal(await page.locator('output').isVisible(), false)
+      assert.deepEqual(await page.locator('iframe').boundingBox(), await page.evaluate(() => ({
+        x: 0, y: 0, width: innerWidth, height: innerHeight
+      })))
       console.log(name, release, 'verified frame, downloaded', bytes)
       return bytes
     }

@@ -24,7 +24,7 @@ export function frame(kind: typeof FRAME_KIND.CTRL_RPC_REQ | typeof FRAME_KIND.C
   return result.value
 }
 
-export async function authenticate(status: HTMLElement, deadline = Infinity) {
+export async function authenticate(onPair: (code: string) => void, deadline = Infinity) {
   // Only a freshly opened invitation may submit a pairing request. A cached
   // ticket after a network failure authorizes a status check only.
   const freshPair = location.hash.includes('pair=')
@@ -43,7 +43,7 @@ export async function authenticate(status: HTMLElement, deadline = Infinity) {
     ...Number.isFinite(deadline) ? [{ deadline }] as const : [] as const
   )
   while (access.state === 'pending') {
-    status.textContent = '请在主机核对短码 · Verify on host  ' + access.code
+    if (access.code) onPair(access.code)
     await new Promise((resolve) => setTimeout(resolve, 800))
     if (!foreground()) await new Promise<void>(resolve => {
       const stop = onWake(() => { stop(); resolve() })
