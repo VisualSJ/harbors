@@ -12,7 +12,7 @@ await build({
   jsx: 'automatic',
   legalComments: 'none',
   define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false' },
-  loader: { '.svg': 'dataurl', '.woff2': 'dataurl', '.png': 'dataurl' }
+  loader: { '.svg': 'dataurl', '.woff2': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.jpeg': 'dataurl', '.webp': 'dataurl', '.gif': 'dataurl', '.avif': 'dataurl' }
 })
 const files = ['app.js', 'app.css'].map((name) => {
   const data = readFileSync(dir + '/' + name)

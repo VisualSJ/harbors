@@ -186,7 +186,7 @@ frontend/
 ├── markdown-renderer/   # [Level 1] 通用 Markdown 解析、渲染和样式 -> design-system
 ├── state-tasks/         # [Level 1] 个人任务看板列表查询与变更请求 -> protocol-client
 ├── state-bots/          # [Level 1] 多 Bot 实体与 SOUL.md/MEMORY.md 长期记忆 Store -> protocol-client
-├── state-resources/     # [Level 1] 绑定来源主机的会话附件分块流式读取 -> protocol-client
+├── state-resources/     # [Level 1] 按连接、来源主机、会话、回合、父文档、路径和内联策略隔离文件读取。复核权限与版本后复用内存缓存（最多 128 项、32 MiB），连接重置时清空。文件和附件共用 protocol-client 的并发请求池机制，附件不缓存 -> protocol-client
 ├── agent-ui/            # [Level 2] Agent 选择、运行默认值表单与状态展示 -> state-agents, design-system
 ├── workbench/           # [Level 2] 插件宿主、定向请求、订阅、实例表和布局恢复 -> design-system, plugin-api
 ├── feature-settings/    # [Level 2] 纯设置中心框架（导航、搜索、草稿守卫、多目标与多 Tab 承载）-> design-system, plugin-api

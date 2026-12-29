@@ -51,6 +51,7 @@
     "check:tests": "tsc -p tests/tsconfig.json && tsc -p tests/tsconfig.frontend.json",
     "check:arch": "depcruise --config .dependency-cruiser.cjs contracts pty agent-adapters hub core server cli frontend tests",
     "check:compat": "node scripts/check-compat.mjs",
+    "check:resources": "node scripts/check-resources.mjs",
     "check:frontend-async": "node scripts/check-frontend-async.mjs",
     "test": "node scripts/run-test-gate.mjs",
     "test:regression": "node scripts/run-test-gate.mjs --regression",
@@ -65,7 +66,7 @@
     "test:real-cli": "vitest run --config tests/real-cli/vitest.config.ts",
     "test:main": "node tests/run-main.mjs",
     "test:watch": "node scripts/run-test-gate.mjs --watch",
-    "check": "pnpm check:docs && pnpm build:full && pnpm check:tests && pnpm check:arch && pnpm check:compat && pnpm check:frontend-async && pnpm test:regression && pnpm test:zero-egress && pnpm test:security && pnpm test:main && pnpm test:sample"
+    "check": "pnpm check:docs && pnpm build:full && pnpm check:tests && pnpm check:arch && pnpm check:compat && pnpm check:frontend-async && pnpm check:resources && pnpm test:regression && pnpm test:zero-egress && pnpm test:security && pnpm test:main && pnpm test:sample"
   },
   "devDependencies": {
     "@harbor/contracts": "workspace:*",

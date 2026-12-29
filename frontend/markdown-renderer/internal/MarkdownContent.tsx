@@ -1,5 +1,7 @@
+import { acquireMediaUrl, releaseMediaUrl } from './media-url.js'
 import {
   isLoopbackUrl,
+  localImageResourcePath,
   matchInlineCodeResource,
   parseResourceRef,
   tokenizePromptResources,
@@ -58,6 +60,12 @@ export interface MarkdownContentProps {
   readonly loadLocalImageUrl?: LoadLocalImageFn
 }
 
+function imageSource(src: string, reader?: ResourceReader) {
+  if (!reader && !(typeof window !== 'undefined' && window.__harborSession)) return src
+  if (!/^\/api\/local-image(?:[?#]|$)/i.test(src.trim())) return src
+  return localImageResourcePath(src.trim()) ?? ''
+}
+
 function useResolvedImageSource(
   rawSrc: string,
   resolveLocalImageUrl?: (localPath: string) => string | null,
@@ -87,6 +95,7 @@ function useResolvedImageSource(
 
   const [asyncState, setAsyncState] = useState<{
     readonly key: string
+    readonly loader?: LoadLocalImageFn
     readonly url: string | null
     readonly loading: boolean
     readonly failed: boolean
@@ -100,18 +109,19 @@ function useResolvedImageSource(
     }
     const controller = new AbortController()
     let objectUrl: string | null = null
-    setAsyncState({ key: localPath, url: null, loading: true, failed: false })
+    setAsyncState({ key: localPath, loader: loadLocalImageUrl, url: null, loading: true, failed: false })
     void loadLocalImageUrl(localPath, controller.signal)
       .then((resolved) => {
         if (controller.signal.aborted) {
           if (resolved && resolved.startsWith('blob:')) {
-            URL.revokeObjectURL(resolved)
+            releaseMediaUrl(resolved)
           }
           return
         }
         objectUrl = resolved
         setAsyncState({
           key: localPath,
+          loader: loadLocalImageUrl,
           url: resolved,
           loading: false,
           failed: !resolved
@@ -122,6 +132,7 @@ function useResolvedImageSource(
           const meta = readResourceErrorMeta(e, '')
           setAsyncState({
             key: localPath,
+            loader: loadLocalImageUrl,
             url: null,
             loading: false,
             failed: true,
@@ -133,7 +144,7 @@ function useResolvedImageSource(
     return () => {
       controller.abort()
       if (objectUrl && objectUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(objectUrl)
+        releaseMediaUrl(objectUrl)
         objectUrl = null
       }
     }
@@ -145,7 +156,7 @@ function useResolvedImageSource(
   if (!loadLocalImageUrl) {
     return { url: null, localPath, pathLabel, loading: false, failed: true }
   }
-  if (asyncState.key !== localPath) {
+  if (asyncState.key !== localPath || asyncState.loader !== loadLocalImageUrl) {
     return { url: null, localPath, pathLabel, loading: true, failed: false }
   }
   return {
@@ -244,7 +255,7 @@ function ImagePreviewCard({
   readerRef.current = reader
 
   const { url, localPath, pathLabel, loading, failed, reason, errorCode } =
-    useResolvedImageSource(image.src, resolveLocalImageUrl, attempt)
+    useResolvedImageSource(imageSource(image.src, reader), resolveLocalImageUrl, attempt)
 
   useEffect(() => {
     setImgError(false)
@@ -378,7 +389,7 @@ function InlineImageLink({
   const readerRef = useRef(reader)
   readerRef.current = reader
 
-  const { url, localPath, pathLabel } = resolveImageUrl(src, resolveLocalImageUrl)
+  const { url, localPath, pathLabel } = resolveImageUrl(imageSource(src, reader), resolveLocalImageUrl)
   const canOpen = Boolean(preview && (url || (localPath !== null && (reader || loadLocalImageUrl))))
   if (!canOpen) {
     return (
@@ -483,7 +494,7 @@ function renderInlines(
           )
         }
         const parsedRef = parseResourceRef(node.href)
-        const localPath = extractLocalFilePath(parsedRef.path)
+        const localPath = localImageResourcePath(parsedRef.path) ?? extractLocalFilePath(parsedRef.path)
         if (localPath !== null) {
           return (
             <ResourceLink key={key} path={localPath} lineRange={parsedRef.lineRange}>
@@ -731,7 +742,7 @@ export function MarkdownContent({
           autoInline: true
         })
         if (!blob.type.startsWith('image/')) return null
-        return URL.createObjectURL(blob)
+        return acquireMediaUrl(blob)
       } catch (error) {
         const errCode = (error as { code?: string })?.code
         const isSecurityBlock =
@@ -888,7 +899,7 @@ export function ResourceLink({
   const effectiveRange = lineRange ?? parsed.lineRange
   const web = isLoopback(cleanPath)
 
-  if (web && !resources?.forward) {
+  if (web && !resources?.forward && !(typeof window !== 'undefined' && window.__harborSession)) {
     return (
       <a href={cleanPath} target="_blank" rel="noopener noreferrer" className="hb-md__link">
         {children}

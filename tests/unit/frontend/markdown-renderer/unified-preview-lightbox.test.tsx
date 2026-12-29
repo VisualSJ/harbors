@@ -364,3 +364,80 @@ describe('Unified Preview Lightbox Modal', () => {
     expect(load).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('isolated workbench media', () => {
+  const save = vi.fn()
+  beforeEach(() => {
+    save.mockClear()
+    vi.stubGlobal('__harborSession', { save })
+  })
+
+  async function open(content: string, resources: ResourceReader) {
+    await act(async () => root.render(<MarkdownContent content={content} resources={resources} />))
+    const trigger = host.querySelector<HTMLElement>('.hb-md__file-link, .hb-md__img-trigger')
+    expect(trigger).toBeTruthy()
+    await act(async () => trigger!.click())
+  }
+
+  function download() {
+    return Array.from(document.querySelectorAll<HTMLElement>('v-button')).find(
+      b => /下载文件|Download/.test(b.textContent ?? '')
+    )
+  }
+
+  it('routes legacy image paths to the session reader and saves the displayed blob without another read', async () => {
+    const blob = new Blob(['preview'], { type: 'image/png' })
+    const load = vi.fn(async () => ({ blob, name: 'shot.png', kind: 'image' as const }))
+    await open('![shot](/api/local-image?path=%2Fworkspace%2Fshot.png)', { forward: true, load })
+    expect(load).toHaveBeenCalledWith('/workspace/shot.png', expect.anything(), undefined, undefined, undefined, { autoInline: true })
+    expect(host.querySelector('img')?.src).toMatch(/^blob:/)
+    expect(document.querySelector('a[href^="blob:"],img[src^="/api/"]')).toBeNull()
+    const reads = load.mock.calls.length
+    await act(async () => download()!.click())
+    expect(save).toHaveBeenCalledWith(blob, 'shot.png')
+    expect(load).toHaveBeenCalledTimes(reads)
+  })
+
+  it('opens an embedded data image even when a file reader is present', async () => {
+    const load = vi.fn()
+    await open('![inline](data:image/png;base64,YQ==)', { forward: true, load })
+    expect(document.querySelector('.hb-md__lightbox-img')?.getAttribute('src')).toBe('data:image/png;base64,YQ==')
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it.each([64, 65])('offers a PDF download only within the bridge limit (%i MiB)', async size => {
+    const probe = async (): Promise<ResourceProbeSeed> => ({
+      size: size * 1024 * 1024, mime: 'application/pdf', name: 'doc.pdf', kind: 'pdf', revision: 'v'
+    })
+    const load = vi.fn()
+    await open('[doc](./doc.pdf)', { forward: true, probe, load })
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(Boolean(download())).toBe(size <= 64)
+    if (size > 64) expect(document.body.textContent).toContain('64 MiB')
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it('skips desktop PDF embeds even when the browser has a viewer', async () => {
+    vi.stubGlobal('navigator', Object.create(navigator, { pdfViewerEnabled: { value: true } }))
+    const load = vi.fn()
+    const probe = async (): Promise<ResourceProbeSeed> => ({
+      size: 1234, mime: 'application/pdf', name: 'doc.pdf', kind: 'pdf', revision: 'v'
+    })
+    await open('[doc](./doc.pdf)', { forward: true, probe, load })
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(download()).toBeTruthy()
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it('keeps the isolated loopback preview and offers inert source for script-dependent pages', async () => {
+    const load = async () => ({ name: 'preview.html', blob: new Blob(['<h1>hello</h1>']) })
+    await open('[page](http://localhost:8080/)', { forward: true, load })
+    expect(document.querySelector('iframe')?.getAttribute('sandbox')).toBe('allow-scripts')
+    const source = Array.from(document.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+      b => /源码|Source/.test(b.textContent ?? '')
+    )
+    await act(async () => source!.click())
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(document.querySelector('.hb-preview__code-viewport')?.textContent).toContain('hello')
+  })
+})

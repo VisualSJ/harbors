@@ -35,3 +35,5 @@ export {
   type SyntaxToken,
   type SyntaxTokenKind
 } from './internal/syntax-highlight.js'
+export { acquireMediaUrl, releaseMediaUrl } from './internal/media-url.js'
+export { useResource, ResourceImage, ResourceVideo, ResourceAudio, type MediaResource } from './internal/resource-media.js'

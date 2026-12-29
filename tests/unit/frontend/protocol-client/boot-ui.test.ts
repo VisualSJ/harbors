@@ -29,6 +29,7 @@ async function launch(mode = '') {
     events[key] = f
   }
   const status = { textContent: '', dataset: {} }
+  const dialog = { append: vi.fn(), showModal: vi.fn() }
   const retry = { onclick: vi.fn() }
   const post = vi.fn()
   const iframe = {
@@ -60,7 +61,7 @@ async function launch(mode = '') {
   vi.stubGlobal('document', {
     hidden: mode === "hidden", addEventListener: listen, removeEventListener: vi.fn(),
     querySelector: (s: string) => (s === 'output' ? status : s === 'button' ? retry : null),
-    createElement: () => iframe,
+    createElement: (tag: string) => tag === 'dialog' ? dialog : tag === 'a' ? {} : iframe,
     body: { append: vi.fn() }
   })
   vi.stubGlobal(
@@ -108,7 +109,7 @@ async function launch(mode = '') {
   const send = (bytes: Uint8Array) => ports[0]!.onmessage({ data: { seq: ++seq, bytes } })
   const rpc = (method: string, id = 'id') =>
     send(frame(K.CTRL_RPC_REQ, { id, method, params: { capabilities: ['a'] } }))
-  return { ports, events, retry, post, iframe, reload, status, socket, attach, close, send, rpc }
+  return { ports, events, retry, post, dialog, iframe, reload, status, socket, attach, close, send, rpc }
 }
 it('tears down on navigation and expires the live shell', async () => {
   const x = await launch('finite')
@@ -153,6 +154,13 @@ it('bounds port frames, denies stale confirmations and passes single authorized 
   await x.rpc('hello')
   expect(x.status.textContent).toContain('Cache unavailable')
   await x.ports[1]!.onmessage({ data: ['foo', 'bar'] })
+  await x.ports[1]!.onmessage({ data: 'https://example.invalid' })
+  expect(x.dialog.showModal).toHaveBeenCalledOnce()
+  expect(x.dialog.append.mock.calls[0]![0]).toMatchObject({ href: 'https://example.invalid/', rel: 'noopener noreferrer' })
+  expect(x.status.textContent).toContain('Cache unavailable')
+  await x.ports[1]!.onmessage({ data: 'http://example.invalid' })
+  expect(x.dialog.showModal).toHaveBeenCalledOnce()
+  expect(x.status.textContent).toContain('Only HTTPS')
   await x.ports[1]!.onmessage({ data: 'https://[' })
   expect(x.status.textContent).toContain('Invalid action')
   await x.rpc('node.call')

@@ -172,6 +172,18 @@ export function audioMimeForPath(path: string): string | undefined {
   return AUDIO_MIME_BY_EXT[cleanExtOf(parseResourceRef(path).path)]
 }
 
+// Legacy inline images carry a file path inside a local HTTP endpoint.
+// Only translate unambiguous absolute image references, never another URL.
+export function localImageResourcePath(value: string): string | undefined {
+  if (!value.startsWith('/api/local-image?')) return
+  const params = new URLSearchParams(value.slice(value.indexOf('?') + 1))
+  const paths = params.getAll('path')
+  const path = paths[0]
+  if (paths.length !== 1 || !path || !/^\/(?!\/)/.test(path) ||
+      /[\\?#%\x00-\x1f]/.test(path) || path.split('/').includes('..') || !isImageResource(path)) return
+  return path
+}
+
 export function isImageResource(path: string): boolean {
   return imageMimeForPath(path) !== undefined
 }

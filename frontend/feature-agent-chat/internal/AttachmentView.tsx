@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CloseIcon,
   EyeIcon,
@@ -8,6 +8,7 @@ import {
   useT
 } from '../../design-system/index.js'
 import {
+  useResource,
   UnifiedPreviewProvider,
   usePreviewController
 } from '../../markdown-renderer/index.js'
@@ -18,17 +19,6 @@ import {
   type DraftAttachment
 } from '../../state-agents/index.js'
 import { sizeLabel } from './attachments.js'
-
-function useBlobUrl(blob?: Blob) {
-  const [url, setUrl] = useState<string>()
-  useEffect(() => {
-    if (!blob) return setUrl(undefined)
-    const src = URL.createObjectURL(blob)
-    setUrl(src)
-    return () => URL.revokeObjectURL(src)
-  }, [blob])
-  return blob ? url : undefined
-}
 
 function uploadError(status?: number) {
   switch (status) {
@@ -63,7 +53,7 @@ function DraftChipInner({
   const pathOnly =
     item.meta?.kind === 'file' &&
     (item.meta.mimeType === 'application/pdf' || item.meta.size > CHAT_ATTACHMENT_LIMITS.inlineText)
-  const url = useBlobUrl(item.image ? item.file : undefined)
+  const { url } = useResource(item.image ? item.file : undefined)
   const previewTitle = item.image
     ? t('chat.previewImage')
     : locale === 'zh'
@@ -138,9 +128,7 @@ function TurnAttachmentInner({
   const load = useAgentsStore((s) => s.loadAttachmentBlob)
   const thumbnail = useRef<HTMLElementTagNameMap['v-button']>(null)
   const [visible, setVisible] = useState(false)
-  const [blob, setBlob] = useState<Blob>()
   const [failed, setFailed] = useState(false)
-  const url = useBlobUrl(blob)
 
   useEffect(() => {
     if (item.kind === 'file') return
@@ -156,20 +144,14 @@ function TurnAttachmentInner({
     return () => observer.disconnect()
   }, [item.id, item.kind])
 
-  const loadImage = item.kind === 'image' && visible && !failed
-  useEffect(() => {
-    if (!loadImage) {
-      setBlob(undefined)
-      return
-    }
-    const controller = new AbortController()
-    void load(sessionId, item.id, controller.signal).then((result) => {
-      if (controller.signal.aborted) return
-      if (result.ok) setBlob(result.value.blob)
-      else setFailed(true)
-    })
-    return () => controller.abort()
-  }, [sessionId, item.id, loadImage, load])
+  const loadImage = useCallback(async (signal: AbortSignal) => {
+    const result = await load(sessionId, item.id, signal)
+    if (!result.ok) throw Error(result.error.message)
+    return result.value.blob
+  }, [sessionId, item.id, load])
+  const { blob, url, error, retry: retryLoad } = useResource(
+    item.kind === 'image' && visible && !failed ? loadImage : undefined
+  )
 
   const openUnifiedLightbox = () => {
     setFailed(false)
@@ -229,17 +211,18 @@ function TurnAttachmentInner({
     )
   }
 
+  const unavailable = failed || !!error
   const ready = Boolean(url)
   return (
     <v-button
       type="button"
       ref={thumbnail}
-      className={failed ? 'hb-chat__missing' : 'hb-chat__thumbnail'}
-      disabled={!failed && !ready}
-      title={t(failed ? 'workbench.retry' : 'chat.previewImage')}
-      onClick={() => (failed ? setFailed(false) : openUnifiedLightbox())}
+      className={unavailable ? 'hb-chat__missing' : 'hb-chat__thumbnail'}
+      disabled={!unavailable && !ready}
+      title={t(unavailable ? 'workbench.retry' : 'chat.previewImage')}
+      onClick={() => (error ? retryLoad() : failed ? setFailed(false) : openUnifiedLightbox())}
     >
-      {failed ? (
+      {unavailable ? (
         retry
       ) : ready ? (
         <img src={url} alt={item.name} onError={() => setFailed(true)} />

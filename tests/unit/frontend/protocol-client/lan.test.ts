@@ -91,7 +91,7 @@ it.each([true, false])('transfers attachments with origin-specific credentials (
   expect(loaded).toMatchObject({ ok: true, value: { filename: file.name, contentType: file.type } })
   expect(loaded.ok && await loaded.value.blob.text()).toBe('hello')
   expect(fetch).toHaveBeenCalledWith(url + '/ref', expect.objectContaining({
-    method: 'GET', signal, redirect: 'error', ...(remote ? { credentials: 'same-origin' } : { headers: auth })
+    method: 'GET', signal: expect.any(AbortSignal), redirect: 'error', ...(remote ? { credentials: 'same-origin' } : { headers: auth })
   }))
   if (remote) expect(fetch.mock.calls[1]![1].headers).toBeUndefined()
   expect((await client.fetchChatAttachment('s', 'gone')).ok).toBe(false)
@@ -124,4 +124,32 @@ it('renews the same local workbench across tabs without using another home or th
   meta.dataset.scope = 'home-b'
   expect(readInitialConnectionConfig().token).toBe('')
   expect(shared.get('harbor.token')).toBe('admin')
+})
+
+it('shares an attachment GET until both consumers cancel and never caches the response', async () => {
+  browser(true)
+  const client = createProtocolClient()
+  const fetch = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+    init.signal!.addEventListener('abort', () => reject(init.signal!.reason))
+  }))
+  vi.stubGlobal('fetch', fetch)
+  const a = new AbortController()
+  const b = new AbortController()
+  const first = client.fetchChatAttachment('s', 'ref', { signal: a.signal })
+  const second = client.fetchChatAttachment('s', 'ref', { signal: b.signal })
+  await Promise.resolve()
+  expect(fetch).toHaveBeenCalledOnce()
+  const transport = fetch.mock.calls[0]![1].signal!
+  a.abort()
+  expect((await first).ok).toBe(false)
+  expect(transport.aborted).toBe(false)
+  b.abort()
+  expect((await second).ok).toBe(false)
+  expect(transport.aborted).toBe(true)
+  fetch.mockResolvedValueOnce(new Response('first')).mockResolvedValueOnce(new Response('next'))
+  for (const text of ['first', 'next']) {
+    const result = await client.fetchChatAttachment('s', 'ref')
+    expect(result.ok && await result.value.blob.text()).toBe(text)
+  }
+  expect(fetch).toHaveBeenCalledTimes(3)
 })
