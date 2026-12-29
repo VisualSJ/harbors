@@ -30,7 +30,7 @@ const { url, loading, error, retry } = useResource(resource)
 
 在渲染中使用 `<img src={logo} alt="Harbors" />`。动态内容可直接写 `<ResourceVideo resource={resource} />`，或在 Hook 成功后把 url 传给原生标签。切换文件、会话或主机时不要复用旧地址。
 
-`pnpm check` 在完整构建后运行 `pnpm check:resources`，检查媒体标签的字面量路径、直接网络请求、Blob URL 操作和工作台构建产物。动态拼接地址、实际媒体解码和权限差异仍需在直连与代理入口分别验证。
+`pnpm check` 在完整构建后运行 `pnpm check:resources`，检查媒体标签和 DOM 属性赋值中的字面量路径、文件级常量、直接网络请求、Blob URL 操作和工作台构建产物。动态拼接地址、实际媒体解码和权限差异仍需在直连与代理入口分别验证。
 
 ## 新功能接入与定制决策
 

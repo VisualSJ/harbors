@@ -1,5 +1,5 @@
 import { RECONNECT_TRIGGER_COOLDOWN_MS, RetryBudget, foreground, onWake } from './retry.js'
-import type { AgentHistoryPage } from '@harbor/contracts'
+import { WORKBENCH_SAVE_LIMIT, type AgentHistoryPage } from '@harbor/contracts'
 
 export async function review(
   method: string,
@@ -172,9 +172,9 @@ export function offer(data: unknown, active: () => boolean) {
   cancel.textContent = '关闭 / Close'
   cancel.onclick = () => dialog.close()
   if (typeof data === 'string') {
-    if (!/^https:\/\//i.test(data) || data.length > 2048) return
+    if (!/^https:\/\//i.test(data) || data.length > 2048) return 'blocked-link'
     const url = new URL(data)
-    if (url.username || url.password) return
+    if (url.username || url.password) return 'blocked-link'
     action.href = url.href
     action.rel = 'noopener noreferrer'
     action.target = '_blank'
@@ -184,7 +184,7 @@ export function offer(data: unknown, active: () => boolean) {
     typeof data === 'object' &&
     'blob' in data &&
     data.blob instanceof Blob &&
-    data.blob.size <= 64 * 1024 * 1024
+    data.blob.size <= WORKBENCH_SAVE_LIMIT
   ) {
     const name = String((data as { name?: string }).name)
       .replace(/[^\w. -]/g, '_')

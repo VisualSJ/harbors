@@ -1,5 +1,6 @@
 import { acquireMediaUrl, releaseMediaUrl } from './media-url.js'
 import {
+  WORKBENCH_SAVE_LIMIT,
   canOpenResource,
   classifyResourcePath,
   formatResourceLineLabel,
@@ -130,6 +131,8 @@ export function formatPreviewBytes(bytes: number): string {
 }
 
 export function canInlinePreviewPdf(): boolean {
+  // The embedded workbench cannot open a blob: frame, even with a desktop PDF viewer.
+  if (typeof window !== 'undefined' && window.__harborSession) return false
   if (typeof navigator !== 'undefined') {
     const ua = navigator.userAgent ?? ''
     if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return false
@@ -217,7 +220,7 @@ export function readResourceErrorMeta(
 }
 
 export function isOpenableImageLink(url: string | null | undefined, pathLabel: string): url is string {
-  if (!url) return false
+  if (!url || (typeof window !== 'undefined' && window.__harborSession)) return false
   // Same-origin blob: URLs do not inherit /api/local-image HTTP CSP headers; never open SVG blobs as top-level documents.
   if (url.startsWith('blob:') && pathLabel.trim().toLowerCase().endsWith('.svg')) {
     return false
@@ -366,6 +369,7 @@ function CodePreviewView({
 }
 
 interface LoadedPreviewData {
+  readonly blob?: Blob
   readonly name: string
   readonly mime: string
   readonly size: number
@@ -592,6 +596,7 @@ export function PreviewLightboxHost({
         if (!shouldInlineFetchMedia(resolvedMedia, effectiveSize)) {
           if (signal.aborted || !mountedRef.current) return
           setData({
+            blob,
             name: resolvedName,
             mime: effectiveMime,
             size: effectiveSize,
@@ -607,6 +612,7 @@ export function PreviewLightboxHost({
           resolvedMedia === 'markdown' || resolvedMedia === 'code' ? await blob.text() : undefined
         if (signal.aborted || !mountedRef.current) return
         setData({
+          blob,
           name: resolvedName,
           mime: effectiveMime,
           size: effectiveSize,
@@ -624,7 +630,7 @@ export function PreviewLightboxHost({
       const reader = current.getReader ? current.getReader() : current.reader
       const web = isLoopbackUrl(cleanPath)
 
-      if (current.directUrl && !reader) {
+      if (current.directUrl && (/^(?:data:image\/|blob:)/i.test(current.directUrl) || (!reader && !window.__harborSession))) {
         if (signal.aborted || !mountedRef.current) return
         setData({
           name: current.displayName || cleanPath.split('/').pop() || 'image',
@@ -732,6 +738,7 @@ export function PreviewLightboxHost({
         if (!shouldInlineFetchMedia(media, loaded.blob.size)) {
           if (signal.aborted || !mountedRef.current) return
           setData({
+            blob: loaded.blob,
             name: effectiveName,
             mime: effectiveMime,
             size: loaded.blob.size,
@@ -747,6 +754,7 @@ export function PreviewLightboxHost({
           media === 'markdown' || media === 'code' ? await loaded.blob.text() : undefined
         if (signal.aborted || !mountedRef.current) return
         setData({
+          blob: loaded.blob,
           name: effectiveName,
           mime: effectiveMime,
           size: loaded.blob.size,
@@ -811,6 +819,13 @@ export function PreviewLightboxHost({
     }
   }, [current, actionsOnly, attempt])
 
+  const saveLimitMiB = WORKBENCH_SAVE_LIMIT / 1024 / 1024
+  const saveLimitHint = l(
+    `代理入口最多保存 ${saveLimitMiB} MiB，请在来源主机上获取文件。`,
+    `This gateway can save up to ${saveLimitMiB} MiB. Retrieve the file on the source host.`
+  )
+  const exceedsSaveLimit = typeof window !== 'undefined' && !!window.__harborSession && !!data && data.size > WORKBENCH_SAVE_LIMIT
+
   const triggerDownloadOnDemand = async () => {
     if (!current || downloading) return
     const controller = new AbortController()
@@ -820,7 +835,10 @@ export function PreviewLightboxHost({
     try {
       let blob: Blob
       let downloadName: string
-      if (current.source === 'attachment') {
+      if (data?.blob) {
+        blob = data.blob
+        downloadName = data.name
+      } else if (current.source === 'attachment') {
         if (current.blob) {
           blob = current.blob
           downloadName = current.name
@@ -850,7 +868,10 @@ export function PreviewLightboxHost({
         downloadName = res.name || cleanPath.split('/').pop() || 'download'
       }
       if (controller.signal.aborted || !mountedRef.current) return
-      if (window.__harborSession) return window.__harborSession.save(blob, downloadName)
+      if (window.__harborSession) {
+        if (blob.size > WORKBENCH_SAVE_LIMIT) throw Error(saveLimitHint)
+        return window.__harborSession.save(blob, downloadName)
+      }
       const href = acquireMediaUrl(blob)
       const anchor = document.createElement('a')
       anchor.href = href
@@ -862,7 +883,8 @@ export function PreviewLightboxHost({
         setLoadError(readResourceErrorMeta(e, l('下载失败', 'Download failed')))
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && downloadAbortRef.current === controller) {
+        downloadAbortRef.current = null
         setDownloading(false)
         setDownloadProgress(null)
       }
@@ -909,11 +931,12 @@ export function PreviewLightboxHost({
         ? `${current.mimeType} · ${formatPreviewBytes(current.size)}`
         : formatPreviewBytes(current.size)
 
-  const showMarkdownToggle = !actionsOnly && data?.media === 'markdown' && data.textContent !== undefined
+  const embeddedWeb = data?.media === 'web' && !!window.__harborSession
+  const showSourceToggle = !actionsOnly && data?.textContent !== undefined && (data.media === 'markdown' || embeddedWeb)
   const showCodeToolbar =
     !actionsOnly &&
     data?.textContent !== undefined &&
-    (data.media === 'code' || (data.media === 'markdown' && mdMode === 'source'))
+    (data.media === 'code' || (showSourceToggle && mdMode === 'source'))
 
   return (
     <PreviewControllerContext.Provider value={rootController}>
@@ -949,7 +972,7 @@ export function PreviewLightboxHost({
           subtitle={subtitleText}
           headerActions={
             <>
-              {showMarkdownToggle ? (
+              {showSourceToggle ? (
                 <SegmentedControl
                   size="sm"
                   ariaLabel={l('视图模式', 'View mode')}
@@ -994,7 +1017,7 @@ export function PreviewLightboxHost({
                 {l('关闭', 'Close')}
               </v-button>
               {!actionsOnly &&
-              !window.__harborSession && data?.media === 'image' &&
+              data?.media === 'image' &&
               isOpenableImageLink(data.url, cleanResourcePath ?? data.name) ? (
                 <a
                   className="hb-btn hb-btn--md"
@@ -1005,7 +1028,9 @@ export function PreviewLightboxHost({
                   {t('chat.imageOpenOriginal')}
                 </a>
               ) : null}
-              {!actionsOnly && !isWeb && data?.url && !window.__harborSession ? (
+              {!actionsOnly && !isWeb && exceedsSaveLimit ? (
+                <span role="status">{saveLimitHint}</span>
+              ) : !actionsOnly && !isWeb && data?.url && !window.__harborSession ? (
                 <a
                   className="hb-btn hb-btn--md hb-btn--primary"
                   download={data.name}
@@ -1014,7 +1039,7 @@ export function PreviewLightboxHost({
                   <DownloadIcon size={14} aria-hidden />
                   <span>{l('下载文件', 'Download')}</span>
                 </a>
-              ) : !actionsOnly && !isWeb && (data?.metaOnly || (window.__harborSession && data?.url)) ? (
+              ) : !actionsOnly && !isWeb && (data?.metaOnly || (window.__harborSession && data?.blob)) ? (
                 <v-button className="hb-btn hb-btn--primary hb-btn--md"
                   disabled={downloading}
                   onClick={() => void triggerDownloadOnDemand()}
@@ -1058,7 +1083,7 @@ export function PreviewLightboxHost({
               {l('正在从原设备读取…', 'Loading from source…')}
               {formatProgressLabel(progress)}
             </p>
-          ) : data.media === 'web' ? (
+          ) : data.media === 'web' && !(embeddedWeb && mdMode === 'source') ? (
             <div className="hb-preview__web-stage">
               <iframe
                 title={cleanResourcePath || data.name}
@@ -1068,7 +1093,10 @@ export function PreviewLightboxHost({
                 srcDoc={ISOLATED_PREVIEW_CSP + (data.textContent ?? '')}
               />
               <small className="hb-preview__hint">
-                {l(
+                {embeddedWeb ? l(
+                  '代理入口仅显示静态页面。若页面依赖脚本，可切换到源码。',
+                  'Static preview only. Switch to Source if the page requires scripts.'
+                ) : l(
                   '隔离预览，登录、外部接口或实时连接可能不可用。',
                   'Isolated preview. Login, external APIs or live connections may be unavailable.'
                 )}
@@ -1087,7 +1115,7 @@ export function PreviewLightboxHost({
                   <span>{data.mime}</span>
                 </div>
                 <p className="hb-preview__info-desc">
-                  {data.media === 'code' || data.media === 'markdown'
+                  {exceedsSaveLimit ? l('文件超过代理保存上限。', 'File exceeds the gateway save limit.') : data.media === 'code' || data.media === 'markdown'
                     ? l(
                         '文本超过 2 MiB 内联预览上限，已跳过正文传输；可点击下方按钮按需下载或使用本机应用打开。',
                         'Text exceeds the 2 MiB inline preview limit. Download on demand or open locally.'

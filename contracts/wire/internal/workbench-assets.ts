@@ -25,6 +25,7 @@ export function extractWorkbenchHtmlBuildId(html: string): string | undefined {
 
 import { z } from 'zod'
 
+export const WORKBENCH_SAVE_LIMIT = 64 * 1024 * 1024
 export const WORKBENCH_CHUNK = 96 * 1024
 const asset = <T extends string>(name: T) => z.object({
   name: z.literal(name), size: z.number().int().positive().max(8 * 1024 * 1024),

@@ -57,6 +57,7 @@ export {
   isSensitiveResourcePath,
   isVideoResource,
   matchInlineCodeResource,
+  localImageResourcePath,
   parseResourceRef,
   tokenizePromptResources,
   videoMimeForPath,

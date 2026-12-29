@@ -91,3 +91,18 @@ it('keeps the same object URL until the last preview releases it', () => {
   releaseMediaUrl(second)
   expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:clip')
 })
+
+it('rechecks fresh image snapshots and rejects a version change during transfer', async () => {
+  const file = { size: 2, mime: 'image/png', name: 'a.png', kind: 'image' as const }
+  const seed = { ...file, revision: 'original' }
+  const call = vi.spyOn(client, 'callHost').mockImplementation(async (_host, _method, params) => {
+    const { offset, metaOnly, path } = params as { offset: number; metaOnly?: boolean; path: string }
+    const changed = (path === 'late.png' && offset > 0) || (path === 'stale.png' && metaOnly)
+    return { ok: true, value: { ...file, revision: changed ? 'changed' : 'snapshot', data: metaOnly ? '' : btoa('a') } }
+  })
+  const read = (path: string) => reader().load(path, new AbortController().signal, undefined, undefined, seed)
+  expect(await (await read('a.png')).blob.text()).toBe('aa')
+  expect(call).toHaveBeenCalledTimes(3)
+  await expect(read('late.png')).rejects.toThrow('文件已变化')
+  await expect(read('stale.png')).rejects.toThrow('文件已变化')
+})

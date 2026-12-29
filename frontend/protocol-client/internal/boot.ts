@@ -127,7 +127,9 @@ async function start() {
       if (Array.isArray(data)) drafts?.update(data[0], data[1])
       else
         try {
-          offer(data, active)
+          if (offer(data, active) === 'blocked-link') {
+            status.textContent = '无法打开链接，仅支持不含账号密码且不超过 2048 字符的 HTTPS 地址 · Only HTTPS links without credentials, up to 2048 characters, are supported.'
+          }
         } catch {
           status.textContent = '无效操作 / Invalid action'
         }

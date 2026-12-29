@@ -674,3 +674,18 @@ it('authorizes user prompt @mentions/paths and file tool call paths for the same
     reader.load({ sessionId: 's', turnId: 't1', path: join(cwd, '.env'), offset: 0 })
   ).rejects.toMatchObject({ resourceCode: 'SENSITIVE_FILE' })
 })
+
+it('recognizes legacy local image references without authorizing unrelated files or URLs', async () => {
+  const f = fixture()
+  const file = join(f.cwd, 'local shot.png')
+  const other = join(f.cwd, 'other.png')
+  writeFileSync(file, 'png')
+  writeFileSync(other, 'other')
+  f.set('![shot](/api/local-image?path=' + encodeURIComponent(file) + ')\n' +
+    '![bad](/api/local-image?path=' + encodeURIComponent(other) + '&path=duplicate)\n' +
+    '![url](/api/local-image?path=http%3A%2F%2Flocalhost%3A9000%2Fa.png)')
+  expect((await f.load(file)).data).toBe(Buffer.from('png').toString('base64'))
+  for (const path of [other, 'http://localhost:9000/a.png']) {
+    await expect(f.load(path)).rejects.toMatchObject({ resourceCode: 'UNREFERENCED' })
+  }
+})

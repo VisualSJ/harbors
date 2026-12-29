@@ -120,12 +120,7 @@ export function useResources({
           // A saved probe can outlive authorization. Always ask the source again before reuse.
           const cached = store.peek(key)
           if (cached && !seed?.initialChunk && (!seed || seed.revision === cached.revision)) {
-            const check = await client.callHost<Part>(
-              host, RPC_METHOD.RESOURCE_READ,
-              { sessionId, turnId, path, parent, offset: 0, metaOnly: true, ...(inline ? { autoInline: true } : {}) },
-              undefined, { signal }
-            )
-            signal.throwIfAborted()
+            const check = await verifyMetadata(signal)
             if (!check.ok && check.error.code !== 'INVALID_ARGUMENT') throw toResourceError(check.error)
             if (check.ok && check.value.revision === cached.revision && check.value.size === cached.blob.size &&
                 check.value.mime === cached.blob.type && check.value.name === cached.name && check.value.kind === cached.kind) {
@@ -139,6 +134,16 @@ export function useResources({
           if (!seed?.initialChunk && !/^https?:/i.test(path)) store.remember(key, file)
           return file
         }, onProgress)
+
+        async function verifyMetadata(signal: AbortSignal) {
+          const check = await client.callHost<Part>(
+            host, RPC_METHOD.RESOURCE_READ,
+            { sessionId, turnId, path, parent, offset: 0, metaOnly: true, ...(inline ? { autoInline: true } : {}) },
+            undefined, { signal }
+          )
+          signal.throwIfAborted()
+          return check
+        }
 
         async function readFile(signal: AbortSignal, report: (loaded: number, total: number) => void) {
           const chunks: BlobPart[] = []
@@ -177,8 +182,18 @@ export function useResources({
             signal.throwIfAborted()
             if (!res.ok) throw toResourceError(res.error)
             const part = res.value
-            if (part.size > 128 * 1024 * 1024 || (revision && part.revision !== revision))
-              throw Error('文件已变化，请重新打开')
+            if (part.size > 128 * 1024 * 1024) throw Error('文件过大，请通过其他方式传输')
+            if (revision && part.revision !== revision) {
+              // The first read can create a snapshot with its own inode after a metadata-only probe.
+              // Revalidate that snapshot before accepting any bytes. Never switch mid-transfer.
+              if (offset || !seed || (part.kind !== 'image' && !/\.(md|markdown)$/i.test(path)) ||
+                  part.size !== seed.size || part.mime !== seed.mime || part.name !== seed.name || part.kind !== seed.kind)
+                throw Error('文件已变化，请重新打开')
+              const check = await verifyMetadata(signal)
+              if (!check.ok) throw toResourceError(check.error)
+              if (check.value.revision !== part.revision || check.value.size !== part.size)
+                throw Error('文件已变化，请重新打开')
+            }
             revision = part.revision
             const bytes = decodeBase64(part.data)
             chunks.push(bytes)

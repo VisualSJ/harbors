@@ -10,6 +10,7 @@ import {
   canOpenResource,
   extractToolCallFilePaths,
   inlineDestination,
+  localImageResourcePath,
   isBlockedLocalOpenPath,
   isSensitiveResourcePath,
   matchInlineCodeResource,
@@ -123,7 +124,7 @@ export function resourceLinks(source: string) {
       !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?:[:/?#]|$)/i.test(value)
     )
       return
-    const normalized = normalizeResourcePath(value)
+    const normalized = localImageResourcePath(value) ?? normalizeResourcePath(value)
     if (normalized) links.add(normalized)
   }
   for (const match of source.matchAll(
