@@ -259,10 +259,16 @@ export function createWorkerService(
     agentEventsQueries = {
       maxSeq: db.prepare('SELECT max(seq) seq FROM agent_events WHERE session_id=?'),
       latestOutcome: db.prepare(
-        `SELECT seq, json_extract(event_json,'$.outcome') outcome
-         FROM agent_events
-         WHERE session_id=? AND seq>?
-           AND json_valid(event_json)
+        `WITH current_turn AS (
+           SELECT seq AS start_seq, json_extract(event_json,'$.turnId') AS turn_id
+           FROM agent_events WHERE session_id=? AND seq>?
+             AND json_valid(event_json) AND json_extract(event_json,'$.type')='turn.started'
+           ORDER BY seq DESC LIMIT 1
+         )
+         SELECT seq, json_extract(event_json,'$.outcome') outcome
+         FROM agent_events JOIN current_turn ON seq > start_seq
+         WHERE session_id=? AND json_valid(event_json)
+           AND json_extract(event_json,'$.turnId')=turn_id
            AND json_extract(event_json,'$.type')='turn.finished'
            AND json_extract(event_json,'$.outcome') IN ('completed','failed')
          ORDER BY seq DESC
@@ -322,7 +328,7 @@ export function createWorkerService(
         if (cached && cached.afterSeq === afterSeq && cached.maxSeq === maxSeq) {
           postOutcome = cached.outcome
         } else {
-          const row = queries.latestOutcome.get(workerSessionId, afterSeq) as
+          const row = queries.latestOutcome.get(workerSessionId, afterSeq, workerSessionId) as
             | { seq?: number; outcome?: string }
             | undefined
           postOutcome =
@@ -351,8 +357,11 @@ export function createWorkerService(
     }
   }
   function record(worker: string, seq: number, at: number, event: AgentEvent) {
+    const current = event.type === 'turn.finished'
+      ? latestTurn?.(worker) ?? turns.get(worker) : turns.get(worker)
     if (
       event.type === 'turn.finished' &&
+      (!current || (current.id === event.turnId && current.seq < seq)) &&
       (event.outcome === 'completed' || event.outcome === 'failed')
     ) {
       const prev = liveFinishedTurns.get(worker)
@@ -360,8 +369,6 @@ export function createWorkerService(
         liveFinishedTurns.set(worker, { seq, outcome: event.outcome })
       }
     }
-    const current = event.type === 'turn.finished' && event.outcome === 'interrupted'
-      ? latestTurn?.(worker) ?? turns.get(worker) : turns.get(worker)
     if (!latestTurn && event.type === 'turn.started' && (!current || seq > current.seq))
       turns.set(worker, { seq, id: event.turnId })
     if (event.type === 'turn.finished' && event.outcome === 'interrupted' &&

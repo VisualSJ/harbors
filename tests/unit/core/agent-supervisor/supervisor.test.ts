@@ -645,3 +645,23 @@ describe('structured runtime ownership and session coordination', () => {
     await supervisor.dispose()
   })
 })
+
+it('keeps the active turn and approval when a previous turn reports completion', async () => {
+  const { sessionService, supervisor, callbacks, start } = createRuntimeFixture()
+  const id = await start()
+  const emit = callbacks[0]!
+  emit({ type: 'turn.started', turnId: '36' })
+  emit({ type: 'turn.started', turnId: '37' })
+  emit({ type: 'turn.finished', turnId: '36', outcome: 'completed' })
+  emit({ type: 'session.status', status: 'idle' })
+  expect(sessionService.getSession(id)?.status).toBe('running')
+  emit({ type: 'approval.requested', requestId: 'r', action: 'edit', detail: {}, title: 'approve' })
+  emit({ type: 'turn.finished', turnId: '36', outcome: 'failed' })
+  emit({ type: 'session.status', status: 'error' })
+  expect(sessionService.getSession(id)?.status).toBe('waiting_approval')
+  expect(supervisor.pendingApprovalCount(id)).toBe(1)
+  emit({ type: 'turn.finished', turnId: '37', outcome: 'completed' })
+  expect(sessionService.getSession(id)?.status).toBe('idle')
+  expect(supervisor.pendingApprovalCount(id)).toBe(0)
+  await supervisor.dispose()
+})

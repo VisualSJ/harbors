@@ -602,6 +602,7 @@ export function createRateLimitRetryCoordinator(
       }
 
       if (ev.type === 'turn.finished') {
+        if (ev.turnId !== track.canonicalTurnId) return { action: 'pass', event: ev }
         if (ev.outcome !== 'failed' || cfg?.enabled === false) {
           clearTrackTimer(track)
           tracks.delete(sessionId)

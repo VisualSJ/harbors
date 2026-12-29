@@ -370,6 +370,9 @@ it('projects effectiveStatus across post-failure manual recovery (running -> com
     })
     expect(workers.outbox.due()).toEqual([])
 
+    publish(5, { type: 'turn.finished', turnId: 't_dispatch', outcome: 'failed' })
+    expect(workers.effectiveStatus('w', 'idle')).toBe('completed')
+
     // 3) Persisted recovery survives daemon restart
     const restarted = createWorkerService(dbPath, createEventBus())
     try {
@@ -381,10 +384,10 @@ it('projects effectiveStatus across post-failure manual recovery (running -> com
 
     // 4) A subsequent manual turn that fails reverts effectiveStatus back to failed
     updateRuntime('running', 500)
-    publish(5, { type: 'turn.started', turnId: 't_manual_2' })
+    publish(6, { type: 'turn.started', turnId: 't_manual_2' })
     expect(workers.effectiveStatus('w', 'running')).toBe('running')
     updateRuntime('error', 600)
-    publish(6, {
+    publish(7, {
       type: 'turn.finished',
       turnId: 't_manual_2',
       outcome: 'failed',

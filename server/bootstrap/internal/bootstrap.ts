@@ -47,6 +47,7 @@ import {
   createWorkerService,
   builtInSessionTypes,
   createAgentSupervisor,
+  latestTurn,
   createEventBus,
   createSessionService,
   createSqliteStorage,
@@ -446,8 +447,7 @@ export async function startHarborDaemon(
           }
         } else if (info.kind === 'pipe') {
           const codex = info.meta.agentKind === 'codex'
-          const start = codex && storage.latestAgentEvent(info.sessionId, 'turn.started')
-          const end = codex && storage.latestAgentEvent(info.sessionId, 'turn.finished')
+          const { start, end } = codex ? latestTurn(storage, info.sessionId) : { start: undefined, end: undefined }
           if (!info.running && start && end && end.seq > start.seq) continue
           const pendingFinish = start && start.event.type === 'turn.started' &&
             start.event.turnId.split('/').at(-1) === info.meta.turnId && info.meta.custom?.pendingFinish
@@ -653,7 +653,7 @@ export async function startHarborDaemon(
         if (!s || s.management === 'archived') return false
         if (s.status !== 'idle') return false
         if (agentSupervisor.pendingApprovalCount(sessionId) > 0) return false
-        const finished = storage.latestAgentEvent(sessionId, 'turn.finished')?.event
+        const finished = latestTurn(storage, sessionId).end?.event
         return finished?.type === 'turn.finished' && finished.outcome === 'completed'
       },
       hibernateSession: sessionId => {
@@ -1274,12 +1274,11 @@ export async function startHarborDaemon(
     admitBusiness: admit,
     queues: storage.queues,
     queueTurn: id => {
-      const start = storage.latestAgentEvent(id, 'turn.started')
-      const end = storage.latestAgentEvent(id, 'turn.finished')
+      const { start, end, stale } = latestTurn(storage, id)
       return {
         seq: start?.seq ?? 0,
-        outcome: start?.event.type === 'turn.started' && end?.event.type === 'turn.finished' &&
-          start.seq < end.seq && start.event.turnId === end.event.turnId ? end.event.outcome : undefined
+        stale,
+        outcome: start && end?.event.type === 'turn.finished' ? end.event.outcome : undefined
       }
     },
     defaults: storage.defaults,

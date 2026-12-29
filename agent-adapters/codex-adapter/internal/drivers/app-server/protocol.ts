@@ -140,6 +140,7 @@ export interface CodexTurnUsage {
 
 export interface CodexAppServerProtocolState {
   turnId: TurnId
+  turnClosed: boolean
   activeCodexTurnId: string | null
   threadId: string | null
   messageCounter: number
@@ -160,6 +161,7 @@ export function createCodexAppServerProtocolState(
 ): CodexAppServerProtocolState {
   return {
     turnId: initialTurnId,
+    turnClosed: false,
     activeCodexTurnId: null,
     threadId,
     messageCounter: 0,
@@ -180,6 +182,8 @@ export function resetCodexTurnStreamState(
   nextTurnId: TurnId
 ): void {
   state.turnId = nextTurnId
+  state.turnClosed = false
+  state.activeCodexTurnId = null
   state.lastTurnUsage = undefined
   state.lastTurnError = undefined
   state.streamedTextItemIds.clear()
@@ -430,6 +434,16 @@ export function parseCodexAppServerMessage(
     return events
   }
 
+  // A child thread must not rebind the session or mutate its turn state.
+  const threadId = asString(params.threadId) ??
+    (method === 'thread/started' ? asString(asRecord(params.thread)?.id) : undefined)
+  if (threadId && state.threadId && threadId !== state.threadId) return []
+
+  if (method === 'thread/tokenUsage/updated' || method === 'error') {
+    const id = asString(params.turnId)
+    if (state.turnClosed || (id && id !== state.activeCodexTurnId)) return []
+  }
+
   // 3. Notifications
   switch (method) {
     case 'thread/started': {
@@ -464,6 +478,8 @@ export function parseCodexAppServerMessage(
       const turnRec = asRecord(params.turn)
       const codexTurnId = asString(turnRec?.id) ?? asString(params.turnId)
       if (codexTurnId) {
+        if (state.turnClosed || (state.activeCodexTurnId && state.activeCodexTurnId !== codexTurnId) ||
+            resolveHarborTurnId(state, codexTurnId) !== state.turnId) return []
         state.activeCodexTurnId = codexTurnId
         if (!state.turnIdByCodexTurnId.has(codexTurnId)) {
           state.turnIdByCodexTurnId.set(codexTurnId, state.turnId)
@@ -693,11 +709,12 @@ export function parseCodexAppServerMessage(
 
     case 'turn/completed': {
       const turnRec = asRecord(params.turn)
-      const codexTurnId = asString(turnRec?.id)
-      const turnId = resolveHarborTurnId(state, codexTurnId)
-      if (codexTurnId && state.activeCodexTurnId === codexTurnId) {
-        state.activeCodexTurnId = null
-      }
+      const codexTurnId = asString(turnRec?.id) ?? asString(params.turnId)
+      // Never attribute an unknown completion to the current Harbor turn.
+      if (state.turnClosed || !codexTurnId || codexTurnId !== state.activeCodexTurnId) return []
+      const turnId = state.turnId
+      state.turnClosed = true
+      state.activeCodexTurnId = null
       const rawStatus = asString(turnRec?.status) ?? 'completed'
       const outcome: 'completed' | 'interrupted' | 'failed' =
         rawStatus === 'interrupted'

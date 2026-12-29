@@ -74,6 +74,7 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     SessionId,
     {
       seq: number
+      staleStatus?: string
       failedTurn?: { reason?: string }
     }
   >()
@@ -160,6 +161,11 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       }
     }
     const previous = lastBySession.get(sessionId)
+    // Some adapters pair a finish with a separate, unscoped status.
+    if (rawEvent.type === 'session.status' && previous?.staleStatus === rawEvent.status) {
+      delete previous.staleStatus
+      return ok(null)
+    }
     // Suppress an adjacent unlabeled idle status right after a failed turn so error state stays visible.
     if (
       rawEvent.type === 'session.status' &&
@@ -219,15 +225,20 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     if (event.type === 'approval.requested' && approvals?.get(event.requestId)?.resolving) {
       return ok(null)
     }
+    // Answering an interactive question can start the next turn before
+    // closing the previous one. Keep that history without settling the new turn.
+    const start = event.type === 'turn.finished' ? storage.latestAgentEvent(sessionId, 'turn.started') : undefined
+    const staleFinish = event.type === 'turn.finished' && start?.event.type === 'turn.started' &&
+      start.event.turnId !== event.turnId
     const clearsApprovals =
       exiting ||
-      event.type === 'turn.finished' ||
+      (event.type === 'turn.finished' && !staleFinish) ||
       (event.type === 'session.status' && event.status === 'dormant')
     const resolving = event.type === 'approval.resolved' && approvals?.has(event.requestId)
     const remaining = clearsApprovals ? 0 : (approvals?.size ?? 0) - Number(!!resolving)
     let patch = permanentExit
       ? { status: 'exited' as const, resumable: false }
-      : deriveSessionPatch(event, currentSession)
+      : staleFinish ? null : deriveSessionPatch(event, currentSession)
     if (recordOptions.switchPatch) patch = recordOptions.switchPatch
     if (currentSession.launch?.switchedAtSeq && (event.type === 'turn.started' || event.type === 'turn.finished')) {
       patch = { ...patch, launch: { ...currentSession.launch, lastActiveSeq: envelope.seq } }
@@ -274,8 +285,10 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
 
     lastBySession.set(sessionId, {
       seq: envelope.seq,
+      staleStatus: staleFinish && event.type === 'turn.finished'
+        ? (event.outcome === 'failed' ? 'error' : 'idle') : undefined,
       failedTurn:
-        event.type === 'turn.finished' && event.outcome === 'failed'
+        event.type === 'turn.finished' && !staleFinish && event.outcome === 'failed'
           ? { reason: event.errorMessage }
           : event.type === 'session.status' && event.status === 'error' && previous?.failedTurn
             ? previous.failedTurn

@@ -119,7 +119,9 @@ describe('committed history and runtime authority', () => {
       emit({ type: 'turn.started', turnId: 'new', userPrompt: 'latest' })
       let settled = false
       const waiting = supervisor.waitForIdle(id, { timeoutMs: 3000 }).then(v => { settled = true; return v })
-      await Promise.resolve()
+      emit({ type: 'turn.finished', turnId: 'old', outcome: 'completed' })
+      emit({ type: 'turn.finished', turnId: 'old', outcome: 'completed' })
+      await new Promise<void>(resolve => setImmediate(resolve))
       expect(settled).toBe(false)
       for (let i = 0; i < 503; i++) emit({
         type: 'message.delta', turnId: 'new', role: 'assistant', messageId: 'message', delta: 'a'

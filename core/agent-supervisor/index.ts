@@ -15,6 +15,7 @@ export {
   RATE_LIMIT_CONTINUE_PROMPT
 } from './internal/rate-limit-retry.js'
 export {
+  latestTurn,
   DEFAULT_DISPATCH_READ_LIMIT,
   MAX_DISPATCH_PAGE_LIMIT,
   dispatchTextPage,

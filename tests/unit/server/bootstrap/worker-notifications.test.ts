@@ -154,3 +154,17 @@ it('ignores a late completion from an earlier turn in a legacy watch', async () 
   await f.tick()
   expect(f.send).toHaveBeenCalledTimes(1)
 })
+
+it('does not acknowledge a stale finish or let it hide the assigned turn result', async () => {
+  const f = setup()
+  f.start()
+  const stale = { type: 'turn.finished', turnId: 'old', outcome: 'failed' } as const
+  f.queue.acknowledge('w', 'rd', f.emit('w', stale))
+  await f.tick()
+  expect(f.send).not.toHaveBeenCalled()
+  f.finish()
+  f.emit('w', stale)
+  f.restart()
+  await f.tick()
+  expect(f.send).toHaveBeenCalledTimes(1)
+})
