@@ -31,7 +31,7 @@
 | `turn.started` | `attachments?: readonly ChatAttachmentMeta[]`、`turnId: TurnId`、`clientMessageId?: string`、`userPrompt?: string`、`workerNotice?: WorkerNotice`、`decisionMessage?: string`、`decisionScope?: readonly string[]` |
 | `message.delta` | `turnId: TurnId`、`messageId: string`、`role: 'assistant' \| 'thinking' \| 'system'`、`delta: string` |
 | `tool.started` | `turnId: TurnId`、`toolCallId: string`、`toolName: string`、`toolKind?: string`、`input: unknown` |
-| `tool.finished` | `turnId: TurnId`、`toolCallId: string`、`ok: boolean`、`outputSummary: string`、`durationMs?: number` |
+| `tool.finished` | `turnId: TurnId`、`toolCallId: string`、`ok: boolean`、`outputSummary: string`、`subagents?: readonly SubagentUpdate[]`、`durationMs?: number` |
 | `approval.requested` | `requestId: RequestId`、`turnId?: TurnId`、`action: string`、`title: string`、`detail: unknown` |
 | `approval.resolved` | `requestId: RequestId`、`decision: 'allow' \| 'deny'`、`resolvedBy: 'user' \| 'policy' \| 'timeout'` |
 | `turn.finished` | `turnId: TurnId`、`outcome: 'completed' \| 'interrupted' \| 'failed'`、`errorMessage?: string`、`suggestedPrompt?: string`、`usage?: { readonly inputTokens: number, readonly outputTokens: number, readonly cacheReadTokens?: number }` |

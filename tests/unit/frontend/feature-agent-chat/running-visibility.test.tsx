@@ -526,3 +526,38 @@ describe('Running turn UI visibility, streaming cursor idle convergence & workbl
     }
   })
 })
+
+it('keeps concurrent child status visible during prose and retires unconfirmed live timers', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  vi.setSystemTime(10_000)
+  setLocale('zh')
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const turn: AgentTurnModel = {
+    turnId: 't', startedAtMs: 1000, status: 'running', tools: [],
+    messages: [{ messageId: 'm', role: 'assistant', text: '正文', startedAtMs: 9000, updatedAtMs: 9000 }],
+    subagents: [
+      { id: 'a', name: '审查', status: 'running', startedAtMs: 2000 },
+      { id: 'b', status: 'failed', message: '构建失败', startedAtMs: 3000, finishedAtMs: 5000 }
+    ]
+  }
+  try {
+    act(() => root.render(<TurnView active turn={turn} />))
+    const panel = host.querySelector('.hb-subagents')!
+    expect(panel.querySelectorAll('.hb-subagents__row')).toHaveLength(2)
+    expect(panel.textContent).toContain('构建失败')
+    expect(panel.textContent).toContain('8s')
+    act(() => vi.advanceTimersByTime(1000))
+    expect(panel.textContent).toContain('9s')
+    act(() => root.render(<TurnView active={false} turn={{ ...turn, status: 'completed' }} />))
+    expect(panel.textContent).toContain('未知')
+    expect(panel.textContent).not.toContain('运行中')
+    expect(panel.textContent).toContain('2s')
+  } finally {
+    act(() => root.unmount())
+    setLocale('en')
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})

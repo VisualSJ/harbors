@@ -536,3 +536,27 @@ it('tracks turn retry countdown metadata on session.status and clears it on resu
   expect(state.status).toBe('running')
   expect(state.statusReason).toBeUndefined()
 })
+
+it('replays concurrent subagents in finish sequence across a split history page and reconnect', async () => {
+  const { HistoryProjection } = await import('../../../../frontend/state-agents/internal/history-projection.js')
+  const events = [
+    env(1, { type: 'tool.started', turnId: 't', toolCallId: 's', toolName: 'spawnAgent', input: {} }),
+    env(2, { type: 'tool.finished', turnId: 't', toolCallId: 's', ok: true, outputSummary: '',
+      subagents: [{ id: 'a', task: 'review', status: 'running' }, { id: 'b', status: 'starting' }] }),
+    env(3, { type: 'tool.finished', turnId: 't', toolCallId: 'wait', ok: true, outputSummary: '',
+      subagents: [{ id: 'a', name: 'Reviewer', status: 'completed', message: 'done' }, { id: 'b' }] }),
+    env(4, { type: 'tool.finished', turnId: 't', toolCallId: 'wait2', ok: true, outputSummary: '',
+      subagents: [{ id: 'b', status: 'failed', message: 'error' }] })
+  ]
+  const projection = new HistoryProjection()
+  projection.apply(events.slice(2, 3), false, true)
+  projection.apply(events.slice(0, 2), true, false)
+  projection.apply(events.slice(2), false, false)
+  const full = new HistoryProjection()
+  full.apply(events, false, false)
+  expect(projection.turns).toEqual(full.turns)
+  expect(projection.turns[0]?.subagents).toMatchObject([
+    { id: 'a', task: 'review', name: 'Reviewer', status: 'completed', message: 'done', startedAtMs: 1100, finishedAtMs: 1300 },
+    { id: 'b', status: 'failed', message: 'error', finishedAtMs: 1400 }
+  ])
+})

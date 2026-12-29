@@ -1,4 +1,5 @@
 import type {
+  SubagentUpdate,
   ChatAttachmentMeta,
   SessionAttachmentCapabilities,
   AgentComposerCommand,
@@ -55,7 +56,43 @@ export interface AgentTurnUsage {
   readonly cacheReadTokens?: number
 }
 
+interface SubagentModel extends SubagentUpdate {
+  readonly startedAtMs: number
+  readonly finishedAtMs?: number
+}
+
+function mergeSubagents(
+  previous: readonly SubagentModel[] = [],
+  updates: readonly SubagentUpdate[],
+  startedAtMs: number,
+  now: number
+): SubagentModel[] {
+  const rows = new Map(previous.map(row => [row.id, row]))
+  for (const update of updates) {
+    const old = rows.get(update.id)
+    const active = update.status === 'starting' || update.status === 'running' ||
+      update.status === 'waiting_input' || update.status === 'waiting_approval'
+    // A wait started before the final report can return a stale running snapshot.
+    const stale = old?.finishedAtMs !== undefined && startedAtMs < old.finishedAtMs && active
+    if (stale) continue
+    const restarted = active && old?.finishedAtMs !== undefined
+    const terminal = update.status === 'completed' || update.status === 'failed' || update.status === 'interrupted'
+    // Generic activity completion and cleanup must not erase a more specific outcome.
+    const preserve = old?.finishedAtMs !== undefined && !active && update.status !== 'failed'
+    rows.set(update.id, {
+      ...old,
+      ...(restarted ? { message: undefined } : {}),
+      ...update,
+      ...(preserve ? { status: old.status, message: old.message ?? update.message } : {}),
+      startedAtMs: restarted ? startedAtMs : old?.startedAtMs ?? startedAtMs,
+      finishedAtMs: active ? undefined : old?.finishedAtMs ?? (terminal ? now : undefined)
+    })
+  }
+  return [...rows.values()]
+}
+
 export interface AgentTurnModel {
+  readonly subagents?: readonly SubagentModel[]
   readonly agentSwitch?: { readonly from: string; readonly to: string }
   readonly turnId: TurnId
   readonly clientMessageId?: string
@@ -377,8 +414,14 @@ export function reduceAgentEvent(
 
     case 'tool.finished': {
       const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (rawTurn) => {
-        const turn = clearTurnRetry(rawTurn)
-        const toolIdx = turn.tools.findIndex((t) => t.toolCallId === ev.toolCallId)
+        const prepared = clearTurnRetry(rawTurn)
+        const toolIdx = prepared.tools.findIndex((t) => t.toolCallId === ev.toolCallId)
+        const tool = prepared.tools[toolIdx]
+        const turn = ev.subagents?.length ? {
+          ...prepared,
+          subagents: mergeSubagents(prepared.subagents, ev.subagents,
+            tool?.startedAtMs ?? envelope.timestampMs, envelope.timestampMs)
+        } : prepared
         if (toolIdx === -1) {
           return {
             ...turn,

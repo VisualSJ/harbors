@@ -1,6 +1,7 @@
 import { StringDecoder } from 'node:string_decoder'
 import {
   createHarborError,
+  isSubagentUpdates,
   isValidWorkerNotice,
   ok,
   sanitizeTurnStartedAttachments,
@@ -251,6 +252,7 @@ export function sanitizePluginAgentEvent(
         turnId,
         toolCallId: raw.toolCallId,
         ok: raw.ok !== false,
+        ...(isSubagentUpdates(raw.subagents) ? { subagents: raw.subagents } : {}),
         outputSummary: typeof raw.outputSummary === 'string' ? raw.outputSummary : '',
         ...(typeof raw.durationMs === 'number' ? { durationMs: raw.durationMs } : {})
       }

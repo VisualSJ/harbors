@@ -1,6 +1,7 @@
 import type { AgentTurnRetryInfo } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { SubagentPanel } from './SubagentPanel.js'
 import { activityTimeline } from './activity-timeline.js'
 import {
   Badge,
@@ -559,6 +560,7 @@ function resolveTurnWaitingContext(
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]!
     if (entry.tool.status === 'failed' || entry.tool.status === 'interrupted') continue
+    if (turn.subagents?.length && entry.id === 'spawn_agent') continue
     const launch = inspectSubagentLaunch(entry.id, entry.titleSuffix, entry.input)
     if (!launch.matched) continue
 
@@ -1199,6 +1201,9 @@ export function TurnView({
         )
       })}
 
+      {turn.subagents?.length ? (
+        <SubagentPanel rows={turn.subagents} live={isTurnRunning} />
+      ) : null}
       {activeRetry ? <RateLimitRetryBanner retry={activeRetry} /> : null}
 
       {workingHost && workingStatus ? createPortal(workingStatus, workingHost) : workingStatus}

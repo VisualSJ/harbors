@@ -2282,3 +2282,47 @@
 .hb-chat__config-bar[data-icons-only] .hb-chat__permission-info span {
   display: none;
 }
+
+.hb-subagents {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.hb-subagents summary {
+  cursor: pointer;
+  padding: 8px 12px;
+}
+
+.hb-subagents__row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.hb-subagents__row summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.hb-subagents__row summary::before { content: '▸'; }
+.hb-subagents__row[open] summary::before { content: '▾'; }
+.hb-subagents [data-status="failed"] { color: var(--danger-fg); }
+
+.hb-subagents__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--chat-fg);
+}
+
+.hb-subagents__body {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  padding: 0 12px 12px;
+  display: grid;
+  gap: 8px;
+}

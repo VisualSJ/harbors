@@ -4,7 +4,7 @@ import {
   CHAT_TEXT_TYPES,
   type ChatAttachmentMeta
 } from '../../primitives/index.js'
-import type { AgentEvent, WorkerNotice } from './agent-events.js'
+import type { AgentEvent, SubagentUpdate, WorkerNotice } from './agent-events.js'
 
 const encoder = new TextEncoder()
 
@@ -16,6 +16,13 @@ const text = (value: unknown) => typeof value === 'string'
 const optionalText = (value: unknown) => value === undefined || text(value)
 const id = (value: unknown) => typeof value === 'string' && !!value.trim()
 const oneOf = (value: unknown, ...allowed: string[]) => typeof value === 'string' && allowed.includes(value)
+
+export function isSubagentUpdates(value: unknown): value is readonly SubagentUpdate[] {
+  return Array.isArray(value) && value.every(item =>
+    object(item) && id(item.id) && optionalText(item.name) && optionalText(item.task) &&
+    optionalText(item.message) && (item.status === undefined || oneOf(item.status,
+      'starting', 'running', 'waiting_input', 'waiting_approval', 'completed', 'failed', 'interrupted', 'unknown')))
+}
 
 function parseAttachmentMeta(item: unknown): ChatAttachmentMeta | undefined {
   if (!object(item)) return undefined
@@ -271,6 +278,7 @@ export function isSessionAgentEvent(event: unknown): event is AgentEvent {
         (event.toolKind === undefined || text(event.toolKind)) && 'input' in event
     case 'tool.finished':
       return id(event.turnId) && id(event.toolCallId) && typeof event.ok === 'boolean' &&
+        (event.subagents === undefined || isSubagentUpdates(event.subagents)) &&
         text(event.outputSummary) && (event.durationMs === undefined || Number.isFinite(event.durationMs))
     case 'approval.requested':
       return id(event.requestId) && (event.turnId === undefined || id(event.turnId)) &&
