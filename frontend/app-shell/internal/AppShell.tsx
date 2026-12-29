@@ -1215,23 +1215,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [])
   useUnloadProtection(shouldWarnBeforeUnload)
 
-  const pendingApprovalTotal = pendingTotal
   const activeFocusedSession = tools.focusedResource?.sessionId
     ? sessionsById.get(tools.focusedResource.sessionId)
     : undefined
-  const activeTitleLabel = settingsOpen ? t('settings.title') : activePage
-    ? t(activePage.label)
-    : activeFocusedSession?.title?.trim() ||
-      (activeBotId ? botsById.get(activeBotId)?.name : undefined) ||
-      (activeWorkspaceId ? workspacesById.get(activeWorkspaceId)?.name : undefined)
+  const hostName = nodes.status?.name
   useEffect(() => {
     if (typeof document === 'undefined') return
     document.title = buildDocumentTitle({
-      pendingCount: pendingApprovalTotal,
-      title: activeTitleLabel,
+      pendingCount: pendingTotal,
+      hostName,
       locale
     })
-  }, [pendingApprovalTotal, activeTitleLabel, locale])
+  }, [pendingTotal, hostName, locale])
 
   useLayoutEffect(() => {
     if (layoutKey && restored === connectionKey) {

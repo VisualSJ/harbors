@@ -64,12 +64,12 @@ it('encodes and decodes credential-free URL hash routes across plugins, Bots, pr
   expect(formatRouteHash(null)).toBe('')
 })
 
-it('formats dynamic document titles with pending approval badge in Chinese and English', () => {
-  expect(buildDocumentTitle({ pendingCount: 0, title: 'Auth refactor', locale: 'zh' })).toBe('Auth refactor · Harbors')
-  expect(buildDocumentTitle({ pendingCount: 2, title: 'Auth refactor', locale: 'zh' })).toBe('(2 待处理) Auth refactor · Harbors')
-  expect(buildDocumentTitle({ pendingCount: 3, title: 'Auth refactor', locale: 'en' })).toBe('(3 pending) Auth refactor · Harbors')
-  expect(buildDocumentTitle({ pendingCount: 0, title: '', locale: 'zh' })).toBe('Harbors')
-  expect(buildDocumentTitle({ pendingCount: 1, title: undefined, locale: 'en' })).toBe('(1 pending) Harbors')
+it('formats connection host names with pending approval badge in Chinese and English', () => {
+  expect(buildDocumentTitle({ pendingCount: 0, hostName: ' Mac mini ', locale: 'zh' })).toBe('Mac mini · Harbors')
+  expect(buildDocumentTitle({ pendingCount: 2, hostName: ' Mac mini ', locale: 'zh' })).toBe('(2 待处理) Mac mini · Harbors')
+  expect(buildDocumentTitle({ pendingCount: 3, hostName: ' Mac mini ', locale: 'en' })).toBe('(3 pending) Mac mini · Harbors')
+  expect(buildDocumentTitle({ pendingCount: 0, hostName: '   ', locale: 'zh' })).toBe('Harbors')
+  expect(buildDocumentTitle({ pendingCount: 1, hostName: undefined, locale: 'en' })).toBe('(1 pending) Harbors')
 })
 
 it('closes stacked overlays in LIFO order on popstate, guards dirty overlays, unwinds programmatic close, and claims frames on route jump', () => {

@@ -58,11 +58,11 @@ export function parseRouteHash(rawHash: string): WorkbenchRoute | null {
 
 export function buildDocumentTitle(options: {
   readonly pendingCount: number
-  readonly title?: string | null
+  readonly hostName?: string | null
   readonly locale: 'zh' | 'en'
 }): string {
-  const cleanTitle = options.title?.trim()
-  const base = cleanTitle ? `${cleanTitle} · Harbors` : 'Harbors'
+  const hostName = options.hostName?.trim()
+  const base = hostName ? `${hostName} · Harbors` : 'Harbors'
   if (options.pendingCount > 0) {
     return options.locale === 'zh'
       ? `(${options.pendingCount} 待处理) ${base}`
