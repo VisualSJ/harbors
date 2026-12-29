@@ -1,3 +1,4 @@
+import { useSessionMirrors } from './session-mirrors.js'
 import { createPortal } from 'react-dom'
 import { NavigationMemory } from '../../design-system/index.js'
 import { useExplorerState, useShellLayout } from './use-shell-layout.js'
@@ -911,7 +912,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }, [botEnabled, activeBotId, setActiveBot])
 
-  const agentBySession = useAgentsStore((s) => s.bySession)
+  const sessionMirrors = useSessionMirrors()
   const taskAssignees = useMemo(
     () =>
       bots.filter(b => resourceHost(b.botId) ? !isHostOffline(b.botId) : botEnabled)
@@ -933,12 +934,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const resolveTaskSessionMirror = useCallback(
     (sessionId: string): TaskSessionMirror | undefined => {
       const session = sessionsById.get(sessionId)
-      const live = agentBySession[sessionId]
+      const live = sessionMirrors.get(sessionId)
       if (!session && !live) return undefined
       const pendingApprovals =
         session?.execution?.pendingApprovalCount ??
         session?.pendingApprovalCount ??
-        live?.approvals.filter((a) => a.status === 'pending').length ??
+        live?.pending ??
         0
       const rawStatus = session?.execution?.status ?? session?.status ?? live?.status ?? 'idle'
       const state: TaskSessionMirror['state'] =
@@ -953,25 +954,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 : rawStatus === 'exited' || session?.management === 'archived'
                   ? 'exited'
                   : 'idle'
-      let preview: string | undefined
-      if (live?.turns.length) {
-        for (let i = live.turns.length - 1; i >= 0; i--) {
-          const turn = live.turns[i]!
-          const assistantText = turn.messages
-            .filter((m) => m.role === 'assistant')
-            .map((m) => m.text)
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-          if (assistantText) {
-            preview = assistantText.length > 140 ? assistantText.slice(0, 139) + '…' : assistantText
-            break
-          }
-        }
-      }
+      const preview = live?.preview
       return preview ? { state, preview } : { state }
     },
-    [sessionsById, agentBySession]
+    [sessionsById, sessionMirrors]
   )
 
   const pageSessions = useMemo(() => {

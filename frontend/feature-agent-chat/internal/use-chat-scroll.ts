@@ -1,68 +1,68 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
-const AUTO_SCROLL_THRESHOLD_PX = 48
+// scrollTop may be fractional, while scrollHeight and clientHeight are integers.
+const atEnd = (el: HTMLElement) => el.scrollHeight - el.clientHeight - el.scrollTop <= 1
 
-export function useChatScroll(
-  visible: boolean,
-  lastSeq: number | undefined,
-  optimisticSignal?: string | number
-) {
+export function useChatScroll(visible: boolean, sessionId: string | null, mode?: string) {
   const [showJumpButton, setShowJumpButton] = useState(false)
   const feedRef = useRef<HTMLDivElement | null>(null)
-  const isPinnedRef = useRef(true)
-
-  // A hidden tab must not read zero geometry or overwrite its scroll position.
-  useEffect(() => {
-    const el = feedRef.current
-    if (!visible || !el || !isPinnedRef.current) return
-    el.scrollTop = el.scrollHeight
-  }, [visible, lastSeq, optimisticSignal])
-
-  const handleFeedScroll = useCallback(() => {
-    const el = feedRef.current
-    if (!visible || !el || el.clientHeight === 0) return
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-    const nearBottom = distanceFromBottom < AUTO_SCROLL_THRESHOLD_PX
-    isPinnedRef.current = nearBottom
-    setShowJumpButton(!nearBottom)
-  }, [visible])
-
-  const handleJumpToLatest = useCallback(() => {
-    const el = feedRef.current
-    if (!el) return
-    isPinnedRef.current = true
-    setShowJumpButton(false)
-    el.scrollTo({ top: el.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
-  }, [])
-
-  const pinToBottom = useCallback(() => {
-    isPinnedRef.current = true
-    setShowJumpButton(false)
-    const el = feedRef.current
-    if (visible && el) {
-      el.scrollTop = el.scrollHeight
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        const nextEl = feedRef.current
-        if (visible && nextEl && isPinnedRef.current) {
-          nextEl.scrollTop = nextEl.scrollHeight
-        }
-      })
-    }
-  }, [visible])
+  const following = useRef(true)
+  const lastTop = useRef(0)
 
   const unpin = useCallback(() => {
-    isPinnedRef.current = false
+    following.current = false
     setShowJumpButton(true)
   }, [])
 
-  return {
-    feedRef,
-    showJumpButton,
-    handleFeedScroll,
-    handleJumpToLatest,
-    pinToBottom,
-    unpin
-  }
+  const follow = useCallback(() => {
+    following.current = true
+    setShowJumpButton(false)
+  }, [])
+
+  const handleFeedScroll = useCallback(() => {
+    const el = feedRef.current
+    if (!visible || !el?.clientHeight) return
+    // A delayed scroll event from our own write can arrive after more text.
+    // Only movement away from the end should cancel following.
+    if (atEnd(el)) follow()
+    else if (el.scrollTop < lastTop.current) unpin()
+    lastTop.current = el.scrollTop
+  }, [visible, follow, unpin])
+
+  const pinToBottom = useCallback(() => {
+    follow()
+    const el = feedRef.current
+    if (visible && el?.clientHeight) {
+      el.scrollTop = el.scrollHeight
+      lastTop.current = el.scrollTop
+    }
+  }, [visible, follow])
+
+  useLayoutEffect(() => {
+    lastTop.current = 0
+    follow()
+  }, [sessionId, follow])
+
+  useLayoutEffect(() => {
+    const el = feedRef.current
+    if (!visible || !el) return
+    function align() {
+      if (!el?.clientHeight || !following.current) return
+      // Native scrollbar movement can precede delivery of the scroll event.
+      if (el.scrollTop < lastTop.current && !atEnd(el)) {
+        unpin()
+        lastTop.current = el.scrollTop
+        return
+      }
+      if (!atEnd(el)) el.scrollTop = el.scrollHeight
+      lastTop.current = el.scrollTop
+    }
+    if (following.current) pinToBottom()
+    const observer = new ResizeObserver(align)
+    observer.observe(el)
+    if (el.firstElementChild) observer.observe(el.firstElementChild)
+    return () => observer.disconnect()
+  }, [visible, sessionId, mode, pinToBottom, unpin])
+
+  return { feedRef, showJumpButton, handleFeedScroll, handleJumpToLatest: pinToBottom, pinToBottom, unpin }
 }

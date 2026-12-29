@@ -1,3 +1,5 @@
+import { useStore, type StoreApi } from 'zustand'
+import { SessionTurn, useChatHistory, useChatSession } from './SessionTurn.js'
 import type {
   AgentModelOptions,
   AgentStatus,
@@ -24,9 +26,9 @@ import {
   useSessionQueue,
   type ChatAttachmentRef
 } from '../../state-agents/index.js'
-import { ComposerDock } from './ComposerDock.js'
+import { ComposerDock, type ComposerDockProps } from './ComposerDock.js'
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
-import { OptimisticTurnView, TurnView, type MessageQuotePayload } from './TurnView.js'
+import { OptimisticTurnView, type MessageQuotePayload } from './TurnView.js'
 import {
   hasTurnSubstantiveProgress,
   mapStatus,
@@ -40,7 +42,7 @@ export interface SideChatDrawerProps {
   readonly hostOffline?: boolean
   readonly parentRecord?: SessionRecord
   readonly sideSession: SessionRecord | null
-  readonly draft: string
+  readonly draftStore: StoreApi<string>
   readonly quotes: readonly ChatQuoteItem[]
   readonly focusSignal: number
   readonly creating: boolean
@@ -48,7 +50,6 @@ export interface SideChatDrawerProps {
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
   readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
   readonly onClose: () => void
-  readonly onDraftChange: (value: string) => void
   readonly onAddQuote: (payload: MessageQuotePayload) => void
   readonly onRemoveQuote: (quoteId: string) => void
   readonly onQuoteToMain: (payload: MessageQuotePayload) => void
@@ -61,19 +62,25 @@ export interface SideChatDrawerProps {
   readonly onClear?: (sideSessionId: SessionId) => Promise<void>
 }
 
+function SideComposer({ draftStore, ...props }: Omit<ComposerDockProps, 'draft' | 'onDraftChange'> & {
+  draftStore: StoreApi<string>
+}) {
+  const text = useStore(draftStore)
+  return <ComposerDock {...props} draft={text} onDraftChange={draftStore.setState} />
+}
+
 export function SideChatDrawer({
   open,
   hostOffline = false,
   parentRecord,
   sideSession,
-  draft,
+  draftStore,
   quotes,
   focusSignal,
   creating,
   resolveLocalImageUrl,
   loadLocalImageUrl,
   onClose,
-  onDraftChange,
   onAddQuote,
   onRemoveQuote,
   onQuoteToMain,
@@ -84,9 +91,7 @@ export function SideChatDrawer({
   const t = useT()
   const activeSideId = sideSession?.sessionId ?? null
   const activeRecord = sideSession ?? undefined
-  const agentSession = useAgentsStore((s) =>
-    activeSideId ? s.bySession[activeSideId] : undefined
-  )
+  const agentSession = useChatSession(activeSideId)
   const busy = useAgentsStore((s) =>
     activeSideId ? Boolean(s.busyBySession[activeSideId]) : false
   )
@@ -96,26 +101,17 @@ export function SideChatDrawer({
   const sessionError = useAgentsStore((s) =>
     activeSideId ? (s.errorBySession[activeSideId] ?? null) : null
   )
-  const history = useAgentsStore((s) =>
-    activeSideId ? s.historyBySession[activeSideId] : undefined
-  )
+  const history = useChatHistory(activeSideId)
   const optimisticItems = useAgentsStore((s) =>
     activeSideId ? s.optimisticBySession[activeSideId] : undefined
   )
-  const optimisticScrollKey = optimisticItems
-    ? optimisticItems.map((it) => `${it.clientMessageId}:${it.status}`).join(',')
-    : ''
   const sendTurn = useAgentsStore((s) => s.sendTurn)
   const approve = useAgentsStore((s) => s.approve)
   const clearSessionError = useAgentsStore((s) => s.clearSessionError)
 
   const drawerRef = useRef<HTMLElement | null>(null)
   useDrawerMotion(drawerRef, open, 'sheet')
-  const { feedRef, handleFeedScroll, pinToBottom, unpin } = useChatScroll(
-    open,
-    agentSession?.lastSeq,
-    optimisticScrollKey
-  )
+  const { feedRef, handleFeedScroll, pinToBottom, unpin } = useChatScroll(open, activeSideId)
 
   useEffect(() => {
     if (open && activeSideId) {
@@ -277,7 +273,7 @@ export function SideChatDrawer({
                 />
               ) : (
                 turns.map((turn, index) => (
-                  <TurnView
+                  <SessionTurn
                     key={turn.turnId}
                     sessionId={activeSideId ?? undefined}
                     active={isRunning && index === turns.length - 1}
@@ -339,7 +335,7 @@ export function SideChatDrawer({
                         .getState()
                         .withdrawOptimisticMessage(activeSideId, cid, { skipDraftRestore: true })
                       if (removedItem?.rawText) {
-                        onDraftChange(mergeRestoredDraftText(draft, removedItem.rawText))
+                        draftStore.setState(draft => mergeRestoredDraftText(draft, removedItem.rawText))
                       }
                     }}
                   />
@@ -357,12 +353,12 @@ export function SideChatDrawer({
         </div>
 
         <div className="hb-side-drawer__composer">
-          <ComposerDock
+          <SideComposer
             queue={activeSideId ? queue : undefined}
             hiddenQueueClientIds={hiddenQueueClientIds}
             optimisticQueueItems={optimisticQueued}
             onWithdrawQueuedText={(restored) => {
-              onDraftChange(mergeRestoredDraftText(draft, restored))
+              draftStore.setState(draft => mergeRestoredDraftText(draft, restored))
             }}
             onRetryOptimistic={
               activeSideId
@@ -376,7 +372,7 @@ export function SideChatDrawer({
                       .getState()
                       .withdrawOptimisticMessage(activeSideId, cid, { skipDraftRestore: true })
                     if (removedItem?.rawText) {
-                      onDraftChange(mergeRestoredDraftText(draft, removedItem.rawText))
+                      draftStore.setState(draft => mergeRestoredDraftText(draft, removedItem.rawText))
                     }
                   }
                 : undefined
@@ -401,7 +397,7 @@ export function SideChatDrawer({
             availableCommands={agentSession?.availableCommands}
             visible={open}
             focused={open}
-            draft={draft}
+            draftStore={draftStore}
             quotes={quotes}
             focusSignal={focusSignal}
             onRemoveQuote={onRemoveQuote}
@@ -439,7 +435,6 @@ export function SideChatDrawer({
               agentSession?.statusReason,
               turns
             )}
-            onDraftChange={onDraftChange}
             onSubmit={(text, attachments, insert) =>
               void handleSideSubmit(text, attachments, insert)
             }

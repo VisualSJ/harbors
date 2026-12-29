@@ -1,3 +1,5 @@
+import { createStore } from 'zustand'
+import { SessionTurn, useChatHistory, useChatSession } from './SessionTurn.js'
 import { useModelCatalog } from '../../state-settings/index.js'
 import {
   enginePermissionChoices,
@@ -12,7 +14,7 @@ import type {
   SessionId,
   SessionRecord
 } from '@harbor/contracts'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type {
   ChatSessionPresentation,
   CreateSideChatInput
@@ -31,6 +33,7 @@ import {
 } from '../../design-system/index.js'
 import { formatRejectedAdapterOptions } from '../../agent-ui/index.js'
 import {
+  acknowledgeSentDraft,
   appendSessionDraftText,
   mergeRestoredDraftText,
   useAgentsStore,
@@ -47,12 +50,12 @@ import {
   resolveFallbackStatusErrorReason,
   SparkIcon
 } from './chat-helpers.js'
-import { ComposerDock } from './ComposerDock.js'
+import { ComposerDock, type ComposerDockProps } from './ComposerDock.js'
 import { sessionPermissions } from './session-permissions.js'
 import { isModeOption, isImeComposing } from './composer-ux.js'
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
 import { SideChatDrawer } from './SideChatDrawer.js'
-import { OptimisticTurnView, TurnView, type MessageQuotePayload } from './TurnView.js'
+import { OptimisticTurnView, type MessageQuotePayload } from './TurnView.js'
 import {
   buildSideContextSummary,
   createQuoteItem,
@@ -78,6 +81,17 @@ const STARTER_PROMPT_KEYS: readonly I18nKey[] = [
 export function AgentChatPane(props: AgentChatPaneProps) {
   // Local drafts, scroll pinning and pending sends belong to this session.
   return <SessionChat key={props.sessionId} {...props} />
+}
+
+function SessionComposer(props: Omit<ComposerDockProps, 'draft' | 'onDraftChange'>) {
+  const { text, change } = useTextDraft(props.sessionId ?? null, props.visible, {
+    invalidateTaskPrefill: true
+  })
+  return <ComposerDock {...props} draft={text} onDraftChange={change}
+    onSideChatCommand={(command, question) => {
+      change('')
+      props.onSideChatCommand?.(command, question)
+    }} />
 }
 
 function SessionChat({
@@ -108,17 +122,14 @@ function SessionChat({
   workerAction, onLaunchAgent, onImportExternal, onContinueInterrupted
 }: AgentChatPaneProps) {
   const t = useT()
-  const agentSession = useAgentsStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
-  // Ignore old task prefills and retire matching legacy drafts on first open.
-  const { text: draft, change: setDraft, sent } = useTextDraft(sessionId, visible, {
-    invalidateTaskPrefill: true
-  })
+  const agentSession = useChatSession(sessionId)
   const [quotes, setQuotes] = useState<readonly ChatQuoteItem[]>([])
   const [workingHost, setWorkingHost] = useState<HTMLDivElement | null>(null)
   const [focusSignal, setFocusSignal] = useState(0)
   const [sideOpen, setSideOpen] = useState(false)
   const [createdSideSession, setCreatedSideSession] = useState<SessionRecord | null>(null)
-  const [sideDraft, setSideDraft] = useState('')
+  // Keep the draft across drawer closes without subscribing the main pane.
+  const [sideDraft] = useState(() => createStore<string>(() => ''))
   const [sideQuotes, setSideQuotes] = useState<readonly ChatQuoteItem[]>([])
   const [sideFocusSignal, setSideFocusSignal] = useState(0)
   const [creatingSide, setCreatingSide] = useState(false)
@@ -130,7 +141,7 @@ function SessionChat({
 
   const activeSideRecord = sideSessions[0] ?? createdSideSession
   const activeSideId = activeSideRecord?.sessionId ?? null
-  const sideLiveState = useAgentsStore((s) => (activeSideId ? s.bySession[activeSideId] : undefined))
+  const sideLiveState = useChatSession(activeSideId)
   const sidePendingApprovals =
     (activeSideRecord?.pendingApprovalCount ?? 0) +
     (sideLiveState?.approvals.filter((a) => a.status === 'pending').length ?? 0)
@@ -163,15 +174,15 @@ function SessionChat({
   const approve = useAgentsStore((s) => s.approve)
   const setConfigOption = useAgentsStore((s) => s.setConfigOption)
   const clearSessionError = useAgentsStore((s) => s.clearSessionError)
-  const history = useAgentsStore((s) => (sessionId ? s.historyBySession[sessionId] : undefined))
+  const history = useChatHistory(sessionId)
   const optimisticItems = useAgentsStore((s) =>
     sessionId ? s.optimisticBySession[sessionId] : undefined
   )
-  const optimisticScrollKey = optimisticItems
-    ? optimisticItems.map((it) => `${it.clientMessageId}:${it.status}`).join(',')
-    : ''
   const effectiveCatalog = remoteCatalog ?? catalog
 
+  const mode = record?.runtimeKind ?? agentSession?.mode ?? 'none'
+  const isPlainTerminal = mode === 'none'
+  const isStructured = mode === 'structured'
   const {
     feedRef,
     showJumpButton,
@@ -179,7 +190,7 @@ function SessionChat({
     handleJumpToLatest,
     pinToBottom,
     unpin
-  } = useChatScroll(visible, agentSession?.lastSeq, optimisticScrollKey)
+  } = useChatScroll(visible, sessionId, mode)
 
   useEffect(() => {
     if (sessionId && visible) return useAgentsStore.getState().retainHistory(sessionId, 'live')
@@ -188,6 +199,33 @@ function SessionChat({
   const launchCatalog = useModelCatalog(resourceHost(sessionId ?? ''),
     visible && !hostOffline && record?.status === 'dormant' && !record.externalSessionId && !record.resumable
       ? modelOptions?.find(item => item.kind === record.agentKind) : undefined)
+
+  const sideChatSupported = Boolean(
+    isStructured && !record?.sideOfSessionId && onCreateSideChat && record?.management !== 'archived'
+  )
+
+  const addMainQuote = useCallback((payload: MessageQuotePayload) => {
+    setQuotes((prev) => [...prev, createQuoteItem(payload)])
+    setFocusSignal((n) => n + 1)
+  }, [])
+
+  const addSideQuote = useCallback((payload: MessageQuotePayload) => {
+    setSideQuotes((prev) => [...prev, createQuoteItem(payload)])
+    setSideFocusSignal((n) => n + 1)
+  }, [])
+
+  const openSideWithQuote = useCallback((payload: MessageQuotePayload) => {
+    if (!sideChatSupported) return
+    setSideOpen(true)
+    addSideQuote(payload)
+  }, [sideChatSupported, addSideQuote])
+
+  const handleQuoteFromSideToMain = useCallback((payload: MessageQuotePayload) => {
+    addMainQuote({ ...payload, source: 'side' })
+    if (typeof window !== 'undefined' && window.innerWidth <= 960) {
+      setSideOpen(false)
+    }
+  }, [addMainQuote])
 
   if (!sessionId) {
     return (
@@ -217,9 +255,6 @@ function SessionChat({
   const status: AgentStatus = capabilities ? record.status : (agentSession?.status ?? 'idle')
   const statusMeta = mapStatus(status, t)
   const pendingApprovals = (agentSession?.approvals ?? []).filter((a) => a.status === 'pending')
-  const mode = record?.runtimeKind ?? agentSession?.mode ?? 'none'
-  const isPlainTerminal = mode === 'none'
-  const isStructured = mode === 'structured'
   const isRunning = status === 'running'
   const isWaitingApproval = status === 'waiting_approval'
   const optimisticTurns = (optimisticItems ?? []).filter((it) => it.placement === 'turn')
@@ -335,7 +370,7 @@ function SessionChat({
           }
         }
         setQuotes([])
-        sent(rawText)
+        acknowledgeSentDraft(sessionId, rawText)
       }
       return
     }
@@ -368,22 +403,8 @@ function SessionChat({
     await sendTurn(sessionId, '', { interrupt: true })
   }
 
-  const sideChatSupported = Boolean(
-    isStructured && !record?.sideOfSessionId && onCreateSideChat && record?.management !== 'archived'
-  )
-
-  const addMainQuote = (payload: MessageQuotePayload) => {
-    setQuotes((prev) => [...prev, createQuoteItem(payload)])
-    setFocusSignal((n) => n + 1)
-  }
-
   const removeMainQuote = (quoteId: string) => {
     setQuotes((prev) => prev.filter((item) => item.id !== quoteId))
-  }
-
-  const addSideQuote = (payload: MessageQuotePayload) => {
-    setSideQuotes((prev) => [...prev, createQuoteItem(payload)])
-    setSideFocusSignal((n) => n + 1)
   }
 
   const removeSideQuote = (quoteId: string) => {
@@ -411,19 +432,6 @@ function SessionChat({
     }
   }
 
-  const openSideWithQuote = (payload: MessageQuotePayload) => {
-    if (!sideChatSupported) return
-    setSideOpen(true)
-    addSideQuote(payload)
-  }
-
-  const handleQuoteFromSideToMain = (payload: MessageQuotePayload) => {
-    addMainQuote({ ...payload, source: 'side' })
-    if (typeof window !== 'undefined' && window.innerWidth <= 960) {
-      setSideOpen(false)
-    }
-  }
-
   const createAndSendSideChat = async (
     questionText: string,
     carriedQuotes: readonly ChatQuoteItem[],
@@ -435,7 +443,7 @@ function SessionChat({
       ? useAgentsStore.getState().bySession[existingTargetId]
       : undefined
     const needsContext = !existingTargetId || (targetSession?.turns.length ?? 0) === 0
-    const contextSummary = needsContext ? buildSideContextSummary(turns) : undefined
+    const contextSummary = needsContext ? buildSideContextSummary(useAgentsStore.getState().bySession[sessionId]?.turns ?? []) : undefined
     const formatted = formatPromptWithQuotes(questionText, carriedQuotes, contextSummary)
     if (!formatted.trim() && attachments.length === 0) return
 
@@ -481,7 +489,7 @@ function SessionChat({
           .map((d) => d.meta!)
       : []
 
-    setSideDraft('')
+    sideDraft.setState('')
     setSideQuotes([])
     await useAgentsStore.getState().submitOptimisticMessage({
       sessionId: targetId,
@@ -496,7 +504,6 @@ function SessionChat({
   const handleSideChatCommand = (_command: 'btw' | 'side', question: string) => {
     if (!sideChatSupported) return
     const carriedQuotes = quotes
-    setDraft('')
     if (carriedQuotes.length > 0) setQuotes([])
     setSideOpen(true)
     if (!question.trim() && carriedQuotes.length === 0) {
@@ -504,7 +511,7 @@ function SessionChat({
       return
     }
     // Preserve question & quotes inside SideChatDrawer composer until creation succeeds!
-    setSideDraft((prev) => mergeRestoredDraftText(prev, question))
+    sideDraft.setState((prev) => mergeRestoredDraftText(prev, question))
     if (carriedQuotes.length > 0) {
       setSideQuotes((prev) => [...prev, ...carriedQuotes])
     }
@@ -531,7 +538,7 @@ function SessionChat({
     const clearFn = onDeleteSideChat ?? onArchiveSideChat
     if (!clearFn) return
     setCreatedSideSession(null)
-    setSideDraft('')
+    sideDraft.setState('')
     setSideQuotes([])
     await clearFn(sideId)
   }
@@ -837,7 +844,7 @@ function SessionChat({
                       {t('session.switchAgent')} · {turn.agentSwitch.from} → {turn.agentSwitch.to}
                     </div>
                   ) : (
-                    <TurnView
+                    <SessionTurn
                       onOpenWorker={turn.workerNotice && workerAction?.(turn.workerNotice.worker)}
                       resolveWorkerAction={workerAction}
                       sessionId={sessionId}
@@ -927,7 +934,7 @@ function SessionChat({
           </div>
 
           {isStructured ? (
-            <ComposerDock
+            <SessionComposer
               queue={queue}
               hiddenQueueClientIds={hiddenQueueClientIds}
               optimisticQueueItems={optimisticQueued}
@@ -960,7 +967,6 @@ function SessionChat({
               attachmentCapabilities={record?.attachmentCapabilities ?? agentSession?.attachmentCapabilities}
               visible={visible}
               focused={focused}
-              draft={draft}
               modeKey={agentSession?.mode}
               placeholder={isExited || isRunning ? composerPlaceholder : t('chat.prompt')}
               hint={composerPlaceholder}
@@ -991,7 +997,6 @@ function SessionChat({
               sessionError={sessionError}
               outcomeUnknown={unknown}
               statusErrorReason={statusErrorReason}
-              onDraftChange={setDraft}
               onSubmit={submitPrompt}
               onStop={() => void handleStop()}
               onApprove={(requestId, decision) => {
@@ -1046,7 +1051,7 @@ function SessionChat({
             hostOffline={hostOffline}
             parentRecord={record}
             sideSession={activeSideRecord}
-            draft={sideDraft}
+            draftStore={sideDraft}
             quotes={sideQuotes}
             focusSignal={sideFocusSignal}
             creating={creatingSide}
@@ -1054,7 +1059,6 @@ function SessionChat({
             resolveLocalImageUrl={resolveLocalImageUrl}
             loadLocalImageUrl={loadLocalImageUrl}
             onClose={() => setSideOpen(false)}
-            onDraftChange={setSideDraft}
             onAddQuote={addSideQuote}
             onRemoveQuote={removeSideQuote}
             onQuoteToMain={handleQuoteFromSideToMain}

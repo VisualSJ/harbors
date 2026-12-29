@@ -8,7 +8,7 @@ import {
   type AgentConfigOption,
   type WorkspaceMentionEntry
 } from '@harbor/contracts'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Badge,
   Banner,
@@ -263,6 +263,17 @@ export function shouldSubmitComposerKey(
     return !event.shiftKey && Boolean(event.metaKey || event.ctrlKey)
   }
   return !event.shiftKey
+}
+
+const nativeFieldSizing = typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content')
+
+function resizeDraft(textarea: HTMLTextAreaElement) {
+  textarea.style.overflowY = 'hidden'
+  textarea.style.height = ''
+  if (!textarea.value) return
+  // Let CSS clamp to the responsive min/max, including viewport units.
+  textarea.style.height = textarea.scrollHeight + 'px'
+  if (textarea.scrollHeight > textarea.clientHeight + 1) textarea.style.overflowY = 'auto'
 }
 
 export interface ComposerDockProps {
@@ -702,34 +713,22 @@ export function ComposerDock({
   const hasConfigTrigger =
     hasInteractiveConfig || trimmedModeLabel.length > 0 || trimmedWorkspaceName.length > 0
 
-  // Auto-resize composer textarea: exact 1-line height when empty, smooth growth up to CSS max-height
-  useEffect(() => {
+  // Width changes reflow wrapped lines. Keep one observer across keystrokes.
+  useLayoutEffect(() => {
     const textarea = textareaRef.current
-    if (!visible || !textarea) return
-    const resize = () => {
-      if (draft.length === 0) {
-        textarea.style.height = ''
-        textarea.style.overflowY = 'hidden'
-        return
-      }
-      textarea.style.height = 'auto'
-      const computed = window.getComputedStyle(textarea)
-      const minHeight = Number.parseFloat(computed.minHeight) || 30
-      const parsedMax = Number.parseFloat(computed.maxHeight)
-      const maxHeight = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 180
-      const nextHeight = Math.min(maxHeight, Math.max(textarea.scrollHeight, minHeight))
-      textarea.style.height = `${nextHeight}px`
-      textarea.style.overflowY = textarea.scrollHeight > maxHeight ? 'auto' : 'hidden'
-    }
-    resize()
+    if (nativeFieldSizing || !visible || !textarea) return
     let width = textarea.clientWidth
     const observer = new ResizeObserver(() => {
       if (width === textarea.clientWidth) return
       width = textarea.clientWidth
-      resize()
+      resizeDraft(textarea)
     })
     observer.observe(textarea)
     return () => observer.disconnect()
+  }, [visible, modeKey])
+
+  useLayoutEffect(() => {
+    if (!nativeFieldSizing && visible && textareaRef.current) resizeDraft(textareaRef.current)
   }, [draft, visible, modeKey])
 
   const handleSelectOpenChange = (configId: string, open: boolean) => {
