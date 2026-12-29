@@ -11,7 +11,9 @@ await build({
   target: 'es2022',
   jsx: 'automatic',
   legalComments: 'none',
-  define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false' },
+  define: {
+    WORKBENCH_MARK: JSON.stringify('data:image/svg+xml;base64,' + readFileSync('frontend/public/favicon.svg').toString('base64')),
+    'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false' },
   loader: { '.svg': 'dataurl', '.woff2': 'dataurl', '.png': 'dataurl' }
 })
 const files = ['app.js', 'app.css'].map((name) => {

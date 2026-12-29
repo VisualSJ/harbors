@@ -1,3 +1,4 @@
+import { acquireMediaUrl, releaseMediaUrl } from './media-url.js'
 import {
   isLoopbackUrl,
   matchInlineCodeResource,
@@ -105,7 +106,7 @@ function useResolvedImageSource(
       .then((resolved) => {
         if (controller.signal.aborted) {
           if (resolved && resolved.startsWith('blob:')) {
-            URL.revokeObjectURL(resolved)
+            releaseMediaUrl(resolved)
           }
           return
         }
@@ -133,7 +134,7 @@ function useResolvedImageSource(
     return () => {
       controller.abort()
       if (objectUrl && objectUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(objectUrl)
+        releaseMediaUrl(objectUrl)
         objectUrl = null
       }
     }
@@ -731,7 +732,7 @@ export function MarkdownContent({
           autoInline: true
         })
         if (!blob.type.startsWith('image/')) return null
-        return URL.createObjectURL(blob)
+        return acquireMediaUrl(blob)
       } catch (error) {
         const errCode = (error as { code?: string })?.code
         const isSecurityBlock =

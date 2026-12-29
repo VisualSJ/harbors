@@ -1,3 +1,4 @@
+import { acquireMediaUrl, releaseMediaUrl } from './media-url.js'
 import {
   canOpenResource,
   classifyResourcePath,
@@ -546,7 +547,7 @@ export function PreviewLightboxHost({
     const { signal } = controller
     const ownedObjectUrls: string[] = []
     const trackBlobUrl = (blob: Blob): string => {
-      const u = URL.createObjectURL(blob)
+      const u = acquireMediaUrl(blob)
       ownedObjectUrls.push(u)
       return u
     }
@@ -655,7 +656,7 @@ export function PreviewLightboxHost({
         if (current.loadLocalImageUrl) {
           const asyncUrl = await current.loadLocalImageUrl(cleanPath, signal)
           if (signal.aborted) {
-            if (asyncUrl?.startsWith('blob:')) URL.revokeObjectURL(asyncUrl)
+            if (asyncUrl?.startsWith('blob:')) releaseMediaUrl(asyncUrl)
             return
           }
           if (!asyncUrl) throw Error(l('无法读取图片', 'Unable to load image'))
@@ -772,7 +773,7 @@ export function PreviewLightboxHost({
         ) {
           const fallbackUrl = await current.loadLocalImageUrl(cleanPath, signal)
           if (signal.aborted) {
-            if (fallbackUrl?.startsWith('blob:')) URL.revokeObjectURL(fallbackUrl)
+            if (fallbackUrl?.startsWith('blob:')) releaseMediaUrl(fallbackUrl)
             return
           }
           if (fallbackUrl) {
@@ -805,7 +806,7 @@ export function PreviewLightboxHost({
     return () => {
       controller.abort()
       for (const u of ownedObjectUrls) {
-        if (u.startsWith('blob:')) URL.revokeObjectURL(u)
+        if (u.startsWith('blob:')) releaseMediaUrl(u)
       }
     }
   }, [current, actionsOnly, attempt])
@@ -850,12 +851,12 @@ export function PreviewLightboxHost({
       }
       if (controller.signal.aborted || !mountedRef.current) return
       if (window.__harborSession) return window.__harborSession.save(blob, downloadName)
-      const href = URL.createObjectURL(blob)
+      const href = acquireMediaUrl(blob)
       const anchor = document.createElement('a')
       anchor.href = href
       anchor.download = downloadName
       anchor.click()
-      setTimeout(() => URL.revokeObjectURL(href), 1000)
+      setTimeout(() => releaseMediaUrl(href), 1000)
     } catch (e) {
       if (!controller.signal.aborted && mountedRef.current) {
         setLoadError(readResourceErrorMeta(e, l('下载失败', 'Download failed')))

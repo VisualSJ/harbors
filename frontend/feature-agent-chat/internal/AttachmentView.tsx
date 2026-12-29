@@ -8,6 +8,8 @@ import {
   useT
 } from '../../design-system/index.js'
 import {
+  acquireMediaUrl,
+  releaseMediaUrl,
   UnifiedPreviewProvider,
   usePreviewController
 } from '../../markdown-renderer/index.js'
@@ -23,9 +25,9 @@ function useBlobUrl(blob?: Blob) {
   const [url, setUrl] = useState<string>()
   useEffect(() => {
     if (!blob) return setUrl(undefined)
-    const src = URL.createObjectURL(blob)
+    const src = acquireMediaUrl(blob)
     setUrl(src)
-    return () => URL.revokeObjectURL(src)
+    return () => releaseMediaUrl(src)
   }, [blob])
   return blob ? url : undefined
 }

@@ -1,3 +1,4 @@
+import { resourcesFor } from './internal/resource-store.js'
 import { useMemo } from 'react'
 import {
   RPC_METHOD,
@@ -111,56 +112,88 @@ export function useResources({
         if (!sessionId || !turnId) throw Error('Not an available resource')
         const path = parseResourceRef(rawPath).path
         const parent = rawParent ? parseResourceRef(rawParent).path : undefined
-        const chunks: BlobPart[] = []
-        let offset = 0
-        let revision: string | undefined = seed?.revision
-        if (seed?.initialChunk && seed.initialChunk.byteLength > 0) {
-          chunks.push(seed.initialChunk)
-          offset = seed.initialChunk.byteLength
-          onProgress?.(offset, seed.size)
-          if (offset === seed.size) {
-            return {
-              blob: new Blob(chunks, { type: seed.mime }),
-              name: seed.name,
-              kind: seed.kind
+        const store = resourcesFor(client.resourceSignal)
+        const inline = !!options?.autoInline
+        const key = JSON.stringify([host, sessionId, turnId, parent, path, inline])
+        const requestKey = JSON.stringify([key, seed?.revision, !!seed?.initialChunk])
+        return store.requests.read(requestKey, signal, async (signal, report) => {
+          // A saved probe can outlive authorization. Always ask the source again before reuse.
+          const cached = store.peek(key)
+          if (cached && !seed?.initialChunk && (!seed || seed.revision === cached.revision)) {
+            const check = await client.callHost<Part>(
+              host, RPC_METHOD.RESOURCE_READ,
+              { sessionId, turnId, path, parent, offset: 0, metaOnly: true, ...(inline ? { autoInline: true } : {}) },
+              undefined, { signal }
+            )
+            signal.throwIfAborted()
+            if (!check.ok && check.error.code !== 'INVALID_ARGUMENT') throw toResourceError(check.error)
+            if (check.ok && check.value.revision === cached.revision && check.value.size === cached.blob.size &&
+                check.value.mime === cached.blob.type && check.value.name === cached.name && check.value.kind === cached.kind) {
+              store.remember(key, cached)
+              report(cached.blob.size, cached.blob.size)
+              return cached
             }
           }
-        }
-        for (;;) {
+          const file = await readFile(signal, report)
           signal.throwIfAborted()
-          const res = await client.callHost<Part>(
-            host,
-            RPC_METHOD.RESOURCE_READ,
-            {
-              sessionId,
-              turnId,
-              path,
-              parent,
-              offset,
-              revision,
-              ...(options?.autoInline ? { autoInline: true } : {})
-            },
-            undefined,
-            { signal }
-          )
-          signal.throwIfAborted()
-          if (!res.ok) throw toResourceError(res.error)
-          const part = res.value
-          if (part.size > 128 * 1024 * 1024 || (revision && part.revision !== revision))
-            throw Error('文件已变化，请重新打开')
-          revision = part.revision
-          const bytes = decodeBase64(part.data)
-          chunks.push(bytes)
-          offset += bytes.length
-          onProgress?.(offset, part.size)
-          if (offset === part.size) {
-            return {
-              blob: new Blob(chunks, { type: part.mime }),
-              name: part.name,
-              kind: part.kind
+          if (!seed?.initialChunk && !/^https?:/i.test(path)) store.remember(key, file)
+          return file
+        }, onProgress)
+
+        async function readFile(signal: AbortSignal, report: (loaded: number, total: number) => void) {
+          const chunks: BlobPart[] = []
+          let offset = 0
+          let revision: string | undefined = seed?.revision
+          if (seed?.initialChunk && seed.initialChunk.byteLength > 0) {
+            chunks.push(seed.initialChunk)
+            offset = seed.initialChunk.byteLength
+            report(offset, seed.size)
+            if (offset === seed.size) {
+              return {
+                blob: new Blob(chunks, { type: seed.mime }),
+                revision: seed.revision,
+                name: seed.name,
+                kind: seed.kind
+              }
             }
           }
-          if (!bytes.length || offset > part.size) throw Error('文件传输中断')
+          for (;;) {
+            signal.throwIfAborted()
+            const res = await client.callHost<Part>(
+              host,
+              RPC_METHOD.RESOURCE_READ,
+              {
+                sessionId,
+                turnId,
+                path,
+                parent,
+                offset,
+                revision,
+                ...(options?.autoInline ? { autoInline: true } : {})
+              },
+              undefined,
+              { signal }
+            )
+            signal.throwIfAborted()
+            if (!res.ok) throw toResourceError(res.error)
+            const part = res.value
+            if (part.size > 128 * 1024 * 1024 || (revision && part.revision !== revision))
+              throw Error('文件已变化，请重新打开')
+            revision = part.revision
+            const bytes = decodeBase64(part.data)
+            chunks.push(bytes)
+            offset += bytes.length
+            report(offset, part.size)
+            if (offset === part.size) {
+              return {
+                blob: new Blob(chunks, { type: part.mime }),
+                revision: part.revision,
+                name: part.name,
+                kind: part.kind
+              }
+            }
+            if (!bytes.length || offset > part.size) throw Error('文件传输中断')
+          }
         }
       }
     }

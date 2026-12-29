@@ -1,3 +1,4 @@
+import { ResourcePool } from './resource-pool.js'
 import { portSocket } from './port.js'
 import { validWorkbenchBootId, isRoutedHistoryRead, targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import {
@@ -395,7 +396,19 @@ export function saveConnectionConfig(config: ProtocolClientConfig): void {
   localStorage.setItem(STORAGE_TOKEN_KEY, config.token)
 }
 
+type AttachmentResult = Result<{ blob: Blob; contentType: string; filename?: string }>
+
 export class HarborProtocolClient {
+  private readonly attachments = new ResourcePool<AttachmentResult>()
+  private resourceLifetime = new AbortController()
+  get resourceSignal() { return this.resourceLifetime.signal }
+
+  private resetResources() {
+    this.attachments.clear()
+    this.resourceLifetime.abort()
+    this.resourceLifetime = new AbortController()
+  }
+
   private config: ProtocolClientConfig
   private socket: SocketLike | null = null
   private hubModeActive = false
@@ -589,6 +602,7 @@ export class HarborProtocolClient {
     }
 
     ws.binaryType = 'arraybuffer'
+    this.resetResources()
     this.socket = ws
 
     let resolveAttempt!: (result: Result<ConnectionSnapshot>) => void
@@ -769,6 +783,7 @@ export class HarborProtocolClient {
       ws.onclose = (event) => {
         if (this.socket !== ws) return
         this.socket = null
+        this.resetResources()
         this.decoder.reset()
         // Never infer protocol mismatch from bare close code 4002 or error text regexes.
         const structuredCompatError = hubMode ? consumeLastHubCompatError() : null
@@ -914,7 +929,16 @@ export class HarborProtocolClient {
   }
 
   async fetchChatAttachment(sessionId: SessionId, attachmentId: string, options?: FetchOptions):
-    Promise<Result<{ blob: Blob; contentType: string; filename?: string }>> {
+    Promise<AttachmentResult> {
+    try {
+      return await this.attachments.read(JSON.stringify([sessionId, attachmentId]), options?.signal,
+        signal => this.readAttachment(sessionId, attachmentId, { signal }))
+    } catch {
+      return err(createHarborError('UNAVAILABLE', 'Attachment unavailable'))
+    }
+  }
+
+  private async readAttachment(sessionId: SessionId, attachmentId: string, options: FetchOptions): Promise<AttachmentResult> {
     try {
       if (resourceHost(sessionId) || isHubClient()) {
         const chunks: BlobPart[] = []
@@ -1357,6 +1381,7 @@ export class HarborProtocolClient {
   private closeSocket(emitDisconnected: boolean, error?: HarborError): void {
     const prev = this.socket
     this.socket = null
+    this.resetResources()
     this.inFlightConnect = null
     this.cancelConnect?.()
     this.decoder.reset()
