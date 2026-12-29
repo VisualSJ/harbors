@@ -184,6 +184,7 @@ p.hb-pref-validation-error {
 
 /* The host settings pane can be narrow even on desktop. */
 .hb-connections { container-type: inline-size; }
+.hb-connections > .hb-pref-form { flex-grow: 0; }
 .hb-connections :is(.hb-networks, .hb-connection-list) {
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
@@ -212,10 +213,15 @@ p.hb-pref-validation-error {
 .hb-network-title .hb-current-connection { margin-inline-start: auto; }
 .hb-network-title strong, .hb-connection-list h3 { font-size: 16px; color: var(--text-primary); }
 .hb-connections small, .hb-network-row span { color: var(--text-secondary); font-size: 13px; }
-.hb-network-row { padding: 6px 14px; min-height: 52px; }
+.hb-network-row {
+  display: grid;
+  /* Reserve the switch column even for custom relays. */
+  grid-template-columns: minmax(0, 1fr) 30px;
+  padding: 6px 14px;
+  min-height: 52px;
+}
 .hb-networks > div + div, .hb-connections .hb-node-device { border-top: 1px solid var(--border-subtle); }
 .hb-network-row > .hb-btn {
-  flex: 1;
   min-width: 0;
   justify-content: start;
   white-space: normal;
@@ -237,7 +243,7 @@ p.hb-pref-validation-error {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-  margin-block: 6px;
+  margin-block: 9px;
 }
 .hb-connect-cards article {
   position: relative;
