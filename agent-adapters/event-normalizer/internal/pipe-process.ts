@@ -52,6 +52,8 @@ export interface SpawnPipeProcessOptions {
 const textEncoder = new TextEncoder()
 
 export function wrapHostedPipeProcess(hosted: IHostedProcess, host?: IProcessHostClient): ManagedPipeProcess {
+  const { pid, startedAtMs } = hosted.info
+  const sameProcess = () => hosted.info.pid === pid && hosted.info.startedAtMs === startedAtMs
   let exited = false
   let detached = false
   let exitCode: number | null = hosted.info.exit?.exitCode ?? null
@@ -150,10 +152,12 @@ export function wrapHostedPipeProcess(hosted: IHostedProcess, host?: IProcessHos
     },
     async terminate(): Promise<void> {
       if (exited || detached) return
-      await hosted.endStdin().catch(() => {})
-      await hosted.kill('SIGTERM').catch(() => {})
+      if (!sameProcess()) throw Error('Hosted process replaced before termination')
+      // A stalled control RPC must not prevent escalation or the exit deadline.
+      void hosted.endStdin().catch(() => {})
+      void hosted.kill('SIGTERM').catch(() => {})
       const killTimer = setTimeout(() => {
-        if (!exited && !detached) {
+        if (!exited && !detached && sameProcess()) {
           void hosted.kill('SIGKILL').catch(() => {})
         }
       }, 2000)
@@ -165,8 +169,12 @@ export function wrapHostedPipeProcess(hosted: IHostedProcess, host?: IProcessHos
         // An exit frame can be lost during handover. Only accept proof for this exact process.
         const list = await host?.list()
         const info = list?.ok && list.value.find(p => p.sessionId === hosted.sessionId &&
-          p.pid === hosted.info.pid && p.startedAtMs === hosted.info.startedAtMs)
-        if (info && !info.running && info.exit) finalize(info.exit)
+          p.pid === pid && p.startedAtMs === startedAtMs)
+        if (info && !info.running && info.exit && sameProcess() && !detached && !exited) {
+          // The missing exit frame also left the client handle marked active.
+          await hosted.detach()
+          finalize(info.exit)
+        }
         if (!exited && !detached) throw Error('Process exit unconfirmed. Check the session before retrying.')
       } finally {
         clearTimeout(timeout)

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentEvent, IStructuredAgentSession } from '@harbor/contracts'
 import { createCodexAdapter } from '../../../../agent-adapters/codex-adapter/index.js'
 import { clearCliVersionCache } from '../../../../agent-adapters/event-normalizer/index.js'
-import { createInlineProcessHost } from '../../../../server/process-host/index.js'
+import { connectProcessHost, createInlineProcessHost, startProcessHostServer } from '../../../../server/process-host/index.js'
 
 const tempDirs: string[] = []
 const activeSessions: IStructuredAgentSession[] = []
@@ -133,6 +133,13 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.method === 'thread/resume') {
+    if (process.env.MOCK_LARGE_RESUME) {
+      process.stdout.write('{"jsonrpc":"2.0","id":' + msg.id + ',"result":{"thread":{"turns":[{"text":"');
+      const block = 'x'.repeat(1024 * 1024);
+      for (let i = 0; i < 145; i++) process.stdout.write(block);
+      process.stdout.write('"}],"id":' + JSON.stringify(msg.params.threadId) + '}}}\n');
+      return;
+    }
     if (process.env.MOCK_RESUME_NOT_FOUND === '1') {
       send({
         jsonrpc: '2.0',
@@ -675,6 +682,61 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
       .join('')
     expect(finalText).toContain('Deploying to Production')
   })
+
+  it('resumes a 145 MiB single-line thread through the external process host', async () => {
+    const dir = await makeTempDir('hb-resume-')
+    const options = { socketPath: path.join(dir, 'host.sock'), token: 'test-resume-secret-token' }
+    const server = await startProcessHostServer(options)
+    if (!server.ok) throw Error(server.error.message)
+    try {
+      const client = await connectProcessHost(options)
+      if (!client.ok) throw Error(client.error.message)
+      try {
+        const result = await createCodexAdapter().spawnStructured({
+          sessionId: 'sess-large', workspaceId: 'ws', cwd: dir,
+          commandOverride: await createMockCodexBinary(dir),
+          resumeExternalSessionId: THREAD_UUID, processHost: client.value,
+          env: { MOCK_LARGE_RESUME: '1' }
+        })
+        if (!result.ok) throw Error(result.error.message)
+        expect((await result.value.sendTurn('hello')).ok).toBe(true)
+        await result.value.stop()
+        expect((await client.value.list()).ok).toBe(true)
+      } finally {
+        await client.value.dispose()
+      }
+    } finally {
+      await server.value.close(true)
+    }
+  }, 30000)
+
+  it('keeps the resume error when process exit cannot be confirmed', async () => {
+    const dir = await makeTempDir('hb-cleanup-')
+    const host = createInlineProcessHost()
+    const spawn = host.spawn.bind(host)
+    vi.spyOn(host, 'spawn').mockImplementation(async options => {
+      const result = await spawn(options)
+      if (result.ok) vi.spyOn(result.value, 'onExit').mockReturnValue(() => {})
+      return result
+    })
+    vi.spyOn(host, 'list').mockResolvedValue({ ok: true, value: [] })
+    try {
+      const result = await createCodexAdapter().spawnStructured({
+        sessionId: 'sess-cleanup', workspaceId: 'ws', cwd: dir, processHost: host,
+        commandOverride: await createMockCodexBinary(dir),
+        resumeExternalSessionId: THREAD_UUID, env: { MOCK_RESUME_NOT_FOUND: '1' }
+      })
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: 'NOT_FOUND', message: expect.stringContaining('No rollout found'),
+          details: { cleanupError: expect.stringContaining('exit unconfirmed') }
+        }
+      })
+    } finally {
+      await host.dispose()
+    }
+  }, 10000)
 
   it('maps missing thread/resume to NOT_FOUND and automatically routes <0.110.0 or unsupported app-server subcommand to legacy-exec', async () => {
     const dir = await makeTempDir('hb-codex-fallback-')

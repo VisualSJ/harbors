@@ -36,6 +36,7 @@ interface HostedRecord {
   readonly writeBytes: (bytes: Uint8Array) => Result<void>
   readonly endStdinFn: () => Result<void>
   readonly resizeFn: (cols: number, rows: number) => void
+  readonly setPaused?: (paused: boolean) => void
   readonly killFn: (signal?: string) => void
 }
 
@@ -63,6 +64,8 @@ export interface ProcessManager {
     ackSeq?: number
   ): Result<HostedProcessInfo>
   kill(sessionId: SessionId, signal?: string): Result<void>
+  pausePipe(sessionId: SessionId): void
+  resumePipes(): void
   prepareHandover(): void
   terminateAll(): Promise<void>
   dispose(): Promise<void>
@@ -112,6 +115,10 @@ function mergeMeta(
 export function createProcessManager(options: ProcessManagerOptions = {}): ProcessManager {
   const exitedRetentionMs = options.exitedRetentionMs ?? DEFAULT_EXITED_RETENTION_MS
   const records = new Map<SessionId, HostedRecord>()
+  const paused = new Set<HostedRecord>()
+  const resume = (record: HostedRecord): void => {
+    if (paused.delete(record)) record.setPaused?.(false)
+  }
   const exitWaiters = new Map<SessionId, Set<() => void>>()
   let listeners: ProcessManagerListeners = options.listeners ?? {}
   let disposed = false
@@ -132,6 +139,7 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
 
   const markExited = (record: HostedRecord, exitCode: number | null, signal: string | null): void => {
     if (!record.running) return
+    resume(record)
     record.running = false
     record.exit = {
       exitCode,
@@ -266,6 +274,12 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
           child.stdin.end()
         }
         return ok(undefined)
+      },
+      setPaused(value) {
+        for (const stream of [child.stdout, child.stderr]) {
+          if (value) stream.pause()
+          else stream.resume()
+        }
       },
       resizeFn() {},
       killFn(signal = 'SIGTERM') {
@@ -463,6 +477,7 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
         return err(createHarborError('NOT_FOUND', `Hosted process "${sessionId}" not found`))
       }
       record.attached = false
+      resume(record)
       return ok(undefined)
     },
 
@@ -525,9 +540,21 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
       return ok(undefined)
     },
 
+    pausePipe(sessionId) {
+      const record = records.get(sessionId)
+      if (!record?.attached || !record.setPaused || paused.has(record)) return
+      paused.add(record)
+      record.setPaused(true)
+    },
+
+    resumePipes() {
+      for (const record of paused) resume(record)
+    },
+
     prepareHandover(): void {
       for (const record of records.values()) {
         record.attached = false
+        resume(record)
       }
     },
 

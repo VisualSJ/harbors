@@ -11,7 +11,15 @@ export function createLineParser(
   onNonJson?: (rawLine: string) => void
 ): LineParser {
   const decoder = new StringDecoder('utf8')
-  let buffer = ''
+  // A single thread/resume line may span thousands of pipe reads.
+  const parts: string[] = []
+  const takeLine = (tail: string): string => {
+    if (!parts.length) return tail
+    parts.push(tail)
+    const line = parts.join('')
+    parts.length = 0
+    return line
+  }
 
   const processLine = (raw: string): void => {
     const trimmed = raw.trim()
@@ -30,26 +38,20 @@ export function createLineParser(
     push(chunk: string | Buffer): void {
       if (!chunk.length) return
       // Decoded text cannot continue an incomplete byte sequence from a prior Buffer.
-      buffer += typeof chunk === 'string' ? decoder.end() + chunk : decoder.write(chunk)
-      let newlineIdx = buffer.indexOf('\n')
-      while (newlineIdx !== -1) {
-        const line = buffer.slice(0, newlineIdx)
-        buffer = buffer.slice(newlineIdx + 1)
-        processLine(line)
-        newlineIdx = buffer.indexOf('\n')
+      const text = typeof chunk === 'string' ? decoder.end() + chunk : decoder.write(chunk)
+      let start = 0
+      for (let end = text.indexOf('\n'); end !== -1; end = text.indexOf('\n', start)) {
+        processLine(takeLine(text.slice(start, end)))
+        start = end + 1
       }
+      if (start < text.length) parts.push(text.slice(start))
     },
     flush(): void {
-      buffer += decoder.end()
-      if (buffer.length > 0) {
-        const remaining = buffer
-        buffer = ''
-        processLine(remaining)
-      }
+      processLine(takeLine(decoder.end()))
     },
     reset(): void {
       decoder.end()
-      buffer = ''
+      parts.length = 0
     }
   }
 }

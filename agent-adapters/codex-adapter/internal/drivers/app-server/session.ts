@@ -864,12 +864,10 @@ function buildAppServerController(
       INITIALIZE_TIMEOUT_MS
     )
     if (!initRes.ok) {
-      await proc.terminate()
       return initRes
     }
     const initErr = asRecord(initRes.value.error)
     if (initErr) {
-      await proc.terminate()
       const msg = asString(initErr.message) ?? 'Codex app-server initialize failed'
       return {
         ok: false,
@@ -893,7 +891,6 @@ function buildAppServerController(
       if (!enabled || proxy?.enabled !== true || proxy.allow_local_binding !== false ||
           !domains || domains.localhost !== 'allow' || domains['127.0.0.1'] !== 'allow' ||
           Object.keys(domains).length !== 2) {
-        await proc.terminate()
         return { ok: false, error: createHarborError('UNAVAILABLE', '无法确认 Codex 仅本机网络代理，已阻止启动。请检查 CLI 版本及代理配置。') }
       }
     }
@@ -945,12 +942,10 @@ function buildAppServerController(
 
     const threadRes = await sendStartupRpc(3, threadMethod, threadParams, THREAD_INIT_TIMEOUT_MS)
     if (!threadRes.ok) {
-      await proc.terminate()
       return threadRes
     }
     const threadErr = asRecord(threadRes.value.error)
     if (threadErr) {
-      await proc.terminate()
       const msg = asString(threadErr.message) ?? `Codex ${threadMethod} failed`
       const code = resumeId && isThreadNotFoundError(msg) ? 'NOT_FOUND' : 'UNAVAILABLE'
       return {
@@ -964,7 +959,6 @@ function buildAppServerController(
     const boundThreadId =
       asString(threadRec?.id) ?? asString(threadResultRec?.threadId) ?? resumeId
     if (!boundThreadId) {
-      await proc.terminate()
       return {
         ok: false,
         error: createHarborError('UNAVAILABLE', `Codex ${threadMethod} did not return a thread id`)
@@ -1085,7 +1079,20 @@ export async function createAppServerSession(
     replyOnly: options.replyOnly
   })
 
-  return controller.runStartupHandshake(options)
+  const result = await controller.runStartupHandshake(options)
+  if (result.ok) return result
+  try {
+    await spawned.value.terminate()
+    return result
+  } catch (cause) {
+    // Never launch a second writer while the first one's exit is uncertain.
+    const cleanupError = cause instanceof Error ? cause.message : String(cause)
+    return {
+      ok: false,
+      error: { ...result.error, details: { ...result.error.details, cleanupError } },
+      fallbackToLegacy: false
+    }
+  }
 }
 
 export async function attachAppServerSession(

@@ -133,6 +133,8 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 
 ## 本机工作台与后端重启
 
+process-host 向控制连接转发管道输出时，若 Socket 写入触发背压，会暂停对应进程的 stdout 和 stderr，等当前连接发出 `drain` 后继续读取。已写入的帧不重发。会话分离或控制权交接时解除暂停，离线输出仍受环形缓冲区容量限制。PTY、回放和控制帧保留原有连接积压上限。
+
 `harbor daemon restart` 在旧实例退出后启动后端。快捷工作台在 process-host 存活期间保留 HTTP 监听和当前标签页授权，后端离线时暂停转发。重新通过 daemon.sock 认证后，读取实际 WebSocket 地址并恢复转发。浏览器重新握手、拉取会话和订阅历史，不重发写操作。
 
 `daemon stop --preserve` 仅停止后端。`daemon stop` 默认完整关闭，兼容 `--all`。后端已退出时，CLI 通过本机认证的 process-host.sock 请求关闭无人控制的托管服务，不能依据残留 PID 发送信号。

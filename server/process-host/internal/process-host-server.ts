@@ -128,7 +128,10 @@ export async function startProcessHostServer(
         const payload = encodeHostOutputPayload(sessionId, chunk.seq, chunk.stream, chunk.data)
         const encoded = encodeFrame(FRAME_KIND.PTY_DATA, payload)
         if (encoded.ok) {
-          writeFrameSafe(activeController.socket, encoded.value)
+          const socket = activeController.socket
+          writeFrameSafe(socket, encoded.value)
+          // The frame is already accepted. Stop reading this producer until drain.
+          if (socket.writableNeedDrain) manager.pausePipe(sessionId)
         }
       },
       onExit(sessionId, exit) {
@@ -150,6 +153,9 @@ export async function startProcessHostServer(
       isController: false
     }
     clients.add(state)
+    socket.on('drain', () => {
+      if (activeController === state) manager.resumePipes()
+    })
 
     const authTimer = setTimeout(() => {
       if (!state.authenticated && !socket.destroyed) {
@@ -462,6 +468,7 @@ export async function startProcessHostServer(
       c.socket.destroy()
     }
     clients.clear()
+    manager.prepareHandover()
     activeController = null
 
     if (published) {
