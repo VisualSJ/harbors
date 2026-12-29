@@ -929,14 +929,14 @@ it('shows this browser’s current transport separately from the switches and th
   const controller: connection.HubStatusController = {
     busy: false, error: '', runManage: vi.fn(), refreshInvite: vi.fn(), clearActiveInvite: vi.fn()
   }
-  function render(path?: HubStatus['connectionPath'], host = '', snapshot = conn, paused = false) {
+  function render(path?: HubStatus['connectionPath'], host = '', snapshot = conn, paused = false, directDiagnostics?: HubStatus['directDiagnostics']) {
     act(() => {
       connection.publishConnectionRuntime({
         conn: snapshot, reconnectPaused: paused, remote: true, connectionKey: 'session',
         localName: 'local', writableHosts: [], nodes: null, catalogItems: {}
       })
       root.render(<AccessSettingsTab unified host={host} conn={snapshot}
-        controller={{ ...controller, status: { ...hub, connectionPath: path } }} onStateChange={() => {}}/>)
+        controller={{ ...controller, status: { ...hub, connectionPath: path, directDiagnostics } }} onStateChange={() => {}}/>)
     })
     return container.querySelector('.hb-network-title [role="status"]')?.textContent
   }
@@ -946,6 +946,11 @@ it('shows this browser’s current transport separately from the switches and th
     act(() => toggle.click())
     expect(render('p2p')).toContain(t('hub.pathP2p'))
     expect(container.querySelector('.hb-network-body:not([hidden]) [data-testid="hub-official-card"]')).not.toBeNull()
+    const stats = { attempts: 1, ipv4: true, ipv6: true, mdnsQuery: false, mdns: true, fullIce: false, srflx: false }
+    expect(render('p2p-lan', '', conn, false, { ...stats, network: { family: 6, scope: 'lan' } }))
+      .toContain(t('hub.pathLanP2p') + ' · IPv6')
+    expect(render('p2p', '', conn, false, { ...stats, network: { family: 4, scope: 'public' } }))
+      .toContain(t('hub.pathPublic') + ' · IPv4')
     expect(render('p2p-lan')).toContain(t('hub.pathLanP2p'))
     expect(render('p2p-lan')).not.toMatch(/1234|192\.168|example\.test/)
     expect(render('official')).toContain(t('hub.official'))

@@ -71,7 +71,7 @@ export function ConnectionSettingsPage({
   }
   return (
     <>
-      {!target && <CurrentConnection path={hub?.connectionPath} />}
+      {!target && <CurrentConnection diagnostics={hub?.directDiagnostics} path={hub?.connectionPath} />}
       {hub && <div className="hb-nodes-row">
         {(['nodes', 'access'] as const).map(key =>
           <v-button className="hb-btn hb-btn--secondary" key={key} disabled={activeTab === key}

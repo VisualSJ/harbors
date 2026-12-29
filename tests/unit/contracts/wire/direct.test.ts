@@ -68,6 +68,7 @@ function pair(
   mdns = false,
   roam = false,
   options: {
+    autoRetry?: () => boolean
     onPathChange?: () => void
     maintain?: boolean
     fullIce?: boolean
@@ -110,6 +111,7 @@ function pair(
     paths.push(
       createDirectPath({
         channel,
+        autoRetry: options.autoRetry,
         host: i === 0,
         onPathChange: i === 0 ? options.onPathChange : undefined,
         maintain: () => !!options.maintain,
@@ -893,4 +895,70 @@ it('does not reuse a stale RTC pong after browser suspension or probe after disp
   client.probe()
   expect(relay).toHaveLength(1)
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('backs off only while ready on relay and cancels the timer on disable and disposal', async () => {
+  vi.useFakeTimers()
+  let visible = false
+  const x = pair(false, true, { autoRetry: () => visible })
+  x.client.control(controlMessage({ ready: true }))
+  await vi.advanceTimersByTimeAsync(20000)
+  expect(x.relay).toHaveLength(0)
+  visible = true
+  await vi.advanceTimersByTimeAsync(20000)
+  expect(x.relay).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(39999)
+  expect(x.relay).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(x.relay).toHaveLength(2)
+  x.client.control(controlMessage({ ready: false }))
+  await vi.advanceTimersByTimeAsync(300000)
+  expect(x.relay).toHaveLength(2)
+  x.client.control(controlMessage({ ready: true }))
+  x.client.stop(false)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('leaves a working data channel alone and retries after disconnection', async () => {
+  vi.useFakeTimers()
+  const x = pair(false, true, { autoRetry: () => true })
+  x.host.start()
+  await vi.advanceTimersByTimeAsync(1)
+  for (const packet of x.relay.splice(0)) x.receive(1, packet)
+  await vi.advanceTimersByTimeAsync(1)
+  x.receive(0, x.relay.shift()!)
+  for (const e of x.events) e.open({ send() {}, buffered: () => 0 })
+  expect(x.client.active).toBe(true)
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(x.relay).toHaveLength(0)
+  x.events[1]!.failed()
+  x.events[0]!.failed()
+  expect(x.host.diagnostics()).toMatchObject({ attempts: 1, lastFailure: 'disconnected', ipv4: true })
+  expect(JSON.stringify(x.host.diagnostics())).not.toContain('8.8.8.8')
+  await vi.advanceTimersByTimeAsync(20000)
+  expect(x.relay).toHaveLength(1)
+  x.client.stop(false)
+})
+
+it('retains only diagnostic flags after a mixed offer and skips recovery after revocation', async () => {
+  vi.useFakeTimers()
+  const x = pair(true, true, { autoRetry: () => true })
+  expect(x.host.diagnostics()).toBeUndefined()
+  x.factory.mockImplementationOnce(async e => ({
+    sawLocalQuery: () => true,
+    describe: async () => [offer, candidate(e.localName!), candidate('2606:4700:4700::1111'),
+      candidate('8.8.4.4').replace('typ host', 'typ srflx'), candidate('invalid')].join('\r\n'),
+    accept: async () => {}, close() {}
+  }))
+  x.host.start()
+  await vi.advanceTimersByTimeAsync(1)
+  x.receive(1, x.relay.shift()!)
+  x.relay.length = 0
+  x.deny()
+  await vi.advanceTimersByTimeAsync(22000)
+  expect(x.relay).toHaveLength(0)
+  expect(x.host.diagnostics()).toEqual({
+    attempts: 1, lastFailure: 'timeout', mdns: true, mdnsQuery: true, ipv4: true, ipv6: true,
+    srflx: true, fullIce: false, network: undefined
+  })
 })

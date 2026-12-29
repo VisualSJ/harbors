@@ -1,7 +1,7 @@
 export const mainPatterns = [
   'tests/unit/frontend/protocol-client/{bridge-policy,standby,boot-*,rpc,hub-session-recovery}.test.ts',
   'tests/unit/contracts/wire/{direct,workbench-assets,host-origin,relay-codec}.test.ts',
-  'tests/unit/server/nodes/{direct-host,direct-mdns,workbench,delta-batch}.test.ts',
+  'tests/unit/server/nodes/{direct-host,direct-mdns,direct-network,workbench,delta-batch}.test.ts',
   'tests/unit/server/rpc-dispatcher/{management-view,workbench-reads}.test.ts',
   'tests/unit/frontend/protocol-client/direct-browser.test.ts',
   'tests/unit/server/{auth/*,bootstrap/bot-sync,rpc-dispatcher/terminal-control}.test.ts',

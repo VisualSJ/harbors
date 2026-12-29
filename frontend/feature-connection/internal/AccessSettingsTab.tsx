@@ -800,7 +800,7 @@ export function AccessSettingsTab({
         </article>
       )}
       {unified ? <Networks controller={controller} official={official} custom={custom} website={website}
-        current={!host && <CurrentConnection path={status?.connectionPath} />} /> :
+        current={!host && <CurrentConnection diagnostics={status?.directDiagnostics} path={status?.connectionPath} />} /> :
         <>
           <div hidden={!showAccess}>{children}</div>
           <Disclosure summary={t('hub.sharedNetwork')} variant="card">

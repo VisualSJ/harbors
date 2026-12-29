@@ -40,14 +40,15 @@ export const browserDirect: DirectFactory = async (events) => {
               void pc.addIceCandidate({ candidate: line.slice(2), sdpMid: '0' }).catch(() => {})
           }
           pc.onicecandidate = ({ candidate }) => {
+            if (dc.readyState === 'open') return
             if (candidate?.type !== 'host' || !candidate.address?.endsWith('.local')) return
             pc.onicecandidate = null
             add(local)
           }
           fallback = setTimeout(() => {
-            pc.onicecandidate = null
+            // Keep listening for a late native mDNS candidate while ICE is still connecting.
             if (dc.readyState !== 'open') for (const line of candidates) if (line !== local) add(line)
-          }, 750)
+          }, 1500)
         }
       }
       await pc.setRemoteDescription({ type: 'offer', sdp })
@@ -82,8 +83,7 @@ export const browserDirect: DirectFactory = async (events) => {
   }
 }
 
-// No polling or permission requests. Safari may only report returning to
-// the foreground. A network transition without any events needs reconnect.
+// Network events accelerate recovery independently of the relay retry timer.
 export function watchNetwork(retry: () => void) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
   const connection = (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection

@@ -245,9 +245,20 @@ try {
     if (changes) await page.waitForFunction(count => window.routeChanges >= count, changes, { timeout: 5000 })
     const actual = await page.evaluate(async () => {
       const result = await client.call('hub.status', {}, 5000)
-      return [result.value?.connectionPath, window.routeChanges]
+      return { path: result.value?.connectionPath, changes: window.routeChanges, stats: result.value?.directDiagnostics }
     })
-    assert.deepEqual(actual, [expected, changes])
+    assert.equal(actual.changes, changes)
+    if (expected === 'p2p-lan') {
+      assert.deepEqual(actual.stats?.network, { family: 4, scope: 'lan' })
+      assert.equal(actual.stats.mdnsQuery, true)
+    }
+    // Both endpoints here run on the same machine. Blocking mDNS still permits
+    // a direct pair on the physical IPv6 prefix, independently of IPv4 discovery.
+    if (expected === 'p2p' && actual.path === 'p2p-lan') {
+      assert.deepEqual(actual.stats?.network, { family: 6, scope: 'lan' })
+    } else assert.equal(actual.path, expected)
+    if (actual.stats?.network) console.log('selected', actual.stats.network)
+    if (changes === 3) assert.equal(actual.stats?.attempts, 2)
   }
   async function round(id) {
     const elapsed = await page.evaluate(async (id) => {
@@ -301,10 +312,11 @@ try {
     await checkRoute('official', 2)
     assert.ok(relay > before)
     assert.equal(interrupt, false)
-    await page.evaluate(() => {
+    const automatic = process.argv.includes('--auto-retry')
+    if (!automatic) await page.evaluate(() => {
       for (let i = 0; i < 5; i++) window.dispatchEvent(new Event('online'))
     })
-    for (let i = 0; i < 160 && !active; i++) await delay(100)
+    for (let i = 0; i < (automatic ? 380 : 160) && !active; i++) await delay(100)
     assert.ok(active)
     if (fullIce) {
       console.log('Local STUN binding requests', hostStun.count(), browserStun.count())

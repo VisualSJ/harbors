@@ -1777,6 +1777,8 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
           lost: () => { if (!detach()) finish(1006) },
           fullIce: () => session.effectiveCapabilities.includes(DIRECT_FULL),
           roam: () => session.effectiveCapabilities.includes(DIRECT_ROAM),
+          autoRetry: () => typeof document !== 'undefined' && !document.hidden && navigator.onLine !== false &&
+            ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_HUB_FRAME_BYTES,
           mdns: () => session.effectiveCapabilities.includes(DIRECT_MDNS) && supportsLocalIce(),
           host: false, channel: e2ee, factory: browserDirect, maxBytes: session.maxFrameBytes,
           allowed: () => !session.closed && readyState === 1,

@@ -32,6 +32,7 @@ import {
   type TrafficQuotaOptions
 } from '../../auth-gate/index.js'
 import { createHubRouter, type HubSocketPeer } from '../../router/index.js'
+import { createRelayBudget, type RelayLimits } from './relay-budget.js'
 import { createHubWebHost } from '../../web-host/index.js'
 
 export interface HubServerOptions {
@@ -57,6 +58,8 @@ export interface HubServerOptions {
   readonly rateLimit?: IpRateLimitOptions
   readonly maxChannelsPerNode?: number
   readonly trafficQuota?: TrafficQuotaOptions
+  readonly relayLimits?: RelayLimits
+  readonly reportRelayUsage?: (line: string) => void
   readonly authTimeoutMs?: number
   readonly artificialLatencyMs?: number
   readonly heartbeatIntervalMs?: number
@@ -151,6 +154,9 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000
   const maxMissedPongs = options.maxMissedPongs ?? 3
 
+  const budget = options.relayLimits || options.reportRelayUsage
+    ? createRelayBudget(options.relayLimits ?? {}, options.reportRelayUsage ?? (() => {}))
+    : undefined
   const limiter = createIpRateLimiter({
     maxConcurrentPerIp: isPublic ? 32 : 128,
     ...options.rateLimit
@@ -197,7 +203,10 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     maxPayload: MAX_HUB_FRAME_BYTES
   })
 
-  const sweepTimer = setInterval(() => limiter.sweep(), 30_000)
+  const sweepTimer = setInterval(() => {
+    limiter.sweep()
+    budget?.summary()
+  }, 30_000)
   sweepTimer.unref()
 
   function deliver(ws: WebSocket, message: HubServerMessage, encoded?: string | Uint8Array): void {
@@ -303,6 +312,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
 
       const peer: HubSocketPeer = {
         connectionId,
+        reserveRelay: budget ? (nodeId, bytes) => budget.reserve(ip, nodeId, bytes) : undefined,
         send: (msg, encoded) => deliver(ws, msg, encoded),
         close: (code = 1000, reason = '') => {
           try {
@@ -345,6 +355,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       })
 
       ws.on('message', (raw: Buffer | ArrayBuffer | Buffer[], isBinary) => {
+        if (ws.readyState !== WebSocket.OPEN) return
         missedPongs = 0
         const buffer = Array.isArray(raw)
           ? Buffer.concat(raw)
@@ -585,6 +596,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       closed = true
       ready = false
       clearInterval(sweepTimer)
+      budget?.summary()
       router.closeAll(closeCode, closeCode === WS_CLOSE_CODES.LAN_STOPPED ? 'Host disabled access' : 'Hub shutting down')
       for (const client of wss.clients) {
         try {

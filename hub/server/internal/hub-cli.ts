@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HUB_SECRET_MIN_LENGTH, normalizeBuildId, randomHex, workbenchBuilds } from '@harbor/contracts'
+import type { RelayLimits } from './relay-budget.js'
 import { createHubServer, type HubServerHandle } from './hub-server.js'
 
 export interface HubCliIo {
@@ -34,6 +35,11 @@ const HUB_HELP = [
   '  --max-conns-per-ip <n>                   Max concurrent connections per IP (default: 32 public / 128 private)',
   '  --max-channels-per-node <n>              Max concurrent client channels per nodeId (default: 16 public)',
   '  --max-bytes-per-sec <bytes>              Max inbound bytes/sec per connection (default: 4MiB public)',
+  '  --relay-bytes-per-sec <n>                Aggregate forwarded bytes/sec (burst up to 2s or one max frame)',
+  '  --relay-daily-bytes <n>                  Aggregate UTC day relay budget per process',
+  '  --relay-monthly-bytes <n>                Aggregate UTC month relay budget per process',
+  '  --relay-ip-daily-bytes <n>               Per sender IP daily forwarded bytes',
+  '  --relay-node-daily-bytes <n>             Per node daily forwarded bytes (including its clients)',
   '  --trust-proxy                            Trust X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers',
   '  --web                                    Serve bundled frontend/dist (default; retained for compatibility / HARBOR_HUB_WEB=1)',
   '  --static-dir <dir>                       Serve static frontend assets from <dir> instead of bundled frontend/dist',
@@ -112,6 +118,12 @@ export async function runHubCli(
   let maxConnsPerIp: number | undefined
   let maxChannelsPerNode: number | undefined
   let maxBytesPerSec: number | undefined
+  const relayLimits: RelayLimits = {}
+  const budgetFlags = new Map<string, keyof RelayLimits>([
+    ['relay-bytes-per-sec', 'bytesPerSecond'], ['relay-daily-bytes', 'dailyBytes'],
+    ['relay-monthly-bytes', 'monthlyBytes'], ['relay-ip-daily-bytes', 'ipDailyBytes'],
+    ['relay-node-daily-bytes', 'nodeDailyBytes']
+  ])
   let staticDir: string | null | undefined
   let noWeb = env.HARBOR_HUB_NO_WEB?.trim() === '1'
   let webEnabled = env.HARBOR_HUB_WEB?.trim() === '1'
@@ -153,6 +165,15 @@ export async function runHubCli(
       return 2
     }
     if (eq === -1) i += 1
+    const limit = budgetFlags.get(flag)
+    if (limit) {
+      if (!/^[1-9]\d*$/.test(val) || !Number.isSafeInteger(Number(val))) {
+        stderr('Invalid --' + flag + ', expected a positive integer byte count')
+        return 2
+      }
+      relayLimits[limit] = Number(val)
+      continue
+    }
     switch (flag) {
       case 'host-domain':
         hostDomain = val.trim()
@@ -251,6 +272,7 @@ export async function runHubCli(
       host,
       port,
       hostDomain,
+      ...(publicMode || Object.keys(relayLimits).length ? { relayLimits, reportRelayUsage: stderr } : {}),
       ...(publicMode ? { publicMode: true } : { secret }),
       ...(trustProxy ? { trustProxy: true } : {}),
       ...(maxConnsPerIp ? { rateLimit: { maxConcurrentPerIp: maxConnsPerIp } } : {}),

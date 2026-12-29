@@ -85,7 +85,10 @@ function LanScope({ hub, controller }: { hub: HubStatus; controller: HubStatusCo
   )
 }
 
-export function CurrentConnection({ path }: { path?: HubStatus['connectionPath'] }) {
+export function CurrentConnection({ path, diagnostics }: {
+  path?: HubStatus['connectionPath']
+  diagnostics?: HubStatus['directDiagnostics']
+}) {
   const t = useT()
   const { conn, reconnectPaused } = useConnectionRuntime()
   const remotePaused = useContext(RemotePausedContext)
@@ -94,6 +97,12 @@ export function CurrentConnection({ path }: { path?: HubStatus['connectionPath']
   function label() {
     if (paused) return t('conn.pausedShort')
     if (conn.state !== 'connected') return state.label
+    const network = diagnostics?.network
+    if (!conn.endpointKind && network && (path === 'p2p' || path === 'p2p-lan')) {
+      const scope = network.scope === 'lan' ? t('hub.pathLanP2p')
+        : network.scope === 'public' ? t('hub.pathPublic') : t('hub.pathP2p')
+      return scope + (network.family === 6 ? ' · IPv6' : ' · IPv4')
+    }
     switch (conn.endpointKind ?? path) {
       case 'loopback': return t('conn.local')
       case 'ws': return t('hub.pathWs')
