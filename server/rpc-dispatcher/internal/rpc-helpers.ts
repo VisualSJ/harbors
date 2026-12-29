@@ -37,7 +37,7 @@ export interface RpcDispatcherDeps {
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>
     Promise<import('@harbor/contracts').RequestResults['memory.manage']>
   readonly queues?: ReturnType<typeof import('@harbor/core').createMessageQueues>
-  readonly queueTurn?: (id: string) => { seq: number; outcome?: string }
+  readonly queueTurn?: (id: string) => { seq: number; outcome?: string; stale?: boolean }
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
   readonly admitBusiness?: (method: string, params: Record<string, unknown>) => (() => void) | undefined
   readonly plugins?: (params: Record<string, unknown>) => Promise<unknown>

@@ -3,6 +3,25 @@ import {
   type ISessionStorage, type Result, type SessionId, type SessionRecord, type WorkspaceId
 } from '@harbor/contracts'
 
+// Walk only indexed finishes after the latest start. A late finish can
+// otherwise hide the current outcome or settle a different turn.
+export function latestTurn(storage: Pick<ISessionStorage, 'latestAgentEvent'>, id: string,
+  through = Number.MAX_SAFE_INTEGER) {
+  const start = storage.latestAgentEvent(id, 'turn.started', through)
+  let end = storage.latestAgentEvent(id, 'turn.finished', through)
+  if (start?.event.type !== 'turn.started') return { start, end, stale: false }
+  let stale = false
+  while (end && end.seq > start.seq && end.seq <= through) {
+    if (end.event.type === 'turn.finished' && end.event.turnId === start.event.turnId) {
+      return { start, end, stale: false }
+    }
+    stale = true
+    through = end.seq - 1
+    end = storage.latestAgentEvent(id, 'turn.finished', through)
+  }
+  return { start, end: undefined, stale }
+}
+
 export const DEFAULT_DISPATCH_READ_LIMIT = 32_768
 export const MAX_DISPATCH_PAGE_LIMIT = 131_072
 
@@ -240,6 +259,8 @@ export function createTurnReader(
       for (const { event } of page.events) {
         if (event.type === 'turn.started') {
           lastTurnId = event.turnId
+          outcome = undefined
+          errorMessage = undefined
           if (firstPrompt === null && event.userPrompt) {
             firstPrompt = event.userPrompt
           }
@@ -254,6 +275,7 @@ export function createTurnReader(
         } else if (event.type === 'tool.started') {
           toolCount += 1
         } else if (event.type === 'turn.finished') {
+          if (lastTurnId !== null && lastTurnId !== event.turnId) continue
           lastTurnId = event.turnId
           outcome = event.outcome
           errorMessage = event.errorMessage
@@ -367,7 +389,7 @@ export function createTurnReader(
     const current = storage.getSession(id)
     if (!current) return err(createHarborError('NOT_FOUND', 'Session not found: ' + id))
     if (settled(current.status) ||
-        (afterSeq > 0 && (storage.latestAgentEvent(id, 'turn.finished')?.seq ?? 0) > afterSeq)) {
+        (afterSeq > 0 && (latestTurn(storage, id).end?.seq ?? 0) > afterSeq)) {
       return summary(current)
     }
 
@@ -393,7 +415,7 @@ export function createTurnReader(
       const unsubscribe = eventBus.subscribe(ev => {
         if (ev.kind === 'agent' && ev.payload.sessionId === id) {
           const { event, seq } = ev.payload
-          if ((event.type === 'turn.finished' && seq > afterSeq) ||
+          if ((event.type === 'turn.finished' && seq > afterSeq && latestTurn(storage, id).end?.seq === seq) ||
               event.type === 'approval.requested' ||
               (event.type === 'agent.exited' && event.confirmed) ||
               (event.type === 'session.status' && settled(event.status))) {

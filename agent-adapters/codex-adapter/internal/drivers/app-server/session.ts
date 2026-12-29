@@ -120,6 +120,9 @@ function buildAppServerController(
     reattach?.meta.turnId ?? 'codex-turn-1',
     reattach?.meta.externalSessionId ?? null
   )
+  // Keep only counts in process-host diagnostics, never prompt text or native IDs.
+  let ignoredCompletions = typeof custom?.ignoredCompletions === 'number' ? custom.ignoredCompletions : 0
+  let foreignCompletions = typeof custom?.foreignCompletions === 'number' ? custom.foreignCompletions : 0
   let rpcIdCounter = reattach?.meta.rpcIdCounter ?? 10
   let turnCounter = typeof custom?.turnCounter === 'number' ? custom.turnCounter : 0
   let currentStatus: AgentStatus =
@@ -139,6 +142,7 @@ function buildAppServerController(
   let explicitEffort: string | undefined =
     typeof custom?.effort === 'string' ? custom.effort : configController?.currentEffort()
 
+  state.turnClosed = reattach ? custom?.turnClosed === true : true
   if (typeof custom?.activeCodexTurnId === 'string') {
     state.activeCodexTurnId = custom.activeCodexTurnId
     state.turnIdByCodexTurnId.set(custom.activeCodexTurnId, state.turnId)
@@ -216,6 +220,8 @@ function buildAppServerController(
           ...(network ? { codexNetwork: network } : {}),
           turnCounter,
           status: currentStatus,
+          turnClosed: state.turnClosed,
+          ...(ignoredCompletions ? { ignoredCompletions, foreignCompletions } : {}),
           ...(state.activeCodexTurnId ? { activeCodexTurnId: state.activeCodexTurnId } : {}),
           ...(explicitModel ? { model: explicitModel } : {}),
           ...(configController?.currentSpeed() ? { speed: configController.currentSpeed() } : {}),
@@ -231,6 +237,10 @@ function buildAppServerController(
     if (event.type === 'agent.session_bound') {
       state.threadId = event.externalSessionId
       syncMeta()
+    }
+    if (event.type === 'turn.finished' && event.turnId === state.turnId) {
+      state.turnClosed = true
+      state.activeCodexTurnId = null
     }
     if (event.type === 'config.updated' || event.type === 'approval.requested' || event.type === 'turn.finished') {
       if (event.type !== 'config.updated') statusEpoch += 1
@@ -317,6 +327,11 @@ function buildAppServerController(
     }
 
     const events = parseCodexAppServerMessage(rec, state)
+    if (method === 'turn/completed' && !events.length) {
+      ignoredCompletions++
+      const thread = asString(asRecord(rec.params)?.threadId)
+      if (thread && state.threadId && thread !== state.threadId) foreignCompletions++
+    }
     if (replyOnly) {
       const forbidden = events.find(
         (ev) => ev.type === 'approval.requested' || ev.type === 'tool.started'
@@ -466,7 +481,19 @@ function buildAppServerController(
             finish(err(createHarborError('INVALID_ARGUMENT', asString(rpcError.message) ?? `Codex ${method} failed`)))
           } else if (!('result' in msg)) {
             finish(err(createHarborError('OUTCOME_UNKNOWN', `Missing Codex ${method} result`)))
-          } else finish(ok(msg))
+          } else {
+            // A single stdout chunk can contain both the reply and completion.
+            // Bind synchronously before parsing the next line.
+            if (method === 'turn/start' && !state.turnClosed) {
+              const id = asString(asRecord(asRecord(msg.result)?.turn)?.id)
+              if (id) {
+                state.activeCodexTurnId = id
+                state.turnIdByCodexTurnId.set(id, state.turnId)
+                syncMeta()
+              }
+            }
+            finish(ok(msg))
+          }
         },
         fail: (reason) => finish(err(createHarborError('CONFLICT', reason)))
       })
@@ -684,14 +711,6 @@ function buildAppServerController(
             reason: startRes.error.message
           })
           return startRes
-        }
-
-        const turnObj = asRecord(asRecord(startRes.value.result)?.turn)
-        const codexTurnId = asString(turnObj?.id)
-        if (codexTurnId) {
-          state.activeCodexTurnId = codexTurnId
-          state.turnIdByCodexTurnId.set(codexTurnId, turnId)
-          syncMeta()
         }
 
         return ok(undefined)

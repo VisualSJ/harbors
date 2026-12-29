@@ -25,7 +25,7 @@ import { createComposerCommandCache } from './composer-discovery.js'
 import { createAgentEventBridge } from './event-bridge.js'
 import { createExternalSessionManager } from './external-sessions.js'
 import { createHibernateWakeController } from './hibernate-wake.js'
-import { createTurnReader } from './history.js'
+import { createTurnReader, latestTurn } from './history.js'
 import { createPtyObserver } from './pty-observer.js'
 import { createAgentQuotaTracker } from './quota-tracker.js'
 import {
@@ -532,7 +532,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         latestStart?.event.type === 'turn.started' &&
         latestStart.event.clientMessageId === clientMessageId
       ) {
-        const latestFinish = storage.latestAgentEvent(sessionId, 'turn.finished', Infinity)
+        const latestFinish = latestTurn(storage, sessionId).end
         const didFail =
           latestFinish &&
           latestFinish.seq > latestStart.seq &&
@@ -1453,7 +1453,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         (() => {
           const latestStart = storage.latestAgentEvent(sessionId, 'turn.started')
           if (latestStart?.event.type !== 'turn.started') return undefined
-          const latestEnd = storage.latestAgentEvent(sessionId, 'turn.finished')
+          const latestEnd = latestTurn(storage, sessionId).end
           if (latestEnd && latestEnd.seq > latestStart.seq) return undefined
           return latestStart.event.turnId
         })()

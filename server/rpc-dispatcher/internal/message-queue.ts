@@ -121,6 +121,9 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
     if (session.status === 'error' && q.acceptedSeq !== turn.seq) return pause('failed')
     if (blocked || !['idle', 'dormant', 'error'].includes(session.status)) return
     if (q.afterSeq !== undefined && turn.seq <= q.afterSeq) return pause('unknown')
+    // A prior turn closed out of order. Wait for the current live turn;
+    // a dormant runtime or an uncertain send still requires reconciliation.
+    if (turn.stale && session.status === 'idle') return
     if (turn.seq && !turn.outcome && q.acceptedUnknownSeq !== turn.seq) return pause('unknown')
     if (
       turn.outcome &&

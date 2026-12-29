@@ -7,7 +7,7 @@ import type {
   WorkerDispatch,
   WorkerNotice
 } from '@harbor/contracts'
-import type { IAgentSupervisor } from '@harbor/core'
+import { latestTurn, type IAgentSupervisor } from '@harbor/core'
 
 export const DEFAULT_COALESCE_WINDOW_MS = 300
 
@@ -97,7 +97,7 @@ export function createWorkerNotifications(options: Options) {
     options.workers?.acknowledge(worker, parent, seq)
     const w = watches.get(worker)
     if (!w || w.parent !== parent || seq <= w.acknowledged) return
-    const end = options.storage.latestAgentEvent(worker, 'turn.finished', seq)
+    const end = latestTurn(options.storage, worker, seq).end
     if (end && end.seq > w.after) remove(w)
     else save({ ...w, acknowledged: seq })
   }
@@ -144,9 +144,8 @@ export function createWorkerNotifications(options: Options) {
       remove(w)
       return
     }
-    const latest = options.storage.latestAgentEvent(w.worker, 'turn.started')
+    const { start: latest, end } = latestTurn(options.storage, w.worker)
     if (w.start && latest?.seq !== w.start) return remove(w)
-    const end = options.storage.latestAgentEvent(w.worker, 'turn.finished')
     if (end?.event.type === 'turn.finished' && end.seq > (w.start || w.after) &&
         (!latest || (latest.event.type === 'turn.started' && latest.seq < end.seq && latest.event.turnId === end.event.turnId))) {
       if (end.event.outcome === 'interrupted' || end.seq <= w.acknowledged) return remove(w)

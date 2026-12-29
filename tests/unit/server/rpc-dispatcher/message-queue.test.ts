@@ -86,3 +86,17 @@ it('pauses once on an unacknowledged error status and allows resuming delivery w
   expect(sent).toEqual(['after-error'])
   expect(read().items).toHaveLength(0)
 })
+
+it('waits across repeated stale finishes and sends exactly once when the current turn completes', async () => {
+  const { call, session, turn, sent, read } = setup()
+  await call('add', { content: 'next' })
+  session.status = 'idle'
+  Object.assign(turn, { stale: true })
+  await vi.advanceTimersByTimeAsync(1900)
+  expect(read().paused).toBeUndefined()
+  expect(sent).toEqual([])
+  Object.assign(turn, { stale: false, outcome: 'completed' })
+  await vi.advanceTimersByTimeAsync(1900)
+  expect(sent).toEqual(['next'])
+  expect(read().items).toHaveLength(0)
+})
