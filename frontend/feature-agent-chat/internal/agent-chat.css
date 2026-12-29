@@ -1433,6 +1433,13 @@
   outline: none;
 }
 
+@supports (field-sizing: content) {
+  .hb-chat__textarea {
+    field-sizing: content;
+    overflow-y: auto;
+  }
+}
+
 .hb-chat__textarea::placeholder {
   font-size: var(--chat-text-sm);
   color: var(--chat-fg-faint);
@@ -1834,7 +1841,6 @@
 
 @media (any-pointer: coarse) {
   .hb-chat__textarea { font-size: var(--chat-text-sm); line-height: 20px; }
-  .hb-chat__approval-actions .hb-btn,
 }
 
 @supports (-webkit-touch-callout: none) {
