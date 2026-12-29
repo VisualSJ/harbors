@@ -1253,3 +1253,23 @@
 }
 .hb-create-bot dt { color: var(--text-muted); }
 .hb-create-bot dd { margin: 4px 0 0; color: var(--text-primary); overflow-wrap: anywhere; }
+
+.hb-bot-archive-list {
+  margin: 0;
+  padding: 0;
+  max-height: 36dvh;
+  overflow: auto;
+}
+
+.hb-bot-archive-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+
+.hb-bot-archive-list v-button {
+  flex: none;
+}

@@ -460,7 +460,10 @@ export function CreateBotModal({
 
 export interface RemoveBotModalProps {
   readonly bot: BotRecord | null
-  readonly extraChat?: SessionRecord
+  readonly conversations: readonly SessionRecord[]
+  readonly writable: boolean
+  readonly busy: boolean
+  readonly onArchive: (ids: readonly string[]) => Promise<readonly string[] | undefined>
   readonly error: string | null
   readonly onClose: () => void
   readonly onConfirm: () => Promise<void>
@@ -469,13 +472,29 @@ export interface RemoveBotModalProps {
 
 export function RemoveBotModal({
   bot,
-  extraChat,
+  conversations, writable, busy, onArchive,
   error,
   onClose,
   onConfirm,
   onInspectSession
 }: RemoveBotModalProps) {
   const { t } = useI18n()
+  const [failed, setFailed] = useState<readonly string[]>([])
+  const eligible = conversations.filter(row => writable && row.capabilities?.includes('archive'))
+  const attention = conversations.filter(row => !writable || !row.capabilities?.includes('archive') || failed.includes(row.sessionId))
+  const reason = (row: SessionRecord) => {
+    if (!writable) return t('bot.archiveUnavailable')
+    if (row.pendingApprovalCount || row.execution?.pendingApprovalCount || row.status === 'waiting_approval') return t('bot.archiveApproval')
+    if (row.status === 'running' || row.status === 'waiting_input') return t('bot.archiveRunning')
+    if (row.execution?.pendingWork) return t('bot.archiveDelegation')
+    return t(failed.includes(row.sessionId) ? 'bot.archiveFailed' : 'bot.archiveBlocked')
+  }
+  const archive = async () => {
+    if (busy || !eligible.length) return
+    setFailed([])
+    const failures = await onArchive(eligible.map(row => row.sessionId))
+    if (failures) setFailed(failures)
+  }
   return (
     <Modal
       open={bot !== null}
@@ -489,25 +508,37 @@ export function RemoveBotModal({
           <v-button className="hb-btn hb-btn--ghost hb-btn--md" onClick={onClose}>
             {t('common.cancel')}
           </v-button>
-          {extraChat ? (
-            <v-button className="hb-btn hb-btn--secondary hb-btn--md"
-              onClick={() => {
-                onClose()
-                onInspectSession(extraChat.sessionId)
-              }}
-            >
-              {t('session.details')}
+          {conversations.length ? (
+            eligible.length > 0 && <v-button key="archive" className="hb-btn hb-btn--primary hb-btn--md"
+              disabled={busy} onClick={() => void archive()}>
+              {t('session.archiveAllCount', { count: eligible.length })}
             </v-button>
           ) : (
-            <v-button className="hb-btn hb-btn--danger hb-btn--md" onClick={() => void onConfirm()}>
+            <v-button key="remove" className="hb-btn hb-btn--danger hb-btn--md"
+              disabled={busy || !writable} onClick={() => void onConfirm()}>
               {t('common.remove')}
             </v-button>
           )}
         </>
       }
     >
-      {extraChat ? (
-        <Banner variant="warning">{t('bot.archiveOthers')}</Banner>
+      {conversations.length ? (
+        <>
+          <Banner variant="warning">{t('bot.archiveOthers', { count: conversations.length })}</Banner>
+          {attention.length > 0 && <ul className="hb-bot-archive-list">
+            {attention.map(row => (
+              <li key={row.sessionId}>
+                <span>{row.title || row.sessionId} · {reason(row)}</span>
+                <v-button className="hb-btn hb-btn--secondary hb-btn--sm" onClick={() => {
+                  onClose()
+                  onInspectSession(row.sessionId)
+                }}>{t('session.details')}</v-button>
+              </li>
+            ))}
+          </ul>}
+        </>
+      ) : bot && !writable ? (
+        <Banner variant="warning">{t('bot.archiveUnavailable')}</Banner>
       ) : bot ? (
         <p className="hb-confirm-copy">{t('removeBotModal.copy', { name: bot.name })}</p>
       ) : null}

@@ -122,7 +122,6 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
   const botToRemove = removeModalBotId
     ? ctx.bots.find((b) => b.botId === removeModalBotId) ?? null
     : null
-  const extraChat = botToRemove ? ctx.conversations(botToRemove.botId)[0] : undefined
   const conversationTargetBot = conversationModalBotId
     ? ctx.bots.find((b) => b.botId === conversationModalBotId)
     : undefined
@@ -155,7 +154,11 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
               }
             : null
         }
-        extraChat={extraChat}
+        key={JSON.stringify([ctx.connectionKey, removeModalBotId])}
+        conversations={botToRemove ? ctx.conversations(botToRemove.botId) : []}
+        writable={Boolean(botToRemove && ctx.connected && ctx.canMutateSession(botToRemove.botId))}
+        busy={ctx.sessionBatchBusy}
+        onArchive={ctx.archiveConversations}
         error={botError}
         onClose={closeRemoveModal}
         onConfirm={async () => {

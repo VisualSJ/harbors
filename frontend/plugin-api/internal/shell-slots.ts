@@ -102,6 +102,9 @@ export interface ShellOverlayContext {
   readonly openSettings: (location: SettingsLocation) => void
   readonly onSelectBot: (botId: string) => void
   readonly onInspectSession: (sessionId: string) => void
+  readonly sessionBatchBusy: boolean
+  readonly canMutateSession: (id: string) => boolean
+  readonly archiveConversations: (ids: readonly string[]) => Promise<readonly string[] | undefined>
   readonly onBotSessionCreated: (botId: string, session: SessionRecord) => void
   readonly onProjectSessionCreated: (session: SessionRecord) => void
 }

@@ -1552,25 +1552,27 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     />
   )
 
-  const runSessionBatch = async (ids: readonly string[], action: 'archive' | 'delete') => {
+  const runSessionBatch = async (ids: readonly string[], action: 'archive' | 'delete', reportInline = false) => {
     if (batchBusy) return
     setBatchBusy(true)
     setBulkFailure(0)
     const connection = sharedProtocolClient.getConnectionSnapshot()
-    let failures = 0
+    const failures: string[] = []
     try {
       for (const id of new Set(ids)) {
         if (sharedProtocolClient.getConnectionSnapshot() !== connection) return
         try {
           const result = await manageSession(id, action === 'delete' ? { action, confirm: true } : { action })
           if (sharedProtocolClient.getConnectionSnapshot() !== connection) return
-          if (!result.ok) failures++
+          if (!result.ok) failures.push(id)
           else if (action === 'delete') removeTextDraft(id)
         } catch {
-          failures++
+          failures.push(id)
         }
       }
-      if (sharedProtocolClient.getConnectionSnapshot() === connection) setBulkFailure(failures)
+      if (sharedProtocolClient.getConnectionSnapshot() !== connection) return
+      if (!reportInline) setBulkFailure(failures.length)
+      return failures
     } finally {
       setBatchBusy(false)
     }
@@ -2441,6 +2443,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 openSettings,
                 onSelectBot: handleSelectBot,
                 onInspectSession: setDetailsId,
+                sessionBatchBusy: batchBusy,
+                canMutateSession: canMutateHost,
+                archiveConversations: ids => runSessionBatch(ids, 'archive', true),
                 onBotSessionCreated: (_, session) => handleAgentCreated(session),
                 onProjectSessionCreated: handleAgentCreated
               })}
