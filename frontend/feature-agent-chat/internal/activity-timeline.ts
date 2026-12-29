@@ -5,7 +5,7 @@ type Activity =
   | { kind: 'message'; message: AgentMessageModel; start: number; key: string }
 
 export function activityTimeline(turn: AgentTurnModel): Activity[] {
-  const items = [...(turn.messageSegments ?? turn.messages), ...turn.tools]
+  const items = [...(turn.messageSegments ?? turn.messages), ...turn.tools.filter(tool => tool.toolKind !== 'subagent_activity')]
   const start = (item: typeof items[number]) =>
     item.startedAtMs ?? ('updatedAtMs' in item ? item.updatedAtMs : turn.startedAtMs)
   // Older snapshots have timestamps only. Never mix the two units in a sort.

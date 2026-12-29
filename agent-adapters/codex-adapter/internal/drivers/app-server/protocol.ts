@@ -1,3 +1,4 @@
+import { collaborationUpdates, activityUpdate, activityEvents, trackChild } from './subagents.js'
 import type { AgentEvent, PermissionTier, RequestId, TurnId } from '@harbor/contracts'
 import {
   asNumber,
@@ -150,6 +151,7 @@ export interface CodexAppServerProtocolState {
   readonly turnIdByCodexTurnId: Map<string, TurnId>
   readonly streamedTextItemIds: Set<string>
   readonly streamedThoughtItemIds: Set<string>
+  readonly childThreads: Set<string>
   readonly startedToolIds: Set<string>
   readonly toolStartTimes: Map<string, number>
   readonly pendingApprovals: Map<RequestId, PendingCodexApproval>
@@ -171,6 +173,7 @@ export function createCodexAppServerProtocolState(
     turnIdByCodexTurnId: new Map(),
     streamedTextItemIds: new Set(),
     streamedThoughtItemIds: new Set(),
+    childThreads: new Set(),
     startedToolIds: new Set(),
     toolStartTimes: new Map(),
     pendingApprovals: new Map()
@@ -186,6 +189,7 @@ export function resetCodexTurnStreamState(
   state.activeCodexTurnId = null
   state.lastTurnUsage = undefined
   state.lastTurnError = undefined
+  state.childThreads.clear()
   state.streamedTextItemIds.clear()
   state.streamedThoughtItemIds.clear()
 }
@@ -437,7 +441,21 @@ export function parseCodexAppServerMessage(
   // A child thread must not rebind the session or mutate its turn state.
   const threadId = asString(params.threadId) ??
     (method === 'thread/started' ? asString(asRecord(params.thread)?.id) : undefined)
-  if (threadId && state.threadId && threadId !== state.threadId) return []
+  if (threadId && state.threadId && threadId !== state.threadId) {
+    // Only project explicit active flags for children identified by this parent turn.
+    if (method === 'thread/status/changed' && !state.turnClosed && state.childThreads.has(threadId)) {
+      const status = asRecord(params.status)
+      const flags = status?.activeFlags
+      if (status?.type === 'active' && Array.isArray(flags)) {
+        return activityEvents(state.turnId, `flags-${++state.messageCounter}`, {
+          id: threadId,
+          status: flags.includes('waitingOnUserInput') ? 'waiting_input'
+            : flags.includes('waitingOnApproval') ? 'waiting_approval' : 'running'
+        })
+      }
+    }
+    return []
+  }
 
   if (method === 'thread/tokenUsage/updated' || method === 'error') {
     const id = asString(params.turnId)
@@ -557,6 +575,13 @@ export function parseCodexAppServerMessage(
       const itemId = asString(item.id)
       const turnId = resolveHarborTurnId(state, asString(params.turnId))
 
+      if (itemType === 'subAgentActivity') {
+        const update = activityUpdate(item)
+        if (!update || !itemId) return []
+        if (turnId === state.turnId) trackChild(state.childThreads, update)
+        return activityEvents(turnId, itemId, update)
+      }
+
       if (itemType === 'agentMessage' || itemType === 'agent_message' || itemType === 'plan') {
         if (itemId && state.streamedTextItemIds.has(itemId)) {
           return []
@@ -639,8 +664,13 @@ export function parseCodexAppServerMessage(
           item.failure ??
           item.error
 
+        const subagents = itemType === 'collabAgentToolCall' ? collaborationUpdates(item) : []
+        if (turnId === state.turnId) {
+          for (const child of subagents) trackChild(state.childThreads, child)
+        }
         events.push({
           type: 'tool.finished',
+          ...(subagents.length ? { subagents } : {}),
           turnId,
           toolCallId,
           ok: isOk,

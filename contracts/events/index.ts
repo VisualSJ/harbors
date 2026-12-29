@@ -1,5 +1,6 @@
 export {
   isSessionAgentEvent,
+  isSubagentUpdates,
   isValidWorkerNotice,
   MAX_WORKER_NOTICE_BATCH,
   salvageTurnStartedEvent,
@@ -7,6 +8,7 @@ export {
   type SalvageTurnEnvelopeContext
 } from './internal/event-shape.js'
 export type {
+  SubagentUpdate,
   WorkerNoticeItem,
   WorkerNotice,
   AgentStatus,

@@ -2,6 +2,14 @@ import type { SessionAttachmentCapabilities, ChatAttachmentMeta } from '../../pr
 import type { AgentKind, RequestId, SessionId, TurnId, WorkspaceId } from '../../primitives/index.js'
 import type { AgentQuotaSnapshot } from './quota.js'
 
+export interface SubagentUpdate {
+  readonly id: string
+  readonly name?: string
+  readonly task?: string
+  readonly status?: 'starting' | 'running' | 'waiting_input' | 'waiting_approval' | 'completed' | 'failed' | 'interrupted' | 'unknown'
+  readonly message?: string
+}
+
 export interface WorkerNoticeItem {
   readonly dispatchId?: string
   readonly worker: SessionId
@@ -117,6 +125,7 @@ export type AgentEvent =
       readonly toolCallId: string
       readonly ok: boolean
       readonly outputSummary: string
+      readonly subagents?: readonly SubagentUpdate[]
       readonly durationMs?: number
     }
   | {

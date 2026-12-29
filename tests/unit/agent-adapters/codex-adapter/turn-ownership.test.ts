@@ -32,3 +32,35 @@ it('isolates concurrent threads and consumes each active native completion once'
   ])
   expect(emit('turn/completed', 'current')).toEqual([])
 })
+
+it('projects only known children and distinguishes a spawn acknowledgement from task completion', () => {
+  const state = createCodexAppServerProtocolState('turn', 'parent')
+  const complete = (item: Record<string, unknown>) =>
+    parseCodexAppServerMessage({ method: 'item/completed', params: { threadId: 'parent', item } }, state)
+  const waiting = (threadId: string) => parseCodexAppServerMessage({
+    method: 'thread/status/changed',
+    params: { threadId, status: { type: 'active', activeFlags: ['waitingOnUserInput'] } }
+  }, state)
+  const spawn = complete({
+    type: 'collabAgentToolCall', tool: 'spawnAgent', id: 'spawn', status: 'completed',
+    receiverThreadIds: ['a'], agentsStates: {}, prompt: 'review'
+  })
+  expect(spawn.at(-1)).toEqual(expect.objectContaining({
+    type: 'tool.finished', ok: true, subagents: [{ id: 'a', task: 'review', status: 'unknown' }]
+  }))
+  expect(waiting('other')).toEqual([])
+  expect(waiting('a').at(-1)).toMatchObject({ subagents: [{ id: 'a', status: 'waiting_input' }] })
+  expect(complete({
+    type: 'subAgentActivity', id: 'act', kind: 'started', agentThreadId: 'b', agentPath: '/tests'
+  }).at(-1)).toMatchObject({ subagents: [{ id: 'b', name: '/tests', status: 'running' }] })
+  expect(complete({
+    type: 'collabAgentToolCall', tool: 'wait', id: 'wait1', status: 'completed',
+    agentsStates: { a: { status: 'completed', message: 'ok' }, b: { status: 'errored', message: 'failed' } }
+  }).at(-1)).toMatchObject({ subagents: [
+    { id: 'a', status: 'completed', message: 'ok' }, { id: 'b', status: 'failed', message: 'failed' }
+  ] })
+  expect(waiting('a')).toEqual([])
+  resetCodexTurnStreamState(state, 'next')
+  expect(waiting('a')).toEqual([])
+  expect(state.threadId).toBe('parent')
+})
