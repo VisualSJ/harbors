@@ -14,6 +14,24 @@
 
 这是三种职责。桌面三栏和窄屏抽屉是同一组能力的不同呈现。功能导航可以用列表渲染，Bot 实例、项目及其会话的层级关系归资源浏览管理。具体入口、尺寸和交互分别见[工作台](../design/workbench.md)与[响应式布局](../design/responsive.md)。
 
+## 媒体资源与代理兼容
+
+静态图片通过模块导入，CSS 使用相对模块路径的 `url(...)`。工作台构建把资源内嵌到 JS 或 CSS。网页标签图标可以留在入口 HTML 中。业务组件不能依赖代理页面的根目录、直接调用 `fetch` 或自行管理 Blob URL。
+
+动态图片、音频和视频使用 `markdown-renderer` 公开的 `ResourceImage`、`ResourceAudio`、`ResourceVideo`。它们接受已有 Blob、带来源的文件描述或稳定的异步加载函数。文件描述由 `useResources` 提供的 reader、路径及可选父文档组成，自动加载遵守内联读取权限。加载函数用 `useCallback` 绑定请求身份并转交 AbortSignal。传入 `undefined` 可暂停 Hook 的读取。需要定制错误或加载反馈时使用 `useResource`。
+
+```tsx
+import logo from './assets/logo.svg'
+
+const reader = useResources({ sessionId, turnId })
+const resource = { reader, path, parentFile }
+const { url, loading, error, retry } = useResource(resource)
+```
+
+在渲染中使用 `<img src={logo} alt="Harbors" />`。动态内容可直接写 `<ResourceVideo resource={resource} />`，或在 Hook 成功后把 url 传给原生标签。切换文件、会话或主机时不要复用旧地址。
+
+`pnpm check` 在完整构建后运行 `pnpm check:resources`，检查媒体标签的字面量路径、直接网络请求、Blob URL 操作和工作台构建产物。动态拼接地址、实际媒体解码和权限差异仍需在直连与代理入口分别验证。
+
 ## 新功能接入与定制决策
 
 左栏底部的目录入口使用 `SidebarFooterItem`，固定在列表滚动容器外。设置分区通过 `active` 判断是否继续读取数据。只有声明 `inspect` 的插件在活动设置页能获得只读工作台元数据，断连或插件卸载后拒绝读取。
