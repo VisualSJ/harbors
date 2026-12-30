@@ -22,3 +22,21 @@
 | 余量显示为横线 | 该项数据暂不可用。订阅余量和本地用量是两项指标。热力图默认按查看设备时区分日，可切换 UTC，离线时隐藏 |
 
 线上索引与插件包不签名。下载时核对来源、大小和 SHA-256，安装时检查包内清单和内容。只使用可信来源。开发和分发细节见[动态 Agent 插件系统](../contributing/agent-plugin-system.md)。
+
+## 从独立终端交接会话
+
+在项目所在主机运行 `harbor session list`，找到结构化会话 ID。先预览，再核对目标和将要发送的内容。仅预览不会新建、停止或唤醒会话。
+
+```sh
+harbor session handoff "$SOURCE"
+harbor session handoff "$SOURCE" --new codex --next "完成回归测试"
+harbor session handoff "$SOURCE" --new codex --next "完成回归测试" --accept "$DIGEST"
+```
+
+将第二条命令输出的确认码填入第三条的 `$DIGEST`。也可以用 `--json` 获取 `data.packet`、`data.prompt` 和 `data.accept`。发送成功后用返回的会话 ID 查看结果。Bot 委派另有派发 ID。请求超时先查会话列表和历史，重复提交可能创建多个会话。
+
+- `--new default` 在原项目或原 Bot 中创建默认引擎会话。普通项目可指定引擎，例如 `--new codex`。
+- `--to "$TARGET"` 发送到本机已有的空闲或休眠会话。先检查目标目录和已有上下文。
+- Bot 主会话可用 `--bot "$BOT_ID"` 委派，也可追加 `--host "$HOST_ID"`。沿用单跳和目标 Bot 的配置。远端不自动同步文件。
+- 默认截取最近 5 轮中最多 10 条可见消息，取首条用户消息和最后一条助手消息作为目标和进度的候选。可用 `--goal`、`--progress`、`--decisions`、`--refs`、`--risks`、`--next` 补充或覆盖摘要字段。覆盖字段仍保留摘录。使用 `--context manual --goal "目标" --next "下一步"` 可完全省略历史。
+- 交接包包含目录、Git 分支、提交和最多 40 条变更路径。确认时重新读取现场，按状态和文件元数据检查变化。Git 不可用时标记 `unavailable`，需要自行核实。不会复制补丁、凭据配置或任务关联。常见密钥格式会被遮盖，发送前仍需人工核对摘录、路径和敏感信息。
