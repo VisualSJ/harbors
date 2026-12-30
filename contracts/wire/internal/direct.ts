@@ -402,7 +402,9 @@ export function createDirectPath(options: {
       void begin(randomHex(16), Date.now() + TTL)
     },
     retry() {
-      if (live?.healthy() || host || !ready || !options.allowed() || Date.now() - lastRetry < 10000) return
+      if (host || !ready || !options.allowed()) return
+      if (live) return live.wake()
+      if (Date.now() - lastRetry < 10000) return
       lastRetry = Date.now()
       delay = 20000
       stop()

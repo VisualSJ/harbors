@@ -67,10 +67,19 @@ export function continuity(host: boolean, token: string, deps: {
       }
     } catch { deps.failed() }
   }
-  const timer = setInterval(pulse, 4000)
+  const interval = 4000
+  let timer = setInterval(pulse, interval)
+  function wake() {
+    // A delayed interval may already have fired on resume. Give each new
+    // ping its full response window without forgiving earlier missed pongs.
+    if (stopped || !tick || healthy() || Date.now() - sentAt < interval) return
+    clearInterval(timer)
+    timer = setInterval(pulse, interval)
+    pulse()
+  }
   queueMicrotask(pulse)
   return {
-    healthy, lose, probe,
+    healthy, lose, probe, wake,
     get available() { return !detached },
     read(data: Uint8Array, relay: boolean) {
       if (stopped || data.length !== 45 || !equalBytes(data.subarray(13), hmac(sha256, key, data.subarray(0, 13)))) return

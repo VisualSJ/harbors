@@ -140,6 +140,7 @@ function pair(
     client = paths[1]!
   async function connect(isLan?: () => boolean) {
     host.start()
+    if (roam) expect(receive(1, relay.shift()!)).toBe(true)
     await vi.advanceTimersByTimeAsync(1)
     expect(receive(1, relay.shift()!)).toBe(true)
     await vi.advanceTimersByTimeAsync(1)
@@ -789,6 +790,57 @@ it('requires a live authenticated round trip and fails closed if both paths disa
   x.events[1]!.failed()
   expect(fatal).toHaveBeenCalledOnce()
   x.host.stop(false)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it.each([false, true])('rechecks a suspended RTC path before replacing it (detached=%s)', async detached => {
+  vi.useFakeTimers()
+  const fatal = vi.fn()
+  const x = pair(false, true, { maintain: true, fatal })
+  await x.connect()
+  await Promise.resolve()
+  x.events[0]!.message(x.chunks.pop()!)
+  const oldReply = x.chunks.pop()!
+  x.events[1]!.message(oldReply)
+  expect(x.client.healthy()).toBe(true)
+  if (detached) expect(x.client.detach()).toBe(true)
+  vi.setSystemTime(Date.now() + 15000)
+  x.chunks.length = 0
+  x.client.retry()
+  x.client.retry()
+  expect(x.client.active).toBe(true)
+  expect(fatal).not.toHaveBeenCalled()
+  expect(x.chunks).toHaveLength(1)
+  x.events[1]!.message(oldReply)
+  expect(x.client.healthy()).toBe(false)
+  x.events[0]!.message(x.chunks.pop()!)
+  x.events[1]!.message(x.chunks.pop()!)
+  expect(x.client.healthy()).toBe(true)
+  expect(x.factory).toHaveBeenCalledTimes(2)
+  x.host.stop(false)
+  x.client.stop(false)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('still expires an unresponsive RTC path despite repeated foreground hints', async () => {
+  vi.useFakeTimers()
+  const x = pair(false, true, { maintain: true })
+  await x.connect()
+  await Promise.resolve()
+  vi.setSystemTime(Date.now() + 15000)
+  x.client.retry()
+  expect(x.client.active).toBe(true)
+  for (let i = 0; i < 8; i++) {
+    await vi.advanceTimersByTimeAsync(1000)
+    if (x.client.active) x.client.retry()
+  }
+  expect(x.client.active).toBe(false)
+  x.relay.length = 0
+  x.client.retry()
+  expect(x.relay).toHaveLength(1)
+  expect(x.receive(0, x.relay.shift()!)).toBe(true)
+  x.host.stop(false)
+  x.client.stop(false)
   expect(vi.getTimerCount()).toBe(0)
 })
 
