@@ -4,6 +4,7 @@ import * as network from '../../server/nodes/index.js'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { withTestHosts, type BootHost } from './daemon-harness.js'
 import { writeTrustedSingleFilePlugin } from './task-fixture.js'
+import { runCli } from '../../cli/entry/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
   hostKey,
@@ -417,6 +418,29 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
     const turns = async (home: string) =>
       (await readFile(join(home, 'adapter-log.jsonl'), 'utf8')).trim().split('\n')
         .map(line => JSON.parse(line) as { sessionId: string; userPrompt: string })
+
+    // Use a separate parent so the handoff cannot change the reconnect scenario's dispatch list.
+    const source = await hostA.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: alpha.botId, title: 'CLI handoff'
+    })
+    const handoff = async (...extra: string[]) => {
+      let output = ''
+      const capture = (line: string) => { output += line }
+      const code = await runCli(['session', 'handoff', source.sessionId, '--home', hostA.harborHome,
+        '--bot', gammaOnB.botId, '--host', nodeB, '--context', 'manual', '--goal', 'Review',
+        '--next', 'Check remote handoff', '--json', ...extra], { stdout: capture, stderr: capture })
+      expect(code, output).toBe(0)
+      return JSON.parse(output).data
+    }
+    const preview = await handoff()
+    const receipt = await handoff('--accept', preview.accept)
+    expect(receipt.dispatchId).toBeTruthy()
+    await vi.waitFor(async () => {
+      const received = (await turns(hostB.harborHome)).filter(t => t.userPrompt === preview.prompt)
+      expect(received).toHaveLength(1)
+      expect(hostKey(nodeB, received[0]!.sessionId)).toBe(receipt.sessionId)
+    })
+
     const sibling = await hostA.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
       botId: alpha.botId, title: 'Other conversation'
     })

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { RPC_METHOD, type SessionRecord } from '@harbor/contracts'
 import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
-import { parseArgv } from '../../../../cli/entry/index.js'
+import { parseArgv, runCli } from '../../../../cli/entry/index.js'
 import { connectRpcClient } from '../../../../cli/rpc-client/index.js'
 import { startHarborDaemon } from '../../../../server/index.js'
 
@@ -78,7 +78,7 @@ describe('PR 3 harbor worker CLI flags & validation', () => {
     expect(wtWithBot.exitCode).toBe(2)
   })
 
-  it('executes worker start --title/--worktree/--branch, list --scope bot, wait --dispatch/--all, read --offset/--limit & stop --all over daemon RPC', async () => {
+  async function setupDaemon() {
     const harborHome = makeTempDir('hb-wcli-home-')
     const repoDir = makeTempDir('hb-wcli-repo-')
     const mockBinDir = makeTempDir('hb-wcli-bin-')
@@ -153,6 +153,54 @@ process.stdin.on('end', () => {
     })
     if (!chat1.ok || !chat2.ok) throw new Error('chat create failed')
 
+    return { harborHome, repoDir, client, wsRes, chat1, chat2 }
+  }
+
+  it('previews and delivers a session handoff through the CLI and daemon', async () => {
+    const { harborHome, repoDir, client, wsRes, chat1, chat2 } = await setupDaemon()
+    const run = async (...args: string[]) => {
+      let output = ''
+      const capture = (line: string) => { output += line }
+      await runCli(['session', ...args, '--home', harborHome, '--json'], { stdout: capture, stderr: capture })
+      return JSON.parse(output)
+    }
+    const started = await run('start', '--workspace', wsRes.value.workspaceId, '--agent', 'codex',
+      '--prompt', 'Review token=private123', '--wait')
+    expect(started).toMatchObject({ ok: true })
+    const id = started.data.sessionId
+    const args = ['handoff', id, '--new', 'codex', '--next', 'Verify changes']
+    const preview = await run(...args)
+    expect(preview).toMatchObject({ ok: true, data: { packet: {
+      source: { sessionId: id, git: { branch: 'main', changed: 0 } },
+      progress: 'CLI_WORKER_REPLY_0123456789', next: 'Verify changes'
+    } } })
+    expect(JSON.stringify(preview)).not.toContain('private123')
+    expect((await run('handoff', id, '--to', id)).ok).toBe(false)
+    expect((await run(...args, '--to', chat1.value.sessionId)).ok).toBe(false)
+    writeFileSync(join(repoDir, 'README.md'), 'edited')
+    expect(await run(...args, '--accept', preview.data.accept)).toMatchObject({ error: { code: 'CONFLICT' } })
+    const updated = await run(...args)
+    const sent = await run(...args, '--accept', updated.data.accept)
+    expect(sent).toMatchObject({ ok: true, data: { sourceSessionId: id } })
+    expect(sent.data.sessionId).not.toBe(id)
+    const history = await run('history', sent.data.sessionId)
+    expect(history.data.items[0].text).toContain(id)
+    const deliver = async (...flags: string[]) => {
+      const draft = await run('handoff', ...flags)
+      expect(draft).toMatchObject({ ok: true })
+      const receipt = await run('handoff', ...flags, '--accept', draft.data.accept)
+      expect(receipt).toMatchObject({ ok: true })
+      return receipt.data
+    }
+    expect((await deliver(id, '--to', chat2.value.sessionId)).sessionId).toBe(chat2.value.sessionId)
+    expect((await deliver(chat1.value.sessionId, '--new', 'default')).sessionId).toBeTruthy()
+    const bot = await client.call<{ botId: string }>(RPC_METHOD.BOT_CREATE, { name: 'Receiver', agentKind: 'codex' })
+    if (!bot.ok) throw new Error(bot.error.message)
+    expect((await deliver(chat1.value.sessionId, '--bot', bot.value.botId)).dispatchId).toBeTruthy()
+  })
+
+  it('executes worker start --title/--worktree/--branch, list --scope bot, wait --dispatch/--all, read --offset/--limit & stop --all over daemon RPC', async () => {
+    const { harborHome, repoDir, wsRes, chat1, chat2 } = await setupDaemon()
     const runWorkerCli = (argv: string[]) => {
       const parsed = parseArgv(['worker', ...argv])
       return runAgentCommand({

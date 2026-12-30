@@ -57,6 +57,7 @@ const HELP_TEXT = [
   '  worker   send --id ID --prompt TEXT [--request-id ID] | stop <--id ID | --all> | dispatches --id ID | read --dispatch ID [--offset N --limit N] | wait <--dispatch ID[,ID2] | --all> [--timeout-ms N]',
   '  session  start | send | read | hibernate | stop              Manage sessions (alias: agent)',
   '  session  list [--include-archived] | get | capabilities',
+  '  session  handoff <id> [--new <agent|default> | --to <sessionId> | --bot <botId> [--host <hostId>]] [--next <text>] [--accept <digest>]',
   '  session  history [id] [--recent N] [--from SEQ --to SEQ] [--search TEXT] [--detail SEQ --offset N] [--before SEQ --limit N]',
   '  session  rename <id> --title <name> | archive <id> | restore <id>',
   '  session  delete <id> --confirm                              Permanently delete an archived session',

@@ -185,3 +185,39 @@ it('keeps agent project membership fixed, removes legacy memory CLI, and enforce
     vi.unstubAllEnvs()
   }
 })
+
+it('refuses managed handoffs, ambiguous destinations and busy receivers', async () => {
+  vi.stubEnv('HARBOR_SESSION_ID', 's1')
+  try {
+    expect((await run('session', 'handoff', 's1')).code).toBe(1)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  for (const flags of [['--host', 'peer'], ['--new', 'default', '--to', 's2'], ['--context', 'manual'],
+    ['--accept', 'x'], ['--interrupt'], ['--to', 's1']]) {
+    expect((await run('session', 'handoff', 's1', ...flags)).code).toBe(2)
+  }
+  expect(connect).not.toHaveBeenCalled()
+  call.mockResolvedValueOnce(ok({ agentMode: 'structured' }))
+    .mockResolvedValueOnce(ok({ agentMode: 'structured', status: 'running' }))
+  expect((await run('session', 'handoff', 's1', '--to', 's2')).code).toBe(1)
+  expect(call).toHaveBeenCalledTimes(2)
+  expect(close).toHaveBeenCalledOnce()
+})
+
+it('omits history in manual mode and binds confirmation to the destination', async () => {
+  const source = { sessionId: 's1', agentMode: 'structured', title: 'Test', cwd: '/nonexistent/harbor-test', botId: 'b1' }
+  call.mockResolvedValue(ok(source))
+  const args = ['session', 'handoff', 's1', '--json', '--context', 'manual', '--goal', 'Review',
+    '--next', 'Verify', '--bot', 'b2', '--host']
+  const preview = await run(...args, 'peer')
+  const { data } = JSON.parse(preview.stdout.mock.calls[0]![0])
+  expect(data.packet.history).toEqual({ omitted: true })
+  expect(data.packet.source.git.unavailable).toBe(true)
+  expect((await run(...args, 'other', '--accept', data.accept)).code).toBe(1)
+  expect(call.mock.calls.map(args => args[0])).toEqual(['session.get', 'session.get'])
+  expect((await run(...args, 'peer', '--accept', data.accept)).code).toBe(0)
+  expect(call).toHaveBeenLastCalledWith('worker.start', expect.objectContaining({
+    parentSessionId: 's1', targetHost: 'peer', targetBotId: 'b2', initialPrompt: data.prompt
+  }), expect.any(Number))
+})
