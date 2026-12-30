@@ -44,7 +44,6 @@ import {
 } from '../../state-agents/index.js'
 import { UnifiedPreviewProvider } from '../../markdown-renderer/index.js'
 import {
-  ArrowDownIcon,
   hasTurnSubstantiveProgress,
   mapStatus,
   resolveFallbackStatusErrorReason,
@@ -63,6 +62,7 @@ import {
   truncateExcerpt,
   type ChatQuoteItem
 } from './quote-helpers.js'
+import { JumpToLatest } from './JumpToLatest.js'
 import { useChatScroll } from './use-chat-scroll.js'
 import './agent-chat.css'
 
@@ -919,18 +919,7 @@ function SessionChat({
               onAskInSide={sideChatSupported && !hostOffline ? openSideWithQuote : undefined}
             />
 
-            <v-button
-              type="button"
-              className={`hb-chat__jump-btn${showJumpButton ? ' hb-chat__jump-btn--visible' : ''}`}
-              aria-label={t('chat.jumpToLatestAria')}
-              aria-hidden={!showJumpButton ? 'true' : undefined}
-              title={t('chat.jumpToLatestTitle')}
-              tabIndex={showJumpButton ? 0 : -1}
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={handleJumpToLatest}
-            >
-              <ArrowDownIcon />
-            </v-button>
+            <JumpToLatest visible={showJumpButton} onJump={handleJumpToLatest} />
           </div>
 
           {isStructured ? (

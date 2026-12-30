@@ -570,6 +570,18 @@ export function ComposerDock({
       ? Math.max(0, Math.min(activeIndex, autocompleteItems.length - 1))
       : 0
 
+  const menuRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const menu = menuRef.current
+    const option = menu?.children[safeActiveIndex]
+    if (!menu || !option) return
+    // Keep scrolling local to the popup so the transcript retains its anchor.
+    const bounds = menu.getBoundingClientRect()
+    const row = option.getBoundingClientRect()
+    if (row.top < bounds.top) menu.scrollTop += row.top - bounds.top
+    else if (row.bottom > bounds.bottom) menu.scrollTop += row.bottom - bounds.bottom
+  }, [isMenuOpen, safeActiveIndex, autocompleteItems])
+
   const ghostSuggestion = useMemo(
     () =>
       minimalSideChat
@@ -728,7 +740,14 @@ export function ComposerDock({
   }, [visible, modeKey])
 
   useLayoutEffect(() => {
-    if (!nativeFieldSizing && visible && textareaRef.current) resizeDraft(textareaRef.current)
+    const textarea = textareaRef.current
+    if (!visible || !textarea) return
+    if (!nativeFieldSizing) resizeDraft(textarea)
+    // WebKit can leave a pasted tail outside the newly capped field.
+    // Preserve selections and edits in the middle of a long draft.
+    if (textarea === document.activeElement && textarea.selectionStart === draft.length) {
+      textarea.scrollTop = textarea.scrollHeight
+    }
   }, [draft, visible, modeKey])
 
   const handleSelectOpenChange = (configId: string, open: boolean) => {
@@ -1156,6 +1175,7 @@ export function ComposerDock({
           ) : null}
           {isMenuOpen ? (
             <div
+              ref={menuRef}
               className="hb-chat__autocomplete"
               role="listbox"
               aria-label={t('chat.autocompleteAria')}
