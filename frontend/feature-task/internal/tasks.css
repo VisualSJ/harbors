@@ -1287,6 +1287,7 @@
   color: var(--text-primary);
   font: inherit;
   font-size: var(--font-size-control);
+  justify-content: flex-start;
   text-align: left;
   cursor: pointer;
 }
@@ -2776,6 +2777,7 @@
   color: var(--text-primary);
   font: inherit;
   font-size: 12.5px;
+  justify-content: flex-start;
   text-align: left;
   cursor: pointer;
 }
@@ -3185,6 +3187,7 @@
   color: var(--text-primary);
   font: inherit;
   font-size: 13px;
+  justify-content: flex-start;
   text-align: left;
   cursor: pointer;
 }

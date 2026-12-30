@@ -434,6 +434,16 @@ describe('Session-authored task notes and rename audit rendering', () => {
   })
 })
 
+describe('Task detail button alignment', () => {
+  it('overrides v-button centering for subtask titles, pending sessions and presets', () => {
+    const css = readFileSync(resolve(process.cwd(), 'frontend/feature-task/internal/tasks.css'), 'utf8')
+    for (const name of ['task-subtask-row__title', 'task-attention__item', 'task-popover-preset']) {
+      const rule = css.split(`.${name} {`)[1]?.split('}')[0]
+      expect(rule, name).toContain('justify-content: flex-start;')
+    }
+  })
+})
+
 describe('TaskTree linked session compact display & detail state color alignment', () => {
   it('omits right-side status text in TaskTree session rows while keeping StatusIcon and full hover title, and aligns detail session state colors', () => {
     const sessions: TaskLinkedSessionOption[] = [
