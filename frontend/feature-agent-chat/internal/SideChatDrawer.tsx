@@ -35,6 +35,7 @@ import {
   resolveFallbackStatusErrorReason
 } from './chat-helpers.js'
 import type { ChatQuoteItem } from './quote-helpers.js'
+import { JumpToLatest } from './JumpToLatest.js'
 import { useChatScroll } from './use-chat-scroll.js'
 
 export interface SideChatDrawerProps {
@@ -111,7 +112,7 @@ export function SideChatDrawer({
 
   const drawerRef = useRef<HTMLElement | null>(null)
   useDrawerMotion(drawerRef, open, 'sheet')
-  const { feedRef, handleFeedScroll, pinToBottom, unpin } = useChatScroll(open, activeSideId)
+  const { feedRef, handleFeedScroll, showJumpButton, handleJumpToLatest, pinToBottom, unpin } = useChatScroll(open, activeSideId)
 
   useEffect(() => {
     if (open && activeSideId) {
@@ -350,6 +351,7 @@ export function SideChatDrawer({
             onQuote={onAddQuote}
             onQuoteToMain={onQuoteToMain}
           />
+          <JumpToLatest visible={showJumpButton} onJump={handleJumpToLatest} />
         </div>
 
         <div className="hb-side-drawer__composer">

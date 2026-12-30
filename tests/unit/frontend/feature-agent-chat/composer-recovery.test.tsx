@@ -88,6 +88,22 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     // Draft and quote chip MUST be preserved inside SideChatDrawer on creation failure!
     expect(textarea(drawer).value).toBe('what does this mean?')
     expect(drawer.querySelectorAll('.hb-chat__quote-chip').length).toBe(1)
+    const feed = drawer.querySelector<HTMLElement>('.hb-side-drawer__feed')!
+    const jump = drawer.querySelector<HTMLElement>('.hb-chat__jump-btn')!
+    Object.defineProperties(feed, {
+      clientHeight: { value: 320 },
+      scrollHeight: { value: 920 }
+    })
+    feed.scrollTop = 600
+    act(() => { feed.dispatchEvent(new Event('scroll')) })
+    feed.scrollTop -= 8
+    act(() => { feed.dispatchEvent(new Event('scroll')) })
+    expect(jump.tabIndex).toBe(0)
+    act(() => jump.click())
+    expect(feed.scrollTop).toBe(920)
+    expect(jump.tabIndex).toBe(-1)
+    expect(textarea(drawer).value).toBe('what does this mean?')
+    expect(drawer.querySelectorAll('.hb-chat__quote-chip').length).toBe(1)
     expect(createQuoteItem({ text: 'check' }).text).toBe('check')
   })
 

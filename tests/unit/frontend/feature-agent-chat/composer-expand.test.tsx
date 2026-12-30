@@ -232,3 +232,45 @@ it('keeps the queue still on the first press and offers one primary action per d
   expect(props.onSubmit).toHaveBeenNthCalledWith(2, 'next', [], false)
   expect(props.onStop).not.toHaveBeenCalled()
 })
+
+it('reveals a long paste at the end without pulling a mid-draft edit to the bottom', () => {
+  function edit(value: string, caret: number) {
+    const field = document.querySelector('textarea')!
+    act(() => {
+      field.focus()
+      field.value = value
+      field.setSelectionRange(caret, caret)
+      root.render(<ComposerDock {...makeProps({ draft: value })} />)
+    })
+  }
+  act(() => root.render(<ComposerDock {...makeProps()} />))
+  const field = document.querySelector('textarea')!
+  Object.defineProperty(field, 'scrollHeight', { value: 420 })
+  const draft = 'line\n'.repeat(20)
+  edit(draft, draft.length)
+  expect(field.scrollTop).toBe(420)
+  field.scrollTop = 30
+  edit('a' + draft, 1)
+  expect(field.scrollTop).toBe(30)
+})
+
+it('scrolls the completion list in both directions as keyboard selection moves', () => {
+  act(() => root.render(<ComposerDock {...makeProps({
+    draft: '/',
+    availableCommands: ['compact', 'review'].map(name => ({ name, trigger: '/', kind: 'command', description: name }))
+  })} />))
+  const menu = document.querySelector<HTMLElement>('.hb-chat__autocomplete')!
+  menu.getBoundingClientRect = () => new DOMRect(0, 0, 200, 32)
+  Array.from(menu.children).forEach((row, i) => {
+    row.getBoundingClientRect = () => new DOMRect(0, i * 32 - menu.scrollTop, 200, 32)
+  })
+  function press(key: string) {
+    act(() => {
+      document.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+    })
+  }
+  press('ArrowDown')
+  expect(menu.scrollTop).toBe(32)
+  press('ArrowUp')
+  expect(menu.scrollTop).toBe(0)
+})
