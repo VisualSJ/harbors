@@ -837,3 +837,52 @@ it('defers a hidden gap and isolates a rejected session from healthy live delive
     releaseOther()
   }
 })
+
+it('opens a long backlog in two reads and publishes only the frozen tail with queued live events', async () => {
+  const call = rpc().mockResolvedValueOnce(ok(page([start])))
+  const release = state().retainHistory(id, 'live')
+  await flush()
+  release()
+  const tail = deferred()
+  call.mockClear().mockResolvedValueOnce(ok(page(Array.from({ length: 160 }, (_, i) => delta(i + 2)), {
+    throughSeq: 10001, hasNewer: true, pendingApprovals: [approval(500)]
+  }))).mockReturnValueOnce(tail.result)
+  state().retainHistory(id, 'live')
+  await flush()
+  expect(model().lastSeq).toBe(1)
+  expect(call).toHaveBeenCalledTimes(2)
+  expect(call.mock.calls[1]?.[1]).toEqual({ sessionId: id, throughSeq: 10001, maxBytes: DEFAULT_HISTORY_PAGE_MAX_BYTES })
+  state().applyAgentEvent(delta(10002, 'live'))
+  state().applyAgentEvent(delta(10001, 'duplicate'))
+  tail.send(page([delta(10001, 'tail')], { partialStart: true }))
+  await flush()
+  expect(model().lastSeq).toBe(10002)
+  expect(model().turns[0]?.messages[0]?.text).toBe('taillive')
+  expect(model().approvals[0]?.requestId).toBe('a')
+  expect(view()).toMatchObject({ configReady: true, hasOlder: true, partialStart: true, incomplete: false })
+  call.mockResolvedValueOnce(ok(page([delta(10000, 'older')], { throughSeq: 10001 })))
+  await state().loadOlder(id)
+  expect(call.mock.calls[2]?.[1]).toMatchObject({ beforeSeq: 10001, throughSeq: 10001 })
+  expect(model().turns[0]?.messages[0]?.text).toBe('oldertaillive')
+  expect(model().lastSeq).toBe(10002)
+})
+
+it('keeps the cached transcript if the reader scrolls up while the tail is in flight', async () => {
+  const call = rpc().mockResolvedValueOnce(ok(page([start])))
+  let pinned = true
+  state().retainHistory(id, 'live', () => pinned)
+  await flush()
+  state().setHistoryConnected(false)
+  const tail = deferred()
+  call.mockResolvedValueOnce(ok(page([delta(2)], { throughSeq: 162, hasNewer: true })))
+    .mockReturnValueOnce(tail.result)
+    .mockResolvedValueOnce(ok(page(Array.from({ length: 160 }, (_, i) => delta(i + 3)))))
+  state().setHistoryConnected(true)
+  await flush()
+  pinned = false
+  tail.send(page([delta(162)]))
+  await flush()
+  expect(call.mock.calls[3]?.[1]).toMatchObject({ afterSeq: 2, throughSeq: 162 })
+  expect(model().turns[0]?.userPrompt).toBe('Keep this prompt')
+  expect(model().lastSeq).toBe(162)
+})

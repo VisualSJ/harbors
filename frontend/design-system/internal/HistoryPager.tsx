@@ -18,6 +18,7 @@ interface Props {
   readonly onRetry: () => void
   readonly viewport: RefObject<HTMLElement | null>
   readonly visible?: boolean
+  readonly followsTail?: () => boolean
   readonly unpin?: () => void
   readonly hideLiveError?: boolean
 }
@@ -30,11 +31,13 @@ export function HistoryPager({
   onRetry,
   viewport,
   visible = true,
+  followsTail,
   unpin,
   hideLiveError = false
 }: Props) {
   const t = useT()
   const anchor = useRef<{ fill: boolean; row?: HTMLElement; bottom: number; height: number; top: number } | null>(null)
+  const fills = useRef(0)
   const generation = useRef(0)
   const busy = !!page?.loadingOlder || !!page?.loading
   const load = (fill = false) => {
@@ -44,7 +47,11 @@ export function HistoryPager({
     const row = Array.from(el.querySelectorAll<HTMLElement>('[data-history-row]'))
       .find(item => item.getBoundingClientRect().bottom >= top)
     anchor.current = { fill, row, bottom: row?.getBoundingClientRect().bottom ?? 0, height: el.scrollHeight, top: el.scrollTop }
-    if (!fill) unpin?.()
+    if (fill) fills.current++
+    else {
+      fills.current = 0
+      unpin?.()
+    }
     const ticket = ++generation.current
     void onEarlier().finally(() => {
       // A second consumer may already have requested this page.
@@ -57,7 +64,9 @@ export function HistoryPager({
     if (!prior || !el || !el.clientHeight) return
     anchor.current = null
     generation.current++
-    if (prior.fill) {
+    // Sending or jumping to latest supersedes an outstanding prepend.
+    // Conversely, a reader may leave the bottom during an automatic fill.
+    if (prior.fill ? (followsTail?.() ?? true) : followsTail?.()) {
       el.scrollTop = el.scrollHeight
       return
     }
@@ -74,6 +83,7 @@ export function HistoryPager({
   }, [page, visible, busy])
   useLayoutEffect(() => {
     const el = viewport.current
+    if (!visible || !page?.hasOlder) fills.current = 0
     if (!el || !visible || !page?.hasOlder || busy || page.error || page.olderFailed) return
     let previous = el.scrollTop
     function scroll() {
@@ -89,7 +99,9 @@ export function HistoryPager({
       if (frame !== undefined) return
       frame = requestAnimationFrame(() => {
         frame = undefined
-        if (el!.clientHeight && el!.scrollHeight <= el!.clientHeight) load(true)
+        if (!el!.clientHeight) return
+        if (el!.scrollHeight > el!.clientHeight) fills.current = 0
+        else if (fills.current < 3) load(true)
       })
     }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
