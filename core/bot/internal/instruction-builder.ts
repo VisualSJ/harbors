@@ -218,6 +218,7 @@ function buildPlatformProtocolSection(
     'harbor session child stop --id ID --json',
     '```',
     '- Children inherit settings. Omit `--agent`, `--model`, `--effort`, and `--speed` by default. Override only on explicit user request and never guess model names.',
+    '- Create or resume an autonomous Goal only on explicit user request. Never infer permission from task length, delegation or automatic reports. Never use a Goal just to wait for a reply.',
     '- Results arrive automatically. Continue independent work or end the turn. Do not poll. Check existing work before retrying.',
     '- On `interrupted`, stop and wait for the user. Never retry or reassign automatically.',
     '- Ask before overwriting uncommitted changes or conflicts not expected by this conversation.',
