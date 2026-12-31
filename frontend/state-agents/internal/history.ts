@@ -30,7 +30,7 @@ export interface AgentHistoryState {
 }
 
 export interface AgentHistoryActions {
-  retainHistory(id: SessionId, mode: 'live' | 'readonly'): () => void
+  retainHistory(id: SessionId, mode: 'live' | 'readonly', followsTail?: () => boolean): () => void
   loadOlder(id: SessionId): Promise<void>
   retryHistory(id: SessionId): Promise<void>
   setHistoryConnected(connected: boolean): void
@@ -90,7 +90,9 @@ function observe({ envelope, trace }: Delivery, phase: 'applied' | 'dropped') {
 
 class Channel {
   constructor(readonly id: SessionId) {}
-  readonly projection = new HistoryProjection()
+  readonly followers = new Set<() => boolean>()
+  get canReplace() { return !this.view.loadingOlder && [...this.followers].every(check => check()) }
+  projection = new HistoryProjection()
   readonly queued = new Map<number, Delivery>()
   readonly applied: Delivery[] = []
   readonly approvalTraces = new Map<string, TraceContext>()
@@ -288,8 +290,8 @@ export function createAgentHistory(host: Host) {
   }
 
   // A fresh subscription and an incremental reconnect both freeze one upper
-  // bound. Subsequent pages are ordinary reads. New live frames wait until
-  // every physical sequence up to that bound has been accounted for.
+  // bound. A long reconnect can start a fresh window at that bound.
+  // Repairs within an active window must always prove continuity.
   async function sync(channel: Channel, repairThrough?: number) {
     const version = channel.version
     if (!owns(channel, version) || channel.syncing) return
@@ -310,10 +312,25 @@ export function createAgentHistory(host: Host) {
         }
         const reply = await request(channel, version, query, subscribe && !snapshot)
         if (!reply || !owns(channel, version)) return
-        const { page, events } = reply
+        let { page, events } = reply
+        const reconnect = !snapshot && !initialLoad && repairThrough === undefined
         snapshot ??= page
         through ??= page.throughSeq
-        const first = channel.first === undefined
+        // Use the first incremental page as a probe. Keep the cached view
+        // untouched until a validated tail for this exact snapshot arrives.
+        let replaced = false
+        if (reconnect && page.toSeq < through && through - channel.cursor > 160 && channel.canReplace) {
+          const tail = await request(channel, version, { throughSeq: through })
+          if (!tail || !owns(channel, version)) return
+          if (channel.canReplace) {
+            page = tail.page
+            events = tail.events
+            channel.projection = new HistoryProjection()
+            replaced = true
+            tail.applied()
+          }
+        }
+        const first = replaced || channel.first === undefined
         if (first) {
           channel.first = page.fromSeq
           channel.through = page.throughSeq
@@ -323,7 +340,7 @@ export function createAgentHistory(host: Host) {
         channel.cursor = page.toSeq || channel.cursor
         const base = host.current(channel.id) ?? createEmptyAgentSession(channel.id,
           events[0]?.workspaceId ?? snapshot.pendingApprovals?.[0]?.workspaceId ?? '')
-        let model = base
+        let model = replaced ? { ...base, availableCommands: [] } : base
         for (const envelope of events) {
           if (envelope.event.type === 'session.status' && envelope.event.agentSwitch) {
             model = { ...model, agentKind: envelope.event.agentSwitch.to, availableCommands: [], configOptions: [] }
@@ -367,7 +384,7 @@ export function createAgentHistory(host: Host) {
           configReady: caughtUp && channel.registered && !refreshPending &&
             !channel.queued.size && channel.missed <= channel.cursor,
           loading: initialLoad ? !caughtUp : false, hasOlder, partialStart: first ? page.partialStart : channel.view.partialStart,
-          incomplete: channel.view.incomplete || page.gaps.length > 0
+          incomplete: (!replaced && channel.view.incomplete) || page.gaps.length > 0
         }, updateBody(channel, model))
         reply.applied()
         if (!owns(channel, version)) return
@@ -460,17 +477,19 @@ export function createAgentHistory(host: Host) {
       suspend(channel, true)
       schedule(channel)
     },
-    retainHistory(id: SessionId, mode: 'live' | 'readonly') {
+    retainHistory(id: SessionId, mode: 'live' | 'readonly', followsTail?: () => boolean) {
       if (host.removed(id)) return () => {}
       const channel = channels.get(id) ?? new Channel(id)
       channels.set(id, channel)
       const counter = mode === 'live' ? 'live' : 'readers'
+      if (followsTail) channel.followers.add(followsTail)
       channel[counter]++
       schedule(channel)
       let released = false
       return () => {
         if (released || channels.get(id) !== channel) return
         released = true
+        if (followsTail) channel.followers.delete(followsTail)
         channel[counter]--
         if (channel.active && (!channel.retained || (!channel.live && channel.registered))) {
           suspend(channel, true)

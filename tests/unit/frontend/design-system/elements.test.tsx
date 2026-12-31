@@ -263,4 +263,36 @@ it('fills a visible history viewport page by page without unpinning and stops on
   act(() => container.querySelector('v-button')!.click())
   expect(unpin).toHaveBeenCalledOnce()
   expect(onEarlier).toHaveBeenCalledTimes(4)
+  content = 200
+  for (let i = 0; i < 6; i++) {
+    render({ loadingOlder: true })
+    render()
+  }
+  expect(onEarlier).toHaveBeenCalledTimes(7)
+  act(() => container.querySelector('v-button')!.click())
+  expect(onEarlier).toHaveBeenCalledTimes(8)
+})
+
+it('honours a send or jump to latest during a manual history prepend', () => {
+  const { root, container } = mount()
+  let pinned = true
+  let height = 800
+  Object.defineProperties(container, {
+    clientHeight: { get: () => 400 },
+    scrollHeight: { get: () => height }
+  })
+  const render = (loadingOlder: boolean) => act(() => root.render(
+    <HistoryPager viewport={{ current: container }}
+      page={{ loading: false, loadingOlder, hasOlder: true, error: null, incomplete: false }}
+      followsTail={() => pinned} unpin={() => { pinned = false }}
+      onEarlier={() => new Promise<void>(() => {})} onRetry={() => {}} />
+  ))
+  render(false)
+  act(() => container.querySelector('v-button')!.click())
+  render(true)
+  expect(pinned).toBe(false)
+  pinned = true
+  height = 1400
+  render(false)
+  expect(container.scrollTop).toBe(height)
 })

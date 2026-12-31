@@ -7,6 +7,7 @@ export function useChatScroll(visible: boolean, sessionId: string | null, mode?:
   const [showJumpButton, setShowJumpButton] = useState(false)
   const feedRef = useRef<HTMLDivElement | null>(null)
   const following = useRef(true)
+  const followsTail = useCallback(() => following.current, [])
   const lastTop = useRef(0)
 
   const unpin = useCallback(() => {
@@ -64,5 +65,5 @@ export function useChatScroll(visible: boolean, sessionId: string | null, mode?:
     return () => observer.disconnect()
   }, [visible, sessionId, mode, pinToBottom, unpin])
 
-  return { feedRef, showJumpButton, handleFeedScroll, handleJumpToLatest: pinToBottom, pinToBottom, unpin }
+  return { followsTail, feedRef, showJumpButton, handleFeedScroll, handleJumpToLatest: pinToBottom, pinToBottom, unpin }
 }

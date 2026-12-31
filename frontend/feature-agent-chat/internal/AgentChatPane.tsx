@@ -189,12 +189,13 @@ function SessionChat({
     handleFeedScroll,
     handleJumpToLatest,
     pinToBottom,
+    followsTail,
     unpin
   } = useChatScroll(visible, sessionId, mode)
 
   useEffect(() => {
-    if (sessionId && visible) return useAgentsStore.getState().retainHistory(sessionId, 'live')
-  }, [sessionId, visible])
+    if (sessionId && visible) return useAgentsStore.getState().retainHistory(sessionId, 'live', followsTail)
+  }, [sessionId, visible, followsTail])
 
   const launchCatalog = useModelCatalog(resourceHost(sessionId ?? ''),
     visible && !hostOffline && record?.status === 'dormant' && !record.externalSessionId && !record.resumable
@@ -794,7 +795,7 @@ function SessionChat({
                   hideLiveError={isStructured}
                   onEarlier={() => useAgentsStore.getState().loadOlder(sessionId)}
                   onRetry={() => void useAgentsStore.getState().retryHistory(sessionId)}
-                  unpin={unpin}
+                  unpin={unpin} followsTail={followsTail}
                 />
                 {history && <PastApprovals entries={history.approvals} />}
                 {turns.length === 0 && optimisticTurns.length === 0 ? (

@@ -112,13 +112,13 @@ export function SideChatDrawer({
 
   const drawerRef = useRef<HTMLElement | null>(null)
   useDrawerMotion(drawerRef, open, 'sheet')
-  const { feedRef, handleFeedScroll, showJumpButton, handleJumpToLatest, pinToBottom, unpin } = useChatScroll(open, activeSideId)
+  const { feedRef, handleFeedScroll, showJumpButton, handleJumpToLatest, pinToBottom, followsTail, unpin } = useChatScroll(open, activeSideId)
 
   useEffect(() => {
     if (open && activeSideId) {
-      return useAgentsStore.getState().retainHistory(activeSideId, 'live')
+      return useAgentsStore.getState().retainHistory(activeSideId, 'live', followsTail)
     }
-  }, [open, activeSideId])
+  }, [open, activeSideId, followsTail])
 
   const status: AgentStatus = activeRecord
     ? activeRecord.capabilities
@@ -260,7 +260,7 @@ export function SideChatDrawer({
                     hideLiveError
                     onEarlier={() => useAgentsStore.getState().loadOlder(activeSideId)}
                     onRetry={() => void useAgentsStore.getState().retryHistory(activeSideId)}
-                    unpin={unpin}
+                    unpin={unpin} followsTail={followsTail}
                   />
                   <PastApprovals entries={history.approvals} />
                 </>
