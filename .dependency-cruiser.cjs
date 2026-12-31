@@ -51,6 +51,13 @@ module.exports = {
       to: { path: '^tests/.*[.]test[.]tsx?$' }
     },
 
+    {
+      name: 'black-box-public-api',
+      severity: 'error',
+      from: { path: '^tests/(module|product)/' },
+      to: { path: '^(?:tests/unit/|[^/]+/(?:dist/)?[^/]+/internal/)' }
+    },
+
     // 2. 禁止跨模块穿透 internal/ 私有目录
     {
       name: 'no-deep-internal-import',

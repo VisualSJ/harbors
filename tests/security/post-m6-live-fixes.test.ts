@@ -10,7 +10,7 @@ import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { createHubServer } from '../../hub/index.js'
 import { createNodes, validatePairWebBaseUrl } from '../../server/nodes/internal/nodes.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../server/index.js'
-import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
+import { nativeEsmImport } from '../helpers/native-esm-import.js'
 
 const tempDirs: string[] = []
 const closeables: Array<() => Promise<unknown> | unknown> = []

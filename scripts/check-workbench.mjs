@@ -6,13 +6,14 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import { createInterface } from 'node:readline'
 import { execFileSync, spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { plugin, writeTrustedSingleFilePlugin } from '../tests/e2e/task-fixture.ts'
 import { WebSocket } from 'ws'
 
-const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || '@playwright/test')
 const root = mkdtempSync(join(tmpdir(), 'wb-'))
 const version = JSON.parse(readFileSync('package.json')).version
 const cleanup = []
@@ -51,22 +52,34 @@ experiment: try {
     ], { stdio: ['ignore', 'ignore', 'pipe'] }
   )
   cleanup.unshift(async () => {
-    chrome.stderr.destroy()
+    chrome.stderr?.destroy()
     if (chrome.exitCode !== null || chrome.signalCode !== null || !chrome.pid) return
     await new Promise((resolve) => {
       chrome.once('exit', resolve)
       chrome.kill()
     })
   })
+  // stderr chunks may split the endpoint, even in the middle of its UUID.
   const endpoint = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error('Chrome launch timed out')), 10000)
-    chrome.once('error', reject)
-    chrome.stderr.on('data', (data) => {
-      const url = data.toString().match(/ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]+/)
-      if (url) {
-        clearTimeout(timer)
-        resolve(url[0])
-      }
+    const lines = createInterface({ input: chrome.stderr })
+    let count = 0
+    const timer = setTimeout(() => finish(new Error(`Chrome launch timed out (${count} stderr lines)`)), 30000)
+    const exited = (code, signal) => finish(new Error(`Chrome exited before DevTools was ready (${code ?? signal})`))
+    function finish(error, url) {
+      clearTimeout(timer)
+      chrome.off('error', finish)
+      chrome.off('exit', exited)
+      lines.close()
+      chrome.stderr.resume()
+      if (error) reject(error)
+      else resolve(url)
+    }
+    chrome.once('error', finish)
+    chrome.once('exit', exited)
+    lines.on('line', line => {
+      count++
+      const url = line.match(/ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]+/)
+      if (url) finish(null, url[0])
     })
   })
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true })
@@ -592,9 +605,11 @@ experiment: try {
     await page.setViewportSize({ width: 1280, height: 850 })
     await child.locator('[data-settings-entry]:visible').first().click()
     await child.getByText(/^(Devices & connections|设备与连接)$/).first().click()
-    const badge = child.locator('.hb-network-title .hb-current-connection')
+    const badge = child.locator('.hb-network-title .hb-current-connection b')
     const expectPath = async direct => {
-      const label = direct ? /P2P direct|P2P 直连/ : /Official relay|官方中继/
+      const label = direct
+        ? /^(?:P2P direct|Public direct|LAN direct \(P2P\)|P2P 直连|公网直连|局域网直连（P2P）)(?: · IPv[46])?$/
+        : /^(?:Official relay|官方中继)$/
       await until(async () => label.test(await badge.innerText()))
       assert.equal(page.frames()[1], child)
     }

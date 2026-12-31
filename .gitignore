@@ -9,3 +9,6 @@ coverage/
 .pnpm-store/
 __pycache__/
 *.pyc
+
+test-results/
+playwright-report/

@@ -1,0 +1,28 @@
+name: Prepare Harbors CI
+description: Install the locked workspace and optionally restore this run's build
+inputs:
+  node:
+    description: Node.js major version
+    default: '24'
+  restore:
+    description: Restore matching Linux dist artifacts
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 11
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node }}
+        cache: pnpm
+    - shell: bash
+      run: pnpm install --frozen-lockfile
+    - if: inputs.restore == 'true'
+      uses: actions/download-artifact@v4
+      with:
+        name: dist-node-${{ inputs.node }}
+    - if: inputs.restore == 'true'
+      shell: bash
+      run: tar -xf build.tar && rm build.tar

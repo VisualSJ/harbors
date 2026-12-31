@@ -130,23 +130,11 @@ describe('real installed agent CLI handshakes', () => {
     expect(Date.now() - startedAt).toBeLessThan(3000)
   })
 
-  it('verifies installed codex CLI exits 0 on --version', async (ctx) => {
-    const codexPath = await probeExecutableOnPath('codex')
-    if (codexPath === null) {
-      ctx.skip()
-      return
-    }
-    const res = await runVersionCheck(codexPath)
-    expect(res.code).toBe(0)
-  })
-
-  it('verifies installed claude CLI exits 0 on --version', async (ctx) => {
-    const claudePath = await probeExecutableOnPath('claude')
-    if (claudePath === null) {
-      ctx.skip()
-      return
-    }
-    const res = await runVersionCheck(claudePath)
-    expect(res.code).toBe(0)
-  })
+  for (const command of ['codex', 'claude']) {
+    it(`verifies installed ${command} CLI exits 0 on --version`, async (ctx) => {
+      const path = await probeExecutableOnPath(command)
+      if (path === null) return ctx.skip()
+      expect((await runVersionCheck(path)).code).toBe(0)
+    })
+  }
 })

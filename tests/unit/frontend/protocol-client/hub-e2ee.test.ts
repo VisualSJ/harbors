@@ -1,3 +1,4 @@
+import { stubBrowserStorage } from './browser-storage.js'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
@@ -54,21 +55,10 @@ it('consumes #pair hash fragments on plain LAN HTTP, scrubs the URL bar, and blo
     loc.hash = ''
     loc.pathname = nextUrl
   })
-  const localData = new Map<string, string>()
-  const sessionData = new Map<string, string>()
+  stubBrowserStorage()
 
   vi.stubGlobal('location', loc)
   vi.stubGlobal('window', { isSecureContext: false, location: loc, history: { replaceState } })
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => localData.get(k) ?? null,
-    setItem: (k: string, v: string) => localData.set(k, v),
-    removeItem: (k: string) => localData.delete(k)
-  })
-  vi.stubGlobal('sessionStorage', {
-    getItem: (k: string) => sessionData.get(k) ?? null,
-    setItem: (k: string, v: string) => sessionData.set(k, v),
-    removeItem: (k: string) => sessionData.delete(k)
-  })
   vi.stubGlobal('document', {
     querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
   })
@@ -101,21 +91,10 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
   const loc = new URL(officialBrowserOrigin(targetNodeId))
-  const localData = new Map<string, string>()
-  const sessionData = new Map<string, string>()
+  stubBrowserStorage()
 
   vi.stubGlobal('location', loc)
   vi.stubGlobal('window', { isSecureContext: true, location: loc })
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => localData.get(k) ?? null,
-    setItem: (k: string, v: string) => localData.set(k, v),
-    removeItem: (k: string) => localData.delete(k)
-  })
-  vi.stubGlobal('sessionStorage', {
-    getItem: (k: string) => sessionData.get(k) ?? null,
-    setItem: (k: string, v: string) => sessionData.set(k, v),
-    removeItem: (k: string) => sessionData.delete(k)
-  })
   vi.stubGlobal('document', {
     querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
   })
@@ -348,21 +327,10 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
 
 it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts without overwriting, and requires explicit selection when >=2 hosts exist', () => {
   const loc = new URL('https://shared.example.test/')
-  const localData = new Map<string, string>()
-  const sessionData = new Map<string, string>()
+  const { localData, sessionData } = stubBrowserStorage()
 
   vi.stubGlobal('location', loc)
   vi.stubGlobal('window', { isSecureContext: true, location: loc })
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => localData.get(k) ?? null,
-    setItem: (k: string, v: string) => localData.set(k, v),
-    removeItem: (k: string) => localData.delete(k)
-  })
-  vi.stubGlobal('sessionStorage', {
-    getItem: (k: string) => sessionData.get(k) ?? null,
-    setItem: (k: string, v: string) => sessionData.set(k, v),
-    removeItem: (k: string) => sessionData.delete(k)
-  })
   vi.stubGlobal('document', {
     querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
   })

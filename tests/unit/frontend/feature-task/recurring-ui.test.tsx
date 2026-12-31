@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { taskRecord } from './task-fixture.js'
 import { hasActiveUnloadProtection } from '../../../../frontend/design-system/index.js'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -8,24 +9,8 @@ import { sharedProtocolClient as client } from '../../../../frontend/protocol-cl
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
 import { localDay } from '../../../../frontend/feature-task/internal/task-planning.js'
 
-const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
-  id,
-  title: `Task ${id}`,
-  description: '',
-  acceptance: '',
-  priority: 2,
-  tags: [],
-  parent: null,
-  depends: [],
-  planned: null,
-  due: null,
-  source: '',
-  version: 1,
-  status: 'todo',
-  archived: false,
+const makeTask = (id: string | number, overrides: Partial<TaskRecord> = {}) => taskRecord(id, {
   created: Date.now() - 10_000,
-  author: 'user',
-  history: [],
   ...overrides
 })
 

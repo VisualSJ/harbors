@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { runCli } from '../../cli/entry/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { startHarborDaemon } from '../../server/index.js'
-import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
+import { nativeEsmImport } from '../helpers/native-esm-import.js'
 import {
   RPC_METHOD,
   type AgentEventEnvelope,

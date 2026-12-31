@@ -69,7 +69,7 @@ it('groups open tasks into In Progress, Scheduled, and To Do with collapsible he
     act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
 
   // Three top collapsible sections: In Progress (2), Scheduled (1), To Do (1) — no legacy Recurring fold!
-  expect(el.querySelector('.task-list-switcher')).toBeNull()
+  expect(el.querySelector('.task-list-switcher, .task-bot-digest')).toBeNull()
   expect(el.querySelector('[data-group="in_progress"] .task-tree__group-toggle small')?.textContent).toBe('2')
   expect(el.querySelector('[data-group="upcoming"] .task-tree__group-toggle small')?.textContent).toBe('1')
   expect(el.querySelector('[data-group="todo"] .task-tree__group-toggle small')?.textContent).toBe('1')

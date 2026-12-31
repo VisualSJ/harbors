@@ -3,6 +3,7 @@ import { act, Suspense, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { it, expect, vi, onTestFinished } from 'vitest'
 import { ok, type SessionRecord } from '@harbor/contracts'
+import { getLocale, setLocale } from '../../../../frontend/design-system/index.js'
 import { taskPlugin } from '../../../../frontend/feature-task/index.js'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
 import { createTaskService } from '../../../../core/dist/index.js'
@@ -75,8 +76,6 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
     await import('../../../../frontend/feature-task/internal/TaskCenter.js')
   })
 
-  // Zero category dropdown switcher or top subfilter bar
-  expect(document.querySelector('.task-list-switcher')).toBeNull()
   expect(document.querySelector('.task-subfilters')).toBeNull()
 
   // 1-second create card defaults to Today planned date and selects newly created task on Enter
@@ -203,8 +202,11 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   const db = createTaskService(join(dir, 'tasks.db'))
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const previousLocale = getLocale()
+  setLocale('zh')
   onTestFinished(() => {
     act(() => root.unmount())
+    setLocale(previousLocale)
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     db.close()
@@ -275,8 +277,9 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
     status: 'in_progress'
   })
 
+  expect(document.querySelector('.task-inline-card--expanded section[aria-label="关联会话"]')).not.toBeNull()
   const linkTrigger = document.querySelector<HTMLButtonElement>(
-    '.task-inline-card--expanded :is(button, v-button)[aria-label="关联会话"], .task-inline-card--expanded :is(button, v-button)[aria-label="Link session"]'
+    '.task-inline-card--expanded :is(button, v-button)[aria-label="关联会话"]'
   )!
   await act(async () => {
     linkTrigger.click()

@@ -15,7 +15,7 @@ import {
   sanitizePluginAgentEvent
 } from '../../../../agent-adapters/plugin-loader/index.js'
 import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
-import { nativeEsmImport } from './native-esm-import.js'
+import { nativeEsmImport } from '../../../helpers/native-esm-import.js'
 
 const tempDirs: string[] = []
 

@@ -19,7 +19,7 @@ import {
 } from '../../contracts/index.js'
 import { createHubServer } from '../../hub/index.js'
 import { startHarborDaemon } from '../../server/index.js'
-import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
+import { nativeEsmImport } from '../helpers/native-esm-import.js'
 import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 // Real sockets, RTT measurements and routing policy. Sample often enough to

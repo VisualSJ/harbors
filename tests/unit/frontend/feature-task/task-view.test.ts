@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import type { TaskRecord } from '@harbor/contracts'
+import { taskRecord as makeTask } from './task-fixture.js'
 import {
   checklistCounts,
   duplicateTaskFields,
@@ -14,27 +14,6 @@ import {
   taskMarkdown,
   taskView
 } from '../../../../frontend/feature-task/internal/task-view.js'
-
-const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
-  id,
-  version: 1,
-  status: 'todo',
-  title: `Task ${id}`,
-  description: '',
-  acceptance: '',
-  priority: 2,
-  tags: [],
-  parent: null,
-  depends: [],
-  planned: null,
-  due: null,
-  source: '',
-  archived: false,
-  created: 1700000000000,
-  author: 'user',
-  history: [],
-  ...overrides
-})
 
 it('previews layout and alt text without rewriting example markup inside a fence', () => {
   const example = '<img src="/image" alt="Logo" />'
@@ -76,8 +55,9 @@ it('retains unscheduled todo tasks with preset dependencies or assignee bot in i
     makeTask('7', { title: 'Linked session', sessionIds: ['sess-1'] }),
     makeTask('8', { title: 'Started', status: 'in_progress' })
   ]
-  const { views } = taskView(rows, '', 'inbox', '2026-12-19')
+  const { views, visible } = taskView(rows, '', 'inbox', '2026-12-19')
   expect(views.inbox.map((t) => t.id)).toEqual(['1', '2', '3'])
+  expect(visible.map((t) => t.id)).toEqual(['3', '2', '1'])
 })
 
 it('omits legacy permissions from copies and schedule changes', () => {
@@ -167,4 +147,9 @@ it('formats session:<id> history authors from live sessions, snapshots, bot fall
   expect(
     formatTaskHistoryAuthor('session:sess_unknown', task, { sessionsById, locale: 'en' })
   ).toEqual({ label: 'Session', isSession: true, sessionId: 'sess_unknown' })
+})
+
+it('counts uppercase checks across CRLF lines without counting empty boxes', () => {
+  expect(checklistCounts('• [X] shipped\r\n\r\n- [x]   \r\n[ ] pending')).toEqual({ done: 1, total: 2 })
+  expect(checklistCounts('[X]   \n- [ ]')).toBeUndefined()
 })

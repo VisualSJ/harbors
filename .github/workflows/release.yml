@@ -53,8 +53,8 @@ jobs:
       - name: Run full check gate
         run: pnpm check
 
-      - name: Check main flow coverage and runtime
-        run: pnpm test:main
+      - name: Check product journeys before release
+        run: CHROME_PATH="$(command -v google-chrome)" pnpm test:product
 
   release:
     name: Build, Sign & Draft Release

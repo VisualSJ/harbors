@@ -5,41 +5,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { createCodexAdapter, createCodexParserState, parseCodexJsonLine } from '../../../../agent-adapters/codex-adapter/index.js'
 
 describe('codex-adapter spawn preflight', () => {
-  it('returns UNAVAILABLE immediately when the executable does not exist', async () => {
-    const adapter = createCodexAdapter()
-    const spawnRes = await adapter.spawnStructured({
-      sessionId: 'sess-codex-missing',
-      workspaceId: 'ws-1',
-      cwd: process.cwd(),
-      commandOverride: 'harbors-nonexistent-codex-bin-xyz'
-    })
-
-    expect(spawnRes.ok).toBe(false)
-    if (!spawnRes.ok) {
-      expect(spawnRes.error.code).toBe('UNAVAILABLE')
-      expect(spawnRes.error.message).toContain('harbors-nonexistent-codex-bin-xyz')
-      expect(spawnRes.error.message).toContain('not found on PATH')
-    }
-  })
-
-  it('fails fast with UNAVAILABLE and stderr when child exits immediately with code 2', async () => {
-    const adapter = createCodexAdapter()
-    const spawnRes = await adapter.spawnStructured({
-      sessionId: 'sess-codex-crash',
-      workspaceId: 'ws-1',
-      cwd: process.cwd(),
-      commandOverride: process.execPath,
-      argsOverride: ['-e', 'console.error("codex bad flag"); process.exit(2)']
-    })
-
-    expect(spawnRes.ok).toBe(false)
-    if (!spawnRes.ok) {
-      expect(spawnRes.error.code).toBe('UNAVAILABLE')
-      expect(spawnRes.error.message).toContain('codex bad flag')
-      expect(spawnRes.error.message).toContain('code 2')
-    }
-  })
-
   it('emits agent.session_bound on thread.started', () => {
     const state = createCodexParserState()
     const events = parseCodexJsonLine({ type: 'thread.started', thread_id: 'codex-thread-99' }, state)

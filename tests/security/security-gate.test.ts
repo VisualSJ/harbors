@@ -267,10 +267,10 @@ describe('SEC-12 security test gate evaluator', () => {
     ).toBe('tests/security/policy-completeness.test.ts')
     expect(
       normalizeSecurityTestPath(
-        'c:\\workspace\\harbors\\tests\\unit\\server\\auth\\auth.test.ts',
+        'c:\\workspace\\harbors\\tests\\module\\server\\auth\\auth.test.ts',
         'C:\\workspace\\harbors'
       )
-    ).toBe('tests/unit/server/auth/auth.test.ts')
+    ).toBe('tests/module/server/auth/auth.test.ts')
     expect(
       normalizeSecurityTestPath(
         'C:/other/checkout/tests/e2e/bot-delegation.test.ts',

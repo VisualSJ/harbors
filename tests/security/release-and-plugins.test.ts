@@ -18,7 +18,7 @@ import { runAgentCommand } from '../../cli/cmd-agent/index.js'
 import { generateReleaseManifest, sriSha384 } from '../../scripts/generate-release-manifest.mjs'
 import { packOnlineAgents } from '../../scripts/pack-online-agents.mjs'
 import { verifyReleaseIntegrity } from '../../scripts/verify-release-integrity.mjs'
-import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
+import { nativeEsmImport } from '../helpers/native-esm-import.js'
 
 const tempDirs: string[] = []
 

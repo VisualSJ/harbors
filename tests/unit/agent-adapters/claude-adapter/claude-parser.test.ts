@@ -330,22 +330,6 @@ describe('claude-adapter structured session lifecycle', () => {
     ).toBe(true)
   })
 
-  it('returns UNAVAILABLE immediately when the executable does not exist', async () => {
-    const adapter = createClaudeAdapter()
-    const spawnRes = await adapter.spawnStructured({
-      sessionId: 'sess-claude-missing',
-      workspaceId: 'ws-1',
-      cwd: process.cwd(),
-      commandOverride: 'harbors-nonexistent-claude-bin-xyz'
-    })
-
-    expect(spawnRes.ok).toBe(false)
-    if (!spawnRes.ok) {
-      expect(spawnRes.error.code).toBe('UNAVAILABLE')
-      expect(spawnRes.error.message).toContain('harbors-nonexistent-claude-bin-xyz')
-    }
-  })
-
   it('reports stderr and UNAVAILABLE when the child exits before startup settles', async () => {
     // Keep real spawn, stderr and close events. A busy runner may need longer than the settle window to start Node.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

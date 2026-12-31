@@ -36,7 +36,7 @@ import {
   WORKSPACE_PACKAGES
 } from '../../../../scripts/bump-version.mjs'
 import { packOnlineAgents } from '../../../../scripts/pack-online-agents.mjs'
-import { nativeEsmImport } from './native-esm-import.js'
+import { nativeEsmImport } from '../../../helpers/native-esm-import.js'
 
 const tempDirs: string[] = []
 

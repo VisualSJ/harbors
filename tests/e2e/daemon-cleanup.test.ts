@@ -3,7 +3,7 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { withTestHosts } from './daemon-harness.js'
+import { withTestHosts } from '../harnesses/daemon-harness.js'
 
 it('releases the first daemon and temporary home when the second host cannot start', async () => {
   let directory = ''

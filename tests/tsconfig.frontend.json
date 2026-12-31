@@ -9,6 +9,8 @@
   "include": [
     "../frontend/vite-env.d.ts",
     "../frontend/vite.config.ts",
+    "./module/frontend/**/*.ts",
+    "./module/frontend/**/*.tsx",
     "./unit/frontend/**/*.ts",
     "./unit/frontend/**/*.tsx"
   ],

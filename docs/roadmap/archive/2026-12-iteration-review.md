@@ -13,7 +13,7 @@
 | 位置 | 发现及处理 | 回归证据 |
 | --- | --- | --- |
 | 架构巡检 | 包入口指向被排除的构建目录，原检查遗漏了当时全部 98 条工作区包引用。改按源码解析，拒绝未解析引用并跳过生成的声明。 | 分别临时引入前端引用 Core、业务视图引用协议客户端、导入缺失文件，三个错误均被检出。移除样例后共检查 243 个模块、626 条依赖，含 102 条工作区包引用。 |
-| 会话和存储 | 列表逐行读全部 Bot 和 PTY，三份假存储使业务代码保留全量读取和非事务写入分支。列表按批读取，单会话按索引核对，测试用内存 SQLite。 | [会话测试](../../../tests/unit/core/session/session-service.test.ts) 检查每次列表快照的读取次数、旧库及归档恢复。[监督器测试](../../../tests/unit/core/agent-supervisor/supervisor.test.ts) 覆盖追加失败、已送达审批、重复完成事件和销毁时取消等待。 |
+| 会话和存储 | 列表逐行读全部 Bot 和 PTY，三份假存储使业务代码保留全量读取和非事务写入分支。列表按批读取，单会话按索引核对，测试用内存 SQLite。 | [会话测试](../../../tests/module/core/session/session-service.test.ts) 检查每次列表快照的读取次数、旧库及归档恢复。[监督器测试](../../../tests/unit/core/agent-supervisor/supervisor.test.ts) 覆盖追加失败、已送达审批、重复完成事件和销毁时取消等待。 |
 | 传输和协议 | Unix、WebSocket 的鉴权后分派存在两份实现。连接替换可能留下未完成的等待或重复握手。分片解码频繁复制已有数据。 | [路由](../../../tests/unit/server/transport-common/routing.test.ts)、[客户端](../../../tests/unit/frontend/protocol-client/rpc.test.ts) 和[解码器](../../../tests/unit/contracts/wire/frame-codec.test.ts) 分别覆盖异常隔离、失效连接、分片及复位。两种传输继续独立鉴权。 |
 | 工作台和终端 | 旧全局选中状态与面板焦点并存，终端快照留在 Store 和已完成的 Promise 中。旧监听器可收到新主机同名会话的数据。 | [终端测试](../../../tests/unit/frontend/state-terminals/store.test.ts) 验证跨主机清理、旧快照不回退、单个监听器异常隔离。[宿主测试](../../../tests/unit/frontend/workbench/host.test.ts) 验证同一会话保留不同视图且只有一个 PTY 写入视图。 |
 | 历史和审批 | 首次连接逐条复制全量记录，归档后被列表拒绝的消息仍可能改变历史订阅，补缺失败时可能继续展示可操作的过期待办。 | [同步测试](../../../tests/unit/frontend/app-shell/session-sync.test.ts) 检查归档后仍只读、显式恢复才重新订阅、离线删除后迟到恢复无效。[历史测试](../../../tests/unit/frontend/state-agents/history.test.ts) 验证补缺失败暂停审批，重试或重连后再核对。 |

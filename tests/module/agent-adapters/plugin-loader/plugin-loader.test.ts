@@ -9,7 +9,7 @@ import {
   loadAgentPluginsFromDirectory,
   probeExecutableOnPath
 } from '../../../../agent-adapters/plugin-loader/index.js'
-import { nativeEsmImport } from './native-esm-import.js'
+import { nativeEsmImport } from '../../../helpers/native-esm-import.js'
 
 const tempDirs: string[] = []
 

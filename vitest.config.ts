@@ -13,7 +13,7 @@ export const shared = {
 
 // The real Python PTY has a three-second startup deadline. Start it before
 // the daemon and multi-host suites compete for process launch resources.
-const pty = 'tests/unit/pty/session-runtime/session-runtime.test.ts'
+const pty = 'tests/module/pty/session-runtime/session-runtime.test.ts'
 
 // Keep colocated tests discoverable. Route process, service and storage suites
 // before assigning the remaining files by environment.
@@ -23,7 +23,7 @@ const integration = [
   'tests/unit/core/{storage,agent-supervisor,workspace}/**/*.test.ts',
   'tests/unit/frontend/workbench/session-reconnect.test.tsx'
 ]
-const component = 'tests/unit/frontend/**/*.test.tsx'
+const component = 'tests/{unit,module}/frontend/**/*.test.tsx'
 
 export default defineConfig({
   ...shared,
@@ -51,7 +51,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'integration', sequence: { groupOrder: 1 },
-          include: integration, exclude: [pty]
+          include: [...integration, 'tests/module/**/*.test.{ts,tsx}'], exclude: [pty, 'tests/module/frontend/**/*.test.tsx']
         }
       },
       {

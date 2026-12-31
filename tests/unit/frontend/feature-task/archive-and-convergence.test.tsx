@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { taskRecord } from './task-fixture.js'
 import { act, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -19,28 +20,12 @@ import {
 import { localDay, taskRelations } from '../../../../frontend/feature-task/internal/task-planning.js'
 import { dependenciesOf } from '../../../../frontend/feature-task/internal/task-view.js'
 
-function makeTask(id: string, overrides: Partial<TaskRecord> = {}): TaskRecord {
-  return {
-    id,
-    version: 1,
-    status: 'todo',
-    title: `Task ${id}`,
-    description: '',
-    acceptance: '',
-    priority: 2,
-    tags: [],
-    parent: null,
-    depends: [],
-    planned: localDay(),
-    due: null,
-    source: '',
-    archived: false,
-    created: 1_000,
-    author: 'user',
-    history: [{ time: 1_000, action: 'create', note: '', author: 'user' }],
-    ...overrides
-  }
-}
+const makeTask = (id: string | number, overrides: Partial<TaskRecord> = {}) => taskRecord(id, {
+  planned: localDay(),
+  created: 1_000,
+  history: [{ time: 1_000, action: 'create', note: '', author: 'user' }],
+  ...overrides
+})
 
 function extractSvgInner(node: ReactElement): string {
   const html = renderToStaticMarkup(node)

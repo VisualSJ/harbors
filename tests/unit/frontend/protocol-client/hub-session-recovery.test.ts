@@ -1,3 +1,5 @@
+import { stubBrowserStorage } from './browser-storage.js'
+import { pairingSocket } from '../../../fixtures/pairing-socket.js'
 import { connectionService } from '../../../../frontend/state-connection/index.js'
 import { authenticate } from '../../../../frontend/protocol-client/internal/boot-channel.js'
 import { IDBFactory } from 'fake-indexeddb'
@@ -39,21 +41,10 @@ it.each([
   const hostKey = generateEd25519KeyPair()
   const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
   const loc = new URL(shared ? 'https://shared.invalid/' : officialBrowserOrigin(targetNodeId))
-  const localData = new Map<string, string>()
-  const sessionData = new Map<string, string>()
+  const { sessionData } = stubBrowserStorage()
 
   vi.stubGlobal('location', loc)
   vi.stubGlobal('window', { isSecureContext: true, location: loc, addEventListener: add, removeEventListener: remove })
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => localData.get(k) ?? null,
-    setItem: (k: string, v: string) => localData.set(k, v),
-    removeItem: (k: string) => localData.delete(k)
-  })
-  vi.stubGlobal('sessionStorage', {
-    getItem: (k: string) => sessionData.get(k) ?? null,
-    setItem: (k: string, v: string) => sessionData.set(k, v),
-    removeItem: (k: string) => sessionData.delete(k)
-  })
   vi.stubGlobal('document', {
     addEventListener: add, removeEventListener: remove,
     querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
@@ -484,8 +475,7 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
     oneTimeSecret: randomHex(32)
   })
   const loc = new URL(pairHref)
-  const localData = new Map<string, string>()
-  const sessionData = new Map<string, string>()
+  const { sessionData } = stubBrowserStorage()
 
   vi.stubGlobal('location', loc)
   vi.stubGlobal('window', {
@@ -497,16 +487,6 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
         loc.pathname = next
       }
     }
-  })
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => localData.get(k) ?? null,
-    setItem: (k: string, v: string) => localData.set(k, v),
-    removeItem: (k: string) => localData.delete(k)
-  })
-  vi.stubGlobal('sessionStorage', {
-    getItem: (k: string) => sessionData.get(k) ?? null,
-    setItem: (k: string, v: string) => sessionData.set(k, v),
-    removeItem: (k: string) => sessionData.delete(k)
   })
   vi.stubGlobal('document', {
     querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
@@ -559,121 +539,9 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
   expect(resolveHubEndpointConfig().mode).toBe('pair')
 
   // 2. Host returning e2ee.state = 'denied' also preserves pair ticket until explicit cancelActiveHubPairing()
-  class DeniedHostHubWs {
-    static OPEN = 1
-    readyState = 1
-    onmessage: ((ev: { data: string }) => void) | null = null
-    onerror: (() => void) | null = null
-    onclose: ((ev: { code: number; reason: string }) => void) | null = null
-    clientId = ''
-
-    constructor() {
-      queueMicrotask(() => {
-        this.onmessage?.({
-          data: JSON.stringify({
-            type: 'hub.challenge',
-            nonce: randomHex(16),
-            serverTimeMs: Date.now(),
-            compatTag: COMPAT_PROTOCOL_TAG,
-            protocolVersion: COMPAT_PROTOCOL_VERSION,
-            capabilities: [...HUB_CAPABILITIES]
-          })
-        })
-      })
-    }
-
-    send(raw: string) {
-      const msg = JSON.parse(raw) as Record<string, unknown>
-      if (msg.type === 'hub.auth_client') {
-        this.clientId = String(msg.clientId)
-        queueMicrotask(() => {
-          this.onmessage?.({
-            data: JSON.stringify({
-              type: 'hub.welcome',
-              compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
-              effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
-              connectionId: 'hc_deny',
-              actorId: this.clientId,
-              role: 'client',
-              serverTimeMs: Date.now()
-            })
-          })
-        })
-        return
-      }
-      if (msg.type !== 'hub.relay') return
-      const payload = msg.payload as Record<string, unknown>
-      const channelId = String(msg.channelId)
-      if (payload.kind === 'e2ee.init') {
-        const respEph = generateX25519KeyPair()
-        const respNonce = randomHex(32)
-        const initiatorPublicKey = String(payload.initiatorPublicKey)
-        const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
-        const canonicalHubKey = 'wss://relay.itharbors.com/ws'
-        const transcriptHash = computeE2eeTranscriptHash({
-          version: 2,
-          initiatorId,
-          initiatorPublicKey,
-          initiatorEphPublicKey: String(payload.ephPublicKey),
-          initiatorNonce: String(payload.nonce),
-          responderNodeId: targetNodeId,
-          responderPublicKey: hostKey.publicKey,
-          responderEphPublicKey: respEph.publicKey,
-          responderNonce: respNonce,
-          initiatorKind: 'device',
-          channelId,
-          inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
-          canonicalHubKey,
-          compatTag: COMPAT_PROTOCOL_TAG,
-          wireVersion: COMPAT_PROTOCOL_VERSION,
-          effectiveCapabilities: [...CLIENT_CAPABILITIES]
-        })
-        const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
-        queueMicrotask(() => {
-          this.onmessage?.({
-            data: JSON.stringify({
-              type: 'hub.relay',
-              fromId: targetNodeId,
-              toId: initiatorId,
-              channelId,
-              payload: {
-                kind: 'e2ee.resp',
-                responderNodeId: targetNodeId,
-                responderPublicKey: hostKey.publicKey,
-                ephPublicKey: respEph.publicKey,
-                nonce: respNonce,
-                signature,
-                transcriptVersion: 2,
-                canonicalHubKey,
-                compatTag: COMPAT_PROTOCOL_TAG,
-                protocolVersion: COMPAT_PROTOCOL_VERSION,
-                wireVersion: COMPAT_PROTOCOL_VERSION,
-                capabilities: [...CLIENT_CAPABILITIES]
-              }
-            })
-          })
-        })
-      } else if (payload.kind === 'e2ee.auth') {
-        queueMicrotask(() => {
-          this.onmessage?.({
-            data: JSON.stringify({
-              type: 'hub.relay',
-              fromId: targetNodeId,
-              toId: this.clientId,
-              channelId,
-              payload: { kind: 'e2ee.state', state: 'denied', reason: 'Host denied' }
-            })
-          })
-        })
-      }
-    }
-
-    close() {
-      this.readyState = 3
-    }
-  }
-
-  vi.stubGlobal('WebSocket', DeniedHostHubWs)
+  vi.stubGlobal('WebSocket', pairingSocket({
+    hostKey, canonicalHubKey: 'wss://relay.itharbors.com/ws', state: 'denied', reason: 'Host denied'
+  }))
   expect(await hubBrowserAccess('request', 'Phone')).toEqual({ state: 'denied', reason: 'Host denied' })
   // sessionStorage['harbor.hub.activePair.v1'] MUST be cleared immediately on denied!
   expect(sessionData.has('harbor.hub.activePair.v1')).toBe(false)
@@ -693,123 +561,10 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
   consumePairFragmentFromLocation()
 
   const authClientFrames: Record<string, unknown>[] = []
-  class PairedAutoAuthWs {
-    static OPEN = 1
-    readyState = 1
-    onmessage: ((ev: { data: string }) => void) | null = null
-    onerror: (() => void) | null = null
-    onclose: ((ev: { code: number; reason: string }) => void) | null = null
-    clientId = ''
-
-    constructor() {
-      queueMicrotask(() => {
-        this.onmessage?.({
-          data: JSON.stringify({
-            type: 'hub.challenge',
-            nonce: randomHex(16),
-            serverTimeMs: Date.now(),
-            compatTag: COMPAT_PROTOCOL_TAG,
-            protocolVersion: COMPAT_PROTOCOL_VERSION,
-            capabilities: [...HUB_CAPABILITIES]
-          })
-        })
-      })
-    }
-
-    send(raw: string) {
-      const msg = JSON.parse(raw) as Record<string, unknown>
-      if (msg.type === 'hub.auth_client') {
-        authClientFrames.push(msg)
-        this.clientId = String(msg.clientId)
-        queueMicrotask(() => {
-          this.onmessage?.({
-            data: JSON.stringify({
-              type: 'hub.welcome',
-              compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
-              effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
-              connectionId: 'hc_paired',
-              actorId: this.clientId,
-              role: 'client',
-              serverTimeMs: Date.now()
-            })
-          })
-        })
-        return
-      }
-      if (msg.type !== 'hub.relay') return
-      const payload = msg.payload as Record<string, unknown>
-      const channelId = String(msg.channelId)
-      if (payload.kind === 'e2ee.init') {
-        const respEph = generateX25519KeyPair()
-        const respNonce = randomHex(32)
-        const initiatorPublicKey = String(payload.initiatorPublicKey)
-        const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
-        const canonicalHubKey = 'wss://relay.itharbors.com/ws'
-        const transcriptHash = computeE2eeTranscriptHash({
-          version: 2,
-          initiatorId,
-          initiatorPublicKey,
-          initiatorEphPublicKey: String(payload.ephPublicKey),
-          initiatorNonce: String(payload.nonce),
-          responderNodeId: targetNodeId,
-          responderPublicKey: hostKey.publicKey,
-          responderEphPublicKey: respEph.publicKey,
-          responderNonce: respNonce,
-          initiatorKind: 'device',
-          channelId,
-          inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
-          canonicalHubKey,
-          compatTag: COMPAT_PROTOCOL_TAG,
-          wireVersion: COMPAT_PROTOCOL_VERSION,
-          effectiveCapabilities: [...CLIENT_CAPABILITIES]
-        })
-        const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
-        queueMicrotask(() => {
-          this.onmessage?.({
-            data: JSON.stringify({
-              type: 'hub.relay',
-              fromId: targetNodeId,
-              toId: initiatorId,
-              channelId,
-              payload: {
-                kind: 'e2ee.resp',
-                responderNodeId: targetNodeId,
-                responderName: 'Studio Mac',
-                responderPublicKey: hostKey.publicKey,
-                ephPublicKey: respEph.publicKey,
-                nonce: respNonce,
-                signature,
-                transcriptVersion: 2,
-                canonicalHubKey,
-                compatTag: COMPAT_PROTOCOL_TAG,
-                protocolVersion: COMPAT_PROTOCOL_VERSION,
-                wireVersion: COMPAT_PROTOCOL_VERSION,
-                capabilities: [...CLIENT_CAPABILITIES]
-              }
-            })
-          })
-        })
-      } else if (payload.kind === 'e2ee.auth') {
-        queueMicrotask(() => {
-          this.onmessage?.({
-            data: JSON.stringify({
-              type: 'hub.relay',
-              fromId: targetNodeId,
-              toId: this.clientId,
-              channelId,
-              payload: { kind: 'e2ee.state', state: 'authorized' }
-            })
-          })
-        })
-      }
-    }
-
-    close() {
-      this.readyState = 3
-    }
-  }
-
-  vi.stubGlobal('WebSocket', PairedAutoAuthWs)
+  vi.stubGlobal('WebSocket', pairingSocket({
+    hostKey, canonicalHubKey: 'wss://relay.itharbors.com/ws', state: 'authorized', authFrames: authClientFrames
+  }))
   expect(await hubBrowserAccess('status')).toEqual({ state: 'authorized' })
+  expect(authClientFrames.length).toBeGreaterThan(0)
   expect(authClientFrames[0]?.inviteId).toBeUndefined()
 })

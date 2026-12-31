@@ -19,7 +19,7 @@ import {
 import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
 import { BUILTIN_ADAPTER_DIRS, packOnlineAgents } from '../../../../scripts/pack-online-agents.mjs'
 import { selectPublished, mergePublished } from '../../../../scripts/sync-plugin-registry.mjs'
-import { nativeEsmImport } from './native-esm-import.js'
+import { nativeEsmImport } from '../../../helpers/native-esm-import.js'
 
 const tempDirs: string[] = []
 

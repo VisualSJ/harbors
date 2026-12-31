@@ -136,11 +136,11 @@ interface ExecutionProvider {
 
 | 行为 | 基线证据与新增断言 |
 | --- | --- |
-| 暂停和只读 | [RPC 用例](../../../tests/unit/server/rpc-dispatcher/dispatcher.test.ts) 扩展讨论中审批。子会话不能发送或放行，可以拒绝。原讨论的待批请求仍能由前端放行 |
+| 暂停和只读 | [RPC 用例](../../../tests/module/server/rpc-dispatcher/dispatcher.test.ts) 扩展讨论中审批。子会话不能发送或放行，可以拒绝。原讨论的待批请求仍能由前端放行 |
 | 回报交接 | 新增集成测试（原 `tests/unit/server/bootstrap/task-worker-boundary.test.ts`）使用临时 SQLite、真实任务与 Worker 服务和通知队列，替代会话查询和发送。等待用户决定时完成，重开后仍有一条待回报。答复后仍只读，回报仅送原父会话一次，再次重开无重复。只驱动通知时钟 |
 | 调度与派发 | Task（原 `tests/unit/core/linked-work/service.test.ts`）覆盖繁忙时保存决定、等齐回报、确认中断只续一次、证据不足不重放和热交接。[派发](../../../tests/unit/core/worker/dispatch.test.ts) 与[恢复](../../../tests/unit/core/worker/recovery.test.ts) 覆盖请求去重及未确认发送的核对 |
 | 审核与交付 | 同一 Task 套件覆盖自定义阶段审核、返工、按版本验收、父会话收齐结果才允许交付。工作区保护（原 `tests/e2e/task-git.test.ts`）验证 Bot 只读和 Worker 写入范围 |
-| 兼容 | [CLI](../../../tests/unit/cli/entry/task-cli.test.ts) 和 [RPC](../../../tests/unit/server/rpc-dispatcher/dispatcher.test.ts) 沿用旧入口。签名包（原 `tests/unit/server/plugin-runtime/releases.test.ts`）保持签名验证、回滚及既有拒绝策略，包括不兼容的 v1 Task |
+| 兼容 | [CLI](../../../tests/unit/cli/entry/task-cli.test.ts) 和 [RPC](../../../tests/module/server/rpc-dispatcher/dispatcher.test.ts) 沿用旧入口。签名包（原 `tests/unit/server/plugin-runtime/releases.test.ts`）保持签名验证、回滚及既有拒绝策略，包括不兼容的 v1 Task |
 | 静态隔离 | [依赖配置](../../../.dependency-cruiser.cjs) 和[隔离样例](../../../tests/e2e/business-boundaries.test.ts) 检查类型引用、动态导入、聚合入口和前后端反向边，同时保留模块内正常导入 |
 
 **例外清单**。上述模块间没有需要放行的现存直接导入。静态分析不能识别经共享 DTO、函数注入、事件或 SQL 形成的语义依赖。第 2 节列出的存量路径只供过渡，禁止扩张。

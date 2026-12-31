@@ -1,10 +1,26 @@
 # 测试机制与发布 QA 流程规范 (Testing Strategy & QA Workflow)
 
-Harbors 遵循**“高信噪比、低维护成本、拒绝过度测试、严堵真实盲区”**原则。本文基于我们实机踩过的真实问题（如真机 CLI 参数不匹配导致早退、前端静默吞错导致点击发送无反应），建立一套**不膨胀复杂度、但能拦截真实线上 Bug** 的五层精简测试与验收流程。
+## 三层自动化测试
 
----
+按要验证的行为选择入口。单元测试覆盖规则组合，模块测试检查公开契约，产品测试保留少量完整用户旅程。数量通常逐层减少，启动成本和复杂度逐层增加，不设比例配额。编写与评审见[可测试性规范](testability.md)。
 
-设计与评审遵循[自动化测试与模块可测试性规范](testability.md)。本页维护执行门禁。下文五层包含工程检查和实机验收，报告时分别列出各类证据。
+| 层级 | 文件和入口 | 应验证的结果 |
+| --- | --- | --- |
+| L1 单元 | `tests/unit/<层>/<模块>/*.test.ts(x)` · `pnpm test:unit` | 输入边界、转换、状态机。可直接测试内部规则，例如[清单计数](../../../tests/unit/frontend/feature-task/task-view.test.ts) |
+| L2 模块 | `tests/module/<层>/<模块>/*.test.ts(x)` · `pnpm test:module` | 仅从公开导出、组件事件或协议进入，检查响应、读回和失败副作用，例如[任务写入](../../../tests/module/core/task/create.test.ts) |
+| L3 产品 | `tests/product/journeys/<功能>/*.spec.ts` · `pnpm test:product` | 浏览器操作真实构建的工作台，验证页面反馈和持久化，例如[创建、刷新与取消](../../../tests/product/journeys/task/create-and-reload.spec.ts) |
+
+首次运行产品测试先执行 `pnpm build:full` 和 `pnpm exec playwright install chromium`，已有 Chrome 可改用环境变量 `CHROME_PATH` 指定可执行文件。每例通过[浏览器夹具](../../../tests/product/fixtures/harbor.ts)启动独立临时目录、随机回环端口、daemon 和工作台。浏览器使用一次性链接，另用授权 RPC 查列表。读回能证明保存结果，原始创建回包由[RPC 测试](../../../tests/module/server/rpc-dispatcher/task-create.test.ts)负责。失败日志不要写入启动票据、令牌或会话正文。
+
+`pnpm test:product:smoke` 筛选 `@smoke`，CI 在 Node 24 的 Chrome 上单独执行全部产品旅程。浏览器套件独立于本地 `pnpm check`，涉及交互时补跑相应旅程。现有 `tests/e2e/` 保留 CLI、跨进程和多机链路，`tests/security/` 与 `tests/real-cli/` 分别维护专项验证。历史混合用例按实际观察边界拆分，迁移时核对原断言、必跑清单和执行报告。
+
+## 线上 CI 与本地复现
+
+- PR 和 main 推送在 Ubuntu 分别构建 Node 22、24 的产物。同一次运行内按 Node 版本复用构建目录，独立包检查始终从无前端构建产物的工作区启动。
+- 两个版本都运行完整回归。每个版本以排序后的文件清单交错分成两组，分别执行 `pnpm test:regression 1/2` 和 `pnpm test:regression 2/2`。每组核对实际文件、数量、跳过和重试。本地 `pnpm test:regression` 一次跑完两组。两版本也都执行安全、零外发、主流程、乱序与签名验证。
+- Node 24 集中执行文档、类型、架构、兼容、前端异步与资源检查。依赖审计按公告编号、包和版本标记[已有问题](../../../scripts/check-audit.mjs)，新增高危或严重问题、无法解析报告均失败。修复依赖后应移除对应记录。
+- `CI required` 汇总构建、回归、质量、运行时、独立包和浏览器六组作业。任一组失败、取消或意外跳过都不能获得成功结论。PR 的测试变更摘要只供评审。
+- 每天 UTC 18:23（北京时间次日 02:23）或手动触发时勾选 `extended`，另跑直连和三种连续性场景，以及 macOS、Windows 的协议、任务与终端基础测试。真实 Unix PTY 只在支持的平台运行。额外作业单独报告，原厂 CLI 未安装记为跳过。发布工作流在生成发布包前执行本地全量门禁与浏览器产品旅程。
 
 ## 如何维护测试保护
 
@@ -26,11 +42,12 @@ Harbors 遵循**“高信噪比、低维护成本、拒绝过度测试、严堵�
 
 | 命令 | 默认分组与用途 |
 | --- | --- |
-| `pnpm test:unit` | 其余模块规则、状态与解析，优先保持离线和可控输入 |
+| `pnpm test:unit` | 运行 tests/unit 下的用例，包括尚未拆分的历史混合场景 |
+| `pnpm test:module` | 按目录运行模块黑盒用例，按实际依赖分配组件、集成或 PTY 调度组 |
 | `pnpm test:component` | 前端 TSX 交互，模拟 DOM，真实服务场景单列 |
 | `pnpm test:integration` | 服务、适配器、CLI、脚本、存储、工作区、会话编排、真实 PTY 与守护进程重连 |
 | `pnpm test:e2e` | 多主机、跨进程等系统场景 |
-| `pnpm test:regression` | 以上四组，核对文件清单。先跑 PTY，最后跑 E2E，减少进程竞争 |
+| `pnpm test:regression` | unit、component、integration、pty 和 e2e 调度组，包含 tests/module，核对文件清单。先跑 PTY，最后跑 E2E，减少进程竞争 |
 | `pnpm test` | 无筛选时含以上回归及安全项目。统一检查使用 regression 和单独安全门禁，避免重复运行整组安全用例 |
 
 分组按[配置](../../../vitest.config.ts)的路径匹配，属于运行调度。混合文件按较重依赖安排，新增真实进程场景时核对分组。报告以每条断言实际观察到的边界为准。单组定向命令不能替代统一检查。零外发保留独立构建产物扫描和隔离运行，安全全量仍验证该套件。回归门禁拒绝同一文件重复收集。CI 作业摘要列出失败文件及最慢十个文件，跨次比较时按 Node 版本、同名文件和首次执行核对，并行耗时不可相加。
@@ -55,12 +72,12 @@ CI 作业失败与远端仓库的合并保护分别核实。原厂 CLI、真实�
 - [主流程配置](../../../tests/vitest.main.ts) 维护完整源码文件清单和用例入口。覆盖鉴权、LAN 连接、多主机路由、项目目录、终端控制、Agent 事件解析、会话同步与交互、历史索引与恢复、Bot 指令同步、Worker 通知、任务依赖和状态记录。
 - 远程访问的主流程覆盖每主机域名隔离、附件与历史编解码、合批发送前的撤权检查、直连协商与回退、主机和浏览器 WebRTC 适配、临时 mDNS、工作台资源检查、远程管理信息脱敏、可信引导、沙箱通信、审批、草稿和缓存。单测使用受控时钟、网络和文件夹具。跨设备、真实 NAT 和浏览器权限仍需单独验收。
 - Istanbul 对清单内每个文件分别要求行覆盖率和分支覆盖率达到 100%。文件缺失、覆盖率不足、用例失败或运行时间达到 60 秒时命令失败。耗时包含 Vitest 启动、执行、覆盖率统计和清理。报告见 `coverage/coverage-summary.json`。
-- 模块单测和专用夹具放在 `tests/unit/<层>/<模块>/`，保持与源码相同的目录层次。生产代码不引用测试。端到端测试及配套环境、真实 CLI 探测分别放在 `tests/e2e/` 和 `tests/real-cli/`。
+- 单测和模块黑盒用例分别放在 `tests/unit/`、`tests/module/`，保持与源码相同的目录层次。生产代码不引用测试。端到端测试及配套环境、真实 CLI 探测分别放在 `tests/e2e/` 和 `tests/real-cli/`。
 - 全量回归执行 `pnpm check`，覆盖其余 UI、服务编排和真实进程。macOS 上的 TLS 用例需要 PATH 中优先使用 OpenSSL 3。
 
 ### 远程工作台浏览器回归
 
-使用 Node 24 和本机 Chrome，在临时目录安装与 CI 一致的 `playwright-core@1.61.1`。将 `PLAYWRIGHT_CORE` 设为该目录下 `node_modules/playwright-core` 的绝对路径，必要时用 `CHROME_PATH` 指定 Chrome。准备好依赖后在仓库根目录按顺序执行下列命令。
+使用 Node 24 和本机 Chrome，默认使用工作区锁定的 Playwright。必要时用 `CHROME_PATH` 指定 Chrome。准备好依赖后在仓库根目录按顺序执行下列命令。
 
 ```sh
 pnpm release:gateway
@@ -85,15 +102,15 @@ pnpm test:sample
 - 同机重试保持父会话与 `requestId` 不变，换一个 RPC 编号再次请求。既检查返回原派发，也检查模拟 Agent 实际只收到一次对应指令。只检查派发编号会漏掉重复执行。
 - 用例须能单独运行。上述场景使用真实服务与 SQLite，不能据此推断跨机并发或原厂 CLI 的表现。更名或迁移用例时同步更新命令。
 
-## 1. 五层精简测试金字塔
+## 1. 工程检查与实机验收
 
-| 层级 | 命令 | 覆盖目标（必须拦截什么） | 明确不测什么（防复杂度膨胀） |
+| 检查项 | 命令 | 覆盖目标（必须拦截什么） | 明确不测什么（防复杂度膨胀） |
 | :--- | :--- | :--- | :--- |
-| **L1. 编译与类型契约** | `pnpm build && pnpm check:tests` | 八个顶层包的生产代码、离线测试、端到端测试及可选 CLI 测试的严格类型和未使用变量检查 | — |
-| **L2. 架构边界门禁** | `pnpm check:arch` (`depcruise`) | 按源码解析跨包及类型导入，检查未解析引用、八个顶层包的隔离、内部单向依赖和私有目录边界 | — |
-| **L3. 核心不变量 & 失败路径单测** | `pnpm test` (`vitest`) | ① 协议帧编解码与上限拒绝；② 安全边界（路径防误删、Token 常量时间校验、Socket 权限）；③ 适配器**早退崩溃/缺二进制**报错捕获；④ 状态机、Reducer、**失败路径错误暴露**（`sendTurn` 报错不得静默）；⑤ **i18n 双语字典 Key 100% 对齐** | 样式像素细节、无意义 Mock 调用次数断言、脆弱的定时器精度 |
-| **L4. 真实本机 CLI 探测** | `pnpm test:real-cli` | 跳过未安装项。对 agy 执行 ACP v1 初始化，对 Codex 和 Claude 仅执行 `--version` | 版本探测不能证明对话参数或会话恢复可用。禁止调用付费模型 |
-| **L5. 端到端冒烟 & 实机双路径走查** | `tests/e2e/` + 浏览器走查 | 真实拉起 `server` → Unix Socket / WebSocket 鉴权 → 真实 PTY + AgentEvent 流转；UI 改动按影响范围补充专项检查，仍须走失败路径（已退出会话、未安装 CLI、报错横幅）+ 正常路径 + 双语（ZH/EN）+ 双主题（Dark/Warm） | 不把所有单元测试边界搬进笨重 E2E |
+| **编译与类型契约** | `pnpm build && pnpm check:tests` | 八个顶层包的生产代码、离线测试、端到端测试及可选 CLI 测试的严格类型和未使用变量检查 | — |
+| **架构边界门禁** | `pnpm check:arch` (`depcruise`) | 按源码解析跨包及类型导入，检查未解析引用、八个顶层包的隔离、内部单向依赖和私有目录边界 | — |
+| **核心不变量 & 失败路径单测** | `pnpm test` (`vitest`) | ① 协议帧编解码与上限拒绝；② 安全边界（路径防误删、Token 常量时间校验、Socket 权限）；③ 适配器**早退崩溃/缺二进制**报错捕获；④ 状态机、Reducer、**失败路径错误暴露**（`sendTurn` 报错不得静默）；⑤ **i18n 双语字典 Key 100% 对齐** | 样式像素细节、无意义 Mock 调用次数断言、脆弱的定时器精度 |
+| **真实本机 CLI 探测** | `pnpm test:real-cli` | 跳过未安装项。对 agy 执行 ACP v1 初始化，对 Codex 和 Claude 仅执行 `--version` | 版本探测不能证明对话参数或会话恢复可用。禁止调用付费模型 |
+| **端到端冒烟 & 实机双路径走查** | `tests/e2e/` + 浏览器走查 | 真实拉起 `server` → Unix Socket / WebSocket 鉴权 → 真实 PTY + AgentEvent 流转；UI 改动按影响范围补充专项检查，仍须走失败路径（已退出会话、未安装 CLI、报错横幅）+ 正常路径 + 双语（ZH/EN）+ 双主题（Dark/Warm） | 不把所有单元测试边界搬进笨重 E2E |
 
 ---
 

@@ -1,7 +1,7 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { withTestHosts, type BootHost } from './daemon-harness.js'
+import { withTestHosts, type BootHost } from '../harnesses/daemon-harness.js'
 import {
   RPC_METHOD,
   taskReservedSessionId,

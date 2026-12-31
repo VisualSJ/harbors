@@ -8,7 +8,7 @@ import { connectRpcClient } from '../../../../cli/rpc-client/index.js'
 import { RPC_METHOD, type AgentPluginsResult } from '../../../../contracts/index.js'
 import { createRpcDispatcher } from '../../../../server/rpc-dispatcher/index.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../../../server/index.js'
-import { nativeEsmImport } from '../../agent-adapters/plugin-loader/native-esm-import.js'
+import { nativeEsmImport } from '../../../helpers/native-esm-import.js'
 
 const tempDirs: string[] = []
 const daemons: HarborDaemonHandle[] = []

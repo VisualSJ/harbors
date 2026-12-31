@@ -155,7 +155,7 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
 })
 
 describe('rpc-dispatcher TERMINAL_KILL', () => {
-  it('rejects legacy removal before it can end a process or erase history', async () => {
+  async function openTerminal() {
     const storage = createMemoryStorage()
     const eventBus = createEventBus()
     const ptyRuntime = createPtyStub()
@@ -184,6 +184,10 @@ describe('rpc-dispatcher TERMINAL_KILL', () => {
       onShutdown: () => {}
     })
 
+    onTestFinished(() => {
+      dispatcher.dispose()
+      sessionService.dispose()
+    })
     const conn = createConnection('conn-1')
     dispatcher.handler.onConnect(conn)
 
@@ -192,9 +196,13 @@ describe('rpc-dispatcher TERMINAL_KILL', () => {
       cwd: '/tmp/ws'
     })
     expect(created.ok).toBe(true)
-    if (!created.ok) return
+    if (!created.ok) throw Error(created.error.message)
     const { sessionId } = created.value.session
+    return { dispatcher, conn, stopMock, sessionId, sessionService, ptyRuntime }
+  }
 
+  it('rejects legacy removal before it can end a process or erase history', async () => {
+    const { dispatcher, conn, stopMock, sessionId, sessionService, ptyRuntime } = await openTerminal()
     await dispatcher.handler.onRpcRequest(conn, {
       id: 'req-attach',
       method: RPC_METHOD.TERMINAL_ATTACH,
@@ -219,51 +227,10 @@ describe('rpc-dispatcher TERMINAL_KILL', () => {
       })
       expect(denied.error?.code).toBe('CONFLICT')
     }
-
-    dispatcher.dispose()
-    sessionService.dispose()
   })
 
   it('keeps existing killSession behavior when remove is omitted', async () => {
-    const storage = createMemoryStorage()
-    const eventBus = createEventBus()
-    const ptyRuntime = createPtyStub()
-    const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
-
-    const stopMock = vi.fn(async () => ok(undefined))
-    const agentSupervisor = {
-      stop: stopMock
-    } as unknown as IAgentSupervisor
-    const workspaceService = {} as unknown as IWorkspaceService
-
-    const dispatcher = createRpcDispatcher({
-      ptyRuntime,
-      workspaceService,
-      sessionService,
-      agentSupervisor,
-      eventBus,
-      getMetadata: () => ({
-        pid: 1,
-        bootId: 'boot-1',
-        protocolVersion: 1,
-        socketPath: '/tmp/harbor.sock',
-        wsUrl: 'ws://127.0.0.1:1234',
-        startedAtMs: Date.now()
-      }),
-      onShutdown: () => {}
-    })
-
-    const conn = createConnection('conn-1')
-    dispatcher.handler.onConnect(conn)
-
-    const created = await sessionService.createTerminalSession({
-      workspaceId: 'ws_1',
-      cwd: '/tmp/ws'
-    })
-    expect(created.ok).toBe(true)
-    if (!created.ok) return
-    const { sessionId } = created.value.session
-
+    const { dispatcher, conn, stopMock, sessionId, sessionService } = await openTerminal()
     const res = await dispatcher.handler.onRpcRequest(conn, {
       id: 'req-kill',
       method: RPC_METHOD.TERMINAL_KILL,
@@ -276,9 +243,6 @@ describe('rpc-dispatcher TERMINAL_KILL', () => {
       result: { sessionId, killed: true }
     })
     expect(sessionService.getSession(sessionId)?.status).toBe('exited')
-
-    dispatcher.dispose()
-    sessionService.dispose()
   })
 })
 

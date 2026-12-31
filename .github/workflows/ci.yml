@@ -5,77 +5,98 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '23 18 * * *'
   workflow_dispatch:
+    inputs:
+      extended:
+        description: Include platform and continuity scenarios
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Build, Architecture & Test (Node ${{ matrix.node-version }})
+  build:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
-
+        node: [22, 24]
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-environment
         with:
-          version: 11
-
-      - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+          node: ${{ matrix.node }}
+      - run: pnpm build:full
+      - name: Preserve executable bits and symlinks
+        run: tar -cf build.tar {agent-adapters,cli,contracts,core,frontend,hub,pty,server}/dist frontend/dist-types
+      - uses: actions/upload-artifact@v4
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: pnpm
+          name: dist-node-${{ matrix.node }}
+          path: build.tar
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+  regression:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-environment
+        with:
+          node: ${{ matrix.node }}
+          restore: 'true'
+      - run: pnpm test:regression ${{ matrix.shard }}/2
 
-      - name: Check documentation links, indexes and records
-        run: pnpm check:docs
+  quality:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-environment
+        with:
+          restore: 'true'
+      - run: pnpm check:docs
+      - name: Typecheck test suites
+        run: pnpm check:tests
 
-      - name: Check standalone bootstrap, gateway and checksum completeness
-        if: matrix.node-version == 24
-        run: |
-          pnpm release:bootstrap
-          pnpm verify:bootstrap
-          if HARBOR_BOOTSTRAP_SHA256=wrong pnpm verify:bootstrap; then exit 1; fi
-          cp dist-release/SHA256SUMS "$RUNNER_TEMP/verified"
-          : > dist-release/SHA256SUMS
-          if pnpm verify:bootstrap; then exit 1; fi
-          mv "$RUNNER_TEMP/verified" dist-release/SHA256SUMS
-          echo damaged >> dist-release/harbor-bootstrap.tar.gz
-          if pnpm verify:bootstrap; then exit 1; fi
-          if pnpm release:gateway; then exit 1; fi
-          mv dist-release "$RUNNER_TEMP/standalone"
-          pnpm release:gateway
-          test ! -e frontend/dist
-          pnpm release:bootstrap
-          pnpm verify:bootstrap
-          pnpm release:gateway
-          pnpm verify:bootstrap
+      - name: Verify architecture boundaries (depcruise)
+        run: pnpm check:arch
 
-      - name: Build all packages (hub + full)
-        run: pnpm build:full
+      - name: Verify version alignment & protocol compat chain (ADR-0020)
+        run: pnpm check:compat
 
-      - name: Exercise authenticated workbench in isolated Chrome
-        if: matrix.node-version == 24
-        run: |
-          npm install --prefix "$RUNNER_TEMP/driver" --ignore-scripts --no-audit playwright-core@1.61.1
-          export PLAYWRIGHT_CORE="$RUNNER_TEMP/driver/node_modules/playwright-core"
-          export CHROME_PATH="$(command -v google-chrome)"
-          node scripts/check-workbench.mjs
+      - name: Check frontend async state and session navigation
+        run: pnpm check:frontend-async
 
+      - run: pnpm check:resources
+      - run: node scripts/check-audit.mjs
+
+  runtime:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-environment
+        with:
+          node: ${{ matrix.node }}
+          restore: 'true'
       - name: Smoke-test release manifest signing and verification
         run: |
           TMP_REL="$(mktemp -d)"
@@ -96,21 +117,6 @@ jobs:
             --manifest "$TMP_REL/release-manifest.json" \
             --sig "$TMP_REL/release-manifest.json.sig"
 
-      - name: Typecheck test suites
-        run: pnpm check:tests
-
-      - name: Verify architecture boundaries (depcruise)
-        run: pnpm check:arch
-
-      - name: Verify version alignment & protocol compat chain (ADR-0020)
-        run: pnpm check:compat
-
-      - name: Check frontend async state and session navigation
-        run: pnpm check:frontend-async
-
-      - name: Run Vitest suite
-        run: pnpm test:regression
-
       - name: Run zero-egress verification gate (SEC-01)
         run: pnpm test:zero-egress
 
@@ -123,12 +129,112 @@ jobs:
       - name: Check seeded shuffle and isolated Worker cases
         run: pnpm test:sample
 
-      # Pre-existing advisories in zod (<4.6.6), tinypool (<2.1.2), and happy-dom (<=21.0.3)
-      # are tracked in a dedicated follow-up dependency upgrade PR. Remove continue-on-error
-      # once those advisories are cleared so the audit gate becomes strictly blocking.
-      - name: Audit dependencies (high severity and above, advisory)
-        continue-on-error: true
-        run: pnpm audit --audit-level=high
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-environment
+      - name: Check standalone bootstrap, gateway and checksum completeness
+        run: |
+          pnpm release:bootstrap
+          pnpm verify:bootstrap
+          if HARBOR_BOOTSTRAP_SHA256=wrong pnpm verify:bootstrap; then exit 1; fi
+          cp dist-release/SHA256SUMS "$RUNNER_TEMP/verified"
+          : > dist-release/SHA256SUMS
+          if pnpm verify:bootstrap; then exit 1; fi
+          mv "$RUNNER_TEMP/verified" dist-release/SHA256SUMS
+          echo damaged >> dist-release/harbor-bootstrap.tar.gz
+          if pnpm verify:bootstrap; then exit 1; fi
+          if pnpm release:gateway; then exit 1; fi
+          mv dist-release "$RUNNER_TEMP/standalone"
+          pnpm release:gateway
+          test ! -e frontend/dist
+          pnpm release:bootstrap
+          pnpm verify:bootstrap
+          pnpm release:gateway
+          pnpm verify:bootstrap
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone
+          path: dist-release/*.tar.gz
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  browser:
+    needs: [build, packages]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-environment
+        with:
+          restore: 'true'
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone
+          path: dist-release
+      - name: Run authenticated workbench and product journeys
+        run: |
+          export CHROME_PATH="$(command -v google-chrome)"
+          node scripts/check-workbench.mjs
+          pnpm test:product
+
+  required:
+    name: CI required
+    if: always()
+    needs: [build, regression, quality, runtime, packages, browser]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every mandatory job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: echo "$RESULTS" | jq -e 'all(.[]; .result == "success")'
+
+  continuity:
+    if: github.event_name == 'schedule' || inputs.extended
+    needs: [build, packages]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [direct, continuity, continuity-disable, continuity-expiry]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-environment
+        with:
+          restore: 'true'
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone
+          path: dist-release
+      # The hosted VM only has private addresses. Give both local peers a
+      # host-only unicast candidate without changing the production ICE filter.
+      - name: Exercise real DataChannel traffic on an isolated interface
+        run: |
+          sudo ip link add hbtest type dummy
+          trap 'sudo ip link delete hbtest' EXIT
+          sudo ip addr add 192.31.196.254/32 dev hbtest
+          sudo ip link set hbtest up
+          ip route get 192.31.196.254 | grep '^local '
+          CHROME_PATH="$(command -v google-chrome)" node scripts/check-workbench.mjs --${{ matrix.mode }}
+
+  platform:
+    if: github.event_name == 'schedule' || inputs.extended
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-environment
+      - run: pnpm build:full
+      - run: pnpm test tests/unit/pty tests/module/core/task/create.test.ts tests/unit/contracts/wire
+      - if: runner.os == 'macOS'
+        run: pnpm test tests/module/pty
+      - name: Probe installed CLIs (missing tools are reported as skipped)
+        run: pnpm test:real-cli --reporter=verbose
 
   test-review:
     if: github.event_name == 'pull_request'

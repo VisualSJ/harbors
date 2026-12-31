@@ -1,10 +1,10 @@
+import { taskRecord } from './task-fixture.js'
 import { localDay, taskTree } from '../../../../frontend/feature-task/internal/task-planning.js'
 import { it, expect } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
 import {
   canEditTask,
   descendantAttention,
-  lanes,
   resolveLinkedSessions,
   statusLabel,
   summarizeTaskSessions,
@@ -12,25 +12,10 @@ import {
   type TaskLinkedSessionOption
 } from '../../../../frontend/feature-task/internal/task-view.js'
 
-const task = (id: string | number, fields: Partial<TaskRecord> = {}): TaskRecord => ({
-  id: String(id),
-  status: 'todo',
+const task = (id: string | number, overrides: Partial<TaskRecord> = {}) => taskRecord(id, {
   title: 'Draft',
-  description: '',
-  priority: 2,
-  archived: false,
-  tags: [],
-  history: [],
-  parent: null,
-  depends: [],
-  planned: null,
-  author: 'user',
   created: 1,
-  version: 1,
-  due: null,
-  source: '',
-  acceptance: '',
-  ...fields
+  ...overrides
 })
 
 it('orders by creation time across hosts, including lower IDs and priorities', () => {
@@ -64,7 +49,6 @@ it('filters personal kanban states, schedules and archives cleanly across 3 lane
   expect(view('cancelled').visible.map((t) => t.id)).toEqual(['4'])
   expect(view('archive').visible.map((t) => t.id)).toEqual(['5'])
   expect(view('').views.all).toHaveLength(4)
-  expect(Object.values(lanes).flat().sort()).toEqual(['cancelled', 'done', 'in_progress', 'todo'])
 })
 
 it('excludes cancelled children from progress and counts archived completions', () => {
@@ -183,14 +167,7 @@ it('preserves descendants when filtering out a parent and isolates expansion by 
   expect(localDay(new Date(2026, 0, 2, 0, 1))).toBe('2026-01-02')
 })
 
-it('excludes tasks with linked sessions from inbox while retaining preselected bots, and summarizes 1..N sessions into a single hot/cold pill', () => {
-  const rows = [
-    task(1, { title: 'Pure inbox' }),
-    task(2, { title: 'Linked todo', sessionIds: ['s-proj'] }),
-    task(3, { title: 'Bot assigned', assigneeBotId: 'bot-1' })
-  ]
-  expect(taskView(rows, '', 'inbox').visible.map((t) => t.id)).toEqual(['3', '1'])
-
+it('summarizes linked sessions into a single hot or cold pill', () => {
   const sessionsById = new Map<string, TaskLinkedSessionOption>([
     [
       's-idle',

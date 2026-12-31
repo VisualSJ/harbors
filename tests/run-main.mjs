@@ -6,7 +6,7 @@ const start = performance.now()
 const limit = 60_000
 try {
   const required = [
-    'tests/unit/server/auth/auth.test.ts',
+    'tests/module/server/auth/auth.test.ts',
     'tests/unit/frontend/app-shell/session-sync.test.ts',
     'tests/unit/core/worker/recovery.test.ts',
     'tests/unit/core/task/domain.test.ts'

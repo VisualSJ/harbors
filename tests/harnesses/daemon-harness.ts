@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
 import { startHarborDaemon } from '../../server/index.js'
-import { nativeEsmImport } from '../unit/agent-adapters/plugin-loader/native-esm-import.js'
+import { nativeEsmImport } from '../helpers/native-esm-import.js'
 
 async function startHost(harborHome: string, cleanup: Set<() => Promise<void>>) {
   const daemon = await startHarborDaemon({

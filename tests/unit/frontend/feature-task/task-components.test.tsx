@@ -1,3 +1,4 @@
+import { taskRecord } from './task-fixture.js'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -10,23 +11,13 @@ import { TaskTree, sortOpenRootTasks } from '../../../../frontend/feature-task/i
 import { taskRelations } from '../../../../frontend/feature-task/internal/task-planning.js'
 import { descendantAttention, type TaskLinkedSessionOption } from '../../../../frontend/feature-task/internal/task-view.js'
 
-const makeTask = (id: string | number, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
-  id: String(id),
+const makeTask = (id: string | number, overrides: Partial<TaskRecord> = {}) => taskRecord(id, {
   version: 2,
-  status: 'todo',
   title: `Item ${id}`,
   description: 'Organize personal kanban items',
   acceptance: '- [x] All tests pass\n- [ ] Zero hardcoded colors',
   priority: 1,
   tags: ['personal'],
-  parent: null,
-  depends: [],
-  planned: null,
-  due: null,
-  source: '',
-  archived: false,
-  created: 1700000000000,
-  author: 'user',
   history: [{ time: 1700000000000, action: 'create', note: '', author: 'user' }],
   ...overrides
 })
@@ -67,7 +58,6 @@ describe('TaskBoard Things 3 rows & 3-lane personal kanban layout', () => {
     expect(html).not.toContain('task-number')
     expect(html).toMatch(/等待 #1|Waiting for #1/)
     expect(html).toMatch(/子任务 1\/2|Subtasks 1\/2/)
-    expect(html).toContain('1/2')
     expect(html).not.toMatch(/RD Bot|Assign to bot|交给 Bot/)
   })
 })
@@ -99,20 +89,7 @@ describe('Task rows, inline cards and linked sessions', () => {
     expect(boardHtml).toMatch(/标记完成|Mark done/)
   })
 
-  it('renders strictly one hot/cold aggregated pill for multi-session rows, multi-session list in expanded cards without Bot plugin, and zero top Bot digest banner', () => {
-    const taskCenterSource = readFileSync(
-      resolve(process.cwd(), 'frontend/feature-task/internal/TaskCenter.tsx'),
-      'utf8'
-    )
-    const sessionLinksSource = readFileSync(
-      resolve(process.cwd(), 'frontend/feature-task/internal/TaskSessionLinks.tsx'),
-      'utf8'
-    )
-    expect(taskCenterSource).not.toContain('task-bot-digest')
-    expect(taskCenterSource).not.toContain('task-list-switcher')
-    expect(sessionLinksSource).toContain('关联会话')
-    expect(sessionLinksSource).toContain('Linked sessions')
-
+  it('renders strictly one hot/cold aggregated pill for multi-session rows, and a session list in expanded cards without the Bot plugin', () => {
     const sessions: TaskLinkedSessionOption[] = [
       {
         id: 'sess-proj',
@@ -175,9 +152,6 @@ describe('Task rows, inline cards and linked sessions', () => {
     expect(boardHtml).toMatch(/待授权 · 3 个会话|Needs approval · 3 sessions/)
     expect(boardHtml).toMatch(/2 个会话|2 sessions/)
 
-    // Right-hand TaskCenter canvas no longer mounts a duplicate secondary TaskDetail drawer
-    expect(taskCenterSource).not.toContain('task-drawer')
-
     // Plain unassigned tasks expose the "Assign Bot" pill even when Bots exist, and surface inline "+ Dependency"
     const plainUnassigned = makeTask(22, { status: 'todo', assigneeBotId: null, sessionIds: [] })
     const plainHtml = renderToStaticMarkup(
@@ -217,8 +191,8 @@ describe('Task rows, inline cards and linked sessions', () => {
         />
       </>
     )
-    expect(expandedHtml).toContain('task-session-list')
-    expect(expandedHtml).toMatch(/aria-label="(关联会话|Link session)"/)
+    expect(expandedHtml).toMatch(/<section[^>]+aria-label="Linked sessions"/)
+    expect(expandedHtml).toMatch(/aria-label="Link session"/)
     expect(expandedHtml).not.toMatch(/aria-label="(指派 Bot|Assign Bot)"/)
     expect(expandedHtml.indexOf('Steward · Release check')).toBeLessThan(
       expandedHtml.indexOf('harbors-api · Auth refactor')

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createAgentRegistry, loadAgentPluginsIntoRegistry } from '../../../agent-adapters/adapter-registry/index.js'
-import { nativeEsmImport } from './plugin-loader/native-esm-import.js'
+import { nativeEsmImport } from '../../helpers/native-esm-import.js'
 import { parseAntigravityUsageOutput, queryAntigravityQuota } from '../../../agent-adapters/antigravity-adapter/index.js'
 import { createClaudeParserState, parseClaudeStreamMessage } from '../../../agent-adapters/claude-adapter/index.js'
 import {

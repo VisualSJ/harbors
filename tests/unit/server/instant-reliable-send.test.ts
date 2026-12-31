@@ -13,7 +13,7 @@ import {
 import { createHarness } from './reliable-send-fixture.js'
 
 describe('Instant persistent enqueue, serial dormant wakeup, idempotency & process/queue reliability', () => {
-  it('enqueues rapid-fire messages into SQLite in milliseconds during dormant cold-start wakeup and drains them strictly serially in FIFO order without CONFLICT', async () => {
+  it('enqueues rapid-fire messages into SQLite before dormant cold-start finishes and drains them strictly serially in FIFO order without CONFLICT', async () => {
     const h = createHarness({ pauseSpawn: true, manualTurnFinish: true })
     const created = await h.supervisor.createStructuredAgent({
       workspaceId: 'ws-1',
@@ -27,7 +27,6 @@ describe('Instant persistent enqueue, serial dormant wakeup, idempotency & proce
     expect(h.sessionService.getSession(sid)?.status).toBe('dormant')
 
     // Rapidly fire 3 messages with enqueue: true while cold-start spawn is still running
-    const t0 = performance.now()
     const [r1, r2, r3] = await Promise.all([
       h.rpc(RPC_METHOD.AGENT_SEND_TURN, {
         sessionId: sid,
@@ -48,13 +47,13 @@ describe('Instant persistent enqueue, serial dormant wakeup, idempotency & proce
         clientMessageId: 'cm-3'
       })
     ])
-    const elapsedMs = performance.now() - t0
 
     // All 3 RPCs return persistent queue ACKs immediately BEFORE the paused spawn finishes!
     expect(r1.error).toBeUndefined()
     expect(r2.error).toBeUndefined()
     expect(r3.error).toBeUndefined()
-    expect(elapsedMs).toBeLessThan(70)
+    // The spawn gate stays closed until all three ACKs and the persisted queue are observed.
+    await vi.waitFor(() => expect(h.getSpawnCount()).toBe(1))
     expect(h.queues.get(sid).items.map((it) => it.content)).toEqual(['msg-1', 'msg-2', 'msg-3'])
 
     // Wait for cold-start wakeup to complete and deliver ONLY msg-1 first

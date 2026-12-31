@@ -7,16 +7,19 @@
   },
   "include": [
     "./e2e/**/*.ts",
+    "./product/**/*.ts",
     "./real-cli/**/*.ts",
     "./security/**/*.ts",
     "./security/**/*.tsx",
     "../vitest.config.ts",
     "./vitest.main.ts",
+    "./module/**/*.ts",
     "./unit/**/*.ts"
   ],
   "exclude": [
     "**/node_modules",
     "**/dist",
+    "./module/frontend",
     "./unit/frontend"
   ]
 }
