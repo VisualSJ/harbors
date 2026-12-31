@@ -438,7 +438,7 @@ it('preserves session:<id> history authors, logs old -> new rename trails, and g
   expect(withTaskPlugin['AGENTS.md']).toContain('harbor task current --json')
   expect(withTaskPlugin['AGENTS.md']).toContain('harbor task rename')
   expect(withTaskPlugin['AGENTS.md']).toContain('harbor task note')
-  expect(withTaskPlugin['AGENTS.md']).toContain('Never rename a task title proactively')
+  expect(withTaskPlugin['AGENTS.md']).toContain('rename them only on explicit user request')
 
   const tasks = createTaskService(':memory:')
   try {

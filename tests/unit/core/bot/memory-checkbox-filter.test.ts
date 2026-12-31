@@ -45,6 +45,6 @@ describe('instruction-builder checkbox filtering and budget protection', () => {
 
     expect(docs['AGENTS.md']).toContain('unchecked `- [ ]` candidates')
     expect(docs['AGENTS.md']).toContain('treat only checked `- [x]` and plain entries as active rules')
-    expect(docs['CLAUDE.md']).toContain('ignore unchecked `- [ ]` lines')
+    expect(docs['CLAUDE.md']).toContain('Ignore unchecked `- [ ]` candidates')
   })
 })

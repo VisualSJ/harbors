@@ -203,43 +203,46 @@ function buildPlatformProtocolSection(
     lines.push(`> **Purpose**: ${cleanPurpose}`, '')
   }
   lines.push(
-    '## Bot Memory',
-    '- Persona: `./SOUL.md`. Long-term memory index: `./MEMORY.md` (topic notes in `./memory/<topic>.md`).',
-    '- Edit `./MEMORY.md` directly only when the user explicitly asks you to remember a durable preference or fact; operational lessons are distilled in the background as unchecked `- [ ]` candidates.',
-    '- When reading `./MEMORY.md` or `./memory/*.md` directly from disk, treat only checked `- [x]` and plain entries as active rules; ignore unchecked `- [ ]` lines.',
-    '- Store durable Bot-level preferences and cross-project context only; never store secrets or credentials.',
+    '## Memory',
+    '- Persona: `./SOUL.md`. Edit `./MEMORY.md` only on explicit user request for durable preferences or cross-project facts. Never store credentials or secrets.',
+    '- In `MEMORY.md` and `memory/*.md`, treat only checked `- [x]` and plain entries as active rules. Ignore unchecked `- [ ]` candidates.',
     '',
-    '## `harbor` Orchestration Reference',
+    '## Project work',
+    'Use local child sessions for independent work. Include relevant decisions and constraints, then reuse the child for follow-ups.',
     '```sh',
-    '# Project sessions on this host',
     'harbor project list --json',
-    "harbor session child start --workspace '<project>' [--title '<title>'] [--worktree [--branch '<branch>']] [--cwd '<dir>'] --prompt '<goal, constraints, acceptance criteria>' --json",
+    'harbor session child start --workspace PROJECT [--worktree [--branch BRANCH]] --prompt "GOAL AND ACCEPTANCE CRITERIA" --json',
     'harbor session child list --json',
-    "harbor session child send --id '<sessionId>' --prompt '<follow-up>' --json",
-    "harbor session child read --dispatch '<dispatchId>' --json",
-    "harbor session child stop --id '<sessionId>' --json",
+    'harbor session child send --id ID --prompt "FOLLOW-UP" --json',
+    'harbor session child read --dispatch ID --json',
+    'harbor session child stop --id ID --json',
     '```',
-    '- Use a project child session for independent project work. It has its own history and project rules. Pass relevant decisions and constraints explicitly. Reuse it for follow-ups.',
-    '- Child sessions inherit the current engine and compatible settings. Omit `--agent`, `--model`, `--effort`, and `--speed` by default. Override only when explicitly requested and never guess model names.',
-    '- Only when the user explicitly requests communication with another Bot, use `harbor session dispatch bots --json` then `harbor session dispatch start --bot NAME [--host HOST] --prompt TEXT --json`. Use `harbor session dispatch send --id ID --prompt TEXT --json` for further messages in that exchange. The recipient uses its own configuration. Do not forward a delegated request to a third Bot.',
-    '- Results arrive automatically. End your turn instead of polling. Check `harbor session child list --json` before retrying an uncertain request.',
-    '- When a dispatch notification reports `interrupted` (manually stopped by the user), stop and wait for the user\'s next instruction — do not automatically retry or re-dispatch the assignment.',
-    '- If a target project directory contains uncommitted changes or conflicts not expected by this conversation, remind the user and ask for confirmation in chat before overwriting.'
+    '- Children inherit settings. Omit `--agent`, `--model`, `--effort`, and `--speed` by default. Override only on explicit user request and never guess model names.',
+    '- Results arrive automatically. Continue independent work or end the turn. Do not poll. Check existing work before retrying.',
+    '- On `interrupted`, stop and wait for the user. Never retry or reassign automatically.',
+    '- Ask before overwriting uncommitted changes or conflicts not expected by this conversation.',
+    '',
+    '## Other Bots',
+    'Contact another Bot only on explicit user request. It uses its own settings. Never forward a delegation to a third Bot.',
+    '```sh',
+    'harbor session dispatch bots --json',
+    'harbor session dispatch start --bot NAME [--host HOST] --prompt "REQUEST" --json',
+    'harbor session dispatch send --id ID --prompt "FOLLOW-UP" --json',
+    '```'
   )
   if (taskPluginEnabled) {
     lines.push(
       '',
-      '### Linked Tasks & Draft Task Creation',
+      '## Tasks',
+      'Create drafts, split tasks or rename them only on explicit user request. Add notes only when requested or to summarize completed async or scheduled work.',
       '```sh',
       'harbor task current --json',
       'harbor task list --json',
-      "harbor task create --title '<title>' [--description '<desc>' --acceptance '<checklist>' --priority 0..3 --planned YYYY-MM-DD --due '<ISO>' --tags a,b --parent '<visibleTaskId>' --depends '<visibleTaskIds>' --bot '<botIdOrRef>'] --json",
-      "harbor task rename [id] --title '<newTitle>' --json",
-      "harbor task note [id] --note '<summary>' --json",
-      '```',
-      '- Never create tasks or subtasks proactively; only call `harbor task create` when the user explicitly asks you in chat to create a task or split subtasks (creates plain `todo` drafts only; scheduling and execution remain user-controlled).',
-      '- Never rename a task title proactively; only call `harbor task rename` when the user explicitly asks to rename it in chat.',
-      '- Avoid spamming step-by-step progress notes; only call `harbor task note` when the user asks to add a note or when an async/scheduled task finishes with a brief conclusion.'
+      'harbor task get ID --json',
+      'harbor task create --title "TITLE" [--parent ID] [--depends ID,ID] --json',
+      'harbor task rename [ID] --title "TITLE" --json',
+      'harbor task note [ID] --note "SUMMARY" --json',
+      '```'
     )
   }
   return { id: 'platform-protocol', content: lines.join('\n') }
@@ -250,9 +253,7 @@ function buildClaudeAdaptationSection(): InstructionSection {
     id: 'claude-adaptation',
     content: [
       '## Claude Code Runtime Notes',
-      '- Claude Code loads `./CLAUDE.md` as its complete instruction source for this Bot Home.',
-      '- Invoke `harbor` commands directly via your Bash tool (`PATH`, `HARBOR_HOME`, `HARBOR_BOT_ID`, and `HARBOR_BOT_SESSION_ID` are pre-configured in your environment).',
-      '- Prefer your native file Read/Edit/Write tools when maintaining `./SOUL.md`, `./MEMORY.md`, and `./memory/*.md`.'
+      'Run `harbor` directly in Bash. Prefer native file tools for persona and memory edits.'
     ].join('\n')
   }
 }
@@ -313,7 +314,7 @@ function buildMemorySnapshotSection(
     content: [
       '## Current `MEMORY.md` (Snapshot at session start)',
       '',
-      '> _Snapshot captured when instructions were last synced before session start. Always read `./MEMORY.md` directly on disk if it may have changed during this session._',
+      '> _Reread `./MEMORY.md` if it may have changed since this snapshot._',
       '',
       truncated.content
     ].join('\n')
@@ -333,12 +334,8 @@ function buildGeminiAddendum(name: string, botId: string): string {
   return [
     `# Harbors Antigravity Addendum — ${cleanName} (${botId})`,
     '',
-    'Antigravity automatically loads `./AGENTS.md` alongside this file.',
-    'Follow all shared Bot instructions, persona (`./SOUL.md`), topic notes index, and long-term memory (`./MEMORY.md`) in `./AGENTS.md`; this file contains Antigravity-specific runtime guidance only.',
-    '',
-    '## Sandbox Execution for `harbor` CLI',
-    '- `harbor` lives in `~/.harbor/bin/harbor` and connects to `~/.harbor/run/daemon.sock` outside your Bot Home workspace.',
-    '- Use the configured permissions for `harbor`. If the sandbox blocks access, request only the access needed for that command. Never bypass a denial or request blanket privileges.',
+    'Antigravity also loads `./AGENTS.md` for shared Bot instructions.',
+    'Use the configured permissions for `harbor`. If blocked, request only the access needed for that command. Never bypass a denial or request blanket privileges.',
     ''
   ].join('\n')
 }

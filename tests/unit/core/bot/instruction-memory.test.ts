@@ -214,6 +214,13 @@ describe('ADR-0013 layered bot instructions, memory index, and CAS locking', () 
       expect(agents).toContain('harbor session dispatch bots')
       expect(agents).toContain('Omit `--agent`, `--model`, `--effort`, and `--speed` by default')
       expect(agents).toContain('never guess model names')
+      for (const doc of [agents, claude]) {
+        expect(doc).toContain('Continue independent work or end the turn. Do not poll.')
+        expect(doc).toContain('On `interrupted`, stop and wait for the user')
+        expect(doc).toContain('Contact another Bot only on explicit user request')
+        expect(doc).toContain('Never forward a delegation to a third Bot')
+        expect(doc).toContain('Never store credentials or secrets')
+      }
       expect(agents).not.toContain('BypassSandbox')
       expect(isManagedGeneratedFile(agents)).toBe(true)
 

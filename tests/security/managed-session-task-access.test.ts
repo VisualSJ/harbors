@@ -796,8 +796,11 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     expect(enabledAgents).toContain('harbor task create')
     expect(enabledAgents).toContain('harbor task rename')
     expect(enabledAgents).toContain('harbor task note')
-    expect(enabledAgents).toContain('Never create tasks or subtasks proactively')
-    expect(enabledAgents).toContain('Never rename a task title proactively')
+    for (const doc of [enabledAgents, readFileSync(claudePath, 'utf8')]) {
+      expect(doc).toContain('Create drafts, split tasks or rename them only on explicit user request')
+      expect(doc).toContain('Add notes only when requested or to summarize completed async or scheduled work')
+      expect(doc).toContain('harbor task get ID')
+    }
     expect(readFileSync(claudePath, 'utf8')).toContain('harbor task create')
     expect(readFileSync(claudePath, 'utf8')).toContain('harbor task note')
 
