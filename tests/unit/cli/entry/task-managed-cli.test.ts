@@ -194,7 +194,7 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     expect('error' in unbound ? unbound.error?.code : undefined).toBe('NOT_FOUND')
   })
 
-  it('supports controlled draft task creation while rejecting schedules, safety overrides, and leaf workers', async () => {
+  it('supports controlled draft task creation while rejecting schedules and safety overrides in project sessions', async () => {
     expect(isManagedTaskEnv({ HARBOR_MANAGED_AGENT: '1' })).toBe(true)
     expect(isManagedTaskEnv({ HARBOR_SESSION_ID: 'sess_1' })).toBe(true)
     expect(isManagedTaskEnv({})).toBe(false)
@@ -273,16 +273,16 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     }
     expect(call).not.toHaveBeenCalled()
 
-    // Leaf worker env (HARBOR_WORKER_OWNER without HARBOR_BOT_ID) is rejected with UNAUTHORIZED before RPC
     vi.stubEnv('HARBOR_WORKER_OWNER', 'bot_parent')
-    const leafDenied = await runTask({
+    call.mockResolvedValueOnce({ ok: true, value: draft })
+    const childDraft = await runTask({
       subcommand: 'create',
       positionals: [],
-      flags: { title: 'Leaf worker task' }
+      flags: { title: 'Project follow-up' }
     })
-    expect(leafDenied.exitCode).toBe(1)
-    expect('error' in leafDenied ? leafDenied.error?.code : undefined).toBe('UNAUTHORIZED')
-    expect(call).not.toHaveBeenCalled()
+    expect(childDraft.exitCode).toBe(0)
+    expect(call).toHaveBeenCalledTimes(1)
+    call.mockClear()
 
     // 1-hop delegated Bot (has HARBOR_BOT_ID) is allowed to create drafts
     vi.stubEnv('HARBOR_BOT_ID', 'bot_child')

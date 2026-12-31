@@ -30,7 +30,7 @@ Harbors brings your agents, terminals, and machines into a single **local-first 
 | :--- | :--- | :--- |
 | **Native agent experience** | Rigid wrapper workflows or scattered raw terminals | Ordinary project chats use repository instructions. Switch each agent's native permission modes (`Plan` / `Request Review` / `Accept Edits` / `Auto` / `Turbo`) from the composer bar, with `/` & `$` skill completion, `@` file references, and CLI shortcuts. |
 | **Persistent sessions & terminals** | Closing a window or disconnecting interrupts your view | Headless background daemon (`node:sqlite` + `@xterm/headless`) keeps agent sessions and POSIX PTY terminals alive across browser reloads and daemon restarts. |
-| **Reusable Bots & Worker delegation** | Copy-pasting preferences and rules into every new chat | **Persistent Bots** maintain transparent `SOUL.md` / `MEMORY.md` files and can dispatch isolated project **Workers** or delegate 1-hop tasks to another Bot. |
+| **Bots and project sessions** | Copy-pasting preferences and rules into every new chat | **Persistent Bots** maintain transparent `SOUL.md` / `MEMORY.md` files and can start project child sessions or contact another Bot on request. |
 | **Multi-host and mobile access** | Separate machines are hard to manage from a phone | Pair your own devices. Desktop and mobile support equivalent actions through the same access path. The [official isolated workspace](./docs/security/permission-matrix.md) limits host management. |
 | **Optional Kanban extension** | Heavyweight task trackers tightly coupled to chats | Built-in personal Kanban (`todo` / `in_progress` / `done` / `cancelled`) is completely decoupled — optionally assign a Bot to start a clean chat when dependencies finish, or disable the plugin entirely. |
 
@@ -92,13 +92,14 @@ pnpm start
 flowchart LR
     User["Developer (Desktop Web / CLI / Mobile LAN)"] --> Chat["Native Agent Session / Persistent Bot"]
     Chat -->|"Project chats and terminals"| Proj["Project / Git Worktree"]
-    Chat -->|"Local Worker / 1-hop Bot delegation"| Worker["Worker Session / Remote Bot"]
-    Worker --> Proj
-    Worker -->|"Persistent Outbox result"| Chat
+    Chat -->|"Creates"| Child["Project child session"]
+    Chat -.->|"On request"| Peer["Another Bot session"]
+    Child --> Proj
+    Child -->|"Persistent Outbox result"| Chat
     User -. "Optional decoupled plugin" .-> Kanban["Task Kanban (List / Board / Tree)"]
 ```
 
-- **Project context**. Ordinary project chats use repository instructions without Bot memory. Side questions include the selected text and recent conversation context. Bot and Task can be enabled independently. Bot owns Worker delegation. Disabling a plugin preserves its data. Active dispatches or unresolved reports can block shutdown. Re-enable Bot to refresh its catalog and resume report reconciliation.
+- **Project context**. Ordinary project chats use repository instructions without Bot memory. Side questions include the selected text and recent conversation context. Bot and Task can be enabled independently. A Bot session can open child sessions in local projects. Disabling a plugin preserves its data. Active dispatches or unresolved reports can block shutdown. Re-enable Bot to refresh its catalog and resume report reconciliation.
 - **Daemon lifecycle control**:
   - `harbor daemon status` — inspect running daemon & socket health
   - `harbor daemon restart` — hot-restart daemon while preserving active sessions and terminals
@@ -113,7 +114,7 @@ All commands support `--json`, `--home <path>`, `-h` / `--help`, and `-v` / `--v
 | Area | Common Commands |
 | :--- | :--- |
 | **Agent Sessions** | `harbor session start --project <id> --prompt "..." --wait` · `harbor session send --id <id> --prompt "..." --wait` · `harbor session list` · `harbor agent approve <sessionId> <requestId>` |
-| **Worker Delegation** | `harbor worker start --workspace <id> --prompt "..."` · `harbor worker wait --dispatch <id>` · `harbor worker read --dispatch <id>` |
+| **Project child sessions** | `harbor session child start --workspace <id> --prompt "..."` · `harbor session child wait --dispatch <id>` · `harbor session child read --dispatch <id>` |
 | **Projects & Worktrees** | `harbor ws list` · `harbor ws create <name> [--repo <path>] [--base <ref>]` · `harbor ws rm <id> [--destroy]` |
 | **Headless Terminals** | `harbor term new --ws <workspaceId>` · `harbor term ls` · `harbor term send <sessionId> "<cmd>" --enter` · `harbor term kill <sessionId>` |
 | **Task Kanban** | `harbor task create --title "..." [--bot <botId>]` · `harbor task list` · `harbor task start <id>` · `harbor task complete <id>` · `harbor task import <IssueURL>` |

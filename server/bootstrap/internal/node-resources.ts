@@ -353,7 +353,7 @@ export function nodeResources({
       const release = admit?.('agent.sendTurn', { sessionId: delegated.sessionId })
       try {
         const sent = await agentSupervisor.sendTurn(delegated.sessionId, input.prompt, {
-          workerContext: workers?.context(delegated.sessionId)
+          workerContext: workers?.context(delegated.sessionId, true)
         })
         if (!sent.ok) throw Error(sent.error.message)
       } finally {
@@ -386,7 +386,7 @@ export function nodeResources({
     const release = admit?.('agent.sendTurn', { sessionId: input.sessionId })
     try {
       const sent = await agentSupervisor.sendTurn(session.sessionId, input.text, {
-        workerContext: workers?.context(session.sessionId)
+        workerContext: workers?.context(session.sessionId, true)
       })
       if (!sent.ok) throw Error(sent.error.message)
     } finally {

@@ -798,13 +798,18 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       false
     )
 
-    // Leaf Worker MUST NOT mutate parent's boundTask (complete, comment/note, rename, delete, create) or call workspace.create
+    // A child can create its own draft without acquiring write access to the inherited task.
+    const ownDraft = await f.dispatcher.handler.onRpcRequest(connLeaf, {
+      id: 'child-draft', method: RPC_METHOD.TASK_CHANGE,
+      params: { action: 'create', fields: { title: 'Child follow-up' } }
+    })
+    expect(ownDraft.result).toMatchObject({ author: `session:${workerRecord.sessionId}`, status: 'todo' })
     for (const badMutation of [
       { action: 'complete', id: boundTask.id },
       { action: 'comment', id: boundTask.id, note: 'attempt write' },
       { action: 'edit', id: boundTask.id, fields: { title: 'hijack title' } },
       { action: 'delete', id: boundTask.id },
-      { action: 'create', fields: { title: 'leaf task' } }
+      { action: 'create', fields: { title: 'leaf task', safetyMode: 'bypass' } }
     ]) {
       const res = await f.dispatcher.handler.onRpcRequest(connLeaf, {
         id: `leaf-mut-${badMutation.action}`,

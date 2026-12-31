@@ -128,7 +128,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
       }
       const purpose =
         input.purpose?.trim() ||
-        'Coordinate same-host project Workers and Bot delegations.'
+        'Coordinate project sessions on this host. Contact another Bot only when the user asks.'
 
       const botId: BotId = `bot_${randomUUID().slice(0, 8)}`
       const homePath = path.join(botsRootDir, botId)

@@ -291,15 +291,6 @@ export async function runTask(
   }
 
   if (managed && sub === 'create') {
-    if (Boolean(process.env.HARBOR_WORKER_OWNER?.trim()) && !process.env.HARBOR_BOT_ID?.trim()) {
-      return {
-        exitCode: 1,
-        error: createHarborError(
-          'UNAUTHORIZED',
-          '叶子 Worker 会话无权创建任务，请由主会话或工作台创建（Leaf worker sessions cannot create tasks）'
-        )
-      }
-    }
     if (input.positionals.length > 0) {
       return invalid('Use harbor task create --title <title> without positional task ID')
     }

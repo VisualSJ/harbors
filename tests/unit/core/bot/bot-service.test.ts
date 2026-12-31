@@ -384,8 +384,8 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       expect(modeConfigsBySession.get(first.value.sessionId)).toBe('default')
 
       const agentsDoc = await fs.readFile(path.join(botA.homePath, 'AGENTS.md'), 'utf8')
-      expect(agentsDoc).toContain('harbor worker start')
-      expect(agentsDoc).toContain('harbor worker bots')
+      expect(agentsDoc).toContain('harbor session child start')
+      expect(agentsDoc).toContain('harbor session dispatch bots')
       expect(agentsDoc).toContain('Guard layered module boundaries')
 
       // 2. Simulate Bot A editing MEMORY.md directly on disk & verify getMemory syncs instruction files

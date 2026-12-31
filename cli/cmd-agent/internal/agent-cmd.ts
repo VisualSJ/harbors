@@ -162,6 +162,19 @@ export async function runAgentCommand(
   input: AgentCommandInput
 ): Promise<AgentCommandResult> {
   const sub = input.subcommand
+  if (!input.worker && (sub === 'child' || sub === 'dispatch')) {
+    const [operation, ...positionals] = input.positionals
+    const allowed = sub === 'child'
+      ? ['start', 'list', 'get', 'send', 'stop', 'dispatches', 'read', 'wait']
+      : ['bots', 'start', 'send', 'read', 'wait']
+    if (!operation || !allowed.includes(operation) ||
+        (sub === 'child' && (input.flags.all || input.flags.scope === 'bot')) ||
+        (operation === 'start' && (sub === 'dispatch') !== Boolean(stringFlag(input.flags, 'bot', 'target-bot')))) {
+      return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT',
+        'Usage: harbor session child start --workspace NAME --prompt TEXT | session dispatch start --bot BOT --prompt TEXT') }
+    }
+    return runAgentCommand({ ...input, worker: true, relation: sub, subcommand: operation, positionals })
+  }
   const envHome = process.env.HARBOR_HOME?.trim()
   const sameHome = !input.harborHome || !envHome || resolve(input.harborHome) === resolve(envHome)
   const isManagedEnv =
@@ -188,14 +201,14 @@ export async function runAgentCommand(
   if (isLeafManagedEnv && (input.worker || sub === 'start' || sub === 'send')) {
     return {
       exitCode: 1,
-      error: createHarborError('CONFLICT', 'Nested worker control is not allowed')
+      error: createHarborError('CONFLICT', 'Nested session control is not allowed')
     }
   }
   const parent= (sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined) || (input.worker?stringFlag(input.flags,'parent'):undefined)
   if(input.worker && sub!=='start' && sub!=='send'){
     const methods:Record<string,string>={bots:'worker.bots',list:'worker.list',get:'worker.get',stop:'worker.stop',
       dispatches:'worker.dispatches',read:'worker.read',wait:'worker.wait'}
-    if(!sub||!Object.hasOwn(methods,sub))return {exitCode:2,error:createHarborError('INVALID_ARGUMENT','Unknown Worker command')}
+    if(!sub||!Object.hasOwn(methods,sub))return {exitCode:2,error:createHarborError('INVALID_ARGUMENT','Unknown session operation')}
     const scopeFlag = stringFlag(input.flags, 'scope')
     if (scopeFlag !== undefined && scopeFlag !== 'session' && scopeFlag !== 'bot') {
       return {
@@ -244,6 +257,7 @@ export async function runAgentCommand(
       const envBotId = sameHome ? process.env.HARBOR_BOT_ID?.trim() : undefined
       const botId = stringFlag(input.flags, 'bot') ?? (scopeFlag === 'bot' || allFlag ? envBotId : undefined)
       const result=await client.value.call(methods[sub]!,{
+        ...(input.relation ? { relation: input.relation } : {}),
         ...(sub !== 'wait' && sub !== 'read'
           ? { sessionId: stringFlag(input.flags, 'id') ?? (!allFlag ? input.positionals[0] : undefined) }
           : { ...(stringFlag(input.flags, 'id') ? { sessionId: stringFlag(input.flags, 'id') } : {}) }),
@@ -302,7 +316,7 @@ export async function runAgentCommand(
           exitCode: 2,
           error: createHarborError(
             'INVALID_ARGUMENT',
-            'Specify either --workspace (same-host project Worker) or --bot (Bot delegation), not both.'
+            'Specify either --workspace (same-host project child session) or --bot (Bot delegation), not both.'
           )
         }
       }
@@ -327,7 +341,7 @@ export async function runAgentCommand(
           exitCode: 2,
           error: createHarborError(
             'INVALID_ARGUMENT',
-            'Missing --prompt <text>. Usage: harbor worker start --bot <botIdOrName> [--host <hostIdOrName>] --prompt <text>'
+            'Missing --prompt <text>. Usage: harbor session dispatch start --bot <botIdOrName> [--host <hostIdOrName>] --prompt <text>'
           )
         }
       }
@@ -337,7 +351,7 @@ export async function runAgentCommand(
           exitCode: 2,
           error: createHarborError(
             'INVALID_ARGUMENT',
-            'harbor worker start does not accept --safety; permissions use the target default and can be changed in the workbench'
+            'harbor session dispatch start does not accept --safety; permissions use the target default and can be changed in the workbench'
           )
         }
       }
@@ -413,7 +427,7 @@ export async function runAgentCommand(
           exitCode: 2,
           error: createHarborError(
             'INVALID_ARGUMENT',
-            'Cross-host delegation requires --bot <botIdOrName> along with --host <hostIdOrName>; project Workers only run on the current host.'
+            'Cross-host delegation requires --bot <botIdOrName> along with --host <hostIdOrName>; project child sessions only run on the current host.'
           )
         }
       }
@@ -430,7 +444,7 @@ export async function runAgentCommand(
         exitCode: 2,
         error: createHarborError(
           'INVALID_ARGUMENT',
-          '项目 Worker 仅限在当前 Bot 所在主机启动；跨主机协作请使用 --bot <botIdOrName> --host <hostIdOrName>'
+          '项目子会话 仅限在当前 Bot 所在主机启动；跨主机协作请使用 --bot <botIdOrName> --host <hostIdOrName>'
         )
       }
     }
@@ -444,7 +458,7 @@ export async function runAgentCommand(
         exitCode: 2,
         error: createHarborError(
           'INVALID_ARGUMENT',
-          'harbor worker start does not accept --safety; permissions inherit automatically and can be changed in the workbench'
+          'harbor session child start does not accept --safety; permissions inherit automatically and can be changed in the workbench'
         )
       }
     }
@@ -477,7 +491,7 @@ export async function runAgentCommand(
         exitCode: 2,
         error: createHarborError(
           'INVALID_ARGUMENT',
-          '--branch requires --worktree. Usage: harbor worker start --workspace <project> --worktree [--branch <name>] --prompt <text>'
+          '--branch requires --worktree. Usage: harbor session child start --workspace <project> --worktree [--branch <name>] --prompt <text>'
         )
       }
     }
@@ -486,7 +500,7 @@ export async function runAgentCommand(
         exitCode: 2,
         error: createHarborError(
           'INVALID_ARGUMENT',
-          '--worktree is a harbor worker start option; for standalone project worktrees use harbor ws create'
+          '--worktree is a harbor session child start option; for standalone project worktrees use harbor ws create'
         )
       }
     }
@@ -625,6 +639,7 @@ export async function runAgentCommand(
         method,
         {
           sessionId,
+          ...(input.relation ? { relation: input.relation, parentSessionId: parent } : {}),
           requestId:stringFlag(input.flags,'request-id'),
           content,
           ...(process.env.HARBOR_BOT_SESSION_ID ? { fromBotSession: process.env.HARBOR_BOT_SESSION_ID } : {}),

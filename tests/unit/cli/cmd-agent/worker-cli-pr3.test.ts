@@ -213,6 +213,13 @@ process.stdin.on('end', () => {
       })
     }
 
+    const runSessionCli = (argv: string[]) => {
+      const parsed = parseArgv(['session', ...argv])
+      return runAgentCommand({ ...parsed, json: true, harborHome })
+    }
+    expect((await runSessionCli(['child', 'start', '--bot', 'other'])).exitCode).toBe(2)
+    expect((await runSessionCli(['dispatch', 'start', '--workspace', 'project'])).exitCode).toBe(2)
+
     // 1. worker start --title --worktree --branch
     const started1 = await runWorkerCli([
       'start',
@@ -235,8 +242,8 @@ process.stdin.on('end', () => {
     expect(s1Data.title).toBe('Explicit CLI Title')
     expect(s1Data.cwd).not.toBe(repoDir)
 
-    const started2 = await runWorkerCli([
-      'start',
+    const started2 = await runSessionCli([
+      'child', 'start',
       '--workspace',
       wsRes.value.workspaceId,
       '--parent',
@@ -250,6 +257,26 @@ process.stdin.on('end', () => {
     ])
     expect(started2.exitCode).toBe(0)
     const s2Data = started2.data as SessionRecord & { dispatchId: string }
+
+    expect(s2Data.createdBySessionId).toBe(chat2.value.sessionId)
+    expect(s2Data.workspaceId).toBe(wsRes.value.workspaceId)
+    for (const session of [chat2.value, s2Data]) {
+      const managed = await connectRpcClient({ harborHome, autoStart: false, managedAgent: true,
+        managedSessionId: session.sessionId })
+      if (!managed.ok) throw new Error(managed.error.message)
+      try {
+        const refreshed = await managed.value.call(RPC_METHOD.AGENT_PLUGINS, { action: 'reload' })
+        expect(refreshed).toMatchObject({ ok: true, value: { canManageLocal: false } })
+        for (const params of [{ action: 'checkUpdates', registryUrl: 'https://other.invalid' },
+          { action: 'uninstall', pluginId: 'codex' }]) {
+          expect(await managed.value.call(RPC_METHOD.AGENT_PLUGINS, params)).toMatchObject({
+            ok: false, error: { code: 'UNAUTHORIZED' }
+          })
+        }
+      } finally {
+        await managed.value.close()
+      }
+    }
 
     // 2. worker wait --all & worker wait --dispatch d1,d2
     const waitAll = await runWorkerCli([

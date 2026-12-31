@@ -134,7 +134,10 @@ export function createAgentHandlers(
           createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch')
         )
       const owner = sessionService.getSession(source)?.botId
-      if (!owner || !worker || Boolean(worker.botId) || worker.createdByBotId !== owner)
+      const directExchange = params.relation === 'dispatch' && !params.interrupt &&
+        worker?.delegatedFrom?.sessionId === source && worker.delegatedFrom.botId === owner &&
+        worker.createdBySessionId === source
+      if (!owner || !worker || (worker.botId && !directExchange) || worker.createdByBotId !== owner)
         return rpcErr(id, createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch'))
       if (worker.createdBySessionId !== source) {
         if (workers?.open(sessionId) || (worker.activity && worker.activity !== 'idle')) {
@@ -254,7 +257,7 @@ export function createAgentHandlers(
       }
       const workerContext =
         chat && !stopping
-          ? workers?.context(sessionId)
+          ? workers?.context(sessionId, true)
           : undefined
       const clearInterruptFollowUp =
         interrupt && !stopping && workers
@@ -319,21 +322,19 @@ export function createAgentHandlers(
         conn.clientKind !== 'hook' &&
         !isManaged
 
+      // A session may refresh the existing catalog without acquiring installation rights.
+      const refresh = action === 'reload' || action === 'checkUpdates'
       if (isManaged && action !== 'list') {
-        return rpcErr(
-          id,
-          createHarborError('UNAUTHORIZED', '受管 Agent 进程无权管理或重载 Agent 适配器')
-        )
+        const caller = conn.managedSessionId ? sessionService.getSession(conn.managedSessionId) : undefined
+        if (!refresh || parsed.data.registryUrl !== undefined || conn.transport !== 'unix' ||
+            conn.clientKind !== 'cli' || conn.trusted === false || caller?.management !== 'active' ||
+            caller.sideOfSessionId || caller.agentMode !== 'structured') {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '仅本机活跃会话可刷新已有适配器或检查默认源更新'))
+        }
       }
 
-      const requiresManage =
-        action === 'installLink' ||
-        action === 'installPackage' ||
-        action === 'uninstall' ||
-        action === 'checkUpdates' ||
-        action === 'installCli' ||
-        action === 'installOnline'
-
+      const requiresManage = action !== 'list' && action !== 'reload' &&
+        !(isManaged && action === 'checkUpdates')
       if (requiresManage && !canManageLocal) {
         return rpcErr(
           id,
@@ -345,7 +346,7 @@ export function createAgentHandlers(
       }
 
       if (!ctx.deps.manageAgentPlugins) {
-        if (requiresManage) {
+        if (requiresManage || refresh) {
           return rpcErr(id, createHarborError('UNAVAILABLE', 'Agent plugin manager unavailable'))
         }
         return rpcOk(id, {

@@ -207,6 +207,16 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
     const worker = asNonEmptyString(params.sessionId) ?? asNonEmptyString(params.remoteSessionId)
     const session = worker && !resourceHost(worker) ? sessionService.getSession(worker) : undefined
 
+    const childOnly = params.relation === 'child'
+    if (childOnly && (!parent || params.all || params.scope === 'bot' ||
+        (worker && (!session || session.botId || session.createdBySessionId !== parent)))) {
+      return invalid('Expected a project child of this conversation')
+    }
+    if (method === RPC_METHOD.WORKER_SEND && params.relation === 'dispatch' &&
+        !resourceHost(worker ?? '') && (!session?.delegatedFrom || session.delegatedFrom.sessionId !== parent)) {
+      return invalid('Expected an existing Bot exchange with this conversation')
+    }
+
     if (method === RPC_METHOD.WORKER_BOTS) {
       const parentSession = parent ? sessionService.getSession(parent) : undefined
       const delegatedCaller = isDelegatedChildBotSession(parentSession)
@@ -234,7 +244,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
     }
 
     if (method === RPC_METHOD.WORKER_LIST) {
-      await ctx.deps.reconcileRemote?.()
+      if (!childOnly) await ctx.deps.reconcileRemote?.()
       const scopeParam = asOptionalString(params.scope)?.trim()
       if (scopeParam !== undefined && scopeParam !== '' && scopeParam !== 'session' && scopeParam !== 'bot') {
         return invalid('Invalid scope; expected "session" or "bot"')
@@ -249,7 +259,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         .listSessions(requestedWorkspace)
         .filter(
           (s) =>
-            s.createdByBotId &&
+            s.createdByBotId && (!childOnly || !s.botId) &&
             (!filterParent || s.createdBySessionId === filterParent) &&
             (!requestedBotId || s.createdByBotId === requestedBotId) &&
             s.management !== 'archived'
@@ -258,7 +268,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
           session: withApprovals(s),
           latest: workers.latest(s.sessionId)
         }))
-      const remoteItems = requestedWorkspace
+      const remoteItems = childOnly || requestedWorkspace
         ? []
         : await Promise.all(
             workers.remoteByParent(filterParent, requestedBotId).map(async (d) => ({

@@ -1220,7 +1220,7 @@ process.stdin.on('end', () => {
         }
       )
 
-      // Leaf worker session is blocked by authoritative sessionService record from creating tasks
+      // Project children have the same draft-only permission as direct project sessions
       expect(leafWorkerSessionId).toBeTruthy()
       await withManagedEnv(
         { HARBOR_MANAGED_AGENT: '1', HARBOR_SESSION_ID: leafWorkerSessionId, HARBOR_HOME: harborHome },
@@ -1233,8 +1233,7 @@ process.stdin.on('end', () => {
               action: 'create',
               fields: { title: 'Leaf worker draft attempt' }
             })
-            expect(leafCreate.ok).toBe(false)
-            if (!leafCreate.ok) expect(leafCreate.error.code).toBe('UNAUTHORIZED')
+            expect(leafCreate).toMatchObject({ ok: true, value: { status: 'todo', author: `session:${leafWorkerSessionId}` } })
           } finally {
             await leafCli.value.close()
           }

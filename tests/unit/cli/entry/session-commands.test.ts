@@ -37,6 +37,20 @@ it('rejects legacy deletion and missing or ambiguous confirmations before connec
   expect(connect).not.toHaveBeenCalled()
 })
 
+it('allows checking the configured plugin source without granting an update or registry override', async () => {
+  vi.stubEnv('HARBOR_SESSION_ID', 'owner')
+  try {
+    call.mockResolvedValueOnce(ok({ updates: [] }))
+    expect((await run('agent', 'update', '--check')).code).toBe(0)
+    expect(call).toHaveBeenCalledWith('agent.plugins', { action: 'checkUpdates' }, expect.any(Number))
+    expect((await run('agent', 'update')).code).toBe(1)
+    expect((await run('agent', 'update', '--check', '--registry', 'https://other.invalid')).code).toBe(1)
+    expect(call).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it('routes management commands and aliases to session RPCs and keeps the history reader', async () => {
   for (const [command, method] of [
     ['get', 'session.get'], ['capabilities', 'session.capabilities'],
@@ -116,16 +130,17 @@ it('keeps agent project membership fixed, removes legacy memory CLI, and enforce
   vi.stubEnv('HARBOR_BOT_ID', 'bot')
   vi.stubEnv('HARBOR_BOT_SESSION_ID', 'owner')
   try {
-    expect((await run('ws', 'create', 'temporary')).code).toBe(1)
+    expect((await run('ws', 'create', 'temporary')).code).toBe(0)
+    expect(call).toHaveBeenLastCalledWith('workspace.create', expect.objectContaining({ name: 'temporary' }))
     expect((await run('project', 'rm', 'repo')).code).toBe(1)
     expect((await run('memory', 'save', 'topic', '--text', 'x')).code).toBe(2)
-    expect((await run('worker', 'bots')).code).toBe(0)
+    expect((await run('session', 'dispatch', 'bots')).code).toBe(0)
     expect(call).toHaveBeenLastCalledWith(
       'worker.bots',
       expect.objectContaining({ parentSessionId: 'owner', fromBotSession: 'owner' }),
       expect.any(Number)
     )
-    expect((await run('worker', 'start', '--workspace', 'repo', '--cwd', '/tmp/wt', '--prompt', 'review')).code).toBe(0)
+    expect((await run('session', 'child', 'start', '--workspace', 'repo', '--cwd', '/tmp/wt', '--prompt', 'review')).code).toBe(0)
     expect(call).toHaveBeenLastCalledWith(
       'worker.start',
       expect.objectContaining({ workspaceId: 'repo', cwd: '/tmp/wt', useDefaultAgent: true }),

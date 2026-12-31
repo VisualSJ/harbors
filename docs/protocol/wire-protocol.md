@@ -102,7 +102,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 `tool.finished` 可携带 `subagents` 增量数组，每项包含子线程 `id` 和可选的 `name`、`task`、`status`、`message`。按父轮次、子线程 ID 和事件序号合并，缺失字段保留原值。工具成功不代表子线程完成。Codex 独立活动使用 `toolKind=subagent_activity` 的工具事件对传递，客户端仅在子代理面板展示。旧事件无需迁移。
 - `agent.catalog`：列出已成功加载的 Agent 适配器（默认宿主不预装，允许显式注入）（请求时自动按插件目录与 `agent-links.json` 的 `mtimeMs` 指纹增量热重扫）及本机 CLI 安装探测结果，返回 `AgentCatalogEntry[]` 数组（保持结构稳定以兼容跨机旧节点；`AgentKind` 覆盖 5 个内置枚举与合法的自定义插件 `id`）。
-- `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'installPackage' | 'checkUpdates' | 'installOnline' | 'installCli' | 'uninstall', targetPath?, pluginId?, confirmCli?, expectedPackage?, registryUrl?, progressOnly? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`checkUpdates` 成功后，目标主机在内存中保留最近一次成功检查时间，随线上目录结果返回可选的 `checkedAt`（ISO 8601）。检查失败不推进时间。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）由本人从任一可信工作台或人工 CLI 操作，路径按目标主机解释。禁止受管进程管理插件。
+- `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'installPackage' | 'checkUpdates' | 'installOnline' | 'installCli' | 'uninstall', targetPath?, pluginId?, confirmCli?, expectedPackage?, registryUrl?, progressOnly? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`checkUpdates` 成功后，目标主机在内存中保留最近一次成功检查时间，随线上目录结果返回可选的 `checkedAt`（ISO 8601）。检查失败不推进时间。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）由本人从任一可信工作台或人工 CLI 操作，路径按目标主机解释。本机活跃的结构化主会话与项目子会话还可执行 `reload` 和默认源 `checkUpdates`，返回 `canManageLocal: false`。强制重载前若插件目录指纹与上次扫描不同，先返回冲突。目录指纹是变化提示，不能代替包签名或操作系统隔离。安装、卸载、换源与授权仍由用户控制。
 - `agent.commands`：`{ sessionId?, workspaceId?, agentKind? }` → 返回 `{ commands: AgentComposerCommand[] }`，聚合目标主机已缓存的引擎协议可用命令（如 ACP/Antigravity `available_commands_update`、Claude `init` 的 `slash_commands / skills`）与当前工作区/用户目录扫描到的自定义命令、技能（`SKILL.md`）及 Codex 提示词模板（`~/.codex/prompts/*.md`），并统一过滤 `/exit`、`/quit`、`/logout`、`/keybindings`、`/statusline`、`/resume`、`/config`、`/vim` 等纯 TUI 控制命令，供空白懒启动会话与已运行会话零等待呼出 `/`（及 Codex `$`）自动补全菜单。运行期子进程上报命令变更时透出 `commands.updated` 事件；`turn.finished` 可选携带 `suggestedPrompt` 供输入框零成本幽灵建议优先展示。
 - `workspace.files`：`{ workspaceId?, sessionId?, query?, limit? }` → 受控检索目标主机上已登记项目工作区（或会话 `cwd`）下的相对文件与目录列表 `{ entries: WorkspaceMentionEntry[] }`（优先走 `git ls-files -co --exclude-standard`，非 Git 目录回退有界遍历，自动剔除 `.git`、`node_modules`、`dist`、`coverage`、`.worktrees` 等目录并防越界路径穿越），驱动项目会话与项目 Worker 会话的 `@` 上下文引用补全。
 - `agent.create`：`{ workspaceId, agentKind, useDefaultAgent?, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, speed?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的单流附属旁路只读问答，校验父会话活跃且非嵌套附属会话，强制以 `plan` 只读档位锁定初始化；附属旁路会话不出现在左侧常规主列表与全部会话列表中）
@@ -241,7 +241,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 - 本机合并审计与无痕物理剥离回滚：
   - `task.syncLog`：读取当前设备私有的远端合并批次记录 `batches`（含离线依赖成环自动破环记录 `cycleFixes`）、节点同步开关水位 `peers` 与异常时钟漂移告警 `clockDrifts`。
   - `task.unmergePreview` / `task.unmerge`：按 `batchId` 或 `fromNodeId` 预览并执行「先自动关闭与目标节点的 `syncTasks` 共享 + 本机 `Before-Image` 逆向还原与物理抹除（Purge 零墓碑残留，绝不向对端广播删除指令）」，可选 `keepDirty` 保留本机后续手改条目、`stopSessions` 停止受影响本机会话。
-- 受管调用由服务端核实会话身份。`task.list` 仅返回绑定到本会话或由本会话创建的任务。`task.change` 仅允许可见任务的 `comment`、仅改标题的 `edit`，以及主受管会话受控 `create` 的 `todo` 草稿。叶子 Worker 与旁路侧聊不能创建草稿。详见[任务权限](../security/permission-matrix.md)。用法见[个人任务看板使用指南](../guides/usage/tasks.md)。
+- 受管调用由服务端核实会话身份。`task.list` 仅返回绑定到本会话或由本会话创建的任务。`task.change` 仅允许可见任务的 `comment`、仅改标题的 `edit`，以及非旁路受管会话受控 `create` 的 `todo` 草稿。旁路侧聊不能创建草稿。详见[任务权限](../security/permission-matrix.md)。用法见[个人任务看板使用指南](../guides/usage/tasks.md)。
 
 ### Worker 结果通知
 
@@ -400,3 +400,12 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 | speed | standard、fast | standard |
 
 扩展值格式为 `{ "type": "custom", "adapter": "codex", "value": "ultra" }`。同一适配器可保留扩展值，模型切换后仍需检查目录。强度与速度的 null 表示跟随 CLI。适配器可在模型上声明 speeds 或在引擎级声明 speedLevels。未声明时隐藏速度控件。原有字符串字段保留为兼容表示。旧客户端省略速度不会强制开启加速。
+
+
+## 项目子会话与按需通信
+
+`harbor session child` 和 `harbor session dispatch` 复用现有 `worker.*` RPC、派发 ID 与结果通知。旧 CLI 和持久化记录继续可用。项目的 `workspaceId` 表示归属，项目会话的 `createdBySessionId` 记录创建它的 Bot 会话。目标 Bot 上的 `delegatedFrom` 和历史创建字段用于路由回报，不能据此控制对方会话。
+
+- `relation=child` 在本机按当前父会话筛选项目会话，不触发远程查询。停止时指定单个子会话 ID。
+- `relation=dispatch` 用于向既有 Bot 通信会话续发消息。接收方保留自己的配置。首次通信沿用 `worker.start` 的 `targetBotId` 和一跳限制。
+- 不带 `relation` 保留旧行为。跨版本操作以服务端支持的范围为准。模板要求用户明确提出跨 Bot 通信，服务端独立校验来源和会话关系。

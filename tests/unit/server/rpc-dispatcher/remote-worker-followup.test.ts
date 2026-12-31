@@ -276,6 +276,7 @@ it('projects remote manual recovery in worker.get, worker.list, and workers.cont
       latest: { dispatchId: failed.dispatchId, status: 'failed', endSeq: 5 }
     }
   })
+  expect(workers.context('parent_1', true)).toBe('')
   expect(workers.context('parent_1')).toContain('"status":"completed"')
 
   delegatePeer.mockResolvedValueOnce({

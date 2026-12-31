@@ -583,7 +583,7 @@ export async function startHarborDaemon(
     const all = slots.tasks.list()
     const direct = all.find((t) => matchesSession(t, sessionId))
     if (direct) return direct.id
-    if (createdBySessionId) {
+    if (createdBySessionId && !sessionService.getSession(sessionId)?.botId) {
       const inherited = all.find((t) => matchesSession(t, createdBySessionId))
       if (inherited) return inherited.id
     }
@@ -1182,7 +1182,7 @@ export async function startHarborDaemon(
           s.management === 'archived' ||
           s.keepAlive ||
           s.sideOfSessionId ||
-          (!s.createdByBotId && !s.delegatedFrom && !s.launch?.delegatedFrom)
+          s.botId || !s.createdByBotId
         ) {
           continue
         }
@@ -1290,6 +1290,11 @@ export async function startHarborDaemon(
         return { ok: true, value: await agentPluginManager.snapshot(canManageLocal, params.progressOnly) }
       }
       if (action === 'reload') {
+        if (!canManageLocal) {
+          const result = await agentPluginManager.reloadExisting()
+          if (result.ok) notifyAgentPluginsChanged()
+          return result
+        }
         const snap = await agentPluginManager.reloadSnapshot(canManageLocal)
         notifyAgentPluginsChanged()
         return { ok: true, value: snap }

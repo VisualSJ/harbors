@@ -261,7 +261,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     callerSession: SessionRecord
   ): boolean {
     if (taskHasSession(task, callerSession.sessionId)) return true
-    if (callerSession.createdBySessionId && taskHasSession(task, callerSession.createdBySessionId)) {
+    if (!callerSession.botId && callerSession.createdBySessionId && taskHasSession(task, callerSession.createdBySessionId)) {
       return true
     }
     return false
@@ -272,7 +272,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     callerSession: SessionRecord
   ): boolean {
     if (isTaskVisibleToManagedSession(task, callerSession.sessionId)) return true
-    if (callerSession.createdBySessionId && taskHasSession(task, callerSession.createdBySessionId)) {
+    if (!callerSession.botId && callerSession.createdBySessionId && taskHasSession(task, callerSession.createdBySessionId)) {
       return true
     }
     return false
@@ -346,10 +346,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     const callerSession = resolveActiveManagedCallerSession(conn)
     if (!callerSession) {
       return '受管 Agent 进程缺少有效的活跃会话身份，无权创建任务'
-    }
-    const isLeafWorker = !callerSession.botId && Boolean(callerSession.createdByBotId)
-    if (isLeafWorker) {
-      return '叶子 Worker 会话无权创建任务'
     }
     if (callerSession.sideOfSessionId) {
       return '旁路侧聊会话无权创建任务'
@@ -1040,18 +1036,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           }
         }
         if (
-          method === RPC_METHOD.AGENT_PLUGINS &&
-          (params.action === 'installLink' ||
-            params.action === 'installPackage' ||
-            params.action === 'uninstall' ||
-            params.action === 'checkUpdates' ||
-            params.action === 'installCli' ||
-            params.action === 'installOnline' ||
-            params.action === 'reload')
-        ) {
-          return deny('受管 Agent 进程无权挂载、安装、热更、重载或卸载自定义 Agent 适配器')
-        }
-        if (
           method.startsWith('daemon.') ||
           method.startsWith('hub.') ||
           method.startsWith('lan.') ||
@@ -1134,7 +1118,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             method === RPC_METHOD.AGENT_IMPORT_EXTERNAL ||
             method === RPC_METHOD.TERMINAL_CREATE
           ) {
-            return deny('普通项目会话与项目 Worker 属于叶子执行节点，无权派发子会话或孙子 Worker')
+            return deny('仅 Bot 主会话可以创建或调度项目子会话')
           }
         } else if (conn.managedSessionId) {
           if (method === RPC_METHOD.WORKER_START) {

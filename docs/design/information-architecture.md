@@ -6,15 +6,15 @@
 flowchart LR
   subgraph HostA["主机 A（例如：本机）"]
     BA["Bot A（含 Bot 记忆与自身运行配置）"] -->|"拥有 0..N 个"| CA["Bot 对话会话"]
-    CA -->|"同机委派"| WA["项目 Worker 对话会话"]
+    CA -->|"创建子会话"| WA["项目子会话"]
     PA["项目 / Worktree（纯代码目录）"] -->|"提供执行目录（零平台注入）"| WA
     PA --> SA["项目原生对话会话"]
     PA --> XA["持久终端会话"]
   end
 
   subgraph HostB["主机 B（已授权远端节点）"]
-    BB["Bot B"] -->|"拥有 0..N 个"| CB["受委派子 Bot 会话"]
-    CB -->|"远端同机委派"| WB["远端项目 Worker"]
+    BB["Bot B"] -->|"拥有 0..N 个"| CB["受委派 Bot 会话"]
+    CB -->|"远端创建子会话"| WB["远端项目子会话"]
     PB["远端项目"] --> WB
   end
 
@@ -35,8 +35,8 @@ flowchart LR
 | --- | --- |
 | 在代码目录中工作 | [项目](features/project.md)提供对话与持久终端。[终端](features/terminal.md)内运行 CLI 不会把它转换为对话。 |
 | 与长期角色协作 | 从 [Bot](features/bot.md) 打开一段对话。人格、长期记忆和角色默认值属于 Bot，临时配置属于当前会话。 |
-| 跟进委派 | 从父会话输入框右上沿趴着的半透明小机器人（展开头顶 Worker 列表浮层）、正文委派通知或目标项目进入 [Worker](features/worker.md)；身处子 Worker 时可从顶栏 `← 主会话` 胶囊或小机器人浮层一键切回主对话。同一子会话可以承接多次派发，查看历史不重新执行。 |
+| 跟进委派 | 从父会话输入框右上沿趴着的半透明小机器人（展开头顶子会话列表浮层）、正文委派通知或目标项目进入 [子会话](features/worker.md)；身处子会话时可从顶栏 `← 主会话` 胶囊或小机器人浮层一键切回主对话。同一子会话可以承接多次派发，查看历史不重新执行。 |
 | 管理个人事项 | [任务中心](features/task.md)独立维护事项和关联。停止使用看板不影响原会话。 |
 | 辨认执行位置 | 多机时按名称旁的主机标识定位。[设备与连接](features/multi-host.md)管理配对和路径。 |
 
-产品入口沿用 Worker 名称。会话与一次派发的生命周期见[模块职责](../architecture/module-responsibilities.md)。
+项目子会话和用户直接创建的会话共享同一种项目环境。会话与一次派发的生命周期见[模块职责](../architecture/module-responsibilities.md)。

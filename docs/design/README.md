@@ -2,7 +2,7 @@
 
 Harbors 是个人多机工作台。项目提供原生 Agent 对话与持久终端。Bot（含委派）和任务看板可独立启停。同一入口的桌面与手机以操作能力对等为目标，布局适配屏幕，原厂和系统限制就地说明。已知差异见[待讨论问题](open-questions.md)。
 
-想知道“点开 Worker 后应该留在哪里”，先读[工作台](workbench.md)和 [Worker 与会话委派](features/worker.md)。想知道“这个会话在哪台主机执行、手机和桌面能力是否一致”，查[对象关系](information-architecture.md)与[多主机与跨设备](features/multi-host.md)。
+想知道“点开子会话后应该留在哪里”，先读[工作台](workbench.md)和 [项目子会话与会话通信](features/worker.md)。想知道“这个会话在哪台主机执行、手机和桌面能力是否一致”，查[对象关系](information-architecture.md)与[多主机与跨设备](features/multi-host.md)。
 
 ## 如何使用
 
@@ -21,7 +21,7 @@ Harbors 是个人多机工作台。项目提供原生 Agent 对话与持久终�
 | --- | --- | --- | --- |
 | **多机与跨设备底座** | 连接多台主机、按接入路径操作资源 | [多主机与跨设备](features/multi-host.md) | [多机互联指南](../guides/usage/multi-host-nodes.md)、[手机访问](../guides/usage/lan-access.md) |
 | **核心：项目与基础会话** | 在代码目录运行原厂 Agent 对话或持久终端 | [项目工作台](features/project.md) | [Agent 对话](features/agent-chat.md)、[终端](features/terminal.md) |
-| **可选插件：Bot 与编排** | 与常驻角色长期协作、同机派 Worker 或跨机委托 Bot | [Bot 与会话](features/bot.md)、[Worker 与会话委派](features/worker.md) | [Agent 对话](features/agent-chat.md)、[项目工作台](features/project.md) |
+| **可选插件：Bot 与编排** | 与常驻角色长期协作、创建同机项目子会话或跨机委托 Bot | [Bot 与会话](features/bot.md)、[项目子会话与会话通信](features/worker.md) | [Agent 对话](features/agent-chat.md)、[项目工作台](features/project.md) |
 | **平台设置** | 管理外观、设备连接、Agent 基础参数、项目与 Bot 覆盖项 | [设置中心](features/settings.md) | [安装和使用 Agent](../guides/usage/agents.md)、[多主机与跨设备](features/multi-host.md) |
 | **可选插件：Task** | 记录个人待办或可选按依赖指派 Bot 开普通对话 | [任务看板（扩展）](features/task.md) | [路线图与需求池](../roadmap/backlog.md) |
 

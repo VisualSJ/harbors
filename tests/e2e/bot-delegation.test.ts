@@ -200,6 +200,24 @@ it('enforces zero project prompt injection, Bot-only memory.manage, 1-hop same-h
       timeoutMs: 5000
     })
 
+    const children = await host.call<{ session: SessionRecord }[]>(RPC_METHOD.WORKER_LIST, {
+      parentSessionId: alphaChat.sessionId, fromBotSession: alphaChat.sessionId, relation: 'child'
+    })
+    expect(children.map(item => item.session.sessionId)).toEqual([workerStart.sessionId])
+    const wrongRoute = await host.rpc.call(RPC_METHOD.WORKER_SEND, {
+      sessionId: delegatedBeta.sessionId, fromBotSession: alphaChat.sessionId,
+      relation: 'child', content: 'Not a child'
+    })
+    expect(wrongRoute.ok).toBe(false)
+    const followUp = await host.call<{ dispatchId: string }>(RPC_METHOD.WORKER_SEND, {
+      sessionId: delegatedBeta.sessionId, fromBotSession: alphaChat.sessionId,
+      relation: 'dispatch', content: 'Confirm audit'
+    })
+    const reply = await host.call<{ summary: { assistantReply: string } }>(RPC_METHOD.WORKER_WAIT, {
+      dispatchId: followUp.dispatchId, fromBotSession: alphaChat.sessionId, timeoutMs: 5000
+    })
+    expect(reply.summary.assistantReply).toBe('Echo[Confirm audit]')
+
     // Delegated Beta session CAN spawn a same-host project Worker...
     const betaLocalWorker = await host.call<SessionRecord & { dispatchId: string }>(RPC_METHOD.WORKER_START, {
       parentSessionId: delegatedBeta.sessionId,

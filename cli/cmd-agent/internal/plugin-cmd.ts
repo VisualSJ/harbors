@@ -145,7 +145,7 @@ export async function runAgentPluginSubcommand(
 
   if (
     isManagedEnv &&
-    (sub === 'install' || sub === 'uninstall' || sub === 'pack' || sub === 'update')
+    (sub === 'install' || sub === 'uninstall' || sub === 'pack' || (sub === 'update' && (input.flags.check !== true || input.flags.registry !== undefined)))
   ) {
     return {
       exitCode: 1,
@@ -1003,6 +1003,8 @@ export async function runAgentPluginSubcommand(
         await clientRes.value.close()
       }
     }
+
+    if (isManagedEnv) return { exitCode: 1, error: clientRes.error }
 
     // Offline update mode
     const agentsDir = path.join(harborHome, 'config', 'agents')

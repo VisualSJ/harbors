@@ -167,10 +167,9 @@ describe('CLI personal task list filtering and status formatting', () => {
       const fromLeafWorkerCreate = await runTask({
         subcommand: 'create',
         positionals: [],
-        flags: { title: 'Leaf worker should not create' }
+        flags: { title: 'Child draft', safety: 'bypass' }
       })
-      expect(fromLeafWorkerCreate.exitCode).toBe(1)
-      expect('error' in fromLeafWorkerCreate ? fromLeafWorkerCreate.error?.code : '').toBe('UNAUTHORIZED')
+      expect(fromLeafWorkerCreate.exitCode).toBe(2)
     } finally {
       if (prevWorkerOwner === undefined) delete process.env.HARBOR_WORKER_OWNER
       else process.env.HARBOR_WORKER_OWNER = prevWorkerOwner

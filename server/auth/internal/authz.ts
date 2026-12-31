@@ -167,12 +167,6 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
     }
     if (action === RPC_METHOD.TASK_CHANGE) {
       if (params?.action === 'create') {
-        const isLeafWorker =
-          subject.isLeafWorker === true ||
-          (!subject.botId && !subject.isGenuineBotCaller && Boolean(subject.workerOwner))
-        if (isLeafWorker) {
-          return deny('MANAGED_AGENT_DENIED', 'Leaf worker session cannot create tasks')
-        }
         if (subject.isSideChat === true) {
           return deny('MANAGED_AGENT_DENIED', 'Side-chat session cannot create tasks')
         }
@@ -205,17 +199,12 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
     return deny('MANAGED_AGENT_DENIED', 'Memory repairs require a personal workbench')
   }
 
-  if (
-    action === RPC_METHOD.AGENT_PLUGINS &&
-    (params?.action === 'installLink' ||
-      params?.action === 'installPackage' ||
-      params?.action === 'uninstall' ||
-      params?.action === 'checkUpdates' ||
-      params?.action === 'installCli' ||
-      params?.action === 'installOnline' ||
-      params?.action === 'reload')
-  ) {
-    return deny('MANAGED_AGENT_DENIED', 'Managed agent cannot install, update, reload, or uninstall agent plugins')
+  if (action === RPC_METHOD.AGENT_PLUGINS && params?.action && params.action !== 'list') {
+    if (!subject.sessionId || subject.isSideChat ||
+        (params.action !== 'reload' && params.action !== 'checkUpdates') ||
+        params.registryUrl !== undefined) {
+      return deny('MANAGED_AGENT_DENIED', 'Session can only refresh existing adapters or check the configured registry')
+    }
   }
 
   if (effectiveRule.requestsBypass || isBypassRequestedByParams(action, params)) {

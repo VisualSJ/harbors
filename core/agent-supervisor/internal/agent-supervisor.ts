@@ -943,7 +943,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             input.delegatedFrom?.botId ?? null,
             options.resolveTaskId?.({
               sessionId,
-              createdBySessionId: input.createdBySessionId
+              createdBySessionId: input.botId ? undefined : input.createdBySessionId
             })
           ),
           commandOverride: input.commandOverride,

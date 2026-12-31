@@ -2,6 +2,7 @@ import type { HarborError } from '@harbor/contracts'
 
 export interface AgentCommandInput {
   readonly worker?: boolean
+  readonly relation?: 'child' | 'dispatch'
   readonly subcommand?: string
   readonly positionals: readonly string[]
   readonly flags: Readonly<Record<string, string | boolean>>

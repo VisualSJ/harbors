@@ -262,6 +262,7 @@ export function createLifecycle(
     for (const child of storage.listSessions()) {
       if (
         child.createdBySessionId !== parentId ||
+        child.botId ||
         child.management === 'archived' ||
         child.sideOfSessionId
       ) {

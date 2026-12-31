@@ -88,6 +88,12 @@ describe('ADR-0021 unified personal-workbench authz engine: subjects & redlines'
     expect(authorizeAction({ subject: managedLeaf, action: RPC_METHOD.TERMINAL_CREATE }).allowed).toBe(false)
     expect(authorizeAction({ subject: managedLeaf, action: RPC_METHOD.WORKSPACE_REMOVE }).allowed).toBe(false)
 
+    for (const action of ['reload', 'checkUpdates']) {
+      for (const subject of [managedBot, managedLeaf]) {
+        expect(authorizeAction({ subject, action: RPC_METHOD.AGENT_PLUGINS, params: { action } }).allowed).toBe(true)
+      }
+    }
+
     // Redline 1: Even genuine Bot managed agents MUST NOT self-approve, mutate global/bot settings/plugins/hub/daemon, or request bypass
     const blocked: ReadonlyArray<{ action: string; params?: Record<string, unknown> }> = [
       { action: RPC_METHOD.AGENT_APPROVE, params: { sessionId: 'sess_bot_1', requestId: 'r1', decision: 'allow' } },
@@ -97,7 +103,7 @@ describe('ADR-0021 unified personal-workbench authz engine: subjects & redlines'
       { action: RPC_METHOD.BOT_CREATE },
       { action: RPC_METHOD.BOT_UPDATE },
       { action: RPC_METHOD.BOT_REMOVE },
-      { action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'reload' } },
+      { action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'checkUpdates', registryUrl: 'https://other.invalid' } },
       { action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'installLink' } },
       { action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'uninstall' } },
       { action: RPC_METHOD.HUB_MANAGE, params: { action: 'setLan', enabled: true } },

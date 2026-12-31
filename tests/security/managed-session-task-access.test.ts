@@ -113,7 +113,11 @@ describe('Managed session controlled task access (Authz engine)', () => {
     ).toBe(true)
 
     // Main project session & Bot session can create plain todo drafts with all allowed draft fields
-    for (const caller of [subject, botSubject]) {
+    for (const caller of [
+      subject, botSubject,
+      { kind: 'managed_agent' as const, sessionId: 'sess_worker', isLeafWorker: true },
+      { kind: 'managed_agent' as const, sessionId: 'sess_worker_env', workerOwner: 'bot_1' }
+    ]) {
       expect(
         authorizeAction({
           subject: caller,
@@ -138,20 +142,11 @@ describe('Managed session controlled task access (Authz engine)', () => {
       ).toBe(true)
     }
 
-    // Leaf worker & side-chat cannot create tasks
-    for (const restrictedCaller of [
-      { kind: 'managed_agent' as const, sessionId: 'sess_worker', isLeafWorker: true },
-      { kind: 'managed_agent' as const, sessionId: 'sess_worker_env', workerOwner: 'bot_1' },
-      { kind: 'managed_agent' as const, sessionId: 'sess_side', botId: 'bot_1', isSideChat: true }
-    ]) {
-      expect(
-        authorizeAction({
-          subject: restrictedCaller,
-          action: RPC_METHOD.TASK_CHANGE,
-          params: { action: 'create', fields: { title: 'Denied draft' } }
-        }).allowed
-      ).toBe(false)
-    }
+    expect(authorizeAction({
+      subject: { kind: 'managed_agent', sessionId: 'sess_side', botId: 'bot_1', isSideChat: true },
+      action: RPC_METHOD.TASK_CHANGE,
+      params: { action: 'create', fields: { title: 'Denied draft' } }
+    }).allowed).toBe(false)
 
     // Missing sessionId is denied even for allowed task actions
     const noSession = { kind: 'managed_agent' as const }
@@ -498,7 +493,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     expect(disabledNote.error?.code).toBe('UNAVAILABLE')
   })
 
-  it('allows main managed sessions to create plain todo drafts/subtasks with persisted session:<id> author, enforces visibility on parent/depends, keeps boundOnly isolated, and blocks leaf workers & side-chats', async () => {
+  it('allows main managed sessions to create plain todo drafts/subtasks with persisted session:<id> author, enforces visibility on parent/depends, keeps boundOnly isolated, and includes project children and blocks side-chats', async () => {
     const { dir, dbPath, tasks, sessionService, dispatcher } = setupHarness()
 
     // Register real session records covering all 4 roles:
@@ -580,15 +575,28 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
       dispatcher.handler.onConnect(c)
     }
 
-    // Leaf worker & side-chat are denied on create
-    for (const deniedConn of [workerConn, sideConn]) {
-      const deniedRes = await dispatcher.handler.onRpcRequest(deniedConn, {
-        id: 'req-denied-role',
-        method: RPC_METHOD.TASK_CHANGE,
-        params: { action: 'create', fields: { title: 'Should be rejected' } }
-      })
-      expect(deniedRes.error?.code).toBe('UNAUTHORIZED')
-    }
+    sessionService.createAgentSessionRecord({
+      sessionId: 'sess_contact', workspaceId: '__harbor_bots__', cwd: dir,
+      agentMode: 'structured', agentKind: 'codex', status: 'idle', botId: 'bot_2',
+      createdBySessionId: 'sess_main_bot', createdByBotId: 'bot_1'
+    })
+    const contact = makeUnixConn('conn-contact', { managedAgent: true, managedSessionId: 'sess_contact' })
+    dispatcher.handler.onConnect(contact)
+    const visible = await dispatcher.handler.onRpcRequest(contact, {
+      id: 'peer-tasks', method: RPC_METHOD.TASK_LIST, params: {}
+    })
+    expect(visible.result).toEqual([])
+
+    const childDraft = await dispatcher.handler.onRpcRequest(workerConn, {
+      id: 'req-child-draft', method: RPC_METHOD.TASK_CHANGE,
+      params: { action: 'create', fields: { title: 'Child draft' } }
+    })
+    expect(childDraft.result).toMatchObject({ author: 'session:sess_leaf_worker', status: 'todo' })
+    const sideDraft = await dispatcher.handler.onRpcRequest(sideConn, {
+      id: 'req-denied-role', method: RPC_METHOD.TASK_CHANGE,
+      params: { action: 'create', fields: { title: 'Should be rejected' } }
+    })
+    expect(sideDraft.error?.code).toBe('UNAUTHORIZED')
 
     // Main project session can create a top-level todo draft (with draft assigneeBotId, zero auto-trigger)
     const projCreateRes = await dispatcher.handler.onRpcRequest(projConn, {

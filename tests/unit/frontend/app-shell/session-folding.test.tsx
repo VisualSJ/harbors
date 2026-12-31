@@ -224,7 +224,7 @@ it('keeps Bot SessionPicker strictly limited to clean main sessions (no nested W
   )
   const sub = document.querySelector('.hb-sidebar__item-sub--warning')
   expect(sub).not.toBeNull()
-  expect(sub!.textContent).toMatch(/1 approval · 1 Worker running|1 待授权 · 1 Worker 运行中/)
+  expect(sub!.textContent).toMatch(/1 approval · 1 child session running|1 待授权 · 1 个子会话运行中/)
 })
 
 it('folds completed Workers under Completed delegations in project scope and keeps viewed history in place without jumping', () => {

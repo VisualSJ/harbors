@@ -60,6 +60,22 @@ function createPtyStub(liveSessionIds: SessionId[] = []): IPtyRuntime & {
 }
 
 describe('persistent session lifecycle', () => {
+  it('archives project children while leaving Bot correspondents independent', async () => {
+    const service = createSessionService({
+      storage: createTestStorage(), eventBus: createEventBus(), ptyRuntime: createPtyStub()
+    })
+    onTestFinished(() => service.dispose())
+    const base = { workspaceId: '__harbor_bots__', cwd: '/tmp/ws', agentMode: 'structured',
+      agentKind: 'claude', status: 'exited' } as const
+    const parent = service.createAgentSessionRecord({ ...base, botId: 'a' })
+    const origin = { ...base, createdBySessionId: parent.sessionId, createdByBotId: 'a' }
+    const child = service.createAgentSessionRecord({ ...origin, workspaceId: 'ws' })
+    const peer = service.createAgentSessionRecord({ ...origin, botId: 'b' })
+    expect((await service.archiveSession(parent.sessionId)).ok).toBe(true)
+    expect(service.getSession(child.sessionId)?.management).toBe('archived')
+    expect(service.getSession(peer.sessionId)?.management).toBe('active')
+  })
+
   it('takes one snapshot per list and checks live Bot ownership on individual reads', () => {
     const storage = createTestStorage()
     const ptyRuntime = createPtyStub(['live'])

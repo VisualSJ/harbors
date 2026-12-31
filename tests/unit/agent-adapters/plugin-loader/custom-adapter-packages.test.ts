@@ -669,6 +669,9 @@ export function createAdapter(ctx) {
     const snap2 = await manager.reloadSnapshot(true)
     expect(snap2.rejected).toEqual([])
     expect(snap2.catalog.some((c) => c.kind === 'linux-tmp-agent')).toBe(true)
+    expect(await manager.reloadExisting()).toMatchObject({ ok: true, value: { canManageLocal: false } })
+    await writeFile(path.join(singleLevelTmp, 'new-plugin.mjs'), 'throw Error("unexpected import")')
+    expect(await manager.reloadExisting()).toMatchObject({ ok: false, error: { code: 'CONFLICT' } })
   })
 
   it('P1-1: preserves untouched plugin A generation & instance when installing/updating plugin B, and reloads --link plugin on same-version helper edit', async () => {

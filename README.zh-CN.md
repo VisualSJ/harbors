@@ -65,7 +65,7 @@ pnpm start
 
    **启动原生 Agent 会话或持久终端**：
    - 在项目下点击「新建对话」免弹窗直接开聊（首条消息懒启动，或点击「接续本机 CLI 会话」无缝续聊已有外部历史对话）；
-   - 点击同项目下的持久终端即可秒级切换；也可在侧栏创建持久 **Bot**，通过 `SOUL.md` 维护长期记忆并按需调度项目 Worker。
+   - 点击同项目下的持久终端即可秒级切换；也可在侧栏创建持久 **Bot**，通过 `SOUL.md` 维护长期记忆并按需调度项目子会话。
 3. **（可选）通过命令行或个人看板驱动**：
 
 ```bash
@@ -90,9 +90,9 @@ Harbors 将多 Agent 会话、持久终端与多台开发机收敛为一个干�
 | :--- | :--- | :--- |
 | **原生对话体验** | 被包装层强加审批流或散落纯文本终端 | 普通项目对话沿用仓库规则，不附加 Bot 记忆。旁路问答会携带选区与近期对话摘要；底栏直接切换各引擎原厂权限档位（`Plan` / `Request Review` / `Accept Edits` / `Auto` / `Turbo`），支持 `/`·`$` 技能补全、`@` 文件引用与原厂快捷键 |
 | **长期记忆与角色** | 每次新开会话重复贴个人偏好与跨仓约定 | **持久 Bot** 维护透明的 `SOUL.md` / `MEMORY.md` 与 `memory/*.md` 并同步 CLI 规则文件；项目规范完全归代码仓与原厂机制 |
-| **多 Agent 编排协同** | 在同一目录混跑多个 CLI，或跨机脚本失联 | **同主机项目 Worker + 同机/跨机一跳 Bot 委派**：异步持久化 Outbox 自动回报结果，内置一跳防环护栏 |
+| **多 Agent 编排协同** | 在同一目录混跑多个 CLI，或跨机脚本失联 | **同主机项目子会话 + 同机/跨机一跳 Bot 委派**：异步持久化 Outbox 自动回报结果，内置一跳防环护栏 |
 | **多主机与跨端使用** | 多台开发机各自孤立 | 同一入口下手机和电脑提供等效操作。官方隔离工作台的管理范围见[入口能力表](./docs/security/permission-matrix.md#入口能力表) |
-| **可选业务插件** | 按主机选择需要的功能 | Bot 和 Task 独立启停。Bot 管理 Worker 委派，Task 可独立用作个人看板。项目、Agent 对话和终端始终保留。停用保留数据，未结派发或待核实回报可能阻止停用 Bot。重新启用后自动刷新目录并恢复回报核对 |
+| **可选业务插件** | 按主机选择需要的功能 | Bot 和 Task 独立启停。Bot 管理项目子会话，Task 可独立用作个人看板。项目、Agent 对话和终端始终保留。停用保留数据，未结派发或待核实回报可能阻止停用 Bot。重新启用后自动刷新目录并恢复回报核对 |
 
 ---
 
@@ -102,9 +102,10 @@ Harbors 将多 Agent 会话、持久终端与多台开发机收敛为一个干�
 flowchart LR
     User["开发者 (桌面工作台 / CLI / 局域网手机)"] --> Chat["原生 Agent 会话 / 持久 Bot 对话"]
     Chat -->|"项目对话或终端操作"| Proj["项目 / Git Worktree (纯粹代码空间 + 原生代码仓规则)"]
-    Chat -->|"同机项目 Worker / 1 跳 Bot 委派"| Worker["子会话 (同机项目 Worker / 同机或远端目标 Bot)"]
-    Worker --> Proj
-    Worker -->|"持久化 Outbox 结果通知"| Chat
+    Chat -->|"创建"| Child["同机项目子会话"]
+    Chat -.->|"按用户要求联系"| Peer["其他 Bot 会话"]
+    Child --> Proj
+    Child -->|"持久化 Outbox 结果通知"| Chat
     User -. "可选独立扩展 (外部开启普通对话 & 只读镜像进度)" .-> Kanban["任务看板 (清单 / 三栏看板 / 层级树)"]
 ```
 
@@ -116,12 +117,12 @@ flowchart LR
 
 ## CLI 速查
 
-`harbor` CLI 包含 `session`（别名 `agent` / `sessions`）、`worker`、`ws`（别名 `project` / `projects` / `workspace`）、`term`（别名 `terminal`）、`memory`、`task` 与 `daemon` 命令组。所有命令均支持 `--json`、`--home <path>`、`-h` / `--help`、`-v` / `--version`。
+`harbor` CLI 包含 `session`（别名 `agent` / `sessions`）、`worker`（兼容旧脚本）、`ws`（别名 `project` / `projects` / `workspace`）、`term`（别名 `terminal`）、`memory`、`task` 与 `daemon` 命令组。所有命令均支持 `--json`、`--home <path>`、`-h` / `--help`、`-v` / `--version`。
 
 | 场景 | 常用命令 |
 | :--- | :--- |
 | **Agent 会话** | `harbor session start --project <nameOrId> --prompt "..." --wait` · `harbor session send --id <id> --prompt "..." --wait` · `harbor session hibernate --id <id>` · `harbor agent approve <sessionId> <requestId>` |
-| **Worker 编排** | `harbor worker start --workspace <id> [--cwd <worktree>] --prompt "..."` · `harbor worker send --id <id> --prompt "..."` · `harbor worker wait --dispatch <id>` · `harbor worker read --dispatch <id>` |
+| **项目子会话** | `harbor session child start --workspace <id> [--cwd <worktree>] --prompt "..."` · `harbor session child send --id <id> --prompt "..."` · `harbor session child wait --dispatch <id>` · `harbor session child read --dispatch <id>` |
 | **项目 / Worktree** | `harbor ws list` · `harbor ws create <name> [--repo <path>] [--base <ref>]` · `harbor ws rm <id> [--destroy]` |
 | **无头终端** | `harbor term new --ws <workspaceId>` · `harbor term ls` · `harbor term send <sessionId> "<cmd>" --enter` · `harbor term kill <sessionId>` |
 | **任务看板扩展** | `harbor task create --title "..." [--bot <botId>] [--planned YYYY-MM-DD]` · `harbor task list` · `harbor task start <id>` · `harbor task comment <id> --note "..."` · `harbor task complete <id>` · `harbor task import <IssueURL>` |
@@ -144,15 +145,15 @@ harbor session rename <id> --title <name> | archive <id> | restore <id> | delete
 harbor agent approve <sessionId> <requestId> [--decision <allow|deny>|--deny] [--reason <text>]
 harbor agent events [<sessionId|all>] [--after <seq>] [--limit <n>]
 
-# 2. Bot 异步 Worker 派发（worker）
-harbor worker start --workspace <id> [--cwd <path>] [--kind <agentKind>] \
+# 2. Bot 创建项目子会话与按需联系其他 Bot
+harbor session child start --workspace <id> [--cwd <path>] [--kind <agentKind>] \
   [--request-id <key>] --prompt <text>
-harbor worker start --bot <botIdOrName> [--host <hostIdOrName>] \
+harbor session dispatch start --bot <botIdOrName> [--host <hostIdOrName>] \
   [--request-id <key>] --prompt <text>
-harbor worker send --id <workerSessionId> [--request-id <key>] --prompt <text>
-harbor worker list [--workspace <id>]
-harbor worker get <workerSessionId> | stop <workerSessionId> | dispatches <workerSessionId>
-harbor worker read --dispatch <dispatchId> | wait --dispatch <dispatchId> [--timeout-ms <ms>]
+harbor session child send --id <sessionId> [--request-id <key>] --prompt <text>
+harbor session child list [--workspace <id>]
+harbor session child get <sessionId> | stop <sessionId> | dispatches <sessionId>
+harbor session child read --dispatch <dispatchId> | wait --dispatch <dispatchId> [--timeout-ms <ms>]
 
 # 3. Git Worktree 与项目（ws | workspace | project | projects）
 harbor ws list                            # 别名：ls

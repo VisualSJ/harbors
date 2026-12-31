@@ -363,6 +363,7 @@ export interface IAgentPluginManager {
   getLinkedDirs(): Promise<readonly string[]>
   snapshot(canManageLocal: boolean, progressOnly?: boolean): Promise<AgentPluginsResult>
   reloadSnapshot(canManageLocal: boolean): Promise<AgentPluginsResult>
+  reloadExisting(): Promise<Result<AgentPluginsResult>>
   installLink(targetPath: string, canManageLocal: boolean): Promise<Result<AgentPluginsResult>>
   installPackage(packageBase64: string, canManageLocal: boolean): Promise<Result<AgentPluginsResult>>
   checkUpdates(canManageLocal: boolean, registryUrl?: string): Promise<Result<AgentPluginsResult>>
@@ -721,6 +722,18 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       })
     },
 
+    reloadExisting(): Promise<Result<AgentPluginsResult>> {
+      return runExclusive(async () => {
+        // Compare with the last scan inside the same lock used for installs and reloads.
+        if (lastFingerprint === null ||
+            lastFingerprint !== await computeAgentPluginsFingerprint(agentsDir, linksFilePath)) {
+          return err(createHarborError('CONFLICT', '适配器目录有变化，请先在工作台检查并刷新'))
+        }
+        await performScan(true)
+        return ok(await buildSnapshot(false))
+      })
+    },
+
     reloadSnapshot(canManageLocal: boolean): Promise<AgentPluginsResult> {
       return runExclusive(async () => {
         await performScan(true)
@@ -840,8 +853,8 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       canManageLocal: boolean,
       registryUrl?: string
     ): Promise<Result<AgentPluginsResult>> {
-      if (!canManageLocal) {
-        return err(createHarborError('UNAUTHORIZED', '仅本机或全信任设备可检查线上插件更新'))
+      if (!canManageLocal && registryUrl !== undefined) {
+        return err(createHarborError('UNAUTHORIZED', '会话只能检查默认源更新'))
       }
       return trackTransfer('', async report => {
         const fetched = await fetchVerifiedAgentsIndex({
@@ -852,7 +865,7 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
         if (!fetched.ok) return fetched
 
         return runExclusive(async () => {
-          await performScan(false)
+          if (canManageLocal) await performScan(false)
           lastVerifiedIndex = fetched.value.index
           checkedAt = new Date().toISOString()
           return ok(await buildSnapshot(canManageLocal))
