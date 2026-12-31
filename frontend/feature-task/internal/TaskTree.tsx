@@ -1,9 +1,10 @@
 import { SidebarFooterItem, useNavigationGroup, useNavigationScroll } from '../../design-system/index.js'
 import { TaskCompletionButton } from './TaskCompletionButton.js'
-import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { isRecurringSchedule, resourceHost, type TaskSessionMirror } from '@harbor/contracts'
 import {
   BoardIcon,
+  CalendarIcon,
   TreeDisclosure,
   ClockIcon,
   FlagIcon,
@@ -15,6 +16,7 @@ import {
 } from '../../design-system/index.js'
 import type { PageSelection } from '../../plugin-api/index.js'
 import type { HostedTask } from '../../state-tasks/index.js'
+import type { useTaskFlags } from './task-flags.js'
 import { taskKey, type taskRelations } from './task-planning.js'
 import {
   canEditTask,
@@ -165,6 +167,8 @@ export function sortOpenRootTasks(
 
 export interface TaskTreeProps {
   readonly allRows: readonly HostedTask[]
+  readonly flags: ReturnType<typeof useTaskFlags>
+  readonly promoted: ReadonlyMap<string, HostedTask>
   readonly inProgressRoots: readonly HostedTask[]
   readonly upcomingRoots: readonly HostedTask[]
   readonly todoRoots: readonly HostedTask[]
@@ -192,6 +196,8 @@ export interface TaskTreeProps {
 
 export function TaskTree({
   allRows,
+  flags,
+  promoted,
   inProgressRoots,
   upcomingRoots,
   todoRoots,
@@ -219,6 +225,23 @@ export function TaskTree({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
+  const treeRef = useNavigationScroll('tasks')
+  const keyboardTarget = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!keyboardTarget.current) return
+    const names = treeRef.current?.querySelectorAll<HTMLElement>('[data-task-id]')
+    const name = Array.from(names ?? []).find(node => node.dataset.taskId === keyboardTarget.current)
+    const button = name?.parentElement?.querySelector<HTMLElement>('.task-tree__flag')
+    const fallback = treeRef.current?.querySelector<HTMLElement>('.task-tree__group-toggle')
+    const target = button ?? fallback
+    target?.focus()
+    keyboardTarget.current = null
+  }, [flags.order, treeRef])
+  const [flaggedOpen, setFlaggedOpen] = useNavigationGroup('task.Flagged')
+  const flaggedKeys = new Set(flags.order)
+  const rootKeys = [...promoted.keys()]
+  const dragging = useRef<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [inProgressOpen, setInProgressOpen] = useNavigationGroup('task.InProgress')
   const [upcomingOpen, setUpcomingOpen] = useNavigationGroup('task.Upcoming')
   const [todoOpen, setTodoOpen] = useNavigationGroup('task.Todo')
@@ -232,7 +255,8 @@ export function TaskTree({
       : undefined
   const selectedTaskKey = selectedTask ? taskKey(selectedTask) : undefined
   const selectedPath = selectedTask ? taskPath(allRows, selectedTask) : []
-  const selectedRoot = selectedPath[0]
+  const selectedRoot = selectedPath.find(t => promoted.has(taskKey(t))) ?? selectedPath[0]
+  const selectedFlagged = !!selectedRoot && promoted.has(taskKey(selectedRoot))
 
   useEffect(() => {
     setClosedSubtaskOverrides((prev) => {
@@ -250,7 +274,9 @@ export function TaskTree({
     if (!selectedRoot || selectedRoot.archived || selectedRoot.status === 'done' || selectedRoot.status === 'cancelled') {
       return
     }
-    if (selectedRoot.status === 'in_progress') {
+    if (selectedFlagged) {
+      setFlaggedOpen(true)
+    } else if (selectedRoot.status === 'in_progress') {
       setInProgressOpen(true)
     } else if (isUpcomingScheduledTask(selectedRoot)) {
       setUpcomingOpen(true)
@@ -258,6 +284,8 @@ export function TaskTree({
       setTodoOpen(true)
     }
   }, [
+    selectedFlagged,
+    selectedRoot?.host,
     selectedRoot?.id,
     selectedRoot?.archived,
     selectedRoot?.status,
@@ -267,7 +295,7 @@ export function TaskTree({
 
   const childrenByParent = new Map<string, HostedTask[]>()
   for (const row of allRows) {
-    if (!row.parent) continue
+    if (!row.parent || promoted.has(taskKey(row))) continue
     const parentKey = taskKey(row, row.parent)
     const group = childrenByParent.get(parentKey) ?? []
     group.push(row)
@@ -427,6 +455,11 @@ export function TaskTree({
       !isClosed && !options.inUpcoming && row.status === 'todo' && row.planned
         ? formatShortDay(row.planned <= today ? today : row.planned, today, locale)
         : undefined
+    const flagged = flaggedKeys.has(key)
+    const promotedRoot = promoted.has(key)
+    const reorderable = promotedRoot && rootKeys.length > 1
+    const parent = promotedRoot && row.parent ? relations.byKey.get(taskKey(row, row.parent)) : undefined
+    const flagLabel = flagged ? l('取消标记', 'Unflag') : l('标记', 'Flag')
     const isChecked = row.status === 'done' || row.status === 'cancelled'
     const scheduleBadge =
       !isClosed && row.schedule ? formatScheduleCompactBadge(row.schedule, today, locale) : undefined
@@ -438,6 +471,28 @@ export function TaskTree({
           data-active={isSelected || undefined}
           data-status={row.status}
           data-paused={isPaused || undefined}
+          data-drop={dropTarget === key || undefined}
+          draggable={reorderable || undefined}
+          onDragLeave={() => { if (dropTarget === key) setDropTarget(null) }}
+          onDragStart={e => {
+            if (!reorderable) return
+            dragging.current = key
+            e.dataTransfer.effectAllowed = 'move'
+            e.dataTransfer.setData('application/x-harbors-task-flag', key)
+          }}
+          onDragOver={e => {
+            if (!reorderable || !dragging.current) return
+            e.preventDefault()
+            setDropTarget(key)
+          }}
+          onDragEnd={() => { dragging.current = null; setDropTarget(null) }}
+          onDrop={e => {
+            if (!reorderable || !dragging.current) return
+            e.preventDefault()
+            flags.move(dragging.current, key)
+            dragging.current = null
+            setDropTarget(null)
+          }}
         >
           <TaskCompletionButton task={row} blocked={isBlocked} disabled={Boolean(busy) || !writable}
             onToggle={() => isChecked ? onReopen(row) : onComplete(row)} />
@@ -451,6 +506,7 @@ export function TaskTree({
           >
             <span className="task-tree__title" title={row.title}>
               {row.title}
+              {parent && <small className="task-tree__parent" title={parent.title}> · {parent.title}</small>}
             </span>
             <span className="task-tree__badges">
               {!isClosed && row.priority <= 1 && (
@@ -492,7 +548,7 @@ export function TaskTree({
                 </small>
               ) : null}
               {!options.inUpcoming && dueInfo?.urgent && !isClosed ? (
-                <FlagIcon size={11} fill="currentColor" className="task-icon--urgent" aria-hidden />
+                <CalendarIcon size={11} className="task-icon--urgent" aria-label={dueInfo.label} />
               ) : plannedLabel ? (
                 <small
                   className="task-tree__date"
@@ -511,6 +567,28 @@ export function TaskTree({
               )}
             </span>
           </v-button>
+          {!isClosed && (
+            <v-button
+              type="button"
+              className="task-tree__flag"
+              aria-label={flagLabel + ' ' + row.title}
+              aria-pressed={flagged}
+              title={reorderable ? flagLabel + l(' · 拖动或 Alt + ↑/↓ 排序', ' · Drag or Alt + ↑/↓ to reorder') : flagLabel}
+              onClick={e => {
+                if (e.detail === 0) keyboardTarget.current = key
+                if (!flagged) setFlaggedOpen(true)
+                flags.toggle(key)
+              }}
+              onKeyDown={e => {
+                if (!reorderable || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
+                e.preventDefault()
+                const target = rootKeys[rootKeys.indexOf(key) + (e.key === 'ArrowUp' ? -1 : 1)]
+                if (target) flags.move(key, target)
+              }}
+            >
+              <FlagIcon size={13} fill={flagged ? 'currentColor' : 'none'} aria-hidden />
+            </v-button>
+          )}
         </div>
 
         {hasBranch && (
@@ -540,11 +618,11 @@ export function TaskTree({
     )
   }
 
-  const hasOpenTasks = inProgressRoots.length > 0 || upcomingRoots.length > 0 || todoRoots.length > 0
+  const hasOpenTasks = promoted.size > 0 || inProgressRoots.length > 0 || upcomingRoots.length > 0 || todoRoots.length > 0
 
   return (
     <>
-      <nav ref={useNavigationScroll('tasks')} className="task-tree hb-tree" aria-label={l('任务与会话清单', 'Tasks and sessions')}>
+      <nav ref={treeRef} className="task-tree hb-tree" aria-label={l('任务与会话清单', 'Tasks and sessions')}>
         {error && <p role="alert">{error}</p>}
 
         {creatingDraftTitle !== undefined && (
@@ -562,6 +640,8 @@ export function TaskTree({
         ) : (
           <>
             {[
+              { id: 'flagged', title: l('已标记', 'Flagged'), roots: [...promoted.values()],
+                open: flaggedOpen, change: setFlaggedOpen },
               { id: 'in_progress', title: l('进行中', 'In progress'), roots: inProgressRoots,
                 open: inProgressOpen, change: setInProgressOpen },
               { id: 'upcoming', title: l('即将执行', 'Scheduled'), roots: upcomingRoots,
@@ -575,7 +655,7 @@ export function TaskTree({
                   bodyClassName="task-tree__roots"
                   summary={<><span>{title}</span><small>{roots.length}</small></>}
                 >
-                  {() => roots.map(row => renderTaskNode(row, new Set(), { inUpcoming: id === 'upcoming' }))}
+                  {() => roots.map(row => renderTaskNode(row, new Set(), { inUpcoming: id === 'upcoming' || (id === 'flagged' && isUpcomingScheduledTask(row)) }))}
                 </TreeDisclosure>
               </div>
             ))}

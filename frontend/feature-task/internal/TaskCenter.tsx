@@ -65,6 +65,7 @@ import {
   belongsToOpenUnarchivedParent,
   type TaskArchiveViewState
 } from './TaskArchiveView.js'
+import { flaggedRoots, useTaskFlags } from './task-flags.js'
 import { TaskTree, sortOpenRootTasks, taskPath, type TaskSortMode } from './TaskTree.js'
 import { TaskBoard } from './TaskBoard.js'
 import { TaskSyncLogDrawer } from './TaskSyncLogDrawer.js'
@@ -618,6 +619,8 @@ export function TaskCenter({
 
   // Build unified three-section open roots (In progress -> Scheduled -> To do)
   const openCandidates = views.anytime
+  const flags = useTaskFlags(storageKey, allRows)
+  const promoted = flaggedRoots(openCandidates, flags.order)
   const openKeys = new Set(openCandidates.map((t) => taskKey(t)))
   const openRootsRaw = openCandidates.filter((t) => !t.parent || !openKeys.has(taskKey(t, t.parent)))
   const {
@@ -629,7 +632,13 @@ export function TaskCenter({
     attention,
     sortMode
   })
-  const orderedOpenRoots = [...inProgressRoots, ...upcomingRoots, ...todoRoots]
+  // A flag changes navigation order without switching the implicit detail selection.
+  const defaultOpenRoot = inProgressRoots[0] ?? upcomingRoots[0] ?? todoRoots[0]
+  const notPromoted = (row: HostedTask) => !promoted.has(taskKey(row))
+  const orderedOpenRoots = [
+    ...promoted.values(),
+    ...[...inProgressRoots, ...upcomingRoots, ...todoRoots].filter(notPromoted)
+  ]
 
   const openRootsRef = useRef(orderedOpenRoots)
   openRootsRef.current = orderedOpenRoots
@@ -645,7 +654,7 @@ export function TaskCenter({
     selection && allRows.find((row) => row.id === selection.id && (row.host ?? '') === selection.host)
   const isCreateCanvas = Boolean(viewingCreate && creating)
   const selected = !isCreateCanvas
-    ? explicitSelected ?? orderedOpenRoots[0] ?? allClosedRoots[0] ?? allArchivedRoots[0]
+    ? explicitSelected ?? defaultOpenRoot ?? allClosedRoots[0] ?? allArchivedRoots[0]
     : undefined
   const selectedKeyRef = useRef<string | null>(null)
   selectedKeyRef.current = selected ? taskKey(selected) : null
@@ -1401,9 +1410,11 @@ export function TaskCenter({
 
       <TaskTree
         allRows={allRows}
-        inProgressRoots={inProgressRoots}
-        upcomingRoots={upcomingRoots}
-        todoRoots={todoRoots}
+        flags={flags}
+        promoted={promoted}
+        inProgressRoots={inProgressRoots.filter(notPromoted)}
+        upcomingRoots={upcomingRoots.filter(notPromoted)}
+        todoRoots={todoRoots.filter(notPromoted)}
         today={today}
         archiveActive={layout === 'archive' && !isCreateCanvas}
         creatingDraftTitle={isCreateCanvas ? draftTitlePreview : undefined}

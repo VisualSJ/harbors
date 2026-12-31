@@ -3346,3 +3346,35 @@
     opacity: 1;
   }
 }
+
+.task-tree__parent {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.task-tree__flag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 100%;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.task-tree__flag[aria-pressed='true'],
+.task-tree__flag:hover {
+  color: var(--accent-fg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .task-tree__item:not(:hover):not(:focus-within) .task-tree__flag[aria-pressed='false'] {
+    opacity: 0;
+  }
+}
+
+.task-tree__item[data-drop='true'] {
+  outline: 1px solid var(--accent-border);
+  outline-offset: -1px;
+}

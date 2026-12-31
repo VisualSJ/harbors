@@ -496,6 +496,8 @@ describe('TaskTree linked session compact display & detail state color alignment
     const treeHtml = renderToStaticMarkup(
       <>
         <TaskTree
+          flags={{ order: [], toggle: vi.fn(), move: vi.fn() }}
+          promoted={new Map()}
           allRows={[activeTask]}
           inProgressRoots={[activeTask]}
           upcomingRoots={[]}
