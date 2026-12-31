@@ -830,7 +830,8 @@ it('requires transport provenance to enable direct and strips nested network dat
   for (const reply of [await set(remote, false), ...await Promise.all([RPC_METHOD.HUB_STATUS, RPC_METHOD.NODE_STATUS]
     .map(method => dispatcher.handler.onRpcRequest(remote, { id: 'status', method, params: {} })))]) {
     expect(reply.result).toMatchObject({ canEnableDirect: false, lanUrls: [] })
-    expect(JSON.stringify(reply)).not.toMatch(/192\.168|fd00|en4|private\.local/)
+    // Random trace UUIDs can contain "fd00". Match the IPv6 prefix including its separator.
+    expect(JSON.stringify(reply)).not.toMatch(/192\.168|fd00:|en4|private\.local/)
   }
 })
 
