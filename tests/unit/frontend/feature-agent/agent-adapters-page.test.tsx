@@ -2,10 +2,10 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentPluginsResult } from '@harbor/contracts'
+import type { AgentPluginsResult, DefaultsRow } from '@harbor/contracts'
 import { AgentPicker, formatRejectedAdapterOptions } from '../../../../frontend/agent-ui/index.js'
 import { t } from '../../../../frontend/design-system/index.js'
-import { AgentAdaptersPage, joinBrowseChildPath, usagePlugin } from '../../../../frontend/feature-agent/index.js'
+import { AgentManagementDialog, AgentAdaptersPage, joinBrowseChildPath, usagePlugin } from '../../../../frontend/feature-agent/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
@@ -526,6 +526,41 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
       expect(listDirsSpy).toHaveBeenLastCalledWith('C:\\Users\\dev\\Adapters', undefined, undefined, '')
       const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box v-input')!
       expect(input.value).toBe('C:\\Users\\dev\\Adapters')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('keeps failed permission edits and closes the defaults dialog only after a successful retry', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const close = vi.fn()
+    let attempts = 0
+    vi.spyOn(sharedProtocolClient, 'request').mockImplementation(async (method, params) => {
+      if (method === 'settings.read') return { ok: true, value: { rows: [], codex: [], modelOptions: [] } }
+      if (method === 'settings.save') {
+        expect(params).toMatchObject({ scope: 'agent', id: 'claude', values: { safetyMode: 'plan' } })
+        if (++attempts === 1) return { ok: false, error: { code: 'INTERNAL', message: 'save failed' } }
+        return { ok: true, value: { ...(params as DefaultsRow), version: 1 } }
+      }
+      return { ok: true, value: SAMPLE_SNAPSHOT }
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(<AgentManagementDialog host="" detailKind="claude" onClose={close} />)
+      })
+      const permission = [...document.querySelectorAll('.hb-pref-form v-select')].at(-1)!
+      await act(async () => {
+        permission.dispatchEvent(new CustomEvent('change', { detail: { value: 'plan' }, bubbles: true }))
+      })
+      const save = () => [...document.querySelectorAll<HTMLElement>('.hb-pref-form v-button')]
+        .find(button => button.textContent === t('common.save'))!.click()
+      await act(async () => save())
+      expect(document.body.textContent).toContain('save failed')
+      expect(close).not.toHaveBeenCalled()
+      await act(async () => save())
+      expect(attempts).toBe(2)
+      expect(close).toHaveBeenCalledTimes(1)
     } finally {
       act(() => root.unmount())
     }

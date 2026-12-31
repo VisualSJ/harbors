@@ -332,8 +332,8 @@ export function DueDatePopover({
             key={h}
             data-active={hour === h ? 'true' : undefined}
             onClick={() => {
-              setHour(h)
-              if (selectedDay) onSelect(toTimestamp(selectedDay, h))
+              if (selectedDay) chooseDay(selectedDay, h)
+              else setHour(h)
             }}
           >
             {h === 23 ? '23:59' : `${String(h).padStart(2, '0')}:00`}

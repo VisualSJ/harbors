@@ -121,6 +121,21 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
       .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   })
 
+  // Choosing a time alone is incomplete until a day exists.
+  await act(async () => deadlineBtn.click())
+  const hours = () => document.querySelector('[role="dialog"].task-date-popover .task-popover-hours')
+  await click(/21:00/)
+  expect(hours()).not.toBeNull()
+  expect(db.list()[0]?.due).toBeNull()
+  await click(/今天截止|Due today/)
+  expect(new Date(db.list()[0]!.due!).getHours()).toBe(21)
+  expect(hours()).toBeNull()
+  await act(async () => deadlineBtn.click())
+  await click(/23:59/)
+  const due = new Date(db.list()[0]!.due!)
+  expect([due.getHours(), due.getMinutes()]).toEqual([23, 59])
+  expect(hours()).toBeNull()
+
   await click(/检查清单|Checklist/)
   await type('.task-checklist__input', 'Verify tokens')
   await act(async () => {
@@ -164,7 +179,7 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
     document.querySelector<HTMLButtonElement>('.task-undo-toast :is(button, v-button)')!.click()
   })
   expect(db.list()[0]?.status).toBe('todo')
-  expect(actions).toEqual(['create', 'edit', 'start', 'comment', 'complete', 'reopen'])
+  expect(actions).toEqual(['create', 'edit', 'edit', 'edit', 'start', 'comment', 'complete', 'reopen'])
 
   // Continuous create (Ctrl+Enter) and draft preservation when clicking an existing task in the left tree
   await click(/新建任务|New task/)
