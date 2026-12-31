@@ -28,6 +28,7 @@ import {
 import {
   add,
   blockers,
+  startBlockers,
   findAndBreakCycles,
   log,
   requireTask,
@@ -746,13 +747,6 @@ export function createTaskService(
       }
       assertRecurringGraphConstraints(candidate, created)
       validateGraph(candidate)
-      if (
-        (created.sessionIds?.length ?? 0) > 0 &&
-        !isRecurringSchedule(created.schedule) &&
-        !blockers(candidate, created).length
-      ) {
-        created.status = 'in_progress'
-      }
       commit([{ next: created }])
       return structuredClone(rows.find((r) => r.id === created.id)!)
     }
@@ -789,6 +783,7 @@ export function createTaskService(
 
     if (input.action === 'runNow') {
       assertUnarchived(task)
+      if (startBlockers(candidate, task).length) throw Error('请先完成前置依赖任务')
       if (!task.schedule) throw Error('只有定时或循环任务支持立即运行一次')
       const nowMs = now()
       if (task.status === 'in_progress' || task.activeCycleRunId || task.missedScheduleAtMs !== undefined) {
@@ -971,7 +966,7 @@ export function createTaskService(
       case 'take': {
         assertUnarchived(task)
         if (task.status !== 'todo') throw Error('只有待开始事项可以开始推进')
-        if (blockers(candidate, task).length) throw Error('请先完成子任务或前置依赖任务')
+        if (startBlockers(candidate, task).length) throw Error('请先完成前置依赖任务')
         const nowMs = now()
         const isRec = isRecurringSchedule(task.schedule)
         if (task.schedule && !isRec) {
@@ -1064,7 +1059,7 @@ export function createTaskService(
           delete task.launchSessionId
           const remainingIds = failedSid ? currentIds.filter((s) => s !== failedSid) : currentIds
           syncSessions(task, remainingIds)
-          if (!blockers(candidate, task).length) {
+          if (!startBlockers(candidate, task).length) {
             task.status = 'in_progress'
             if (task.assigneeBotId) {
               const retryId = task.activeCycleRunId ?? mintLaunchId(isRec ? 'manual' : 'retry')
@@ -1094,7 +1089,7 @@ export function createTaskService(
         } else {
           delete task.dispatchRequestedAtMs
           syncSessions(task, currentIds)
-          task.status = currentIds.length > 0 && !blockers(candidate, task).length ? 'in_progress' : 'todo'
+          task.status = currentIds.length > 0 && !startBlockers(candidate, task).length ? 'in_progress' : 'todo'
         }
         log(task, input.action, note, 'user', undefined, nowMs)
         break
@@ -1118,14 +1113,6 @@ export function createTaskService(
           ? { ...(task.sessionRefs ?? {}), [sid]: input.sessionSnapshot }
           : task.sessionRefs
         syncSessions(task, [...currentIds, sid], nextRefs)
-        if (
-          task.status === 'todo' &&
-          !task.launchError &&
-          !isRecurringSchedule(task.schedule) &&
-          !blockers(candidate, task).length
-        ) {
-          task.status = 'in_progress'
-        }
         log(task, 'link', sid, 'user', undefined, now())
         break
       }
@@ -1250,7 +1237,7 @@ export function createTaskService(
         delete task.missedScheduleAtMs
         delete task.launchError
         delete task.lastCompletedCycle
-        if (!blockers(candidate, task).length) {
+        if (!startBlockers(candidate, task).length) {
           task.status = 'in_progress'
           const runId = task.activeCycleRunId ?? `missed-${scheduledAt}`
           task.activeCycleRunId = runId
@@ -1544,7 +1531,7 @@ export function createTaskService(
         }
         log(task, 'trigger', '', 'system', undefined, tickNow)
         mutated.push({ prev: prevTask, next: task })
-      } else if (task.status === 'todo' && !blockers(candidate, task).length) {
+      } else if (task.status === 'todo' && !startBlockers(candidate, task).length) {
         const scheduledAt = sched.at
         const lagMs = tickNow - scheduledAt
         const runId = `oneshot-${scheduledAt}`
@@ -1594,16 +1581,15 @@ export function createTaskService(
   }
 
   function canDispatch(t: TaskRecord) {
-    const linked = normalizeSessionIds(t.sessionIds, t.sessionId)
     return (
       !t.archived &&
       t.status === 'in_progress' &&
       !!t.assigneeBotId &&
       !t.launchError &&
       t.missedScheduleAtMs === undefined &&
-      !blockers(rows, t).length &&
+      !startBlockers(rows, t).length &&
       (t.activeLaunchId !== undefined ||
-        (!t.schedule && (linked.length === 0 || t.dispatchRequestedAtMs !== undefined)))
+        (!t.schedule && t.dispatchRequestedAtMs !== undefined))
     )
   }
 

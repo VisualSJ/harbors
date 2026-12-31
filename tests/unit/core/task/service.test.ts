@@ -20,7 +20,7 @@ it('manages the personal task lifecycle, blockers, comments, archive and guarded
       fields: { title: 'Write checklist', parent: main.id }
     })
 
-    expect(() => tasks.command({ action: 'start', id: main.id })).toThrow('请先完成子任务或前置依赖任务')
+    expect(() => tasks.command({ action: 'start', id: main.id })).toThrow('请先完成前置依赖任务')
     expect(() => tasks.command({ action: 'complete', id: main.id })).toThrow('请先完成未结束的子任务或前置依赖')
 
     tasks.command({ action: 'start', id: dep.id })
@@ -228,7 +228,7 @@ it('computes ready Bot-assigned tasks, links external conversations cleanly, and
       .toMatchObject({ sessionId: 'sess-1', assigneeBotId: 'bot_1' })
 
     // Downstream task cannot start until human marks `first` done.
-    expect(() => tasks.command({ action: 'start', id: blocked.id })).toThrow('请先完成子任务或前置依赖任务')
+    expect(() => tasks.command({ action: 'start', id: blocked.id })).toThrow('请先完成前置依赖任务')
     expect(tasks.readyForBot().map(t => t.id)).toEqual([second.id])
     tasks.command({ action: 'complete', id: first.id })
     // Still todo until explicitly started, then ready for Bot dispatch.
@@ -298,7 +298,7 @@ it('starts one-time scheduled Bot tasks uniformly on tick or manual early start'
   }
 })
 
-it('checks newly added children and reopened dependencies again before linking', () => {
+it('allows children and rechecks reopened prerequisites before linking', () => {
   const tasks = createTaskService(':memory:')
   try {
     const dep = tasks.command({ action: 'create', fields: { title: 'pre' } })
@@ -309,7 +309,7 @@ it('checks newly added children and reopened dependencies again before linking',
     const startedParent = tasks.command({ action: 'start', id: parent.id })
     expect(tasks.readyForBot()).toEqual([startedParent])
     const child = tasks.command({ action: 'create', fields: { title: 'child', parent: parent.id } })
-    expect(tasks.linkSession(parent.id, startedParent.version, 'too-early')).toBeUndefined()
+    expect(tasks.readyForBot()).toEqual([startedParent])
     tasks.command({ action: 'complete', id: child.id })
     tasks.command({ action: 'reopen', id: dep.id })
     expect(tasks.linkSession(parent.id, startedParent.version, 'blocked')).toBeUndefined()
@@ -323,7 +323,7 @@ it('checks newly added children and reopened dependencies again before linking',
 it('manages one-way multi-session bookmarks, preserves them on reopen undo, and coexists cleanly with Bot auto-launch', () => {
   const tasks = createTaskService(':memory:')
   try {
-    // 1. Create with pre-linked existing sessions transitions straight to in_progress and skips Bot auto-launch.
+    // 1. Create with pre-linked existing sessions stays todo and skips Bot auto-launch.
     const prelinked = tasks.command({
       action: 'create',
       fields: {
@@ -333,7 +333,7 @@ it('manages one-way multi-session bookmarks, preserves them on reopen undo, and 
       }
     })
     expect(prelinked).toMatchObject({
-      status: 'in_progress',
+      status: 'todo',
       sessionId: 'proj-1',
       sessionIds: ['proj-1', 'term-1']
     })
@@ -346,7 +346,7 @@ it('manages one-way multi-session bookmarks, preserves them on reopen undo, and 
     expect(() => tasks.command({ action: 'unlink', id: plain.id })).toThrow('请指定要解绑的会话')
 
     const linked1 = tasks.command({ action: 'link', id: plain.id, sessionId: 'proj-fe' })
-    expect(linked1).toMatchObject({ status: 'in_progress', sessionId: 'proj-fe', sessionIds: ['proj-fe'] })
+    expect(linked1).toMatchObject({ status: 'todo', sessionId: 'proj-fe', sessionIds: ['proj-fe'] })
     const linkedDup = tasks.command({ action: 'link', id: plain.id, sessionId: 'proj-fe' })
     expect(linkedDup.version).toBe(linked1.version)
 
@@ -380,6 +380,10 @@ it('manages one-way multi-session bookmarks, preserves them on reopen undo, and 
     const linkedGuarded = tasks.command({ action: 'link', id: guarded.id, sessionId: 'existing-chat' })
     expect(linkedGuarded).toMatchObject({ status: 'todo', sessionIds: ['existing-chat'] })
     tasks.command({ action: 'complete', id: dep.id })
+    expect(tasks.readyForBot().map((t) => t.id)).not.toContain(guarded.id)
+
+    tasks.command({ action: 'start', id: guarded.id })
+    tasks.command({ action: 'unlink', id: guarded.id, sessionId: 'existing-chat' })
     expect(tasks.readyForBot().map((t) => t.id)).not.toContain(guarded.id)
 
     // 6. Auto-launched task with launchError: adding a manual bookmark and retrying clears ONLY the failed session
@@ -532,4 +536,19 @@ it('checks stored, edited, scheduled and indirectly released targets before any 
     tasks.command({ action: 'start', id: ready.id })
     expect(tasks.readyForBot().map(t => t.id)).toContain(ready.id)
   } finally { tasks.close() }
+})
+
+it('lets a parent Bot coordinate unfinished children but waits for them before completion', () => {
+  const tasks = createTaskService(':memory:')
+  try {
+    const parent = tasks.command({ action: 'create', fields: { title: 'Coordinate', assigneeBotId: 'bot_1' } })
+    const child = tasks.command({ action: 'create', fields: { title: 'Implement', parent: parent.id } })
+    tasks.command({ action: 'start', id: parent.id })
+    expect(tasks.readyForBot().map((t) => t.id)).toContain(parent.id)
+    expect(() => tasks.command({ action: 'complete', id: parent.id })).toThrow('子任务')
+    tasks.command({ action: 'complete', id: child.id })
+    expect(tasks.command({ action: 'complete', id: parent.id }).status).toBe('done')
+  } finally {
+    tasks.close()
+  }
 })

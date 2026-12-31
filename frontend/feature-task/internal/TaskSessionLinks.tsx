@@ -11,7 +11,6 @@ import {
   SearchIcon,
   SessionKindIcon,
   StatusIcon,
-  TerminalIcon,
   Tooltip,
   useI18n
 } from '../../design-system/index.js'
@@ -97,8 +96,8 @@ export function TaskSessionLinkPopover({
           <SearchIcon size={13} aria-hidden />
           <v-input
             type="search"
-            aria-label={l('搜索会话、项目或 Bot', 'Search sessions, projects or Bots')}
-            placeholder={l('搜索会话、项目或 Bot…', 'Search sessions, projects, Bots…')}
+            aria-label={l('搜索 Bot 会话', 'Search Bot chats')}
+            placeholder={l('搜索 Bot 会话…', 'Search Bot chats…')}
             value={query}
             oninput={(e) => setQuery(e.detail.value)}
           />
@@ -174,14 +173,14 @@ export function TaskSessionLinkPopover({
 
 export function TaskNewSessionPopover({
   bots = [],
-  workspaces = [],
   disabled,
+  onExecute,
   onStart
 }: {
   bots?: readonly TaskSessionCreateTarget[]
-  workspaces?: readonly TaskSessionCreateTarget[]
   disabled?: boolean
-  onStart: (targetType: 'bot' | 'project' | 'terminal', targetId: string) => void
+  onExecute?: (botId: string) => void
+  onStart: (targetType: 'bot', targetId: string) => void
 }) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -193,13 +192,8 @@ export function TaskNewSessionPopover({
     () => (term ? bots.filter((b) => b.name.toLowerCase().includes(term)) : bots),
     [bots, term]
   )
-  const filteredWorkspaces = useMemo(
-    () => (term ? workspaces.filter((w) => w.name.toLowerCase().includes(term)) : workspaces),
-    [workspaces, term]
-  )
-
-  if (disabled || (bots.length === 0 && workspaces.length === 0)) return null
-  const showSearch = bots.length + workspaces.length > 5
+  if (disabled || !bots.length) return null
+  const showSearch = bots.length > 5
 
   return (
     <ActionSurface
@@ -228,77 +222,52 @@ export function TaskNewSessionPopover({
             <SearchIcon size={13} aria-hidden />
             <v-input
               type="search"
-              aria-label={l('搜索 Bot 或项目', 'Search Bots or projects')}
-              placeholder={l('搜索 Bot 或项目…', 'Search Bots or projects…')}
+              aria-label={l('搜索 Bot', 'Search Bots')}
+              placeholder={l('搜索 Bot…', 'Search Bots…')}
               value={query}
               oninput={(e) => setQuery(e.detail.value)}
             />
           </div>
         )}
         <div className="task-session-picker__list">
-          {filteredBots.length === 0 && filteredWorkspaces.length === 0 ? (
-            <div className="task-session-picker__empty">{l('没有匹配的 Bot 或项目', 'No matching Bots or projects')}</div>
+          {filteredBots.length === 0 ? (
+            <div className="task-session-picker__empty">{l('没有匹配的 Bot', 'No matching Bots')}</div>
           ) : (
-            <>
-              {filteredBots.length > 0 && (
-                <div className="task-new-session__group">
-                  <small className="task-new-session__group-title">Bots</small>
-                  {filteredBots.map((bot) => (
+            <div className="task-new-session__group">
+              {filteredBots.map((bot) => (
+                <div className="task-new-session__row" key={bot.id}>
+                  <v-button
+                    type="button"
+                    className="task-new-session__item"
+                    onClick={() => {
+                      setOpen(false)
+                      onStart('bot', bot.id)
+                    }}
+                  >
+                    <ScopeIcon kind="bot" icon={bot.icon} seed={bot.seed ?? bot.name} size={14} />
+                    <span className="task-session-picker__title">{bot.name}</span>
+                    <small className="task-new-session__action">{l('仅建会话', 'New chat')}</small>
+                  </v-button>
+                  {onExecute && (
                     <v-button
-                      type="button"
-                      key={'bot:' + bot.id}
-                      className="task-new-session__item"
+                      className="hb-btn hb-btn--primary hb-btn--sm"
+                      size="sm"
+                      aria-label={l('创建并执行 ', 'Create & run ') + bot.name}
                       onClick={() => {
                         setOpen(false)
-                        onStart('bot', bot.id)
+                        onExecute(bot.id)
                       }}
                     >
-                      <ScopeIcon kind="bot" icon={bot.icon} seed={bot.seed ?? bot.name} size={14} />
-                      <span className="task-session-picker__title">{bot.name}</span>
-                      <small className="task-new-session__action">{l('新建对话', 'New chat')}</small>
+                      {l('创建并执行', 'Create & run')}
                     </v-button>
-                  ))}
+                  )}
                 </div>
-              )}
-              {filteredWorkspaces.length > 0 && (
-                <div className="task-new-session__group">
-                  <small className="task-new-session__group-title">{l('项目', 'Projects')}</small>
-                  {filteredWorkspaces.map((ws) => (
-                    <div key={'ws:' + ws.id} className="task-new-session__ws-row">
-                      <v-button
-                        type="button"
-                        className="task-new-session__item"
-                        onClick={() => {
-                          setOpen(false)
-                          onStart('project', ws.id)
-                        }}
-                      >
-                        <ScopeIcon kind="project" icon={ws.icon} seed={ws.seed ?? ws.name} size={14} />
-                        <span className="task-session-picker__title">{ws.name}</span>
-                        <small className="task-new-session__action">{l('新建对话', 'New chat')}</small>
-                      </v-button>
-                      <Tooltip content={l('在该项目新建终端', 'New terminal in this project')}>
-                        <v-button
-                          type="button"
-                          className="task-new-session__term-btn"
-                          aria-label={l('新建终端 ', 'New terminal ') + ws.name}
-                          onClick={() => {
-                            setOpen(false)
-                            onStart('terminal', ws.id)
-                          }}
-                        >
-                          <TerminalIcon size={12} aria-hidden />
-                        </v-button>
-                      </Tooltip>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
+              ))}
+            </div>
           )}
         </div>
         <p className="task-session-picker__hint">
-          {l('新会话将自动关联到当前任务', 'The new session will be linked to this task')}
+          {l('仅建会话不会发送任务', 'New chat links a Bot without sending the task')}
         </p>
       </div>
     </ActionSurface>
@@ -310,12 +279,12 @@ export function TaskLinkedSessionsList({
   sessions,
   linkedIds,
   bots = [],
-  workspaces = [],
   pendingNewSession,
   editable,
   busy,
   onOpenSession,
   onCreateSession,
+  onExecute,
   onSendToSession,
   onLink,
   onUnlink
@@ -324,16 +293,16 @@ export function TaskLinkedSessionsList({
   sessions: readonly TaskLinkedSessionOption[]
   linkedIds: readonly string[]
   bots?: readonly TaskSessionCreateTarget[]
-  workspaces?: readonly TaskSessionCreateTarget[]
   pendingNewSession?: {
-    readonly kind: 'bot' | 'project' | 'terminal'
+    readonly kind: 'bot'
     readonly label: string
     readonly onClear: () => void
   } | null
   editable?: boolean
   busy?: boolean
   onOpenSession?: (sessionId: string) => void
-  onCreateSession?: (targetType: 'bot' | 'project' | 'terminal', targetId: string) => void
+  onExecute?: (botId: string) => void
+  onCreateSession?: (targetType: 'bot', targetId: string) => void
   onSendToSession?: (sessionId: string) => void
   onLink?: (sessionId: string) => void
   onUnlink?: (sessionId: string) => void
@@ -341,8 +310,9 @@ export function TaskLinkedSessionsList({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
-  const canCreateNew = Boolean(editable && onCreateSession && (bots.length > 0 || workspaces.length > 0))
-  const canLinkExisting = Boolean(editable && onLink && onUnlink)
+  const canCreateNew = Boolean(editable && onCreateSession && bots.length > 0)
+  const botSessions = sessions.filter((s) => s.kind === 'bot')
+  const canLinkExisting = Boolean(editable && onLink && onUnlink && botSessions.length)
   const totalCount = items.length + (pendingNewSession ? 1 : 0)
 
   if (totalCount === 0 && !canCreateNew && !canLinkExisting) return null
@@ -358,14 +328,14 @@ export function TaskLinkedSessionsList({
           {canCreateNew && onCreateSession && (
             <TaskNewSessionPopover
               bots={bots}
-              workspaces={workspaces}
               disabled={busy}
               onStart={onCreateSession}
+              onExecute={onExecute}
             />
           )}
           {canLinkExisting && onLink && onUnlink && (
             <TaskSessionLinkPopover
-              sessions={sessions}
+              sessions={botSessions}
               linkedIds={linkedIds}
               disabled={busy}
               tooltip={l('关联或管理已有会话', 'Link or manage existing sessions')}
@@ -398,9 +368,7 @@ export function TaskLinkedSessionsList({
               icon={<SessionKindIcon kind={pendingNewSession.kind} size={15} />}
               title={pendingNewSession.label}
               status={<span className="task-session-item__state">
-                {pendingNewSession.kind === 'terminal'
-                  ? l('保存后新建并关联终端', 'Create & link terminal on save')
-                  : l('保存后新建并关联对话', 'Create & link chat on save')}
+                {l('保存后新建并关联对话', 'Create & link chat on save')}
               </span>}
               actions={
                 <Tooltip content={l('取消待新建会话', 'Clear pending new session')}>
@@ -442,7 +410,7 @@ export function TaskLinkedSessionsList({
                 summary={cleanPreview}
                 actions={editable && (
                   <>
-                    {onSendToSession && item.kind !== 'terminal' && !item.isRemoteOffline && !item.isClosed && (
+                    {onSendToSession && item.mirror.state === 'idle' && botSessions.some((s) => s.id === item.id) && !item.isRemoteOffline && !item.isClosed && (
                       <Tooltip content={l('将当前任务标题与描述发送到该会话', 'Send task details to this session')}>
                         <v-button
                           type="button"

@@ -542,7 +542,7 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
       await act(async () => dupItem.click())
 
       const createAndStartBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-inline-card--create :is(button, v-button)')].find((b) =>
-        /添加并启动|Add & Launch/.test(b.textContent ?? b.getAttribute('aria-label') ?? '')
+        /创建并执行|Create & run/.test(b.textContent ?? b.getAttribute('aria-label') ?? '')
       )
       expect(createAndStartBtn).toBeTruthy()
       await act(async () => createAndStartBtn!.click())

@@ -69,7 +69,6 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
     const workerSvg = extractSvgInner(<BotIcon size={15} />)
     const termSvg = extractSvgInner(<TerminalIcon size={15} />)
     const rocketSvg = extractSvgInner(<ScopeIcon kind="bot" icon="rocket" seed="BotA" size={14} />)
-    const dbSvg = extractSvgInner(<ScopeIcon kind="project" icon="database" seed="ProjA" size={14} />)
 
     const el = document.body.appendChild(document.createElement('div'))
     const root = createRoot(el)
@@ -123,7 +122,6 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
             />
             <TaskNewSessionPopover
               bots={[{ id: 'b1', name: 'RocketBot', icon: 'rocket', seed: 'RocketBot' }]}
-              workspaces={[{ id: 'w1', name: 'DataRepo', icon: 'database', seed: 'DataRepo' }]}
               onStart={() => {}}
             />
           </div>
@@ -150,8 +148,8 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
     })
     const newItems = [...document.querySelectorAll<HTMLElement>('.task-new-session__item')]
     expect(newItems[0]!.innerHTML).toContain(rocketSvg)
-    expect(newItems[1]!.innerHTML).toContain(dbSvg)
-    expect(document.querySelector('.task-new-session__term-btn svg')).not.toBeNull()
+    expect(newItems).toHaveLength(1)
+    expect(document.querySelector('.task-new-session__term-btn svg')).toBeNull()
   })
 
   it('auto-collapses closed subtasks without leaking into closedRoots, hides exited/closed sessions in left tree, and aligns attention count', async () => {

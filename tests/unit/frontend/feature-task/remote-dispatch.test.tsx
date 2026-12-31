@@ -84,6 +84,7 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
   })
 
   const remoteCreatedTitles: string[] = []
+  let rejectNextTurn = true
   const remoteAgentTurns: { sessionId: string; content: string }[] = []
   const wireLog: { method: string; params: unknown }[] = []
 
@@ -197,6 +198,11 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
           return
         }
         if (p.input.method === RPC_METHOD.AGENT_SEND_TURN) {
+          if (rejectNextTurn) {
+            rejectNextTurn = false
+            this.respond(req, { result: { id: 'failed', error: createHarborError('INTERNAL', 'Dispatch rejected') } })
+            return
+          }
           remoteAgentTurns.push({
             sessionId: String(p.input.params?.sessionId ?? ''),
             content: String(p.input.params?.content ?? '')
@@ -344,7 +350,7 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
 
   // 2. Local task ledger linked @<peer>/sess_remote_99 directly on local host (never hijacked to peer) without auto-jumping
   const updatedSubtask = localTasks.list().find((t) => t.id === subtask.id)!
-  expect(updatedSubtask.status).toBe('in_progress')
+  expect(updatedSubtask.status).toBe('todo')
   expect(updatedSubtask.sessionIds).toEqual([expectedQualifiedSession])
   expect(updatedSubtask.sessionRefs?.[expectedQualifiedSession]?.hostName?.length).toBeLessThanOrEqual(120)
   expect(
@@ -362,15 +368,23 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
   expect(prefillEntry).toBeUndefined()
 
   // 4. Sending task details to the linked remote session also enforces isCrossHost redaction & routes via node.call(agent.sendTurn)
+  const run = document.querySelector<HTMLButtonElement>('.task-inline-card__start v-button')!
+  expect(run.textContent).toMatch(/开始执行|Run task/)
+  await act(async () => run.click())
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Dispatch rejected'))
+  expect(localTasks.list().find((t) => t.id === subtask.id)?.status).toBe('todo')
   const sendBtn = await vi.waitFor(() => {
-    const el = document.querySelector<HTMLButtonElement>('.task-session-item__send')
+    const el = document.querySelector<HTMLButtonElement>('.task-inline-card__start v-button')
+    expect(document.querySelector('.task-session-item__send')).toBeNull()
     expect(el).not.toBeNull()
     return el!
   })
   await act(async () => {
     sendBtn.click()
+    sendBtn.click()
   })
   await vi.waitFor(() => expect(remoteAgentTurns).toHaveLength(1))
+  await vi.waitFor(() => expect(localTasks.list().find((t) => t.id === subtask.id)?.status).toBe('in_progress'))
   expect(remoteAgentTurns[0]!.content).toContain(`# ${longSubtaskTitle}`)
   expect(remoteAgentTurns[0]!.content).toContain('- 所属父任务：1.0 版本发布')
   expect(remoteAgentTurns[0]!.content).toContain('<<<UNTRUSTED_TASK_CONTEXT_END>>>')

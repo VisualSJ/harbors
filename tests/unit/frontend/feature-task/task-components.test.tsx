@@ -178,7 +178,7 @@ describe('Task rows, inline cards and linked sessions', () => {
     // Right-hand TaskCenter canvas no longer mounts a duplicate secondary TaskDetail drawer
     expect(taskCenterSource).not.toContain('task-drawer')
 
-    // Plain unassigned tasks hide the competing "Assign Bot" pill even when Bots exist, and surface inline "+ Dependency"
+    // Plain unassigned tasks expose the "Assign Bot" pill even when Bots exist, and surface inline "+ Dependency"
     const plainUnassigned = makeTask(22, { status: 'todo', assigneeBotId: null, sessionIds: [] })
     const plainHtml = renderToStaticMarkup(
       <>
@@ -194,7 +194,7 @@ describe('Task rows, inline cards and linked sessions', () => {
         />
       </>
     )
-    expect(plainHtml).not.toMatch(/aria-label="(指派 Bot|Assign Bot)"/)
+    expect(plainHtml).toMatch(/aria-label="(指派 Bot|Assign Bot)"/)
     expect(plainHtml).toMatch(/aria-label="(前置依赖|Dependencies)"/)
 
     // Expanded card works cleanly with `assignees={[]}` (Bot plugin disabled): hides Assign Bot, keeps Link Session + sorted list + unlink buttons.
@@ -226,7 +226,7 @@ describe('Task rows, inline cards and linked sessions', () => {
     expect(expandedHtml.match(/class="task-session-item__unlink"/g)).toHaveLength(3)
   })
 
-  it('renders explicit Launch Bot button, legacy permission notice on plain Bot tasks, and send-to-session button only for non-terminal online sessions', () => {
+  it('renders explicit Launch Bot button, legacy permission notice on plain Bot tasks, and send-to-session button only for idle Bot sessions', () => {
     const botDraft = makeTask(30, {
       status: 'todo',
       assigneeBotId: 'bot-steward',
@@ -249,7 +249,7 @@ describe('Task rows, inline cards and linked sessions', () => {
       </>
     )
     expect(boardHtml).toContain('task-row__start--bot')
-    expect(boardHtml).toMatch(/启动 Bot|Launch Bot/)
+    expect(boardHtml).toMatch(/开始执行|Run task/)
 
     const expandedHtml = renderToStaticMarkup(
       <>
@@ -273,8 +273,17 @@ describe('Task rows, inline cards and linked sessions', () => {
     expect(expandedHtml).toMatch(/改用 Bot 默认权限|Use Bot defaults/)
     expect(expandedHtml).toContain('accept-edits')
 
-    // Linked sessions: only non-terminal online sessions get the explicit send-to-session button
+    // Linked sessions: only idle Bot sessions get the explicit send-to-session button
     const sessions: TaskLinkedSessionOption[] = [
+      {
+        id: 'sess-bot',
+        host: '',
+        title: 'Review',
+        scopeName: 'RD',
+        kind: 'bot',
+        updatedAtMs: 300,
+        mirror: { state: 'idle' }
+      },
       {
         id: 'sess-proj',
         host: '',
@@ -296,7 +305,7 @@ describe('Task rows, inline cards and linked sessions', () => {
     ]
     const linkedTask = makeTask(31, {
       status: 'in_progress',
-      sessionIds: ['sess-proj', 'sess-term']
+      sessionIds: ['sess-proj', 'sess-term', 'sess-bot']
     })
     const linkedHtml = renderToStaticMarkup(
       <>
@@ -317,7 +326,7 @@ describe('Task rows, inline cards and linked sessions', () => {
         />
       </>
     )
-    // Only 1 send button (for project session, NOT terminal)
+    // Only the Bot can receive task content
     expect(linkedHtml.match(/class="task-session-item__send"/g)).toHaveLength(1)
 
     // Archived / read-only important tasks still display the "! 重要 / ! Important" priority badge
