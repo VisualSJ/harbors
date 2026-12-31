@@ -210,7 +210,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       t.assigneeBotId &&
       !t.archived &&
       t.status === 'in_progress' &&
-      (t.activeLaunchId !== undefined || sessionIds.length === 0 || t.dispatchRequestedAtMs !== undefined) &&
+      (t.activeLaunchId !== undefined || t.dispatchRequestedAtMs !== undefined) &&
       !t.launchError
     ) {
       const botHost = resourceHost(t.assigneeBotId)

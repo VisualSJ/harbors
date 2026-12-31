@@ -252,6 +252,7 @@ export function TaskBoard({
                 ? summary.label + ' · ' + summary.pending + l(' 待处理', ' pending')
                 : summary?.label
               const isBlocked = Boolean(relations?.waiting.get(key)?.size)
+              const startBlocked = t.depends.some((id) => relations?.waiting.get(key)?.has(id))
               const isClosed = t.status === 'done' || t.status === 'cancelled'
               const isRecurring = isRecurringSchedule(t.schedule)
               const writable = (canPlan?.(t) ?? true) && canEditTask(t)
@@ -259,7 +260,8 @@ export function TaskBoard({
                 onStart &&
                   writable &&
                   t.status === 'todo' &&
-                  !isBlocked &&
+                  !startBlocked &&
+                  !t.schedule && taskSessionIds(t).length === 0 &&
                   !t.launchError &&
                   t.missedScheduleAtMs === undefined
               )
@@ -363,7 +365,7 @@ export function TaskBoard({
                           content={
                             willLaunchBot
                               ? l('启动并发送完整任务信息给 Bot', 'Launch Bot with full task details')
-                              : l('开始推进', 'Start working')
+                              : l('手动推进', 'Start manually')
                           }
                         >
                           <v-button
@@ -371,7 +373,7 @@ export function TaskBoard({
                             className={willLaunchBot ? 'task-row__start task-row__start--bot' : 'task-row__start'}
                             disabled={busy}
                             aria-label={
-                              (willLaunchBot ? l('启动 Bot', 'Launch Bot') : l('开始推进', 'Start')) + ' ' + t.title
+                              (willLaunchBot ? l('开始执行', 'Run task') : l('手动推进', 'Start manually')) + ' ' + t.title
                             }
                             onClick={(e) => {
                               e.stopPropagation()
@@ -386,14 +388,14 @@ export function TaskBoard({
                       {t.missedScheduleAtMs !== undefined && !isClosed && writable && onConfirmMissedRun && (
                         <Tooltip
                           content={
-                            isBlocked
+                            startBlocked
                               ? hint?.text ?? l('等待前置依赖完成后可运行', 'Waiting on prerequisites')
                               : l('立即补跑该期定时任务', 'Run missed schedule now')
                           }
                         >
                           <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                             size="sm"
-                            disabled={busy || isBlocked}
+                            disabled={busy || startBlocked}
                             onClick={(e) => {
                               e.stopPropagation()
                               onConfirmMissedRun(t)
@@ -467,7 +469,7 @@ export function TaskBoard({
                             <DropdownMenu items={[
                               ...(canQuickStart && onStart ? [{
                                 id: 'start',
-                                label: willLaunchBot ? l('启动 Bot', 'Launch Bot') : l('开始推进', 'Start working'),
+                                label: willLaunchBot ? l('开始执行', 'Run task') : l('手动推进', 'Start manually'),
                                 onSelect: () => onStart(t)
                               }] : []),
                               ...(writable && t.status === 'in_progress' && onBacklog ? [{

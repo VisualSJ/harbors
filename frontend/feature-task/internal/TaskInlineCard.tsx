@@ -39,7 +39,7 @@ import {
 } from '../../design-system/index.js'
 import { DueDatePopover, PlannedDatePopover } from './TaskDatePopover.js'
 import { TaskSchedulePopover, type ScheduleDraftValue } from './TaskSchedulePopover.js'
-import { TaskLinkedSessionsList, type TaskSessionCreateTarget } from './TaskSessionLinks.js'
+import { TaskLinkedSessionsList } from './TaskSessionLinks.js'
 import {
   canEditTask,
   formatMissedTime,
@@ -95,7 +95,6 @@ export function TaskInlineCreateCard({
   initial,
   today,
   assignees = [],
-  workspaces = [],
   sessions = [],
   sessionsById,
   candidateBlockers = [],
@@ -116,7 +115,6 @@ export function TaskInlineCreateCard({
   initial: InlineCreateInitial
   today: string
   assignees?: readonly TaskAssigneeChoice[]
-  workspaces?: readonly TaskSessionCreateTarget[]
   sessions?: readonly TaskLinkedSessionOption[]
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   candidateBlockers?: readonly TaskBlockerChoice[]
@@ -140,7 +138,7 @@ export function TaskInlineCreateCard({
   ) => Promise<boolean>
   onCreateWithNewSession?: (
     fields: NonNullable<TaskCommand['fields']>,
-    newSession: { readonly targetType: 'bot' | 'project' | 'terminal'; readonly targetId: string },
+    newSession: { readonly targetType: 'bot'; readonly targetId: string },
     keepOpen: boolean,
     schedule?: CreateScheduleInput
   ) => Promise<boolean>
@@ -162,7 +160,7 @@ export function TaskInlineCreateCard({
   const [assigneeBotId, setAssigneeBotId] = useState<string | null>(initial.assigneeBotId ?? null)
   const [sessionIds, setSessionIds] = useState<string[]>(() => [...(initial.sessionIds ?? [])])
   const [pendingNewSession, setPendingNewSession] = useState<{
-    readonly targetType: 'bot' | 'project' | 'terminal'
+    readonly targetType: 'bot'
     readonly targetId: string
   } | null>(null)
   const [priority, setPriority] = useState<number>(initial.priority ?? 2)
@@ -241,7 +239,7 @@ export function TaskInlineCreateCard({
     const fields = buildFields(clean)
     const schedule = buildSchedule()
     if (startImmediately && onCreateAndStart) {
-      await onCreateAndStart(fields, schedule)
+      await onCreateAndStart({ ...fields, assigneeBotId: pendingNewSession?.targetId ?? assigneeBotId }, schedule)
       return
     }
     const ok =
@@ -270,9 +268,10 @@ export function TaskInlineCreateCard({
   const isRemoteAssignee = Boolean(assigneeBotId && resourceHost(assigneeBotId))
   const mergedTags = Array.from(new Set([...knownTags, ...tags]))
   const descriptionLinks = extractDescriptionLinks(description)
-  const showBotSelector = Boolean(
-    (scheduleDraft.tier !== 'none' || assigneeBotId) && (assignees.length > 0 || assigneeBotId)
-  )
+  const showBotSelector = Boolean((assignees.length || assigneeBotId) &&
+    (scheduleDraft.tier !== 'none' || (!pendingNewSession && !sessionIds.length)))
+  const draftBlocked = depends.some((id) => candidateBlockers.some((d) => d.id === id && d.status !== 'done'))
+  const canRunDraft = (pendingNewSession || assigneeBotId) && scheduleDraft.tier === 'none' && sessionIds.length === 0 && onCreateAndStart
   const hasChecklistSection = showChecklist || items.length > 0
   const hasDependsSection = !isRecurringDraft && depends.length > 0
   const canPickDepends = !isRecurringDraft && !initial.parent && candidateBlockers.length > 0
@@ -294,16 +293,13 @@ export function TaskInlineCreateCard({
   )
   const pendingNewSessionView = useMemo(() => {
     if (!pendingNewSession) return null
-    const targetName =
-      pendingNewSession.targetType === 'bot'
-        ? assignees.find((b) => b.id === pendingNewSession.targetId)?.name ?? pendingNewSession.targetId
-        : workspaces.find((w) => w.id === pendingNewSession.targetId)?.name ?? pendingNewSession.targetId
+    const targetName = assignees.find((b) => b.id === pendingNewSession.targetId)?.name ?? pendingNewSession.targetId
     return {
       kind: pendingNewSession.targetType,
       label: targetName,
       onClear: () => setPendingNewSession(null)
     }
-  }, [pendingNewSession, assignees, workspaces])
+  }, [pendingNewSession, assignees])
 
   return (
     <div
@@ -598,7 +594,6 @@ export function TaskInlineCreateCard({
           sessions={sessions}
           linkedIds={sessionIds}
           bots={assignees}
-          workspaces={workspaces}
           pendingNewSession={pendingNewSessionView}
           editable={!busy}
           busy={busy}
@@ -644,19 +639,19 @@ export function TaskInlineCreateCard({
           <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" disabled={busy} onClick={onCancel}>
             {l('取消', 'Cancel')}
           </v-button>
-          {assigneeBotId && scheduleDraft.tier === 'none' && !pendingNewSession && sessionIds.length === 0 && onCreateAndStart && (
-            <Tooltip content={l('保存并立即启动 Bot 发送完整任务信息', 'Save and launch Bot immediately')}>
-              <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
+          {canRunDraft && (
+            <Tooltip content={draftBlocked ? l('请先完成前置任务', 'Complete prerequisites first') : l('保存并立即启动 Bot 发送完整任务信息', 'Save and launch Bot immediately')}>
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm"
                 size="sm"
-                disabled={busy || !title.trim()}
+                disabled={busy || draftBlocked || !title.trim()}
                 onClick={() => void submit(false, true)}
               >
                 <PlayIcon size={11} aria-hidden />
-                {l('添加并启动', 'Add & Launch')}
+                {l('创建并执行', 'Create & run')}
               </v-button>
             </Tooltip>
           )}
-          <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={busy || !title.trim()} onClick={() => void submit(false)}>
+          <v-button className={`hb-btn hb-btn--${canRunDraft ? 'secondary' : 'primary'} hb-btn--sm`} size="sm" disabled={busy || !title.trim()} onClick={() => void submit(false)}>
             {l('添加', 'Add')}
           </v-button>
         </div>
@@ -702,7 +697,6 @@ export function TaskInlineEditCard({
   onDraftChange,
   today,
   assignees = [],
-  workspaces = [],
   sessions = [],
   sessionsById,
   candidateBlockers = [],
@@ -715,6 +709,7 @@ export function TaskInlineEditCard({
   botName,
   mirror,
   resolveSessionMirror,
+  startBlockers = [],
   blocked,
   readOnly,
   busy,
@@ -738,7 +733,6 @@ export function TaskInlineEditCard({
   onDraftChange?: () => void
   today: string
   assignees?: readonly TaskAssigneeChoice[]
-  workspaces?: readonly TaskSessionCreateTarget[]
   sessions?: readonly TaskLinkedSessionOption[]
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   candidateBlockers?: readonly TaskBlockerChoice[]
@@ -751,6 +745,7 @@ export function TaskInlineEditCard({
   botName?: (botId: string) => string | undefined
   mirror?: TaskSessionMirror
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
+  startBlockers?: string[]
   blocked?: boolean
   readOnly?: boolean
   busy?: boolean
@@ -759,7 +754,7 @@ export function TaskInlineEditCard({
   onSaveFields: (fields: NonNullable<TaskCommand['fields']>) => Promise<boolean>
   onCommand: (action: TaskCommand['action'], extra?: Partial<TaskCommand>) => void
   onOpenSession?: (sessionId: string) => void
-  onCreateSession?: (targetType: 'bot' | 'project' | 'terminal', targetId: string) => Promise<void> | void
+  onCreateSession?: (targetType: 'bot', targetId: string) => Promise<void> | void
   onSendToSession?: (sessionId: string) => Promise<void> | void
   onOpenDependency?: (depId: string) => void
   onStartAddSubtask?: () => void
@@ -847,7 +842,7 @@ export function TaskInlineEditCard({
     await onSendToSession(sessionId)
   }
 
-  async function createSessionWithFlush(targetType: 'bot' | 'project' | 'terminal', targetId: string) {
+  async function createSessionWithFlush(targetType: 'bot', targetId: string) {
     if (!onCreateSession) return
     const ok = await flushTextIfChanged()
     if (!ok) return
@@ -870,7 +865,7 @@ export function TaskInlineEditCard({
   const legacyPermission = [rule, once && l('本次 ' + once, 'This run ' + once)].filter(Boolean).join(' · ')
   const linkedIds = taskSessionIds(task)
   const dispatching = !!task.activeLaunchId || (task.status === 'in_progress' && !!task.assigneeBotId &&
-    !task.launchError && !task.schedule && (!linkedIds.length || task.dispatchRequestedAtMs !== undefined))
+    !task.launchError && !task.schedule && task.dispatchRequestedAtMs !== undefined)
   const canChangeBot =
     linkedIds.length === 0 || (isRule && task.status === 'todo' && !task.activeCycleRunId)
   const resolvedSessions = resolveLinkedSessions(task, {
@@ -880,6 +875,16 @@ export function TaskInlineEditCard({
     locale
   })
   const willLaunchBot = Boolean(task.assigneeBotId && (linkedIds.length === 0 || isRule))
+  const startBlocked = startBlockers.length > 0
+  const blockedReason = l('请先完成前置任务「', 'Complete first: “') + startBlockers.join('、') + l('」', '”')
+  const botChats = resolvedSessions.filter((item) => sessionsById?.get(item.id)?.kind === 'bot' &&
+    !item.isClosed && !item.isRemoteOffline && item.mirror.state === 'idle')
+  const singleChat = onSendToSession && botChats.length === 1 && linkedIds.length === 1 ? botChats[0] : undefined
+  const startHint = singleChat
+    ? l('发送任务给 ', 'Send task to ') + (singleChat.scopeName || singleChat.title)
+    : willLaunchBot
+      ? l('启动并发送完整任务信息给 Bot', 'Launch Bot with full task details')
+      : l('仅标记进行中，不发送任务', 'Mark in progress without sending')
   const descriptionLinks = extractDescriptionLinks(description)
   return (
     <div
@@ -914,12 +919,12 @@ export function TaskInlineEditCard({
           {editable && (
             <Tooltip
               content={
-                blocked
+                startBlocked
                   ? l('等待前置依赖完成后可运行', 'Waiting on prerequisites')
                   : l('立即补跑该期定时任务', 'Run missed schedule now')
               }
             >
-              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={busy || blocked} onClick={() => void commandWithFlush('confirmMissedRun')}>
+              <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={busy || startBlocked} onClick={() => void commandWithFlush('confirmMissedRun')}>
                 {l('立即运行', 'Run now')}
               </v-button>
             </Tooltip>
@@ -930,7 +935,7 @@ export function TaskInlineEditCard({
         <Banner variant="danger">
           {task.launchError}{' '}
           {editable && (
-            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy || blocked} onClick={() => void commandWithFlush('reopen')}>
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy || startBlocked} onClick={() => void commandWithFlush('reopen')}>
               {l('已核对，重新派发', 'Verified, dispatch again')}
             </v-button>
           )}
@@ -1017,7 +1022,7 @@ export function TaskInlineEditCard({
               isRemoteBot={isRemoteAssignee}
               disabled={!editable}
               busy={busy}
-              blocked={blocked}
+              blocked={startBlocked}
               autostartState={autostartState}
               onOpenSettings={onOpenSettings}
               tooltip={l('定时触发（不定时 / 单次 / 循环）', 'Schedule trigger (None / One-time / Recurring)')}
@@ -1123,7 +1128,7 @@ export function TaskInlineEditCard({
             </ActionSurface>
           )}
 
-          {canChangeBot && Boolean(task.assigneeBotId || task.schedule) && (assignees.length > 0 || !!task.assigneeBotId) &&
+          {canChangeBot && (task.status === 'todo' || !!task.assigneeBotId) && (assignees.length > 0 || !!task.assigneeBotId) &&
             (!editable ? (
               assignedLabel ? (
                 <span className="task-attr-chip" data-active="true">
@@ -1180,6 +1185,10 @@ export function TaskInlineEditCard({
               </ActionSurface>
             ))}
 
+          {!startBlocked && task.status === 'todo' && !task.schedule && linkedIds.length > 1 && botChats.length > 0 && (
+            <small>{l('请在下方选择一个 Bot 会话发送任务', 'Send to one Bot chat below')}</small>
+          )}
+          {startBlocked && task.status === 'todo' && <small role="status">{blockedReason}</small>}
           {busy && <small role="status">{l('正在保存…', 'Saving…')}</small>}
           {!busy && getDirtyTextFields() && (
             <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => void flushTextIfChanged()}>
@@ -1189,19 +1198,15 @@ export function TaskInlineEditCard({
           {editable && !task.schedule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
             <div className="task-inline-card__start">
               <Tooltip
-                content={
-                  willLaunchBot
-                    ? l('启动并发送完整任务信息给 Bot', 'Launch Bot with full task details')
-                    : l('标记进入进行中', 'Move task to in progress')
-                }
+                content={startBlocked ? blockedReason : startHint}
               >
-                <v-button className={`hb-btn hb-btn--${willLaunchBot ? 'primary' : 'secondary'} hb-btn--sm`}
+                <v-button className={`hb-btn hb-btn--${willLaunchBot || singleChat ? 'primary' : 'secondary'} hb-btn--sm`}
                   size="sm"
-                  disabled={busy || blocked}
-                  onClick={() => void commandWithFlush('start')}
+                  disabled={busy || startBlocked}
+                  onClick={() => singleChat ? void sendToSessionWithFlush(singleChat.id) : void commandWithFlush('start')}
                 >
                   <PlayIcon size={11} aria-hidden />
-                  {willLaunchBot ? l('启动 Bot', 'Launch Bot') : l('开始推进', 'Start')}
+                  {willLaunchBot || singleChat ? l('开始执行', 'Run task') : l('手动推进', 'Start manually')}
                 </v-button>
               </Tooltip>
             </div>
@@ -1229,7 +1234,7 @@ export function TaskInlineEditCard({
               <span className="task-schedule-strip__actions">
                 <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                   size="sm"
-                  disabled={busy || blocked || !canRunNow}
+                  disabled={busy || startBlocked || !canRunNow}
                   onClick={() => void commandWithFlush('runNow')}
                 >
                   <PlayIcon size={11} aria-hidden />
@@ -1361,12 +1366,18 @@ export function TaskInlineEditCard({
           sessions={sessions}
           linkedIds={linkedIds}
           bots={assignees}
-          workspaces={workspaces}
           editable={editable}
           busy={busy}
           onOpenSession={onOpenSession}
+          onExecute={editable && task.status === 'todo' && !task.schedule && !task.launchError &&
+            !startBlocked && linkedIds.length === 0 && !task.activeLaunchId
+            ? async (botId) => {
+                if (await saveFieldsWithFlush({ assigneeBotId: botId })) onCommand('start')
+              }
+            : undefined}
           onCreateSession={onCreateSession ? (kind, id) => void createSessionWithFlush(kind, id) : undefined}
-          onSendToSession={onSendToSession ? (sid) => void sendToSessionWithFlush(sid) : undefined}
+          onSendToSession={editable && !busy && !(singleChat && task.status === 'todo') && !startBlocked && !task.schedule && !task.launchError && !task.activeLaunchId &&
+            (task.status === 'todo' || task.status === 'in_progress') && onSendToSession ? (sid) => void sendToSessionWithFlush(sid) : undefined}
           onLink={(sessionId) => void commandWithFlush('link', { sessionId })}
           onUnlink={(sessionId) => void commandWithFlush('unlink', { sessionId })}
         />

@@ -132,7 +132,7 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
   expect(db.list()[0]?.acceptance).toBe('- [x] Verify tokens')
 
   // Start working directly from the unified detail card & post an inline note via progressive "+ 备注" disclosure
-  await click(/开始推进|^Start$/)
+  await click(/手动推进|Start manually/)
   expect(db.list()[0]?.status).toBe('in_progress')
   expect(document.querySelector('.task-entry[aria-current=page] .hb-badge')?.textContent).toBe('1')
 
@@ -213,11 +213,11 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   const assignees = [{ id: 'bot_1', name: 'Steward', host: '' }]
   const sessions = [
     {
-      id: 'sess_proj_1',
+      id: 'sess_bot_1',
       host: '',
       title: 'Auth refactor',
       scopeName: 'harbors',
-      kind: 'project' as const,
+      kind: 'bot' as const,
       updatedAtMs: Date.now(),
       mirror: { state: 'idle' as const }
     }
@@ -272,18 +272,25 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   })
   expect(sendTurnSpy).not.toHaveBeenCalled()
 
+  // The assigned Bot launch is pending. Never send a second turn in parallel.
+  expect(document.querySelector('.task-session-item__send')).toBeNull()
+  const launched = db.list()[0]!
+  db.linkSession(launched.id, launched.version, 'sess_bot_1')
+  await act(async () => {
+    root.render(<Suspense><View key="reopen" active assignees={assignees} sessions={sessions} request={{ id: created.id, host: '' }} /></Suspense>)
+  })
   const sendBtn = document.querySelector<HTMLButtonElement>('.task-session-item__send')!
   await act(async () => {
     sendBtn.click()
   })
   expect(sendTurnSpy).toHaveBeenCalledTimes(1)
-  expect(sendTurnSpy.mock.calls[0]![0]).toBe('sess_proj_1')
+  expect(sendTurnSpy.mock.calls[0]![0]).toBe('sess_bot_1')
   expect(sendTurnSpy.mock.calls[0]![1]).toContain('# Audit auth')
   expect(sendTurnSpy.mock.calls[0]![1]).toContain('Verify JWT scopes')
   expect(sendTurnSpy.mock.calls[0]![1]).not.toContain(created.id)
 })
 
-it('starts a new Bot or Project session from Task Detail without prefilling the task prompt, links & marks in_progress, and renders clickable URL chips', async () => {
+it('starts a new Bot session from Task Detail without prefilling the task prompt, links without starting, and renders clickable URL chips', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'manual-new-sess-ui-'))
   const db = createTaskService(join(dir, 'tasks.db'))
   const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -333,15 +340,15 @@ it('starts a new Bot or Project session from Task Detail without prefilling the 
           onCreateSession={async (req) => {
             createSessionRequests.push(req)
             const session: SessionRecord = {
-              sessionId: 'sess_new_proj_1',
-              workspaceId: req.targetType === 'bot' ? '__harbor_bots__' : req.targetId,
-              ...(req.targetType === 'bot' ? { botId: req.targetId } : {}),
+              sessionId: 'sess_new_bot_1',
+              workspaceId: '__harbor_bots__',
+              botId: req.targetId,
               cwd: '/tmp/harbors',
               title: req.title,
               agentKind: 'codex',
-              agentMode: req.targetType === 'terminal' ? 'pty' : 'structured',
-              runtimeKind: req.targetType === 'terminal' ? 'pty' : 'structured',
-              sessionKind: req.targetType === 'terminal' ? 'terminal' : 'agent',
+              agentMode: 'structured',
+              runtimeKind: 'structured',
+              sessionKind: 'agent',
               status: 'idle',
               cols: 80,
               rows: 24,
@@ -360,7 +367,7 @@ it('starts a new Bot or Project session from Task Detail without prefilling the 
   expect(linkChip).not.toBeNull()
   expect(linkChip.href).toContain('https://bytedance.my.larkoffice.com/base/VIjIbkKx8aVUHcs1')
 
-  // Click "+ New session" -> choose project "harbors"
+  // Click "+ New session" -> offer only Bot sessions
   const newSessionTrigger = document.querySelector<HTMLButtonElement>(
     ':is(button, v-button)[aria-label="新建会话"], :is(button, v-button)[aria-label="New session"]'
   )!
@@ -371,26 +378,28 @@ it('starts a new Bot or Project session from Task Detail without prefilling the 
     b.textContent?.includes('harbors')
   )!
   await act(async () => {
-    projectOption.click()
+    expect(projectOption).toBeUndefined()
+    document.querySelector<HTMLButtonElement>('.task-new-session__item')!.click()
   })
 
   // Creates & links session WITHOUT auto-starting the task or auto-jumping out of TaskCenter
   expect(sendTurnSpy).not.toHaveBeenCalled()
   expect(createSessionRequests).toHaveLength(1)
   expect(createSessionRequests[0]).toMatchObject({
-    targetType: 'project',
-    targetId: 'ws_harbors',
+    targetType: 'bot',
+    targetId: 'bot_agy',
     title: 'Extract AGame motion clips',
   })
   expect(createSessionRequests[0]).not.toHaveProperty('prefillPrompt')
   expect(db.list()[0]).toMatchObject({
     id: created.id,
-    sessionIds: ['sess_new_proj_1']
+    status: 'todo',
+    sessionIds: ['sess_new_bot_1']
   })
   expect(db.list()[0]?.history.map((h) => h.action)).not.toContain('start')
   expect(openedSessions).toEqual([])
 
-  // Plain unassigned tasks do not show a competing "Assign Bot" button or legacy secondary right drawer
+  // A linked chat is the target. New drafts can also pick a Bot directly.
   expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="指派 Bot"], :is(button, v-button)[aria-label="Assign Bot"]')).toBeNull()
   expect(document.querySelector('.task-drawer')).toBeNull()
 
@@ -401,7 +410,7 @@ it('starts a new Bot or Project session from Task Detail without prefilling the 
   })
   expect(
     document.querySelector('.task-inline-card--create :is(button, v-button)[aria-label="指派 Bot"], .task-inline-card--create :is(button, v-button)[aria-label="Assign Bot"]')
-  ).toBeNull()
+  ).not.toBeNull()
 
   // Select prerequisite blocker via progressive "+ 前置依赖" pill -> renders unified Prerequisites section with unlink ×
   const depBtn = document.querySelector<HTMLButtonElement>(
@@ -468,7 +477,7 @@ it('starts a new Bot or Project session from Task Detail without prefilling the 
   expect(createSessionRequests[1]).not.toHaveProperty('prefillPrompt')
   const createdPromo = db.list().find((t) => t.title === 'Draft 1.0 promo script')
   expect(createdPromo).toMatchObject({
-    sessionIds: ['sess_new_proj_1']
+    sessionIds: ['sess_new_bot_1']
   })
   expect(createdPromo?.history.map((h) => h.action)).toEqual(['create', 'link'])
   expect(openedSessions).toEqual([])
@@ -542,4 +551,42 @@ it('starts a new Bot or Project session from Task Detail without prefilling the 
     addSubItem.click()
   })
   expect(document.querySelector('.task-subtask-add--active v-input')).not.toBeNull()
+})
+
+it('runs through the selected Bot once from the new chat menu without creating an extra empty chat', async () => {
+  const db = createTaskService(':memory:')
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    db.close()
+  })
+  const task = db.command({ action: 'create', fields: { title: 'Review design' } })
+  const connected = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connected)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(connected)
+    return () => {}
+  })
+  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, p: any) =>
+    ok(structuredClone(method === 'task.list' ? db.list() : db.command(p)))
+  )
+  const createEmpty = vi.fn()
+  const { View } = taskPlugin.page
+  await act(async () => {
+    await import('../../../../frontend/feature-task/internal/TaskCenter.js')
+    root.render(
+      <Suspense>
+        <View active request={{ id: task.id }} assignees={[{ id: 'bot_rd', name: 'RD', host: '' }]}
+          onCreateSession={createEmpty} />
+      </Suspense>
+    )
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('.task-session-list__add--primary')!.click())
+  await act(async () => document.querySelector<HTMLButtonElement>('.task-new-session__row .hb-btn--primary')!.click())
+  expect(createEmpty).not.toHaveBeenCalled()
+  expect(db.readyForBot()).toMatchObject([{ id: task.id, assigneeBotId: 'bot_rd', status: 'in_progress' }])
+  expect(db.list()[0]?.history.filter((h) => h.action === 'start')).toHaveLength(1)
 })

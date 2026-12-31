@@ -643,7 +643,7 @@ it('links and unlinks multiple existing project and Bot sessions as one-way book
         projChat.value.sessionId
       )
       expect(prelinked).toMatchObject({
-        status: 'in_progress',
+        status: 'todo',
         sessionId: projChat.value.sessionId,
         sessionIds: [projChat.value.sessionId]
       })
@@ -655,6 +655,7 @@ it('links and unlinks multiple existing project and Bot sessions as one-way book
         '--session',
         botChat.value.sessionId
       )
+      expect(linkedTwo.status).toBe('todo')
       expect(linkedTwo.sessionIds).toEqual([projChat.value.sessionId, botChat.value.sessionId])
 
       // Verify compact task.list preserves sessionIds & sessionMirrors, and neither session received any injected turn.

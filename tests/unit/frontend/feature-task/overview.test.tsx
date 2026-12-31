@@ -559,7 +559,7 @@ it('shows descendant pending sessions in parent detail and left tree without add
   // Re-select Parent to verify direct session send/unlink isolation
   await act(async () => el.querySelector<HTMLButtonElement>('.task-tree [data-task-id=":p"]')!.click())
   const refreshedDetail = el.querySelector('.task-editor')!
-  expect(refreshedDetail.querySelectorAll('.task-session-item__send')).toHaveLength(1)
+  expect(refreshedDetail.querySelectorAll('.task-session-item__send')).toHaveLength(0)
   expect(refreshedDetail.querySelectorAll('.task-session-item__unlink')).toHaveLength(1)
   expect(refreshedDetail.querySelector('.task-session-list')?.textContent).not.toContain('Review')
   expect(calls.mock.calls.every(([, method]) => method === 'task.list')).toBe(true)

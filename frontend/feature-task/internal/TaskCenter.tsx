@@ -78,6 +78,7 @@ import {
 import {
   canEditTask,
   dependenciesOf,
+  taskSessionIds,
   descendantAttention,
   duplicateTaskFields,
   formatTaskDate,
@@ -205,7 +206,7 @@ export interface Props {
   sessions?: readonly TaskLinkedSessionOption[]
   onOpenSession?: (sessionId: string) => OpenSessionOutcome | void
   onCreateSession?: (request: {
-    readonly targetType: 'bot' | 'project' | 'terminal'
+    readonly targetType: 'bot'
     readonly targetId: string
     readonly title: string
   }) => Promise<Result<SessionRecord>>
@@ -397,15 +398,6 @@ export function TaskCenter({
         name: hasPeers && a.host ? `${a.name} · ${hostName(a.host)}` : a.name
       })),
     [assignees, hasPeers, hosts, localName]
-  )
-  const displayWorkspaces = useMemo(
-    () =>
-      workspaces.map((w) => ({
-        ...w,
-        seed: w.name,
-        name: hasPeers && w.host ? `${w.name} · ${hostName(w.host)}` : w.name
-      })),
-    [workspaces, hasPeers, hosts, localName]
   )
   const displaySessions = useMemo(() => {
     const crossHostDupTitles = new Set<string>()
@@ -1047,7 +1039,7 @@ export function TaskCenter({
 
   async function handleStartNewSessionForTask(
     taskId: string,
-    targetType: 'bot' | 'project' | 'terminal',
+    targetType: 'bot',
     targetId: string
   ) {
     if (!mounted.current || !onCreateSession) return
@@ -1082,14 +1074,45 @@ export function TaskCenter({
     if (!mounted.current) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
-    const prompt = computeTaskSendPrompt(latest, sessionId)
-    setError('', String(taskId))
-    const res = await taskApi.sendToSession(sessionId, prompt)
-    if (!mounted.current) return
-    if (!res.ok) {
-      setError(res.error.message, String(taskId))
+    const session = sessionsRef.current.find((s) => s.id === sessionId)
+    const lock = taskKey(latest)
+    if (inFlight.current.has(lock)) return
+    if (session?.kind !== 'bot' || !taskSessionIds(latest).includes(sessionId) ||
+        session.mirror.state !== 'idle' || hostsRef.current.some((h) => h.id === session.host && h.offline) ||
+        latest.archived || latest.schedule || latest.launchError || latest.activeLaunchId ||
+        (latest.status !== 'todo' && latest.status !== 'in_progress') || stale(latest.host ?? '')) {
+      setError(l('请选择在线且空闲的 Bot 会话', 'Choose an online, idle Bot chat'), taskId)
       return
     }
+    const waiting = dependenciesOf(allRowsRef.current, latest).filter((r) => latest.depends.includes(r.id))
+    if (waiting.length) {
+      setError(l('请先完成前置任务：', 'Complete first: ') + waiting.map((r) => r.title).join('、'), taskId)
+      return
+    }
+    const prompt = computeTaskSendPrompt(latest, sessionId)
+    setError('', taskId)
+    inFlight.current.add(lock)
+    setPendingKeys(new Set(inFlight.current))
+    try {
+      const res = await taskApi.sendToSession(sessionId, prompt)
+      if (!res.ok) {
+        if (mounted.current) setError(res.error.message, taskId)
+        return
+      }
+    } finally {
+      inFlight.current.delete(lock)
+      if (mounted.current) setPendingKeys(new Set(inFlight.current))
+    }
+    if (!mounted.current) return
+    if (latest.status === 'todo') {
+      const current = allRowsRef.current.find((r) => String(r.id) === taskId)
+      if (current?.status !== 'in_progress' && (current?.version !== latest.version ||
+          !await mutateTask(latest.host ?? '', { action: 'start', id: latest.id, version: latest.version }))) {
+        if (mounted.current) setError(l('任务已发送，状态未同步。请刷新核对，勿重复发送。', 'Sent. Refresh to check status before sending again.'), taskId)
+        return
+      }
+    }
+    if (!mounted.current) return
     if (sendTimerRef.current) window.clearTimeout(sendTimerRef.current)
     setSendToast(l('已将任务内容发送到会话', 'Sent task details to session'))
     sendTimerRef.current = window.setTimeout(() => setSendToast(null), 3500)
@@ -1651,7 +1674,6 @@ export function TaskCenter({
           task={row}
           today={today}
           assignees={displayAssignees}
-          workspaces={displayWorkspaces}
           sessions={displaySessions}
           sessionsById={sessionsById}
           candidateBlockers={rowCandidateBlockers}
@@ -1664,6 +1686,7 @@ export function TaskCenter({
           botName={botName}
           resolveSessionMirror={resolveSessionMirror}
           blocked={isBlocked}
+          startBlockers={blockers.filter((r) => row.depends.includes(r.id)).map((r) => r.title)}
           readOnly={stale(host)}
           busy={busy}
           error={errors.get(row.id) ?? ''}
@@ -2163,7 +2186,6 @@ export function TaskCenter({
                   initial={creating}
                   today={today}
                   assignees={displayAssignees}
-                  workspaces={displayWorkspaces}
                   sessions={displaySessions}
                   sessionsById={sessionsById}
                   candidateBlockers={createCandidateBlockers}
