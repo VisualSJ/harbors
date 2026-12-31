@@ -1,4 +1,4 @@
-import { WorkbenchModuleStatus, WorkbenchAdapterList, resourceHost, type RpcMethod } from '@harbor/contracts'
+import { matchesSelection, WorkbenchModuleStatus, WorkbenchAdapterList, resourceHost, type RpcMethod } from '@harbor/contracts'
 
 // Deliberately independent of registration. New methods need a bridge review.
 const local = new Set<string>([
@@ -92,6 +92,24 @@ function inspectParams(value: unknown, depth = 0): 'allow' | 'confirm' | 'deny' 
   return sensitive ? 'confirm' : 'allow'
 }
 
+// Only session-local choices with a known wire shape can skip parent review.
+// Switching agents or leaving read-only mode can change execution rights.
+function routineSessionChoice(params: unknown): boolean {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false
+  const { sessionId, configId, value, selection } = params as Record<string, unknown>
+  if (typeof sessionId !== 'string' || !sessionId.trim() || typeof value !== 'string' || !value.trim() ||
+      Object.keys(params).some(key => !['sessionId', 'configId', 'value', 'selection'].includes(key))) return false
+  if (configId === 'mode') return value === 'plan' && (selection === undefined || selection === 'plan')
+  if (configId !== 'model' && configId !== 'thought_level' && configId !== 'speed') return false
+  if (selection === undefined) return true
+  if (selection && typeof selection === 'object') {
+    if (!('adapter' in selection) || typeof selection.adapter !== 'string' || !selection.adapter.trim() ||
+        Object.keys(selection).some(key => !['type', 'adapter', 'value'].includes(key))) return false
+    return matchesSelection(selection.adapter, configId, value, selection)
+  }
+  return matchesSelection('', configId, value, selection)
+}
+
 export function bridgePolicy(method: unknown, params: unknown): 'allow' | 'confirm' | 'deny' {
   if (typeof method !== 'string') return 'deny'
   const decision = inspectParams(params)
@@ -102,7 +120,8 @@ export function bridgePolicy(method: unknown, params: unknown): 'allow' | 'confi
     const p = params as Record<string, unknown>
     return p?.action === 'setDirect' && p.enabled === false && Object.keys(p).length === 2 ? 'allow' : 'deny'
   }
-  if (['agent.approve', 'settings.save', 'agent.setConfig', 'bot.update'].includes(method)) return 'confirm'
+  if (method === 'agent.setConfig') return decision === 'allow' && routineSessionChoice(params) ? 'allow' : 'confirm'
+  if (['agent.approve', 'settings.save', 'bot.update'].includes(method)) return 'confirm'
   if (method === 'attachment.upload' || method === 'attachment.read' || local.has(method)) return decision
   return 'deny'
 }

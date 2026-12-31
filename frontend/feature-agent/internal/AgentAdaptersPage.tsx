@@ -164,6 +164,7 @@ export function AgentAdaptersPage({
   marketplace = false,
   missingCli,
   detailKind,
+  onDefaultsSaved,
   onInstalled
 }: SettingsPageProps & {
   drafts?: Map<string, DefaultsRow>
@@ -171,6 +172,7 @@ export function AgentAdaptersPage({
   marketplace?: boolean
   missingCli?: AgentCatalogEntry
   detailKind?: string
+  onDefaultsSaved?: () => void
   onInstalled?: AgentInstallerProps['onInstalled']
 }) {
   const { locale, t } = useI18n()
@@ -1271,6 +1273,7 @@ export function AgentAdaptersPage({
                             agents={structuredCatalog}
                             onDiscoverModels={handleDiscoverModels}
                             onSave={handleSaveDefaults}
+                            onSaved={onDefaultsSaved}
                             onStatusChange={(dirty, formBusy) =>
                               updateFormStatus(entry.kind, dirty, formBusy)
                             }
@@ -1359,6 +1362,7 @@ export function AgentManagementDialog({ host, hostName, onClose, onInstalled, mi
   const title = detailKind ? t('prefs.adaptersConfigureDefaults') : locale === 'zh' ? '安装 Agent' : 'Install agent'
   return <Modal open size="lg" title={title} subtitle={hostName || host || t('agent.local')} onClose={close}>
     <AgentAdaptersPage target={host} close={close} status={status} installOnly={!detailKind}
+      onDefaultsSaved={detailKind ? onClose : undefined}
       detailKind={detailKind} missingCli={missingCli} onInstalled={onInstalled} />
     {discard && <ConfirmDialog title={t('prefs.adaptersConfigureDefaults')} confirmLabel={t('prefs.discard')}
       onClose={() => setDiscard(false)} onConfirm={onClose}>{t('prefs.confirmDiscard')}</ConfirmDialog>}

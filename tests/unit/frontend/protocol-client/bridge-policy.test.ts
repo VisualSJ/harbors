@@ -7,6 +7,28 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('skips the extra prompt only for routine session choices and read-only Plan', () => {
+  for (const params of [null, 'plan', []]) expect(bridgePolicy('agent.setConfig', params)).toBe('confirm')
+  const policy = (params: object) => bridgePolicy('agent.setConfig', { sessionId: 's', ...params })
+  const model = { configId: 'model', value: 'm', selection: { type: 'custom', adapter: 'codex', value: 'm' } }
+  for (const params of [
+    model, { configId: 'model', value: 'cli-default', selection: 'default' },
+    { configId: 'thought_level', value: 'high', selection: 'high' },
+    { configId: 'speed', value: 'fast' }, { configId: 'speed', value: 'cli-default', selection: null },
+    { configId: 'mode', value: 'plan', selection: 'plan' }
+  ]) expect(policy(params)).toBe('allow')
+  for (const value of ['default', 'auto', 'accept-edits', 'bypass', 'custom'])
+    expect(policy({ configId: 'mode', value })).toBe('confirm')
+  for (const params of [
+    { configId: 'mode', value: 'plan', selection: 'auto' },
+    { configId: 'switchAgent', value: 'codex' }, { configId: 'unknown', value: 'plan' },
+    { ...model, safetyMode: 'auto' }, { ...model, sessionId: '' },
+    { ...model, selection: { ...model.selection, value: 'other' } },
+    { ...model, selection: { ...model.selection, extra: true } }
+  ]) expect(policy(params)).toBe('confirm')
+  expect(policy({ ...model, selection: { ...model.selection, targetHost: 'other' } })).toBe('deny')
+})
+
 it('requires explicit review and rejects nested routes without classifying chat text as a command', () => {
   for (const method of [
     'node.call',

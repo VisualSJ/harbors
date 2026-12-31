@@ -101,6 +101,7 @@ export interface RunDefaultsFormProps {
     signal: AbortSignal
   ) => Promise<AgentModelOptions | undefined>
   readonly onSave: (row: DefaultsRow) => Promise<Result<DefaultsRow>>
+  readonly onSaved?: () => void
   readonly onStatusChange?: (dirty: boolean, busy: boolean) => void
   readonly drafts?: Map<string, DefaultsRow>
   readonly hideHint?: boolean
@@ -118,6 +119,7 @@ export function RunDefaultsForm({
   botContext,
   onDiscoverModels,
   onSave,
+  onSaved,
   onStatusChange,
   drafts,
   hideHint = false
@@ -368,6 +370,7 @@ export function RunDefaultsForm({
     setFailure('')
     setSaved(true)
     reload()
+    onSaved?.()
   }
 
   return (
