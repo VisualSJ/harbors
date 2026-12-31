@@ -741,7 +741,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
       const ownerBotId = input.botId || input.createdByBotId
       const ownerBot = ownerBotId ? storage.getBot?.(ownerBotId) : undefined
+      const projectChat = !ownerBotId && !input.createdBySessionId && !input.sideOfSessionId &&
+        !input.delegatedFrom && !input.commandOverride && !input.argsOverride
       const defaults = resolveDefaults(options.defaults?.list() ?? [], {
+        workspaceId: projectChat ? input.workspaceId : undefined,
         botId: input.botId,
         createdByBotId: input.createdByBotId,
         botAgent: input.botId ? input.kind : ownerBot?.agentKind,
@@ -817,14 +820,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         : input.preResolvedModelConfig
           ? input.model
           : (input.model ?? defaults.model)
-      const effectiveSpeed = suppressDefaults ? undefined : input.speed ?? (input.preResolvedModelConfig ? undefined : defaults.speed)
-      if (effectiveSpeed && !adapter.speedLevels?.includes(effectiveSpeed)) {
-        const models = await adapter.listModels?.(false).catch(() => undefined)
-        if (!models?.some(m => (!effectiveModel || m.name === effectiveModel) && m.speeds?.includes(effectiveSpeed))) {
-          return err(createHarborError('INVALID_ARGUMENT', 'Unsupported speed for the selected model'))
-        }
-      }
-      const effectiveEffort = suppressDefaults
+      let effectiveSpeed = suppressDefaults ? undefined : input.speed ?? (input.preResolvedModelConfig ? undefined : defaults.speed)
+      let effectiveEffort = suppressDefaults
         ? undefined
         : input.preResolvedModelConfig
           ? input.effort
@@ -833,6 +830,26 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             : !input.model || input.model === defaults.model
               ? defaults.effort
               : undefined
+
+      // A project model can invalidate inherited engine settings (and vice versa).
+      // Consult only cached/local metadata and keep explicit launch validation strict.
+      const checkSpeed = effectiveSpeed && !adapter.speedLevels?.includes(effectiveSpeed)
+      if (checkSpeed || (projectChat && effectiveModel && (effectiveSpeed || effectiveEffort))) {
+        const models = await adapter.listModels?.(false).catch(() => undefined)
+        const model = models?.find(m => m.name === effectiveModel)
+        if (projectChat && model && !input.effort && effectiveEffort && !model.levels.includes(effectiveEffort)) {
+          effectiveEffort = undefined
+        }
+        if (effectiveSpeed) {
+          const speed = effectiveSpeed
+          const supported = models?.some(m => (!effectiveModel || m.name === effectiveModel) && m.speeds?.includes(speed))
+          if (projectChat && !input.speed && !(model?.speeds?.includes(speed) ?? (!checkSpeed || supported))) {
+            effectiveSpeed = undefined
+          } else if (checkSpeed && !supported) {
+            return err(createHarborError('INVALID_ARGUMENT', 'Unsupported speed for the selected model'))
+          }
+        }
+      }
 
       if (disposed || !sessionService.canStartRuntime('agent', 'structured')) {
         return err(createHarborError('UNAVAILABLE', 'Structured runtime unavailable'))

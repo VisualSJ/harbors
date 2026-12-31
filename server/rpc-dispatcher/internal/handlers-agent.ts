@@ -11,6 +11,7 @@ import {
   hostKey,
   isPermissionTier,
   normalizePermissionTier, matchesSelection, readRunConfig, transferModelSettings,
+  pickProjectAgent,
   resolveDefaults,
   resourceHost,
   createHarborError,
@@ -668,11 +669,15 @@ export function createAgentHandlers(
         if (effectiveWorkerSafety !== undefined && (mode === 'pty' || commandOverride || argsOverride)) {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', '指定 Worker 权限需要标准结构化 Agent'))
         }
+      } else if (useDefaultAgent && mode === 'structured' && !createdBySessionId && !sideOfSessionId) {
+        const configured = resolveDefaults(ctx.deps.defaults?.list() ?? [], { workspaceId }).agent
+        const catalog = await agentSupervisor.catalog()
+        // Older clients include a placeholder kind alongside useDefaultAgent.
+        const picked = pickProjectAgent(catalog, configured)
+        if (!picked) return rpcErr(id, createHarborError('UNAVAILABLE', '目标主机没有可用的结构化 Agent'))
+        resolvedKind = picked
       } else {
-        const globalPref = resolveDefaults(ctx.deps.defaults?.list() ?? [], {})
-        resolvedKind = (useDefaultAgent
-          ? ((globalPref.agent as AgentKind | undefined) ?? explicitKind ?? 'codex')
-          : explicitKind!) as AgentKind
+        resolvedKind = explicitKind ?? 'codex'
       }
 
       if (mode === 'pty') {

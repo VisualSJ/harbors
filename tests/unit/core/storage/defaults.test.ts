@@ -11,36 +11,36 @@ import {
 } from '@harbor/contracts'
 
 const rows: DefaultsRow[] = [
-  { scope: 'global', id: '', version: 1, values: { agent: 'claude' } },
+  { scope: 'workspace', id: 'p', version: 1, values: { agent: 'claude' } },
   { scope: 'agent', id: 'claude', version: 1, values: { model: 'general', effort: 'medium', safetyMode: 'accept-edits' } },
   { scope: 'agent', id: 'codex', version: 1, values: { model: 'gpt-5-codex', effort: 'high', safetyMode: 'auto' } },
   { scope: 'bot', id: 'b', version: 1, values: { model: 'review', effort: 'xhigh' } }
 ]
 
-it('resolves three-tier orthogonal Global, Agent Plugin, and Bot defaults without whole-row shadowing', () => {
-  expect(resolveDefaults(rows, {})).toMatchObject({
+it('resolves independent Workspace, Agent Plugin, and Bot defaults without whole-row shadowing', () => {
+  expect(resolveDefaults(rows, { workspaceId: 'p' })).toMatchObject({
     agent: 'claude',
     model: 'general',
     effort: 'medium',
     safetyMode: 'accept-edits',
-    agentSource: 'global',
+    agentSource: 'workspace',
     modelSource: 'agent',
     effortSource: 'agent',
     safetySource: 'agent'
   })
 
-  // Switching preferred host defaultAgent preserves all per-plugin configs
-  const switchedGlobal: DefaultsRow[] = [
-    { scope: 'global', id: '', version: 2, values: { agent: 'codex' } },
+  // Switching project Agent preserves all per-plugin configs
+  const switchedProject: DefaultsRow[] = [
+    { scope: 'workspace', id: 'p', version: 2, values: { agent: 'codex' } },
     ...rows.slice(1)
   ]
-  expect(resolveDefaults(switchedGlobal, {})).toMatchObject({
+  expect(resolveDefaults(switchedProject, { workspaceId: 'p' })).toMatchObject({
     agent: 'codex',
     model: 'gpt-5-codex',
     effort: 'high',
     safetyMode: 'auto'
   })
-  expect(resolveDefaults(switchedGlobal, { selected: 'claude' })).toMatchObject({
+  expect(resolveDefaults(switchedProject, { workspaceId: 'p',  selected: 'claude' })).toMatchObject({
     agent: 'claude',
     model: 'general',
     effort: 'medium',
@@ -140,14 +140,25 @@ it('resolves three-tier orthogonal Global, Agent Plugin, and Bot defaults withou
   expect(resolveDefaults(rows, { ...worker, selected: 'acp' }).model).toBeUndefined()
 })
 
-it('smoothly ignores legacy workspace and worker rows if passed at runtime', () => {
-  const legacy = [
-    ...rows,
-    { scope: 'workspace', id: 'p', version: 2, values: { agent: 'codex', model: 'legacy-dev' } } as unknown as DefaultsRow,
-    { scope: 'worker', id: 'b', version: 1, values: { model: 'legacy-worker' } } as unknown as DefaultsRow
+it('ignores host preferences and isolates project overrides from other agents, projects and Workers', () => {
+  const profiles: DefaultsRow[] = [
+    { scope: 'global', id: '', version: 1, values: { agent: 'claude' } },
+    { scope: 'workspace', id: 'p', version: 2, values: {
+      agent: 'codex', model: 'project', speed: 'fast', safetyMode: 'bypass', codexNetwork: 'enabled'
+    } },
+    ...rows.slice(1)
   ]
-  expect(resolveDefaults(legacy, {}).model).toBe('general')
-  expect(resolveDefaults(legacy, { createdByBotId: 'b', botAgent: 'codex' }).model).toBe('review')
+  expect(resolveDefaults(profiles, {}).agent).toBeUndefined()
+  expect(resolveDefaults(profiles, { workspaceId: 'other' }).agent).toBeUndefined()
+  expect(resolveDefaults(profiles, { workspaceId: 'p' })).toMatchObject({
+    agent: 'codex', model: 'project', effort: 'high', speed: 'fast', safetyMode: 'bypass', codexNetwork: 'enabled'
+  })
+  expect(resolveDefaults(profiles, { workspaceId: 'p', selected: 'claude' })).toMatchObject({
+    model: 'general', safetyMode: 'accept-edits', speed: undefined
+  })
+  const worker = resolveDefaults(profiles, { workspaceId: 'p', createdByBotId: 'b', botAgent: 'codex' })
+  expect(worker).toMatchObject({ model: 'review', safetyMode: 'auto' })
+  expect(worker.codexNetwork).toBeUndefined()
 })
 
 it('resolves effort levels across catalog and text engines and aligns local/remote resolveBotDelegation', () => {
@@ -241,12 +252,12 @@ it('exposes the 5 native permission tiers, normalizes legacy compat, and resolve
   ])
 
   const withSafety: DefaultsRow[] = [
-    { scope: 'global', id: '', version: 1, values: { agent: 'claude' } },
+    { scope: 'workspace', id: 'p', version: 1, values: { agent: 'claude' } },
     { scope: 'agent', id: 'claude', version: 1, values: { safetyMode: 'accept-edits' } },
     { scope: 'agent', id: 'antigravity', version: 1, values: { safetyMode: 'auto' } },
     { scope: 'bot', id: 'turbo-bot', version: 1, values: { safetyMode: 'bypass' } }
   ]
-  expect(resolveDefaults(withSafety, {})).toMatchObject({
+  expect(resolveDefaults(withSafety, { workspaceId: 'p' })).toMatchObject({
     safetyMode: 'accept-edits',
     safetySource: 'agent'
   })

@@ -9,8 +9,6 @@ export {
 export {
   formatRejectedAdapterOptions,
   pickDefaultCatalogEntry,
-  resolveInstantProjectLaunch,
-  type GlobalProjectLaunchDefaults,
   type RejectedAdapterOption
 } from './internal/selection.js'
 export {

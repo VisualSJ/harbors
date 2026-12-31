@@ -38,7 +38,7 @@ afterEach(() => {
 })
 
 describe('agent-ui RunDefaultsForm shared pure UI form', () => {
-  it('supports both global and bot scopes via props, restores clean defaults, and uses i18n keys', async () => {
+  it('supports Agent defaults via props, restores clean defaults, and uses i18n keys', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const onSave = vi.fn(async (row: DefaultsRow) => ok({ ...row, version: row.version + 1 }))
     const onStatusChange = vi.fn()
@@ -103,7 +103,7 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
     }
   })
 
-  it('allows Bot scope to independently inherit plugin model while overriding only effort or switching bound Agent plugin', async () => {
+  it.each(['bot', 'workspace'] as const)('allows %s to inherit plugin model while overriding only effort', async (scope) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const onSave = vi.fn(async (row: DefaultsRow) => ok({ ...row, version: row.version + 1 }))
     const agentsWithClaude: readonly AgentCatalogEntry[] = [
@@ -134,12 +134,13 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
       await act(async () => {
         root.render(
           <RunDefaultsForm
-            scope="bot"
+            scope={scope}
             rowTarget="bot_1"
             draftKey="bot:bot_1"
-            botContext={{ botId: 'bot_1', botAgent: 'codex' }}
+            botContext={scope === 'bot' ? { botId: 'bot_1', botAgent: 'codex' } : undefined}
             data={{
-              rows: [codexPluginRow],
+              rows: scope === 'bot' ? [codexPluginRow] : [codexPluginRow,
+                { scope, id: 'bot_1', version: 1, values: { agent: 'codex' } }],
               codex: [{ name: 'gpt-5-codex', levels: ['low', 'medium', 'high', 'xhigh'] }],
               modelOptions: [
                 {
@@ -196,9 +197,9 @@ describe('agent-ui RunDefaultsForm shared pure UI form', () => {
       })
       expect(onSave).toHaveBeenCalledWith({
         id: 'bot_1',
-        scope: 'bot',
-        version: 0,
-        values: { effort: 'xhigh' }
+        scope,
+        version: scope === 'bot' ? 0 : 1,
+        values: scope === 'bot' ? { effort: 'xhigh' } : { agent: 'codex', effort: 'xhigh' }
       })
     } finally {
       act(() => root.unmount())

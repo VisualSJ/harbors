@@ -11,6 +11,7 @@ import {
 } from '@harbor/contracts'
 import {
   lastProjectLaunch,
+  projectLaunch,
   rememberProjectLaunch
 } from '../../../../frontend/app-shell/internal/project-launch.js'
 import { t } from '../../../../frontend/design-system/index.js'
@@ -62,7 +63,7 @@ afterEach(() => {
 describe('PR 2 project launch persistence, CreateBotModal zero-shadowing defaults, and Bot defaults for task sessions', () => {
   it('persists project localStorage { agent, model, effort } (including effort without model) while taking permission from target plugin defaults', () => {
     const rows: readonly DefaultsRow[] = [
-      { scope: 'global', id: '', version: 1, values: { agent: 'codex' } },
+      { scope: 'workspace', id: 'ws_fresh', version: 1, values: { agent: 'codex' } },
       {
         scope: 'agent',
         id: 'codex',
@@ -77,9 +78,9 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
       }
     ]
 
-    // Fresh project with no localStorage record uses host default Agent ('codex') + its plugin config
+    // Fresh project with no localStorage record uses project default Agent ('codex') + its plugin config
     expect(lastProjectLaunch('ws_fresh', STRUCTURED_CATALOG)).toBeUndefined()
-    expect(resolveDefaults(rows, {})).toMatchObject({
+    expect(resolveDefaults(rows, { workspaceId: 'ws_fresh' })).toMatchObject({
       agent: 'codex',
       model: 'gpt-5-codex',
       effort: 'medium',
@@ -105,6 +106,14 @@ describe('PR 2 project launch persistence, CreateBotModal zero-shadowing default
       createdAtMs: 1,
       updatedAtMs: 1
     })
+    const configured: DefaultsRow = { scope: 'workspace', id: 'ws_claude', version: 1, values: { agent: 'codex' } }
+    expect(projectLaunch('ws_claude', STRUCTURED_CATALOG, [configured])).toEqual({ agentKind: 'codex' })
+    expect(projectLaunch('ws_claude', STRUCTURED_CATALOG.slice(0, 1), [configured])).toMatchObject({
+      agentKind: 'claude', effort: 'high'
+    })
+    expect(projectLaunch('ws_claude', STRUCTURED_CATALOG, [{ ...configured, values: { agent: 'claude' } }]))
+      .toEqual({ agentKind: 'claude' })
+    expect(projectLaunch('ws_claude', [], [])).toEqual({ agentKind: 'codex', useDefaultAgent: true })
     const remembered = lastProjectLaunch('ws_claude', STRUCTURED_CATALOG)
     expect(remembered).toEqual({
       agent: 'claude',

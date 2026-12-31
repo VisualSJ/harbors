@@ -523,3 +523,24 @@ it('losslessly migrates legacy single-slot global defaults, legacy Bot rows, and
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+it('persists workspace overrides across restart and removes only the deleted project profile', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hb-profile-'))
+  const file = path.join(dir, 'state.db')
+  let storage = createSqliteStorage(file)
+  try {
+    storage.upsertWorkspace({ workspaceId: 'codex', path: dir, repoPath: dir, name: 'Test',
+      branch: 'main', isMainWorktree: true, createdAtMs: 1 })
+    const row = { scope: 'workspace' as const, id: 'codex', version: 0, values: { agent: 'codex', speed: 'fast' } }
+    expect(storage.defaults.save(row)).toBe(true)
+    expect(storage.defaults.save({ ...row, scope: 'agent', values: { effort: 'high' } })).toBe(true)
+    storage.close()
+    storage = createSqliteStorage(file)
+    expect(storage.defaults.list()).toContainEqual({ ...row, version: 1 })
+    storage.deleteWorkspace('codex')
+    expect(storage.defaults.list()).toEqual([{ scope: 'agent', id: 'codex', version: 1, values: { effort: 'high' } }])
+  } finally {
+    storage.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

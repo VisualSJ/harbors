@@ -1,6 +1,5 @@
 import { AllSessionsEntry, AllSessionsPage } from './AllSessions.js'
 import { createPortal } from 'react-dom'
-import { resolveDefaults } from '@harbor/contracts'
 import { useContext, useEffect, useState } from 'react'
 import {
   BotIcon,
@@ -136,7 +135,6 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
         hostName={creationHost ? ctx.writableHosts.find(h => h.id === creationHost)?.name : ctx.localName}
         hostField={hostField}
         open={createModalOpen}
-        preferred={resolveDefaults(launchRows, {}).agent}
         structuredCatalog={structuredCatalog}
         onClose={closeCreateModal}
         onCreated={(created) => {

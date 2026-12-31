@@ -1,6 +1,6 @@
 import { createContext, useCallback, useEffect, useState } from 'react'
 import {
-  hostKey,
+  createHarborError, err, hostKey,
   onHostId,
   resourceHost,
   type BotRecord,
@@ -65,16 +65,7 @@ export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
     void read.then((result) => {
       if (abort.signal.aborted) return
       if (result.ok && Array.isArray(result.value?.rows)) {
-        setData(
-          host
-            ? {
-                ...result.value,
-                rows: result.value.rows.map((row) =>
-                  row.scope === 'bot' ? { ...row, id: hostKey(host, row.id) } : row
-                )
-              }
-            : result.value
-        )
+        setData(result.value)
         setError('')
       } else if (!result.ok) {
         setData((prev) => prev)
@@ -89,16 +80,22 @@ export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
 export const DefaultsContext = createContext<ReturnType<typeof useDefaults> | null>(null)
 
 export const settings = {
-  read: (host = '', signal?: AbortSignal) =>
-    host
-      ? client.callHost<Snapshot>(host, 'settings.read', {}, undefined, signal ? { signal } : undefined)
-      : client.request('settings.read', {}, signal ? { signal } : undefined),
+  async read(host = '', signal?: AbortSignal) {
+    if (!host) return client.request('settings.read', {}, signal ? { signal } : undefined)
+    const result = await client.callHost<Snapshot>(host, 'settings.read', {}, undefined, signal ? { signal } : undefined)
+    if (!result.ok || !Array.isArray(result.value?.rows)) return result
+    const rows = result.value.rows.map(row =>
+      row.scope === 'bot' || row.scope === 'workspace' ? { ...row, id: hostKey(host, row.id) } : row
+    )
+    return { ...result, value: { ...result.value, rows } }
+  },
   save: (row: DefaultsRow, explicitHost?: string) => {
-    const host = explicitHost || (row.scope === 'bot' ? resourceHost(row.id) : '')
-    const wireId =
-      row.scope === 'bot' && host && resourceHost(row.id) === host
-        ? onHostId(host, row.id)
-        : row.id
+    const owner = row.scope === 'bot' || row.scope === 'workspace' ? resourceHost(row.id) : ''
+    if (owner && explicitHost !== undefined && owner !== explicitHost) {
+      return Promise.resolve(err(createHarborError('INVALID_ARGUMENT', 'Settings target belongs to another host')))
+    }
+    const host = explicitHost || owner
+    const wireId = owner ? onHostId(owner, row.id) : row.id
     return host
       ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: wireId })
       : client.request('settings.save', { ...row, id: wireId })

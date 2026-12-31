@@ -86,12 +86,22 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
             ...(nativeLaunchMode ? { nativeLaunchMode } : {})
           }
         } else {
-          targetBot = botService?.get(row.id)
-          if (!targetBot) return notFound()
+          if (row.scope === 'workspace') {
+            if (row.id === '__harbor_bots__' || !deps.workspaceService.get(row.id)) return notFound()
+            if (!agent && Object.keys(row.values).length) return invalid()
+          } else {
+            targetBot = botService?.get(row.id)
+            if (!targetBot) return notFound()
+          }
           if (agent && !catalog.some((a) => a.kind === agent && a.supportsStructured)) {
             return invalid()
           }
-          targetKind = agent ?? targetBot.agentKind
+          targetKind = agent ?? targetBot?.agentKind
+          if (row.scope === 'workspace' && agent) {
+            const entry = catalog.find(a => a.kind === agent)
+            if (!entry?.installed || (safetyMode && entry.supportedSafetyModes &&
+              !entry.supportedSafetyModes.includes(safetyMode))) return invalid()
+          }
           if (modelAgent && modelAgent !== targetKind) {
             return invalid()
           }
@@ -104,6 +114,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           }
         }
 
+        if (row.scope === 'workspace' && agent) normalizedValues.agent = agent
         if (codexNetwork !== undefined) {
           if (targetKind !== 'codex' || !['restricted', 'localhost', 'enabled'].includes(codexNetwork)) return invalid()
           normalizedValues.codexNetwork = codexNetwork
@@ -127,7 +138,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
 
           if (model !== undefined || effort !== undefined || speed !== undefined) {
             const option = (await options(targetKind)).find((item) => item.kind === targetKind)
-            if (speed && !availableSpeeds(option, model ?? (row.scope === 'bot'
+            if (speed && !availableSpeeds(option, model ?? (row.scope !== 'agent'
               ? store.list().find(r => r.scope === 'agent' && r.id === targetKind)?.values.model : undefined)).includes(speed)) return invalid()
             const declaredLevels =
               option?.effortLevels ??
@@ -143,7 +154,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
               }
             } else if (effort !== undefined) {
               const inheritedModel =
-                row.scope === 'bot'
+                row.scope !== 'agent'
                   ? store.list().find((r) => r.scope === 'agent' && r.id === targetKind)?.values
                       .model
                   : undefined
@@ -172,7 +183,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
             ? 'settings:global'
             : row.scope === 'agent'
               ? `agent:${row.id}`
-              : `bot:${row.id}`
+              : `${row.scope}:${row.id}`
 
         const prevRow = store.list().find((r) => r.scope === row.scope && r.id === row.id)
         const isEnablingBypass = normalizedValues.safetyMode === 'bypass'

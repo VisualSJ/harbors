@@ -278,6 +278,7 @@ export interface WorkspaceEmptyStateProps {
   readonly hostLabel?: string
   readonly sessions?: readonly SessionRecord[]
   readonly hasWorkspaces: boolean
+  readonly projectDefaults?: ReactNode
   readonly activeWorkspace?: WorkspaceInfo
   readonly onChangeIcon?: (icon: string | null) => void
   readonly hostOffline?: boolean
@@ -299,6 +300,7 @@ export function WorkspaceEmptyState({
   sessions = [],
   hasWorkspaces,
   activeWorkspace,
+  projectDefaults,
   onChangeIcon,
   hostOffline = false,
   connected,
@@ -392,6 +394,7 @@ export function WorkspaceEmptyState({
                 <dt>{t('project.tree')}</dt><dd>{t(activeWorkspace.isMainWorktree ? 'project.main' : 'project.linked')}</dd>
               </>}
             </dl>
+            {projectDefaults}
             <h3>{t('project.sessions')}</h3>
             <dl>
               <dt>{t('project.agents')}</dt><dd>{rows.filter(s => s.sessionKind === 'agent').length}</dd>
