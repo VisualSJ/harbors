@@ -8,6 +8,7 @@ afterEach(() => {
 })
 
 it('skips the extra prompt only for routine session choices and read-only Plan', () => {
+  for (const params of [null, 'plan', []]) expect(bridgePolicy('agent.setConfig', params)).toBe('confirm')
   const policy = (params: object) => bridgePolicy('agent.setConfig', { sessionId: 's', ...params })
   const model = { configId: 'model', value: 'm', selection: { type: 'custom', adapter: 'codex', value: 'm' } }
   for (const params of [
