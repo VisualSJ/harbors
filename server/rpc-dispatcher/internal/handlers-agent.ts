@@ -1013,12 +1013,13 @@ export function createAgentHandlers(
 
     [RPC_METHOD.AGENT_SUBSCRIBE]: handleSubscription,
     [RPC_METHOD.AGENT_UNSUBSCRIBE]: handleSubscription,
-    [RPC_METHOD.SESSION_HISTORY]: ({ id, params }) => {
+    [RPC_METHOD.SESSION_HISTORY]: ({ id, params, conn }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       if (!sessionId || sessionService.getSession(sessionId)?.agentMode !== 'structured') {
         return rpcErr(id, createHarborError('NOT_FOUND', 'Structured session not found'))
       }
-      return fromResult(id, conversationHistory(params, query => agentSupervisor.readAgentHistory(sessionId, query)))
+      const shared = Boolean(conn.managedSessionId && conn.managedSessionId !== sessionId)
+      return fromResult(id, conversationHistory(params, query => agentSupervisor.readAgentHistory(sessionId, query), shared))
     },
     [RPC_METHOD.AGENT_HISTORY]: handleSubscription,
 

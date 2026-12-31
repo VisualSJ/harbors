@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
-import { createHarborError, MAX_DELEGATE_PROMPT_LENGTH, truncateUtf16Safe, RPC_METHOD, RPC_POLICIES, type SessionRecord } from '@harbor/contracts'
+import { redactSharedText as redact, createHarborError, MAX_DELEGATE_PROMPT_LENGTH, truncateUtf16Safe, RPC_METHOD, RPC_POLICIES, type SessionRecord } from '@harbor/contracts'
 import { connectRpcClient } from '../../rpc-client/index.js'
 import type { AgentCommandInput, AgentCommandResult } from './command-types.js'
 
@@ -10,12 +10,6 @@ interface History {
   items: { seq: number; endSeq: number; role: string; text: string; truncated: boolean }[]
   incomplete: boolean
   nextBefore?: number
-}
-
-function redact(text: string) {
-  return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, '[REDACTED]')
-    .replace(/(bearer\s+|(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[REDACTED]')
-    .replace(/(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}/g, '[REDACTED]')
 }
 
 function snapshot(cwd: string) {

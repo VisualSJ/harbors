@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { RPC_METHOD, type SessionRecord } from '@harbor/contracts'
 import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
 import { parseArgv, runCli } from '../../../../cli/entry/index.js'
@@ -155,6 +155,29 @@ process.stdin.on('end', () => {
 
     return { harborHome, repoDir, client, wsRes, chat1, chat2 }
   }
+
+  it('lets a managed main chat search another project chat without exposing credential values', async () => {
+    const { harborHome, wsRes, chat1 } = await setupDaemon()
+    const run = async (...args: string[]) => {
+      let output = ''
+      const capture = (line: string) => { output += line }
+      await runCli(['session', ...args, '--home', harborHome, '--json'], { stdout: capture, stderr: capture })
+      return JSON.parse(output)
+    }
+    const started = await run('start', '--workspace', wsRes.value.workspaceId, '--agent', 'codex',
+      '--prompt', 'Animation review token=private123', '--wait')
+    const id = started.data.sessionId
+    vi.stubEnv('HARBOR_HOME', harborHome)
+    vi.stubEnv('HARBOR_SESSION_ID', chat1.value.sessionId)
+    onTestFinished(() => { vi.unstubAllEnvs() })
+    const preview = await run('history', id, '--search', 'Animation')
+    expect(preview).toMatchObject({ data: { items: [{ text: 'Animation review token=[REDACTED]' }] } })
+    expect((await run('history', id, '--search', 'private123')).data.items).toEqual([])
+    const detail = await run('history', id, '--detail', String(preview.data.items[0].seq))
+    expect(detail.data.items[0].text).toBe('Animation review token=[REDACTED]')
+    vi.stubEnv('HARBOR_SESSION_ID', id)
+    expect((await run('history', '--search', 'private123')).data.items[0].text).toContain('private123')
+  })
 
   it('previews and delivers a session handoff through the CLI and daemon', async () => {
     const { harborHome, repoDir, client, wsRes, chat1, chat2 } = await setupDaemon()

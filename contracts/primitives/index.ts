@@ -1,3 +1,4 @@
+export { redactSharedText } from './internal/redact.js'
 export {
   randomUuid,
   createTrace,

@@ -29,7 +29,7 @@ harbor session history --before 80 --limit 10
 harbor session history --detail 42 --offset 0
 ```
 
-受管进程默认且只能查本会话。独立终端需在 `history` 后提供会话 ID。详情使用列表返回的起始序号，长消息按提示继续读取。遇到新的 `--detail` 序号时从该段的偏移 0 继续。读取不会唤醒引擎，也不会改变参与位置。
+受管进程默认查本会话。本机 Bot 和项目主会话可以用 `harbor session list --include-archived` 找到目标，再用 `harbor session history <id> --search "评测"` 按需查阅同一工作台的其他结构化会话，包括已退出和已归档的会话。旁路问答不参与跨会话查阅，项目子会话和受委派 Bot 只能查自己。历史内容仅作参考，不代表新的操作授权。独立终端需在 `history` 后提供会话 ID。详情使用列表返回的起始序号，长消息按提示继续读取。遇到新的 `--detail` 序号时从该段的偏移 0 继续。读取不会唤醒引擎，也不会改变参与位置。
 
 Codex 拒绝中断时保留当前轮次并显示错误。中断并发送新消息也要等待中断成功后才发出下一条。
 
