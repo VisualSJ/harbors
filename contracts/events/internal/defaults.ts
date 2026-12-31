@@ -101,7 +101,7 @@ export interface RunDefaults {
   safetyMode?: PermissionTier
   nativeLaunchMode?: { agent: string; value: string }
 }
-export type DefaultScope = 'global' | 'agent' | 'bot'
+export type DefaultScope = 'workspace' | 'global' | 'agent' | 'bot'
 export interface DefaultsTarget { scope: DefaultScope; id: string }
 export interface DefaultsRow extends DefaultsTarget { version: number; values: RunDefaults }
 export interface DefaultsStore {
@@ -117,6 +117,7 @@ export interface DefaultsModelOptionShape {
   readonly models: readonly { readonly name: string; readonly levels: readonly string[]; speeds?: readonly string[] }[]
 }
 export interface DefaultsContext {
+  workspaceId?: string
   botId?: string | null
   createdByBotId?: string | null
   botAgent?: string
@@ -198,52 +199,40 @@ export function isEffortCompatibleWithModel(
   return true
 }
 
-// Three-tier orthogonal defaults:
-// 1. Host Global ('global', '') -> preferred default Agent plugin pointer;
-// 2. Agent Plugin ('agent', agentKind) -> per-plugin { model, effort, safetyMode | nativeLaunchMode };
-// 3. Bot Profile ('bot', botId) -> field-by-field overrides inheriting from the Bot's Agent plugin.
+// Only installed structured engines can serve a new project chat.
+export function pickProjectAgent(
+  catalog: readonly { kind: string; installed: boolean; supportsStructured: boolean }[],
+  configured?: string,
+  previous?: string
+) {
+  const available = catalog.filter(entry => entry.installed && entry.supportsStructured)
+  return [configured, previous, 'antigravity', 'codex'].find(kind =>
+    kind && available.some(entry => entry.kind === kind)
+  ) ?? available[0]?.kind
+}
+
+// Bot and workspace are peers. Legacy global preferences never select an engine.
 export function resolveDefaults(
   rows: readonly { scope: string; id: string; values: RunDefaults }[],
   context: DefaultsContext
 ) {
   const targetBotId = context.botId || context.createdByBotId || undefined
-  const globalRow = rows.find((row) => row.scope === 'global' && row.id === '')
-  const botRow = targetBotId
-    ? rows.find((row) => row.scope === 'bot' && row.id === targetBotId)
-    : undefined
-
-  let agent: string | undefined
-  let agentSource: DefaultScope | 'identity' | 'session' | undefined
-  if (globalRow?.values.agent) {
-    agent = globalRow.values.agent
-    agentSource = 'global'
-  }
-  if (context.botAgent) {
-    agent = context.botAgent
-    agentSource = 'identity'
-  }
-  if (botRow?.values.agent) {
-    agent = botRow.values.agent
-    agentSource = 'bot'
-  }
-  if (context.selected) {
-    agent = context.selected
-    agentSource = 'session'
-  }
-
-  const agentRow = agent
-    ? rows.find((row) => row.scope === 'agent' && row.id === agent)
-    : undefined
-  const botBoundAgent = botRow?.values.agent ?? context.botAgent
-  const botAppliesToAgent = Boolean(
-    botRow && agent && (!botBoundAgent || botBoundAgent === agent)
-  )
+  const scope = targetBotId ? 'bot' : 'workspace'
+  const id = targetBotId || context.workspaceId
+  const profile = id ? rows.find(row => row.scope === scope && row.id === id) : undefined
+  const boundAgent = profile?.values.agent ?? context.botAgent
+  const agent = context.selected ?? boundAgent
+  const agentSource: DefaultScope | 'identity' | 'session' | undefined =
+    context.selected ? 'session' : profile?.values.agent ? scope : context.botAgent ? 'identity' : undefined
+  const agentRow = agent ? rows.find(row => row.scope === 'agent' && row.id === agent) : undefined
+  const overrides = agent && (boundAgent === agent || (targetBotId && !boundAgent))
+    ? profile?.values : undefined
 
   let model: string | undefined
   let modelSource: DefaultScope | undefined
-  if (botAppliesToAgent && botRow?.values.model) {
-    model = botRow.values.model
-    modelSource = 'bot'
+  if (overrides?.model) {
+    model = overrides.model
+    modelSource = scope
   } else if (agentRow?.values.model) {
     model = agentRow.values.model
     modelSource = 'agent'
@@ -251,9 +240,9 @@ export function resolveDefaults(
 
   let effort: string | undefined
   let effortSource: DefaultScope | undefined
-  if (botAppliesToAgent && botRow?.values.effort) {
-    effort = botRow.values.effort
-    effortSource = 'bot'
+  if (overrides?.effort) {
+    effort = overrides.effort
+    effortSource = scope
   } else if (
     agentRow?.values.effort &&
     isEffortCompatibleWithModel(
@@ -287,24 +276,24 @@ export function resolveDefaults(
     }
   }
 
-  if (botAppliesToAgent && botRow) {
-    const botNative = botRow.values.nativeLaunchMode
-    if (botNative && botNative.agent === agent) {
-      nativeLaunchMode = botNative.value
+  if (overrides) {
+    const profileNative = overrides.nativeLaunchMode
+    if (profileNative && profileNative.agent === agent) {
+      nativeLaunchMode = profileNative.value
       safetyMode = undefined
-      safetySource = 'bot'
+      safetySource = scope
     } else {
-      const normalized = normalizePermissionTier(botRow.values.safetyMode, agent)
+      const normalized = normalizePermissionTier(overrides.safetyMode, agent)
       if (normalized) {
         safetyMode = normalized
         nativeLaunchMode = undefined
-        safetySource = 'bot'
+        safetySource = scope
       }
     }
   }
 
   const codexNetwork = agent === 'codex'
-    ? botRow?.values.codexNetwork ?? agentRow?.values.codexNetwork : undefined
+    ? overrides?.codexNetwork ?? agentRow?.values.codexNetwork : undefined
   return {
     ...(codexNetwork ? { codexNetwork } : {}),
     agent,
@@ -313,7 +302,7 @@ export function resolveDefaults(
     effort,
     modelSource,
     effortSource,
-    speed: (botAppliesToAgent && botRow?.values.speed) || agentRow?.values.speed,
+    speed: overrides?.speed ?? agentRow?.values.speed,
     safetyMode,
     nativeLaunchMode,
     safetySource

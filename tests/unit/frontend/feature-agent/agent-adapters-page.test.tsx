@@ -531,7 +531,7 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
     }
   })
 
-  it('consolidates host default Agent badge/switch and independent per-plugin model + effort + permission configuration on AgentAdaptersPage', async () => {
+  it('removes host preferences while retaining independent per-plugin model + effort + permission configuration on AgentAdaptersPage', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     let savedRows: import('@harbor/contracts').DefaultsRow[] = [
       { scope: 'global', id: '', version: 1, values: { agent: 'codex' } },
@@ -598,36 +598,13 @@ describe('harbor.agent AgentAdaptersPage & rejected Select warnings', () => {
         root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
       })
 
-      // 1. Collapsed cards show Default Agent badge on Codex, summary on Codex ('gpt-5-codex · high'), and [Set as default] on Claude
+      // A legacy global row must not expose host selection controls.
       const cards = [...document.querySelectorAll<HTMLElement>('.hb-adapter-card')]
       const codexCard = cards.find((c) => c.textContent?.includes('Codex CLI'))!
       const claudeCard = cards.find((c) => c.textContent?.includes('Claude Code'))!
-      expect(codexCard.textContent).toContain(t('prefs.adaptersDefaultBadge'))
       expect(codexCard.textContent).toContain('gpt-5-codex · high')
-      expect(claudeCard.textContent).toContain(t('prefs.adaptersSetDefault'))
+      expect(document.body.textContent).not.toMatch(/设为默认 Agent|Set as default|Default Agent|默认 Agent/)
 
-      // 2. Click [Set as default] on Claude -> updates global defaultAgent to 'claude' WITHOUT wiping Codex's config!
-      const setDefaultBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find((b) =>
-        b.textContent?.includes(t('prefs.adaptersSetDefault'))
-      )!
-      await act(async () => {
-        setDefaultBtn.click()
-      })
-      expect(reqSpy).toHaveBeenCalledWith('settings.save', {
-        scope: 'global',
-        id: '',
-        version: 1,
-        values: { agent: 'claude' }
-      })
-      expect(savedRows.find((r) => r.scope === 'agent' && r.id === 'codex')?.values).toEqual({
-        model: 'gpt-5-codex',
-        effort: 'high',
-        safetyMode: 'auto'
-      })
-      expect(claudeCard.textContent).toContain(t('prefs.adaptersDefaultBadge'))
-      expect(codexCard.textContent).toContain('gpt-5-codex · high')
-
-      // 3. Expand Claude Code's defaults editor -> configure reasoning effort ('xhigh') WITHOUT filling model!
       const expandClaudeBtn = [...claudeCard.querySelectorAll<HTMLButtonElement>(':is(button, v-button)')].find(
         (b) => b.textContent?.includes(t('prefs.adaptersConfigureDefaults'))
       )!

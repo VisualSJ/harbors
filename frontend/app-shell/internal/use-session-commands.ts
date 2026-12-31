@@ -1,17 +1,16 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import {
-  createHarborError, err, MAX_SESSION_TITLE_LENGTH, ok, resolveDefaults, resourceHost, truncateUtf16Safe,
+  createHarborError, err, MAX_SESSION_TITLE_LENGTH, ok, resourceHost, truncateUtf16Safe,
   type AgentCatalogEntry, type DefaultsRow, type Result, type SessionRecord
 } from '@harbor/contracts'
-import { resolveInstantProjectLaunch } from '../../agent-ui/index.js'
 import { useT } from '../../design-system/index.js'
 import { sharedProtocolClient } from '../../protocol-client/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
-import type { useDefaults } from '../../state-settings/index.js'
+import { settings, type useDefaults } from '../../state-settings/index.js'
 import { useTerminalsStore } from '../../state-terminals/index.js'
 import type { PageCreateSessionRequest } from './PluginPage.js'
-import { lastProjectLaunch } from './project-launch.js'
+import { hasProjectHistory, projectLaunch } from './project-launch.js'
 import type { useSessionNavigation } from './session-navigation.js'
 
 interface Context {
@@ -26,7 +25,7 @@ interface Context {
   settingsHost: string
   remoteDefaults: ReturnType<typeof useDefaults>
   catalog: readonly AgentCatalogEntry[]
-  rows: readonly DefaultsRow[]
+  rows: readonly DefaultsRow[] | undefined
   requestOpenSession: ReturnType<typeof useSessionNavigation>['requestOpenSession']
 }
 
@@ -105,39 +104,28 @@ export function useSessionCommands(context: Context) {
       }
       useAgentsStore.getState().clearError()
       const targetHost = resourceHost(req.targetId)
-      const hasTargetDefaults = !targetHost || targetHost === settingsHost
-      const targetCatalog = targetHost ? (targetHost === settingsHost ? remoteDefaults.catalog : []) : catalog
-      const targetRows = targetHost ? (targetHost === settingsHost ? remoteDefaults.data?.rows ?? [] : []) : rows
-      const previous = hasTargetDefaults ? lastProjectLaunch(req.targetId, targetCatalog) : undefined
-      const preferredAgent = previous?.agent ?? resolveDefaults(targetRows, {}).agent
-      const basePick = hasTargetDefaults
-        ? resolveInstantProjectLaunch(targetCatalog, { agent: preferredAgent })
-        : undefined
-      const chosenKind = basePick?.agentKind
-      const pluginPref =
-        hasTargetDefaults && chosenKind
-          ? resolveDefaults(targetRows, { selected: chosenKind })
-          : undefined
-      const usePreviousModel = Boolean(previous && chosenKind && previous.agent === chosenKind)
-      const launch =
-        hasTargetDefaults && chosenKind
-          ? {
-              agentKind: chosenKind,
-              model: usePreviousModel ? previous!.model : pluginPref?.model,
-              speed: usePreviousModel ? previous!.speed : pluginPref?.speed,
-              effort: usePreviousModel ? previous!.effort : pluginPref?.effort,
-              safetyMode: pluginPref?.safetyMode
-            }
-          : undefined
+      let targetCatalog = targetHost ? (targetHost === settingsHost ? remoteDefaults.catalog : []) : catalog
+      let targetRows = targetHost ? (targetHost === settingsHost ? remoteDefaults.data?.rows : undefined) : rows
+      // The project menu also works on an unselected host. Only fetch its
+      // snapshot when browser history could affect the host's own choice.
+      if (targetHost && (!targetRows || !targetCatalog.length) && hasProjectHistory(req.targetId)) {
+        const connection = sharedProtocolClient.getConnectionSnapshot()
+        const seq = seqRef.current
+        const [snapshot, entries] = await Promise.all([
+          settings.read(targetHost),
+          sharedProtocolClient.callHost<AgentCatalogEntry[]>(targetHost, 'agent.catalog', {})
+        ])
+        if (!mountedRef.current || seq !== seqRef.current || connection !== sharedProtocolClient.getConnectionSnapshot() ||
+            !latest.current.canMutateHost(req.targetId) || !latest.current.workspacesById.has(req.targetId)) {
+          return fail('UNAVAILABLE', t('pageSession.projectUnavailable'))
+        }
+        targetRows = snapshot.ok ? snapshot.value?.rows : undefined
+        targetCatalog = entries.ok ? entries.value : []
+      }
       const created = await useAgentsStore.getState().createAgent({
         workspaceId: req.targetId,
-        agentKind: launch?.agentKind ?? 'codex',
-        ...(!hasTargetDefaults || (!preferredAgent && !chosenKind) ? { useDefaultAgent: true } : {}),
+        ...projectLaunch(req.targetId, targetRows ? targetCatalog : [], targetRows ?? []),
         mode: 'structured',
-        ...(launch?.model ? { model: launch.model } : {}),
-        ...(launch?.speed ? { speed: launch.speed } : {}),
-        ...(launch?.effort ? { effort: launch.effort } : {}),
-        ...(launch?.safetyMode ? { defaultSafetyMode: launch.safetyMode } : {}),
         ...(cleanTitle ? { title: cleanTitle } : {}),
         lazy: true
       })

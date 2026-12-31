@@ -104,8 +104,8 @@ function parseRawDefaultsJson(raw: unknown): Record<string, unknown> {
 }
 
 function migrateRunDefaultsAndBots(db: DatabaseSync): void {
-  // 1. Purge obsolete legacy scopes ('workspace', 'worker', etc.).
-  db.exec("DELETE FROM run_defaults WHERE scope NOT IN ('global', 'agent', 'bot')")
+  // 1. Purge obsolete scopes and orphaned project preferences.
+  db.exec("DELETE FROM run_defaults WHERE scope NOT IN ('global', 'agent', 'bot', 'workspace') OR (scope='workspace' AND id NOT IN (SELECT workspace_id FROM workspaces))")
 
   const botColInfo = db.prepare('PRAGMA table_info(bots)').all()
   const hasSafetyCol = botColInfo.some((c) => c.name === 'safety_mode')
@@ -426,7 +426,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { readUsa
     PRIMARY KEY(scope, id)
   )`)
   const defaults: DefaultsStore = {
-    list: () => db.prepare("SELECT * FROM run_defaults WHERE scope IN ('global', 'agent', 'bot')").all().map(row => {
+    list: () => db.prepare("SELECT * FROM run_defaults WHERE scope IN ('global', 'agent', 'bot', 'workspace')").all().map(row => {
       const parsed = parseRawDefaultsJson(String(row.data))
       delete parsed.resourceRoots
       delete parsed.modelAgent
@@ -730,6 +730,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { readUsa
 
     deleteWorkspace(workspaceId: WorkspaceId): void {
       transaction(db, () => {
+        db.prepare("DELETE FROM run_defaults WHERE scope='workspace' AND id=?").run(workspaceId)
         deleteWorkspaceStmt.run(workspaceId)
       })
     },

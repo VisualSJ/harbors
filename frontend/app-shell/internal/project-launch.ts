@@ -1,4 +1,4 @@
-import type { AgentCatalogEntry, SessionRecord } from '@harbor/contracts'
+import { pickProjectAgent, resolveDefaults, type AgentCatalogEntry, type DefaultsRow, type SessionRecord } from '@harbor/contracts'
 
 const key = (workspace: string) => 'harbor.projectLaunchDefaults.' + workspace
 
@@ -9,6 +9,10 @@ export function rememberProjectLaunch(session: SessionRecord) {
       agent: session.agentKind, model: session.launch?.model, effort: session.launch?.effort, speed: session.launch?.speed
     }))
   } catch { /* Browser storage is optional. */ }
+}
+
+export function hasProjectHistory(workspace: string) {
+  try { return Boolean(localStorage.getItem(key(workspace))) } catch { return false }
 }
 
 export function lastProjectLaunch(workspace: string, catalog: readonly AgentCatalogEntry[]): {
@@ -25,4 +29,15 @@ export function lastProjectLaunch(workspace: string, catalog: readonly AgentCata
       ...(valid(item.effort) ? { effort: item.effort } : {})
     }
   } catch { return undefined }
+}
+
+export function projectLaunch(workspaceId: string, catalog: readonly AgentCatalogEntry[], rows: readonly DefaultsRow[]) {
+  const configured = resolveDefaults(rows, { workspaceId }).agent
+  const previous = lastProjectLaunch(workspaceId, catalog)
+  const agentKind = pickProjectAgent(catalog, configured, previous?.agent)
+  // Always include a kind for older peers. Let the executing host resolve its
+  // own settings if its catalog is unavailable here.
+  if (!agentKind) return { agentKind: 'codex', useDefaultAgent: true }
+  if (configured === agentKind || previous?.agent !== agentKind) return { agentKind }
+  return { agentKind, model: previous.model, effort: previous.effort, speed: previous.speed }
 }

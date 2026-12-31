@@ -6,7 +6,7 @@ import { WorkspaceSidebar } from '../../../../frontend/app-shell/internal/Worksp
 import { ProjectTree } from '../../../../frontend/app-shell/internal/ProjectTree.js'
 import { SessionPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { useSidebarOrder } from '../../../../frontend/app-shell/internal/sidebar-order.js'
-import { resolveInstantProjectLaunch } from '../../../../frontend/agent-ui/index.js'
+import { pickProjectAgent } from '@harbor/contracts'
 import { AgentLauncher } from '../../../../frontend/feature-agent/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 import { readNavigation, saveNavigation } from '../../../../frontend/app-shell/internal/navigation.js'
@@ -111,7 +111,7 @@ it('persists multi-host navigation filter in session storage without writing cro
   sessionStorage.clear()
 })
 
-it('resolves instant structured project launch strictly from global defaults and falls back when global kind is PTY-only', () => {
+it('selects only installed structured Agents, preferring project settings over history', () => {
   const catalog = [
     {
       kind: 'tui-only',
@@ -149,23 +149,10 @@ it('resolves instant structured project launch strictly from global defaults and
       source: 'builtin' as const
     }
   ]
-  expect(
-    resolveInstantProjectLaunch(catalog, {
-      agent: 'claude',
-      model: 'opus',
-      effort: 'high',
-      safetyMode: 'accept-edits'
-    })
-  ).toEqual({
-    agentKind: 'claude',
-    model: 'opus',
-    effort: 'high',
-    safetyMode: 'accept-edits'
-  })
-  expect(resolveInstantProjectLaunch(catalog, { agent: 'tui-only', safetyMode: 'auto' })).toEqual({
-    agentKind: 'codex',
-    safetyMode: 'auto'
-  })
+  expect(pickProjectAgent(catalog, 'claude', 'codex')).toBe('claude')
+  expect(pickProjectAgent(catalog, 'tui-only', 'claude')).toBe('claude')
+  expect(pickProjectAgent(catalog, 'missing', 'tui-only')).toBe('codex')
+  expect(pickProjectAgent(catalog.map(a => ({ ...a, installed: false })), 'claude')).toBeUndefined()
 })
 
 it('scans external CLI sessions only on explicit modal open and hides technical mode selectors', () => {

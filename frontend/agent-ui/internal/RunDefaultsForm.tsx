@@ -21,6 +21,7 @@ import { formatRejectedAdapterOptions, pickDefaultCatalogEntry } from './selecti
 
 const SOURCE_LABELS = {
   global: 'prefs.global',
+  workspace: 'project.defaults',
   agent: 'prefs.agentPlugin',
   bot: 'bot.settings',
   identity: 'prefs.identity',
@@ -83,7 +84,7 @@ export interface RunDefaultsModelCatalogState {
 }
 
 export interface RunDefaultsFormProps {
-  readonly scope: DefaultScope
+  readonly scope: Exclude<DefaultScope, 'global'>
   readonly rowTarget: string
   readonly draftKey: string
   readonly data?: DefaultsSnapshot
@@ -166,11 +167,9 @@ export function RunDefaultsForm({
       ? rowTarget
       : (current?.values.agent ??
           botContext?.botAgent ??
-          data?.rows.find((row) => row.scope === 'global')?.values.agent ??
-          pickDefaultCatalogEntry(agents)?.kind)
+          (scope === 'bot' ? pickDefaultCatalogEntry(agents)?.kind : undefined))
   const baseSpec = data?.modelOptions?.find((item) => item.kind === currentAgent)
   const discoverKind =
-    scope !== 'global' &&
     onDiscoverModels &&
     baseSpec?.onDemand &&
     baseSpec.input === 'catalog' &&
@@ -218,13 +217,8 @@ export function RunDefaultsForm({
   const values = editing.values
   const conflict = Boolean(draft && (stored?.version ?? 0) !== draft.version)
 
-  const agent =
-    scope === 'agent'
-      ? rowTarget
-      : scope === 'bot'
-        ? (values.agent ?? botContext?.botAgent ?? pickDefaultCatalogEntry(agents)?.kind)
-        : (values.agent ?? pickDefaultCatalogEntry(agents)?.kind)
-
+  const agent = currentAgent
+  const inheritsAgent = scope === 'bot' || scope === 'workspace'
   const selectedAdapter = agents.find((item) => item.kind === agent)
   const option =
     catalogState.option?.kind === agent
@@ -233,14 +227,14 @@ export function RunDefaultsForm({
 
   const modelOptionsList = agent && option ? [option] : undefined
   const context = {
+    workspaceId: scope === 'workspace' ? rowTarget : undefined,
     botId: scope === 'bot' ? (botContext?.botId ?? rowTarget) : undefined,
     botAgent: scope === 'bot' ? agent : undefined,
     selected: scope === 'agent' ? rowTarget : undefined,
     modelOptions: modelOptionsList
   }
   const layers = [...rows.filter((row) => row !== stored), editing]
-  const resolved = resolveDefaults(layers, context)
-  const effective = resolveDefaults(layers, { ...context, selected: scope === 'bot' ? undefined : agent })
+  const effective = resolveDefaults(layers, context)
   const pluginDefaults = agent
     ? resolveDefaults(
         rows.filter((row) => !(scope === 'agent' && row.scope === 'agent' && row.id === rowTarget)),
@@ -251,13 +245,14 @@ export function RunDefaultsForm({
   const pluginDisplayName = selectedAdapter?.displayName ?? agent ?? t('prefs.agentPlugin')
   const model = values.model
   const effectiveModelForEffort =
-    scope === 'bot' ? (model ?? pluginDefaults?.model) : model
+    inheritsAgent ? (model ?? pluginDefaults?.model) : model
   const availableEffortLevels = resolveAvailableEffortLevels(
     option,
     effectiveModelForEffort,
     selectedAdapter?.effortLevels
   )
   const speeds = availableSpeeds(option, effectiveModelForEffort)
+  const inheritedSpeed = pluginDefaults?.speed && speeds.includes(pluginDefaults.speed) ? pluginDefaults.speed : undefined
   const effortChoices =
     values.effort && !availableEffortLevels.includes(values.effort)
       ? [values.effort, ...availableEffortLevels]
@@ -287,7 +282,7 @@ export function RunDefaultsForm({
   const effectiveSafetyLabel = formatSafetyLabel(effective.safetyMode, effective.nativeLaunchMode)
 
   const modelFallbackLabel =
-    scope === 'bot'
+    inheritsAgent
       ? t('prefs.followPluginDefault', {
           plugin: pluginDisplayName,
           value: pluginDefaults?.model ?? t('prefs.cliDefault')
@@ -295,7 +290,7 @@ export function RunDefaultsForm({
       : t('prefs.cliDefault')
 
   const inheritedPluginEffort =
-    scope === 'bot' &&
+    inheritsAgent &&
     pluginDefaults?.effort &&
     isEffortCompatibleWithModel(
       pluginDefaults.effort,
@@ -308,7 +303,7 @@ export function RunDefaultsForm({
       : undefined
 
   const effortFallbackLabel =
-    scope === 'bot'
+    inheritsAgent
       ? t('prefs.followPluginDefault', {
           plugin: pluginDisplayName,
           value: inheritedPluginEffort ?? t('prefs.cliDefault')
@@ -316,7 +311,7 @@ export function RunDefaultsForm({
       : t('prefs.cliDefault')
 
   const safetyFallbackLabel =
-    scope === 'bot'
+    inheritsAgent
       ? t('prefs.followPluginDefault', {
           plugin: pluginDisplayName,
           value: formatSafetyLabel(pluginDefaults?.safetyMode, pluginDefaults?.nativeLaunchMode)
@@ -335,12 +330,12 @@ export function RunDefaultsForm({
     } = nextValues
     const cleaned: RunDefaults = {
       ...(scope !== 'agent' && nextAgent ? { agent: nextAgent } : {}),
-      ...(scope !== 'global' && nextValues.codexNetwork ? { codexNetwork: nextValues.codexNetwork } : {}),
-      ...(scope !== 'global' && nextModel ? { model: nextModel } : {}),
-      ...(scope !== 'global' && nextValues.speed ? { speed: nextValues.speed } : {}),
-      ...(scope !== 'global' && nextEffort ? { effort: nextEffort } : {}),
-      ...(scope !== 'global' && nextSafetyMode ? { safetyMode: nextSafetyMode } : {}),
-      ...(scope !== 'global' && nextNativeMode ? { nativeLaunchMode: nextNativeMode } : {})
+      ...(nextValues.codexNetwork ? { codexNetwork: nextValues.codexNetwork } : {}),
+      ...(nextModel ? { model: nextModel } : {}),
+      ...(nextValues.speed ? { speed: nextValues.speed } : {}),
+      ...(nextEffort ? { effort: nextEffort } : {}),
+      ...(nextSafetyMode ? { safetyMode: nextSafetyMode } : {}),
+      ...(nextNativeMode ? { nativeLaunchMode: nextNativeMode } : {})
     }
     const next = { ...editing, values: cleaned }
     drafts?.set(draftKey, next)
@@ -382,7 +377,7 @@ export function RunDefaultsForm({
       {scope !== 'agent' && (
         <Field
           label={t('prefs.agent')}
-          hint={`${t('prefs.source')} · ${sourceLabel(resolved.agentSource)} · ${agent ?? '—'}`}
+          hint={`${t('prefs.source')} · ${sourceLabel(effective.agentSource)} · ${agent ?? '—'}`}
         >
           <v-select className="hb-select hb-select--default"
             value={
@@ -416,10 +411,10 @@ export function RunDefaultsForm({
               update(v === INHERIT_VALUE ? {} : { agent: v })
             }}
             options={[
-              ...(scope === 'global' || !botContext?.botAgent
+              ...(scope === 'workspace' || !botContext?.botAgent
                 ? [
                     {
-                      label: scope === 'bot' ? t('prefs.identity') : t('prefs.factory'),
+                      label: scope === 'workspace' ? t('project.autoAgent') : t('prefs.identity'),
                       value: INHERIT_VALUE
                     }
                   ]
@@ -435,7 +430,10 @@ export function RunDefaultsForm({
         </Field>
       )}
 
-      {scope !== 'global' && (
+      {scope === 'workspace' && agent && !selectedAdapter?.installed && (
+        <Banner variant="warning">{t('project.unavailableAgent', { agent })}</Banner>
+      )}
+      {(scope !== 'workspace' || selectedAdapter?.installed) && (
         <>
           {(modeChangeNotice ||
             (values.nativeLaunchMode && values.nativeLaunchMode.agent !== agent)) && (
@@ -457,7 +455,7 @@ export function RunDefaultsForm({
                   onchange={({ detail: { value: v } }) => {
                     const nextModel = v === INHERIT_VALUE ? undefined : v
                     const checkModel =
-                      scope === 'bot' ? (nextModel ?? pluginDefaults?.model) : nextModel
+                      inheritsAgent ? (nextModel ?? pluginDefaults?.model) : nextModel
                     const keepEffort =
                       values.effort &&
                       isEffortCompatibleWithModel(
@@ -472,7 +470,7 @@ export function RunDefaultsForm({
                     update({
                       ...values,
                       model: nextModel,
-                      speed: availableSpeeds(option, nextModel).includes(values.speed ?? '') ? values.speed : undefined,
+                      speed: availableSpeeds(option, checkModel).includes(values.speed ?? '') ? values.speed : undefined,
                       effort: keepEffort,
                       safetyMode: values.safetyMode,
                       nativeLaunchMode: values.nativeLaunchMode
@@ -487,10 +485,11 @@ export function RunDefaultsForm({
                   maxlength={128}
                   oninput={(e) => {
                     const nextModel = e.detail.value || undefined
+                    const checkModel = inheritsAgent ? (nextModel ?? pluginDefaults?.model) : nextModel
                     update({
                       ...values,
                       model: nextModel,
-                      speed: availableSpeeds(option, nextModel).includes(values.speed ?? '') ? values.speed : undefined,
+                      speed: availableSpeeds(option, checkModel).includes(values.speed ?? '') ? values.speed : undefined,
                       effort: values.effort,
                       safetyMode: values.safetyMode,
                       nativeLaunchMode: values.nativeLaunchMode
@@ -519,7 +518,7 @@ export function RunDefaultsForm({
                 value={values.speed ?? INHERIT_VALUE}
                 disabled={busy}
                 options={[
-                  { label: scope === 'bot' ? t('prefs.followPluginDefault', { plugin: pluginDisplayName, value: pluginDefaults?.speed ?? t('prefs.cliDefault') }) : t('prefs.cliDefault'), value: INHERIT_VALUE },
+                  { label: inheritsAgent ? t('prefs.followPluginDefault', { plugin: pluginDisplayName, value: inheritedSpeed ?? t('prefs.cliDefault') }) : t('prefs.cliDefault'), value: INHERIT_VALUE },
                   ...speeds.map(value => ({ label: value, value }))
                 ]}
                 onchange={({ detail: { value } }) =>
@@ -588,7 +587,7 @@ export function RunDefaultsForm({
                 aria-label={zh ? '沙箱网络' : 'Sandbox network'}
                 disabled={busy} value={values.codexNetwork ?? INHERIT_VALUE}
                 options={[
-                  { value: INHERIT_VALUE, label: scope === 'bot'
+                  { value: INHERIT_VALUE, label: inheritsAgent
                     ? (zh ? '跟随 Codex 默认设置' : 'Use Codex defaults') : t('prefs.cliDefault') },
                   { value: 'restricted', label: zh ? '禁止网络访问' : 'Block network' },
                   { value: 'localhost', label: zh ? '仅本机（代理）' : 'Localhost only (proxy)' },
@@ -616,9 +615,9 @@ export function RunDefaultsForm({
       <div className="hb-pref-actions">
         <v-button className="hb-btn hb-btn--ghost hb-btn--md"
           disabled={busy}
-          onClick={() => update(scope === 'bot' && values.agent ? { agent: values.agent } : {})}
+          onClick={() => update(inheritsAgent && values.agent ? { agent: values.agent } : {})}
         >
-          {t(scope === 'bot' ? 'botModal.followPluginDefaults' : 'prefs.restore')}
+          {t(inheritsAgent ? 'botModal.followPluginDefaults' : 'prefs.restore')}
         </v-button>
         {saved && <span role="status">{t('common.saved')}</span>}
         {draft && (

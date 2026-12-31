@@ -6,10 +6,10 @@ import { createWorkerHarness } from './worker-harness.js'
 
 type Harness = ReturnType<typeof createWorkerHarness>
 
-function seedGlobal({ storage }: Harness) {
+function seedProject({ storage }: Harness) {
   storage.defaults.save({
-    scope: 'global',
-    id: '',
+    scope: 'workspace',
+    id: 'ws-1',
     version: 0,
     values: { agent: 'claude' }
   })
@@ -93,9 +93,9 @@ it('cleans up a failed scenario without closing another instance', () => {
   }).toThrow('scenario failed')
 })
 
-it('keeps project edits out of global defaults and fresh chats', async () => {
+it('keeps session edits out of project defaults and fresh chats', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { dispatcher, ui, sessionService, storage } = h
   const before = storage.defaults.list()
   const proj1Res = await dispatcher.handler.onRpcRequest(ui, {
@@ -127,7 +127,7 @@ it('keeps project edits out of global defaults and fresh chats', async () => {
     effort: 'high',
     safetyMode: 'bypass'
   })
-  // Global defaults remain untouched; next new project chat cleanly gets Global default.
+  // New chats continue using the project profile.
   const proj2Res = await dispatcher.handler.onRpcRequest(ui, {
     id: 'p2',
     method: RPC_METHOD.AGENT_CREATE,
@@ -143,7 +143,7 @@ it('keeps project edits out of global defaults and fresh chats', async () => {
 
 it('keeps live Bot edits out of saved defaults and fresh chats', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { botService, storage, sessionService } = h
   const { botA, parentId, initialLaunch } = await createParent(h)
   const before = storage.defaults.list()
@@ -161,7 +161,7 @@ it('keeps live Bot edits out of saved defaults and fresh chats', async () => {
 
 it('uses target defaults across engines and reports unsupported safety fallback', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { dispatcher, cli, spawns } = h
   const parentId = await createLiveParent(h)
   const wCrossRes = await dispatcher.handler.onRpcRequest(cli, {
@@ -211,7 +211,7 @@ it('uses the target plugin model and preserves compatible parent effort', async 
 
 it('rejects invalid effort before launch and accepts explicit overrides', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { dispatcher, cli, spawns, turns } = h
   const parentId = await createLiveParent(h)
   expect(spawns.map(call => call.sessionId)).toEqual([parentId])
@@ -255,7 +255,7 @@ it('rejects invalid effort before launch and accepts explicit overrides', async 
 
 it('rejects Bot overrides before launch and uses the delegated Bot defaults', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { dispatcher, cli, spawns, turns } = h
   const parentId = await createLiveParent(h)
   const botB = await createBotB(h)
@@ -286,7 +286,7 @@ it('rejects Bot overrides before launch and uses the delegated Bot defaults', as
 
 it('launches local and peer delegations with the same target profile', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const parentId = await createLiveParent(h)
   const bot = await createBotB(h)
   const before = h.storage.defaults.list()
@@ -312,7 +312,7 @@ it('launches local and peer delegations with the same target profile', async () 
 
 it('inherits live settings and resumes with Worker edits on follow-up', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { dispatcher, cli, ui, spawns, supervisor, claude, sessionService, storage } = h
   const parentId = await createLiveParent(h)
   const before = storage.defaults.list()
@@ -378,7 +378,7 @@ it('inherits live settings and resumes with Worker edits on follow-up', async ()
 
 it('executes a repeated local Worker request only once', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { dispatcher, cli, spawns, turns } = h
   const parentId = await createLiveParent(h)
   const params = { fromBotSession: parentId, workspaceId: 'ws-1', requestId: 'job', initialPrompt: 'do once' }
@@ -409,7 +409,7 @@ it('executes a repeated local Worker request only once', async () => {
 
 it('restores native launch modes and checks current adapter support', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { storage, dispatcher, ui, cli, botService, supervisor, spawns, adapters, claude } = h
   const botA = await createBotA(h)
   const oldClaudePlugin = storage.defaults.list().find(row => row.scope === 'agent' && row.id === 'claude')!
@@ -487,7 +487,7 @@ it('restores native launch modes and checks current adapter support', async () =
 
 it('strictly preserves parent session cli-default (undefined) on same-engine sub-Workers without secondary resolveDefaults reverse-overwrite', async () => {
   const h = createWorkerHarness()
-  seedGlobal(h)
+  seedProject(h)
   const { dispatcher, ui, cli, supervisor, spawns, sessionService } = h
   const { parentId } = await createParent(h)
 
@@ -730,4 +730,58 @@ it('transfers compatible speed across engines and honors a one-shot speed withou
     expect(result.error).toBeUndefined()
     expect(h.spawns.at(-1)?.speed).toBe(speed ?? 'fast')
   }
+})
+
+it('applies workspace saves only to fresh chats and honors explicit and fallback Agents', async () => {
+  const { storage, dispatcher, ui, supervisor, spawns, adapters, claude } = createWorkerHarness()
+  storage.defaults.save({ scope: 'agent', id: 'claude', version: 0, values: { effort: 'medium', safetyMode: 'plan' } })
+  const save = (version: number, values: Record<string, string>, id = 'ws-1') =>
+    dispatcher.handler.onRpcRequest(ui, {
+      id: 'save', method: RPC_METHOD.SETTINGS_SAVE, params: { scope: 'workspace', id, version, values }
+    })
+  const create = (useDefaultAgent = true) => dispatcher.handler.onRpcRequest(ui, {
+    id: 'create', method: RPC_METHOD.AGENT_CREATE,
+    params: { workspaceId: 'ws-1', agentKind: 'codex', useDefaultAgent, lazy: true }
+  })
+  expect((await save(0, { agent: 'claude' }, 'missing')).error?.code).toBe('NOT_FOUND')
+  expect((await save(0, { safetyMode: 'bypass' })).error?.code).toBe('INVALID_ARGUMENT')
+  expect((await save(0, { agent: 'claude', model: 'opus' })).error).toBeUndefined()
+  expect((await save(0, { agent: 'codex' })).error?.code).toBe('CONFLICT')
+  const old = (await create()).result as { sessionId: string }
+  expect(old).toMatchObject({ agentKind: 'claude', launch: { model: 'opus', effort: 'medium', safetyMode: 'plan' } })
+  expect((await create(false)).result).toMatchObject({ agentKind: 'codex' })
+  expect((await supervisor.sendTurn(old.sessionId, 'start')).ok).toBe(true)
+  expect((await supervisor.hibernate(old.sessionId)).ok).toBe(true)
+  expect((await save(1, { agent: 'claude', model: 'sonnet', safetyMode: 'auto' })).error).toBeUndefined()
+  expect((await create()).result).toMatchObject({ launch: { model: 'sonnet', safetyMode: 'auto' } })
+  const beforeResume = claude.configCalls.length
+  expect((await supervisor.sendTurn(old.sessionId, 'resume')).ok).toBe(true)
+  expect(claude.configCalls.slice(beforeResume)).toContainEqual({ sessionId: old.sessionId, id: 'model', value: 'opus' })
+  expect(spawns.at(-1)).toMatchObject({ resumeExternalSessionId: 'ext_' + old.sessionId, safetyMode: 'plan' })
+  expect(storage.getSession(old.sessionId)?.launch).toMatchObject({ model: 'opus', effort: 'medium', safetyMode: 'plan' })
+  adapters.delete('claude')
+  expect((await create()).result).toMatchObject({ agentKind: 'codex' })
+  expect((await save(2, {})).error).toBeUndefined()
+  expect((await create()).result).toMatchObject({ agentKind: 'codex' })
+})
+
+it('drops incompatible inherited speed and effort without changing Agent defaults', async () => {
+  const { storage, dispatcher, ui, adapters } = createWorkerHarness()
+  adapters.set('codex', {
+    ...adapters.get('codex')!,
+    listModels: async () => [{ name: 'light', levels: ['low'], speeds: ['standard'] }]
+  })
+  storage.defaults.save({ scope: 'agent', id: 'codex', version: 0,
+    values: { model: 'large', effort: 'high', speed: 'fast' } })
+  storage.defaults.save({ scope: 'workspace', id: 'ws-1', version: 0,
+    values: { agent: 'codex', model: 'light' } })
+  const result = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'light', method: RPC_METHOD.AGENT_CREATE,
+    params: { workspaceId: 'ws-1', agentKind: 'codex', lazy: true }
+  })
+  expect(result.error).toBeUndefined()
+  expect((result.result as { launch: unknown }).launch).toEqual({ model: 'light' })
+  expect(storage.defaults.list().find(r => r.scope === 'agent')?.values).toEqual({
+    model: 'large', effort: 'high', speed: 'fast'
+  })
 })

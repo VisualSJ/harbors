@@ -24,7 +24,7 @@ import {
   type DefaultsRow,
   type PermissionTier
 } from '@harbor/contracts'
-import { AgentInstall, type AgentInstallerProps, pickDefaultCatalogEntry, RunDefaultsForm } from '../../agent-ui/index.js'
+import { AgentInstall, type AgentInstallerProps, RunDefaultsForm } from '../../agent-ui/index.js'
 import {
   connectForm, Badge, Modal, useUnloadProtection,
   Banner,
@@ -194,7 +194,6 @@ export function AgentAdaptersPage({
   const [folderPath, setFolderPath] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const [installingPkg, setInstallingPkg] = useState(false)
-  const [settingDefaultAgent, setSettingDefaultAgent] = useState<string | null>(null)
   const [expandedPlugins, setExpandedPlugins] = useState<ReadonlySet<string>>(() => new Set())
   const [expandedCompatKinds, setExpandedCompatKinds] = useState<ReadonlySet<string>>(() => new Set())
   const [formStatuses, setFormStatuses] = useState<
@@ -242,7 +241,6 @@ export function AgentAdaptersPage({
     actionSeqRef.current += 1
     setActionBusy(false)
     setInstallingPkg(false)
-    setSettingDefaultAgent(null)
     setExpandedPlugins(new Set(detailKind ? [detailKind] : []))
     setExpandedCompatKinds(new Set())
     setFormStatuses({})
@@ -279,9 +277,9 @@ export function AgentAdaptersPage({
   useEffect(() => {
     status(
       anyFormDirty,
-      actionBusy || settingDefaultAgent !== null || anyFormBusy
+      actionBusy || anyFormBusy
     )
-  }, [status, anyFormDirty, actionBusy, settingDefaultAgent, anyFormBusy, installOnly])
+  }, [status, anyFormDirty, actionBusy, anyFormBusy, installOnly])
 
   useEffect(() => {
     if (!installOnly) void loadPlugins(host)
@@ -303,13 +301,6 @@ export function AgentAdaptersPage({
     () => (Array.isArray(defaultsData?.rows) ? defaultsData.rows : []),
     [defaultsData]
   )
-  const globalRow = useMemo(
-    () => defaultsRows.find((row) => row.scope === 'global' && row.id === ''),
-    [defaultsRows]
-  )
-  const effectiveDefaultAgent =
-    globalRow?.values.agent ?? pickDefaultCatalogEntry(structuredCatalog)?.kind
-
   const handleDiscoverModels = useCallback(
     (kind: string, signal: AbortSignal) => settings.discoverModels(host, kind, signal),
     [host]
@@ -319,34 +310,6 @@ export function AgentAdaptersPage({
     (row: DefaultsRow) => settings.save(row, host),
     [host]
   )
-
-  const handleSetDefaultAgent = async (kind: string) => {
-    if (!kind || actionBusy || settingDefaultAgent !== null) return
-    const seq = ++actionSeqRef.current
-    const activeHost = host
-    const baseVersion = globalRow?.version ?? 0
-    setActionError('')
-    setSettingDefaultAgent(kind)
-    const res = await settings.save(
-      {
-        scope: 'global',
-        id: '',
-        version: baseVersion,
-        values: { agent: kind }
-      },
-      activeHost
-    )
-    if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) {
-      return
-    }
-    setSettingDefaultAgent(null)
-    if (!res.ok) {
-      setActionError(res.error.code === 'CONFLICT' ? t('prefs.conflict') : res.error.message)
-      activeDefaults?.reload()
-      return
-    }
-    activeDefaults?.reload()
-  }
 
   const toggleExpanded = (kind: string) => {
     setExpandedPlugins((prev) => {
@@ -990,9 +953,6 @@ export function AgentAdaptersPage({
                         })}
                       </Badge>
                     )}
-                    {entry.supportsStructured && entry.kind === effectiveDefaultAgent ? (
-                      <Badge variant="accent">{t('prefs.adaptersDefaultBadge')}</Badge>
-                    ) : null}
                     {entry.supportsStructured ? (
                       <Badge variant="neutral">{t('prefs.adaptersModeChat')}</Badge>
                     ) : null}
@@ -1007,18 +967,6 @@ export function AgentAdaptersPage({
                   </div>
 
                   <div className="hb-adapter-card__actions">
-                    {entry.supportsStructured &&
-                    entry.installed &&
-                    entry.kind !== effectiveDefaultAgent ? (
-                      <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
-                        size="sm"
-                        disabled={actionBusy || settingDefaultAgent !== null}
-                        onClick={() => void handleSetDefaultAgent(entry.kind)}
-                      >
-                        {t('prefs.adaptersSetDefault')}
-                      </v-button>
-                    ) : null}
-
                     {canManageLocal && !detailKind ? (
                       <>
                         {hasBuiltinOverride ? (

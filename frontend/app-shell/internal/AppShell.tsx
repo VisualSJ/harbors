@@ -22,7 +22,7 @@ import {
   resourceHost,
   resolveDefaults
 } from '@harbor/contracts'
-import type { BotRecord, PluginStatus, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
+import type { DefaultsRow, BotRecord, PluginStatus, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react'
 import {
   BotExplorerAdapter,
@@ -96,7 +96,8 @@ import {
 } from '../../workbench/index.js'
 import { bindFeature, PluginPage, type ShellPlugin, type PagePlugin } from './PluginPage.js'
 import { availableSettings, settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
-import { SettingsResources, DefaultsContext, useDefaults } from '../../state-settings/index.js'
+import { RunDefaultsForm } from '../../agent-ui/index.js'
+import { settings as settingsApi, SettingsResources, DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { useSidebarOrder } from './sidebar-order.js'
 import {
@@ -311,7 +312,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return () => window.removeEventListener('keydown', escape)
   }, [settingsOpen, drawerOpen])
   const defaults = useDefaults(daemonIdentity, '', reconnectEpoch)
-  const rows = defaults.data?.rows ?? []
+  const rows = defaults.data?.rows
   const [showWsModal, setShowWsModal] = useState(false)
   const [workspaceToRemove, setWorkspaceToRemove] = useState<WorkspaceInfo | null>(null)
   const [pageAttention, setPageAttention] = useState<number>()
@@ -600,6 +601,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const settingsHost = resourceHost(activeBotId || activeWorkspaceId)
   const remoteDefaults = useDefaults(settingsHost && daemonIdentity, settingsHost, reconnectEpoch)
+  const projectDrafts = useMemo(() => new Map<string, DefaultsRow>(), [daemonIdentity])
+  const projectDefaults = settingsHost ? remoteDefaults : defaults
+  const discoverProjectModels = useCallback(
+    (kind: string, signal: AbortSignal) => settingsApi.discoverModels(settingsHost, kind, signal),
+    [settingsHost]
+  )
   const writableHosts = useMemo(() => network.hosts.filter(host => {
     const peer = nodes.status?.peers.find(p => p.nodeId === host.id)
     return Boolean(peer && peer.workbench !== false && !peer.paused)
@@ -2312,6 +2319,22 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     hideTitle={overlaySessions}
                     hasWorkspaces={workspaces.length > 0}
                     activeWorkspace={activeWorkspace}
+                    projectDefaults={activeWorkspace && !activeBotId && canMutateHost(activeWorkspace.workspaceId) && <>
+                      <h3>{t('project.defaults')}</h3>
+                      <RunDefaultsForm
+                        key={activeWorkspace.workspaceId}
+                        scope="workspace"
+                        rowTarget={activeWorkspace.workspaceId}
+                        draftKey={activeWorkspace.workspaceId}
+                        drafts={projectDrafts}
+                        data={projectDefaults.data}
+                        error={projectDefaults.error}
+                        reload={projectDefaults.reload}
+                        agents={(settingsHost ? remoteDefaults.catalog : catalog).filter(a => a.supportsStructured)}
+                        onDiscoverModels={discoverProjectModels}
+                        onSave={row => settingsApi.save(row, settingsHost)}
+                      />
+                    </>}
                     hostLabel={activeWorkspace && hostLabel(activeWorkspace.workspaceId)}
                     sessions={projectSessions}
                     onChangeIcon={activeWorkspace ? icon => {
