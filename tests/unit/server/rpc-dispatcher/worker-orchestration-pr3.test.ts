@@ -323,6 +323,37 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     }
   }
 
+  it('allows archived history from a main session and isolates side chats, stale callers and raw streams', async () => {
+    const f = setupFixture()
+    const ws = await f.workspaceService.registerExisting(f.repoDir, 'main')
+    if (!ws.ok) throw Error(ws.error.message)
+    const create = async (title: string, sideOfSessionId?: string) => {
+      const chat = await f.supervisor.createStructuredAgent({
+        workspaceId: ws.value.workspaceId, cwd: f.repoDir, kind: 'codex', title, sideOfSessionId
+      })
+      if (!chat.ok) throw Error(chat.error.message)
+      return chat.value.sessionId
+    }
+    const main = await create('Main')
+    const side = await create('Side', main)
+    const prior = await create('Prior')
+    expect(await f.sessionService.archiveSession(prior)).toMatchObject({ ok: true })
+    const read = (managedSessionId: string | undefined, sessionId: string, method: string = RPC_METHOD.SESSION_HISTORY) => {
+      const conn = makeConn('reader-' + managedSessionId, { kind: 'cli', managedAgent: true, managedSessionId })
+      f.dispatcher.handler.onConnect(conn)
+      return f.dispatcher.handler.onRpcRequest(conn, { id: 'read', method, params: { sessionId } })
+    }
+    expect((await read(main, prior)).result).toMatchObject({ items: [] })
+    expect((await read(side, side)).result).toMatchObject({ items: [] })
+    for (const caller of [undefined, 'missing', prior, side]) {
+      expect((await read(caller, main)).error?.code).toBe('UNAUTHORIZED')
+    }
+    expect((await read(main, side)).error?.code).toBe('UNAUTHORIZED')
+    for (const method of [RPC_METHOD.AGENT_HISTORY, RPC_METHOD.AGENT_SUBSCRIBE]) {
+      expect((await read(main, prior, method)).error?.code).toBe('UNAUTHORIZED')
+    }
+  })
+
   it('reports startup time and separate session counts', async () => {
     const f = setupFixture()
     const res = await f.dispatcher.handler.onRpcRequest(f.uiConn, {
@@ -779,6 +810,11 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       managedSessionId: workerRecord.sessionId
     })
     f.dispatcher.handler.onConnect(connLeaf)
+
+    const leafHistory = await f.dispatcher.handler.onRpcRequest(connLeaf, {
+      id: 'leaf-history', method: RPC_METHOD.SESSION_HISTORY, params: { sessionId: chatA1.value.sessionId }
+    })
+    expect(leafHistory.error?.code).toBe('UNAUTHORIZED')
 
     const leafCurrentTasks = await f.dispatcher.handler.onRpcRequest(connLeaf, {
       id: 'leaf-t-cur',

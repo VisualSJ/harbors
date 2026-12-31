@@ -736,8 +736,8 @@ export async function runAgentCommand(
     const owner = process.env.HARBOR_SESSION_ID?.trim() || process.env.HARBOR_BOT_SESSION_ID?.trim()
     const sessionId = stringFlag(input.flags, 'id', 'session') ?? input.positionals[0] ?? owner
     if ((owner || process.env.HARBOR_MANAGED_AGENT || process.env.HARBOR_WORKER_OWNER || process.env.HARBOR_BOT_ID) &&
-        (!sameHome || !owner || sessionId !== owner)) {
-      return { exitCode: 1, error: createHarborError('UNAUTHORIZED', '受管 Agent 只能回查本会话') }
+        (!sameHome || !owner)) {
+      return { exitCode: 1, error: createHarborError('UNAUTHORIZED', '回查历史需要本机受管会话身份') }
     }
     if (!sessionId) return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Missing session id') }
     const query: Record<string, unknown> = { sessionId, search: input.flags.search }

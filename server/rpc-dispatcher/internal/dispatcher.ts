@@ -901,7 +901,18 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
 
         if (method === RPC_METHOD.SESSION_HISTORY) {
           const owner = resolveActiveManagedCallerSession(conn)
-          if (!owner || owner.sessionId !== params.sessionId) return deny('受管 Agent 只能回查本会话')
+          if (!owner) return deny('回查历史需要有效的活跃会话身份')
+          const targetId = asNonEmptyString(params.sessionId)
+          if (owner.sessionId !== targetId) {
+            // A delegated prompt must not acquire the user's workbench-wide read access.
+            if (remote || owner.agentMode !== 'structured' || owner.sideOfSessionId ||
+                owner.createdBySessionId || owner.createdByBotId || owner.delegatedFrom || owner.launch?.delegatedFrom) {
+              return deny('仅本机主会话可跨会话回查历史')
+            }
+            if (targetId && sessionService.getSession(targetId)?.sideOfSessionId) {
+              return deny('旁路问答仅允许本会话回查')
+            }
+          }
         }
         if ((conn.managedAgent || conn.managedSessionId) &&
             (method === RPC_METHOD.AGENT_HISTORY || method === RPC_METHOD.AGENT_SUBSCRIBE)) {

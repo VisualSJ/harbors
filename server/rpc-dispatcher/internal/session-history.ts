@@ -1,10 +1,11 @@
-import { sliceUtf16Safe, createHarborError, err, ok, type AgentEventEnvelope, type AgentHistoryPage, type AgentHistoryQuery } from '@harbor/contracts'
+import { redactSharedText, sliceUtf16Safe, createHarborError, err, ok, type AgentEventEnvelope, type AgentHistoryPage, type AgentHistoryQuery } from '@harbor/contracts'
 
 // Project only human-visible conversation fields. Never serialize raw events, IDs
 // from the provider, tool payloads, approval details, or internal notices.
 export function conversationHistory(
   params: Record<string, unknown>,
-  read: (query: AgentHistoryQuery) => AgentHistoryPage
+  read: (query: AgentHistoryQuery) => AgentHistoryPage,
+  shared = false
 ) {
   const invalid = () => err(createHarborError('INVALID_ARGUMENT', 'Invalid session history query'))
   for (const key of ['from', 'to', 'recent', 'detail', 'before', 'limit', 'offset']) {
@@ -91,6 +92,10 @@ export function conversationHistory(
       rows.push({ seq, endSeq: seq, role: 'switch', text: event.agentSwitch.from + ' → ' + event.agentSwitch.to })
     }
     previous = item
+  }
+  // Mask after joining streamed deltas, before search, preview and detail offsets.
+  if (shared) {
+    for (const row of rows) row.text = redactSharedText(row.text)
   }
   const needle = search.toLowerCase()
   const matches = rows.filter(row => !needle || row.text.toLowerCase().includes(needle))

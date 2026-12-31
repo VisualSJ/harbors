@@ -242,6 +242,11 @@ it('scopes managed history to the connection and projects only visible messages'
       sessionId, workspaceId, cwd: home, title: sessionId, agentMode: 'structured', agentKind: 'fixture',
       management: 'active', status: 'dormant', cols: 80, rows: 24, createdAtMs: 1, updatedAtMs: 1
     })
+    storage.upsertSession({
+      sessionId: 'other', sideOfSessionId: sessionId, workspaceId, cwd: home, title: 'Side chat',
+      agentMode: 'structured', agentKind: 'fixture', management: 'active', status: 'dormant',
+      cols: 80, rows: 24, createdAtMs: 1, updatedAtMs: 1
+    })
     let seq = 0
     const push = (event: AgentEvent) => storage.appendAgentEvent({ sessionId, workspaceId, seq: ++seq, timestampMs: 1, event })
     const turnId = 'secret-id'
@@ -264,6 +269,7 @@ it('scopes managed history to the connection and projects only visible messages'
           positionals, flags: { search: 'hello' }, harborHome: home })
         try {
           expect(await cli([])).toMatchObject({ exitCode: 0, data: { items: [{ text: 'hello' }] } })
+          expect(await cli(['missing'])).toMatchObject({ exitCode: 1, error: { code: 'NOT_FOUND' } })
           expect(await cli(['other'])).toMatchObject({ exitCode: 1, error: { code: 'UNAUTHORIZED' } })
         } finally {
           vi.unstubAllEnvs()
