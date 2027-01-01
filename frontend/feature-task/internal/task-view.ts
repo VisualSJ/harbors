@@ -193,6 +193,7 @@ export type TaskLinkedSessionOption = import('../../plugin-api/index.js').PageSe
 export type SessionPillHeat = 'danger' | 'warning' | 'warm' | 'running' | 'cool'
 
 export interface ResolvedLinkedSession {
+  readonly hostId: string
   readonly id: string
   readonly title: string
   readonly scopeName: string
@@ -262,7 +263,7 @@ export function resolveLinkedSessions(
   const resolved = ids.map((id, index): ResolvedLinkedSession => {
     const meta = sessionsById?.get(id)
     const snap = task.sessionRefs?.[id]
-    const remoteHost = resourceHost(id) || snap?.hostId || ''
+    const remoteHost = resourceHost(id) || meta?.host || snap?.hostId || ''
     const directLive = resolveMirror?.(id)
     const serverMirror = task.sessionMirrors?.[id] ?? (index === 0 ? task.sessionMirror : undefined)
     const liveMirror = directLive ?? meta?.mirror
@@ -341,6 +342,7 @@ export function resolveLinkedSessions(
     const title = meta?.title || snap?.title || (scopeName ? (locale === 'zh' ? '已关联会话' : 'Linked session') : id)
     return {
       id,
+      hostId: remoteHost,
       title,
       scopeName,
       kind,

@@ -1,7 +1,7 @@
 import { SidebarFooterItem, useNavigationGroup, useNavigationScroll } from '../../design-system/index.js'
 import { TaskCompletionButton } from './TaskCompletionButton.js'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { isRecurringSchedule, resourceHost, type TaskSessionMirror } from '@harbor/contracts'
+import { isRecurringSchedule, type TaskSessionMirror } from '@harbor/contracts'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -10,6 +10,9 @@ import {
   TreeDisclosure,
   ClockIcon,
   FlagIcon,
+  HostLabel,
+  type HostBadgeMeta,
+  UnlinkIcon,
   PauseIcon,
   RepeatIcon,
   SessionTreeRow,
@@ -187,6 +190,8 @@ export interface TaskTreeProps {
   readonly emptyText: string
   readonly selection?: PageSelection
   readonly hosts?: readonly PeerHost[]
+  readonly hostBadge?: (id: string, fallbackName?: string) => HostBadgeMeta
+  readonly isConnected?: boolean
   readonly sessionsById: ReadonlyMap<string, TaskLinkedSessionOption>
   readonly botName?: (botId: string) => string | undefined
   readonly resolveMirror?: (id: string) => TaskSessionMirror | undefined
@@ -217,6 +222,8 @@ export function TaskTree({
   emptyText,
   selection,
   hosts,
+  hostBadge,
+  isConnected = true,
   sessionsById,
   botName,
   resolveMirror,
@@ -355,24 +362,17 @@ export function TaskTree({
         return !item.isExited
       }
     )
-    const titleCounts = new Map<string, number>()
-    for (const item of resolved) {
-      const key = item.title.trim().toLowerCase()
-      titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1)
-    }
-
     let hasActiveSessionRow = false
     const nodes = resolved.map((item) => {
       const isActive = activeLinkedSessionId === item.id
       if (isActive) hasActiveSessionRow = true
 
-      const hasDuplicateTitle = (titleCounts.get(item.title.trim().toLowerCase()) ?? 0) > 1
-      const isRemote = Boolean(resourceHost(item.id) || item.isRemoteOffline)
-      const displayLabel =
-        (hasDuplicateTitle || isRemote) && item.scopeName && item.scopeName !== item.title
-          ? `${item.title} · ${item.scopeName}`
-          : item.title || item.scopeName
-
+      const badge = hostBadge?.(item.hostId, owner.sessionRefs?.[item.id]?.hostName)
+      const name = badge?.name
+      const offline = !isConnected || item.isRemoteOffline
+      const connection = offline ? l('离线', 'Offline') : l('在线', 'Online')
+      const hostTitle = name && l(`${name}（${connection}）`, `${name} (${connection})`)
+      const displayLabel = item.title || item.scopeName
       const fullTooltip = item.isClosed
         ? [
             item.scopeName,
@@ -383,6 +383,7 @@ export function TaskTree({
             .join(' · ')
         : [item.scopeName, item.title, item.stateText].filter(Boolean).join(' · ')
 
+      const tooltip = hostTitle && hostTitle !== item.stateText ? `${fullTooltip} · ${hostTitle}` : fullTooltip
       return (
         <SessionTreeRow
           key={item.id}
@@ -392,7 +393,14 @@ export function TaskTree({
           data-exited={item.isExited ? 'true' : undefined}
           data-closed={item.isClosed ? 'true' : undefined}
           disabled={item.isClosed || undefined}
-          title={fullTooltip}
+          title={tooltip}
+          aria-label={tooltip}
+          leadingIcon={badge && name ? (
+            <span className="task-tree__host" data-offline={offline || undefined} title={hostTitle} aria-hidden="true">
+              <HostLabel name={Array.from(name.trim())[0] || '?'} title={hostTitle} tone={badge.tone} />
+              {offline && <UnlinkIcon className="task-tree__disconnect" size={11} strokeWidth={3} />}
+            </span>
+          ) : undefined}
           aria-current={isActive ? 'page' : undefined}
           onClick={() => {
             if (!item.isClosed) onOpen(owner, item.id)

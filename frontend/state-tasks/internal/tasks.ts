@@ -166,6 +166,7 @@ export function useTaskList(
   const disabled = (_id: string) => state?.error === 'Task management is disabled'
   return {
     rows,
+    isConnected,
     stale,
     disabled,
     loaded: Boolean(state),

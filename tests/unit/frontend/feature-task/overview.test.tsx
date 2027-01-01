@@ -199,6 +199,8 @@ it('operates on the single local roaming ledger without polling remote compute n
   expect(editorTitle.value).toBe('Roaming Task')
   const treeSession = el.querySelector<HTMLButtonElement>('.task-tree__session')!
   expect(treeSession.querySelector('.task-tree__session-state')).toBeNull()
+  expect(treeSession.querySelector('.task-tree__host')?.textContent).toBe('M')
+  expect(treeSession.querySelector('.task-tree__disconnect')).toBeTruthy()
   expect(treeSession.textContent).not.toMatch(/Mini（离线）|Mini \(offline\)/)
   expect(treeSession.getAttribute('title')).toMatch(/Mini（离线）|Mini \(offline\)/)
   expect(treeSession.querySelector('.hb-status-dot')?.getAttribute('title')).toMatch(/Mini（离线）|Mini \(offline\)/)
@@ -322,10 +324,12 @@ it('shows tasks and multi-host sessions directly in the left tree, isolates chec
   // Default view: Left tree shows Task `One` expanded with its 2 deduplicated sessions; Right pane shows `One` detail!
   const treeSessions = [...el.querySelectorAll<HTMLButtonElement>('.task-tree__session')]
   expect(treeSessions).toHaveLength(2)
-  expect(treeSessions.map((s) => s.textContent)).toEqual([
-    expect.stringContaining('Home'),
-    expect.stringContaining('Remote')
-  ])
+  expect(treeSessions.map((s) => s.querySelector('.task-tree__session-title')?.textContent))
+    .toEqual(['Same title', 'Same title'])
+  expect(treeSessions.map((s) => s.querySelector('.task-tree__host')?.textContent)).toEqual(['H', 'R'])
+  expect(treeSessions[0]!.title).toMatch(/Home（在线）|Home \(Online\)/)
+  expect(treeSessions[1]!.title).toMatch(/Remote（在线）|Remote \(Online\)/)
+  expect(el.querySelector('.task-tree__disconnect')).toBeNull()
   expect(el.querySelector('.task-editor .task-inline-card__title')).toBeTruthy()
 
   expect(el.querySelector('[data-sessions-entry]')).toBeNull()
@@ -787,10 +791,17 @@ it('keeps an online peer with a missing session clickable and distinguishes sync
   })
   vi.spyOn(client, 'callHost').mockResolvedValue({ ok: true, value: [task] })
   let reason: 'catalog_failed' | 'not_found' = 'catalog_failed'
-  await act(async () => root.render(
-    <TaskCenter active hosts={[{ id: host, name: 'Mac' }]} resolveSessionMirror={() => undefined}
+  const renderHost = (offline: boolean) => act(async () => root.render(
+    <TaskCenter active hosts={[{ id: host, name: 'Mac', offline }]} resolveSessionMirror={() => undefined}
       onOpenSession={() => ({ status: 'unavailable', reason })} />
   ))
+  await renderHost(true)
+  const hostIcon = el.querySelector<HTMLElement>('.task-tree__host')!
+  expect(hostIcon.dataset.offline).toBe('true')
+  expect(el.querySelector('.task-tree__disconnect')).toBeTruthy()
+  await renderHost(false)
+  expect(el.querySelector<HTMLElement>('.task-tree__host')!.dataset.offline).toBeUndefined()
+  expect(el.querySelector('.task-tree__disconnect')).toBeNull()
   const session = el.querySelector<HTMLButtonElement>('.task-tree__session')!
   const notReady = /Mac（会话未就绪）|Mac \(session not ready\)/
   expect(session.title).toMatch(notReady)

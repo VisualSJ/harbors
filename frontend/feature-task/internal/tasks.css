@@ -2498,6 +2498,35 @@
   color: var(--text-secondary);
 }
 
+.task-tree__host {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.task-tree__host .hb-node-label {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0;
+  text-align: center;
+  font-weight: 600;
+}
+
+.task-tree__host[data-offline='true'] > :is(.hb-node-label, img) {
+  filter: grayscale(1);
+}
+
+.task-tree__disconnect {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  color: var(--danger-fg);
+  background: var(--status-icon-surface, var(--bg-sidebar));
+  border-radius: 50%;
+}
+
 .task-tree__session-title {
   flex: 1;
   min-width: 0;

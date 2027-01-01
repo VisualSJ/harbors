@@ -345,7 +345,7 @@ export function TaskCenter({
   const [navigationError, setNavigationError] = useState('')
   const [errors, setErrors] = useState(new Map<string, string>())
 
-  const { rows: allRows, loaded, loadError, refresh, stale, disabled, applyTask, removeTask } = useTaskList(
+  const { rows: allRows, isConnected, loaded, loadError, refresh, stale, disabled, applyTask, removeTask } = useTaskList(
     active,
     selection?.id,
     selection?.host ?? '',
@@ -371,7 +371,7 @@ export function TaskCenter({
     [effectiveLocalHostId, hosts]
   )
   const hostBadge = useCallback(
-    (id: string): HostBadgeMeta => {
+    (id: string, fallbackName?: string): HostBadgeMeta => {
       if (!id) {
         return {
           hostId: effectiveLocalHostId,
@@ -383,7 +383,7 @@ export function TaskCenter({
       const peer = hosts.find((h) => h.id === id)
       return {
         hostId: id,
-        name: peer?.name ?? l('离线', 'Offline'),
+        name: peer?.name || fallbackName || id,
         tone: resolveHostTone(id, hostToneMap),
         offline: Boolean(!peer || peer.offline)
       }
@@ -434,6 +434,7 @@ export function TaskCenter({
   }, [sessions, hasPeers, hosts, localName])
   const botName = (botId: string) => displayAssignees.find((a) => a.id === botId)?.name
   const sessionsById = useMemo(() => new Map(displaySessions.map((s) => [s.id, s])), [displaySessions])
+  const treeSessionsById = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions])
   const sessionsRef = useRef(sessions)
   sessionsRef.current = sessions
   const assigneesRef = useRef(assignees)
@@ -1430,7 +1431,9 @@ export function TaskCenter({
         emptyText={loaded && !loadError ? emptyTitle : ''}
         selection={effectiveSelection}
         hosts={hosts}
-        sessionsById={sessionsById}
+        hostBadge={hostBadge}
+        isConnected={isConnected}
+        sessionsById={treeSessionsById}
         botName={botName}
         resolveMirror={resolveSessionMirror}
         canChange={(row) => canEditTask(row) && !stale(row.host ?? '') && !pendingKeys.has(taskKey(row))}
