@@ -72,6 +72,7 @@ function pair(
     onPathChange?: () => void
     maintain?: boolean
     fullIce?: boolean
+    publicStun?: () => boolean
     safeNetwork?: () => boolean
     maxBytes?: number
     relayAvailable?: () => boolean
@@ -101,6 +102,7 @@ function pair(
   }
   const factory = vi.fn<DirectFactory>(async (e) => {
     events.push(e)
+    if (e.publicStun) e.provider?.(events.length === 1 ? 0 : 1)
     return {
       describe: async (remote) => (remote ? answer : offer),
       accept: vi.fn(async () => {}),
@@ -119,6 +121,7 @@ function pair(
         mdns: () => mdns,
         roam: () => roam,
         fullIce: () => !!options.fullIce,
+        publicStun: options.publicStun,
         safeNetwork: options.safeNetwork,
         maxBytes: options.maxBytes ?? 4194304,
         factory,
@@ -1013,4 +1016,89 @@ it('retains only diagnostic flags after a mixed offer and skips recovery after r
     attempts: 1, lastFailure: 'timeout', mdns: true, mdnsQuery: true, ipv4: true, ipv6: true,
     srflx: true, fullIce: false, network: undefined
   })
+})
+
+it('preserves mapped IPv4 alongside many IPv6 addresses without leaking related addresses', () => {
+  const many = Array.from({ length: 9 }, (_, i) => candidate('2606:4700::' + (i + 1)))
+  const mapped = candidate('8.8.4.4').replace('typ host', 'typ srflx raddr 192.168.1.1 rport 1234')
+  for (const isOffer of [true, false]) {
+    const raw = [isOffer ? offer : answer, ...many, ...many, mapped, mapped].join('\r\n')
+    const clean = directDescription(raw, isOffer, undefined, true)
+    expect(clean.match(/a=candidate:/g)).toHaveLength(4)
+    expect(clean).toContain('2606:4700::1')
+    expect(clean.match(/8\.8\.4\.4/g)).toHaveLength(1)
+    expect(clean).not.toContain('192.168.')
+    expect(directDescription(clean, isOffer, undefined, true)).toBe(clean)
+  }
+})
+
+it('reports independent providers and keeps accepted channels after the gathering deadline', async () => {
+  vi.useFakeTimers()
+  const x = pair(false, false, { fullIce: true, publicStun: () => true })
+  await x.connect()
+  expect(x.host.diagnostics()).toMatchObject({ hostProvider: 'Cloudflare', browserProvider: 'Twilio' })
+  await vi.advanceTimersByTimeAsync(16000)
+  expect(x.events.every(e => e.current())).toBe(true)
+  x.deny()
+  expect(x.events.some(e => e.current())).toBe(false)
+  x.host.stop(false)
+  x.client.stop(false)
+})
+
+it('cools down public probes without blocking passive direct attempts', async () => {
+  vi.useFakeTimers()
+  const x = pair(false, false, { fullIce: true, publicStun: () => true })
+  for (let i = 0; i < 4; i++) {
+    x.host.start()
+    expect(x.events[i]!.publicStun).toBe(i < 3)
+    await vi.advanceTimersByTimeAsync(16000)
+  }
+  await vi.advanceTimersByTimeAsync(300000)
+  x.host.start()
+  expect(x.events.at(-1)?.publicStun).toBe(true)
+  x.host.stop(false)
+})
+
+it('stops probing if public consent or safe network is lost during a round', () => {
+  let granted = true
+  let safe = true
+  const x = pair(false, false, { fullIce: true, publicStun: () => granted, safeNetwork: () => safe })
+  x.host.start()
+  const current = x.events[0]!.current
+  expect(current()).toBe(true)
+  granted = false
+  expect(current()).toBe(false)
+  granted = true
+  safe = false
+  expect(current()).toBe(false)
+  x.host.stop(false)
+})
+
+it('limits browser disclosures even when authenticated offers arrive more often than expected', async () => {
+  vi.useFakeTimers()
+  const x = pair(false, false, { fullIce: true, publicStun: () => true })
+  for (let i = 0; i < 4; i++) {
+    const signal = { token: String(i).repeat(32), expires: Date.now() + 15000,
+      sdp: directDescription(offer, true, undefined, true), providerIndex: 9000 }
+    x.client.control(Uint8Array.of(255, ...new TextEncoder().encode(JSON.stringify(signal))))
+    await vi.advanceTimersByTimeAsync(16000)
+  }
+  expect(x.events).toHaveLength(3)
+  x.host.start()
+  x.events.at(-1)!.provider?.(999)
+  expect(x.host.diagnostics()?.hostProvider).toBe('Twilio')
+  x.host.stop(false)
+})
+
+it('backs off after a public attempt without a synchronized retry burst', async () => {
+  vi.useFakeTimers()
+  const x = pair(false, true, { fullIce: true, publicStun: () => true, autoRetry: () => true })
+  await x.connect()
+  x.client.stop()
+  await vi.advanceTimersByTimeAsync(17999)
+  expect(x.relay).toHaveLength(0)
+  await vi.advanceTimersByTimeAsync(2001)
+  expect(x.relay).toHaveLength(1)
+  x.host.stop(false)
+  x.client.stop(false)
 })

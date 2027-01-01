@@ -1,5 +1,7 @@
 export { authorizeLocalBrowser, workbenchGrantKey } from './internal/local-browser.js'
 export {
+  browserStunConsent,
+  setBrowserStunConsent,
   HubCompatFailureError,
   cancelActiveHubPairing,
   consumeLastHubCompatError,

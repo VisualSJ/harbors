@@ -1,19 +1,32 @@
 import { selectedNetwork } from './direct-network.js'
 import { listenLocal } from './direct-mdns.js'
-import { DIRECT_STUN, type DirectFactory } from '@harbor/contracts'
+import {
+  DIRECT_STUN,
+  createPublicStunPeer,
+  type DirectEvents,
+  type DirectFactory
+} from '@harbor/contracts'
 import { RTCPeerConnection, debug } from 'werift'
 
 // Full ICE requires signed capability agreement and explicit host rollout. werift has a separate default STUN switch even with an
-// empty server list. No TURN, external STUN, TCP candidates or media.
+// empty server list. No TURN, TCP candidates or media.
 export const hostDirect: DirectFactory = events => createHostPeer(events)
 
 export async function createHostPeer(events: Parameters<DirectFactory>[0], testPort?: number): ReturnType<DirectFactory> {
   if (!events.current()) throw Error('Direct attempt cancelled')
   debug.disable()
+  if (events.fullIce && events.publicStun)
+    return createPublicStunPeer(events, true, (attempt, url) =>
+      createPeer(attempt, testPort ? 'stun:127.0.0.1:' + testPort : url))
+  return createPeer(events, testPort ? 'stun:127.0.0.1:' + testPort : DIRECT_STUN)
+}
+
+function createPeer(events: DirectEvents, urls: string) {
   let responder: ReturnType<typeof listenLocal>
   const pc = new RTCPeerConnection({
-    iceServers: events.fullIce ? [{ urls: testPort ? 'stun:127.0.0.1:' + testPort : DIRECT_STUN }] : [],
-    iceStunGatherTimeout: 1.5,
+    iceServers: events.fullIce ? [{ urls }] : [],
+    // Give werift time to publish local candidates before the outer 1.5s deadline.
+    iceStunGatherTimeout: events.publicStun ? 1.25 : 1.5,
     iceUseDefaultStunServer: false,
     iceLite: !events.fullIce,
     iceUseTcp: false,
@@ -53,9 +66,18 @@ export async function createHostPeer(events: Parameters<DirectFactory>[0], testP
   })
   return {
     sawLocalQuery: () => !!responder?.sawQuery(),
+    async gather() {
+      const offer = await pc.createOffer()
+      if (events.publicStun && events.fullIce && !events.current()) throw Error('Direct attempt cancelled')
+      await pc.setLocalDescription(offer)
+    },
     async describe() {
-      await pc.setLocalDescription(await pc.createOffer())
-      const sdp = pc.localDescription!.sdp
+      await this.gather()
+      return this.finalize()
+    },
+    local: () => pc.localDescription?.sdp,
+    finalize(sdp = pc.localDescription?.sdp) {
+      if (!sdp) throw Error('Missing local offer')
       if (events.localName && events.current()) {
         try {
           responder = listenLocal(sdp, events.localName, events.current)
@@ -65,12 +87,15 @@ export async function createHostPeer(events: Parameters<DirectFactory>[0], testP
       }
       return responder ? sdp + '\r\n' + responder.candidate + '\r\n' : sdp
     },
-    async accept(sdp) {
+    async accept(sdp: string) {
       await pc.setRemoteDescription({ type: 'answer', sdp })
     },
-    close() {
+    shutdown() {
       responder?.close()
-      void pc.close().catch(() => {})
+      return pc.close()
+    },
+    close() {
+      void this.shutdown().catch(() => {})
     }
   }
 }

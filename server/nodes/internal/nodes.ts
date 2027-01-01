@@ -103,6 +103,7 @@ interface StoredNodesState {
   inviteHosts?: Partial<Record<'node' | 'device', string>>
   allowOfficial?: boolean
   directEnabled?: boolean
+  publicStunEnabled?: boolean
   directConsent?: string
   pairWebBaseUrl?: string
   discovery: boolean
@@ -321,15 +322,30 @@ export function createNodes(options: CreateNodesOptions) {
   const dir = join(options.dataDir, 'nodes')
   const statePath = join(dir, 'state.json')
   const consentPath = join(dir, 'direct-consent.json')
-  function consentMatches(saved: StoredNodesState) {
+  function restoreDirectConsent(saved: StoredNodesState) {
+    const disabled = { directEnabled: false, publicStunEnabled: false }
+    if (saved.directEnabled !== true || saved.allowOfficial !== true ||
+        (saved.accessEnabled?.device ?? true) !== true || resolveOfficialEndpoints().wsUrl !== OFFICIAL_HUB_URL ||
+        typeof saved.directConsent !== 'string' || !/^[a-f0-9]{32}$/.test(saved.directConsent)) return disabled
     try {
-      return saved.directEnabled === true && !!saved.allowOfficial && !!saved.directConsent &&
-        readPrivateJsonFile<{ nonce: string }>(consentPath).nonce === saved.directConsent
-    } catch { return false }
+      if (process.platform !== 'win32' && (lstatSync(consentPath).mode & 0o077) !== 0) return disabled
+      const consent = readPrivateJsonFile<{ nonce: string; publicStun?: boolean }>(consentPath)
+      if (consent.nonce !== saved.directConsent) return disabled
+      // A legacy nonce authorizes direct transport only, even if state.json was edited.
+      return { directEnabled: true, publicStunEnabled: saved.publicStunEnabled === true && consent.publicStun === true }
+    } catch { return disabled }
+  }
+  function directAllowed() {
+    return !closed && !unavailable && state.allowOfficial === true && accessAllowed('device') === true &&
+      resolveOfficialEndpoints().wsUrl === OFFICIAL_HUB_URL && connectors.get(OFFICIAL_HUB_ID)?.url === OFFICIAL_HUB_URL
+  }
+  function allowPublicStun() {
+    return state.publicStunEnabled === true && state.directEnabled === true && directAllowed()
   }
   function stopDirect() {
     directRevision++
     state.directEnabled = false
+    state.publicStunEnabled = false
     delete state.directConsent
     browserE2ee?.updateDirect(false)
     // Independent tombstone if writing the main state or secrets fails.
@@ -1259,8 +1275,8 @@ export function createNodes(options: CreateNodesOptions) {
       workbenchEnabled: () => !!state.allowOfficial && accessAllowed('device') &&
         connectors.get(OFFICIAL_HUB_ID)?.url === OFFICIAL_HUB_URL,
       directFactory: async events => (await import('./direct-host.js')).hostDirect(events),
-      allowDirect: hubId => hubId === OFFICIAL_HUB_ID && state.directEnabled === true &&
-        !!state.allowOfficial && accessAllowed('device') && connectors.get(hubId)?.url === OFFICIAL_HUB_URL,
+      allowDirect: hubId => hubId === OFFICIAL_HUB_ID && state.directEnabled === true && directAllowed(),
+      allowPublicStun,
       identity: ensureIdentity(),
       devices: options.devices,
       bridge,
@@ -2136,7 +2152,10 @@ export function createNodes(options: CreateNodesOptions) {
       hasLanSecret: Boolean(secrets.lanSecret),
       ...(embeddedLanHub && autoLanInvite ? { lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
       allowOfficial: Boolean(state.allowOfficial),
-      ...(resolveOfficialEndpoints().wsUrl === OFFICIAL_HUB_URL ? { directEnabled: !!state.directEnabled } : {}),
+      ...(officialEndpoints.wsUrl === OFFICIAL_HUB_URL ? {
+        directEnabled: !!state.directEnabled,
+        publicStunEnabled: allowPublicStun()
+      } : {}),
       officialUrl: officialEndpoints.wsUrl,
       officialCanonicalHubKey: canonicalHubKeyForHub(OFFICIAL_HUB_ID),
       officialWebUrl,
@@ -2325,28 +2344,43 @@ export function createNodes(options: CreateNodesOptions) {
           }
         }
         case 'setDirect': {
+          const publicStun = input.enabled && input.publicStun === true
+          // Revoke before awaiting the audit for a replacement direct connection.
+          if (input.enabled && !publicStun && state.publicStunEnabled) {
+            stopDirect()
+            if (!trySaveState().ok) {
+              emitHubChanged()
+              return err(createHarborError('UNAVAILABLE', 'Direct access stopped. Save failed. Check settings before restarting.'))
+            }
+          }
           const revision = ++directRevision
           if (input.enabled) {
-            if (!accessAllowed('device') || !state.allowOfficial || resolveOfficialEndpoints().wsUrl !== OFFICIAL_HUB_URL) {
+            if (!directAllowed() || changingAccess) {
               return err(createHarborError('CONFLICT','Official relay required'))
             }
             const audit = await recordManagedAudit({
-              actionClass: 'privilege_increase', category: 'hub', action: 'hub.direct.enable',
+              actionClass: 'privilege_increase', category: 'hub',
+              action: publicStun ? 'hub.direct.publicStun.enable' : 'hub.direct.enable',
               outcome: 'allowed', subject: 'local:admin', target: 'switch:directEnabled'
             })
-            if (closed || !stillAuthorized() || (audit && !audit.ok) || !state.allowOfficial || revision !== directRevision) return err(createHarborError('UNAVAILABLE','Direct access unavailable'))
+            if (!directAllowed() || changingAccess || !stillAuthorized() || (audit && !audit.ok) || revision !== directRevision) {
+              return err(createHarborError('UNAVAILABLE', 'Direct access unavailable'))
+            }
           }
           try {
             if (input.enabled) {
               const nonce = randomHex(16)
-              writePrivateJsonAtomic(consentPath, { nonce })
+              if (state.directEnabled && publicStun && !state.publicStunEnabled) browserE2ee?.updateDirect(false)
+              writePrivateJsonAtomic(consentPath, { nonce, publicStun })
+              state.publicStunEnabled = publicStun
               state.directConsent = nonce
               state.directEnabled = true
             } else stopDirect()
             saveState()
           } catch {
             stopDirect()
-            emitHubChanged()
+            // Consent writes can fail independently. Persist the revocation in state.json too.
+            if (!trySaveState().ok) emitHubChanged()
             return err(createHarborError('UNAVAILABLE', 'Direct access stopped. Save failed. Check settings before restarting.'))
           }
           if (input.enabled) browserE2ee?.updateDirect(true)
@@ -3396,7 +3430,7 @@ export function createNodes(options: CreateNodesOptions) {
       state = stripSecretsForState({
         ...saved,
         allowOfficial: Boolean(saved.allowOfficial),
-        directEnabled: consentMatches(saved),
+        ...restoreDirectConsent(saved),
         upstreams: legacyUpstreams
       })
 

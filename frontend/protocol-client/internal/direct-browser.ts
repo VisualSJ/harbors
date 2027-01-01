@@ -1,4 +1,9 @@
-import { DIRECT_STUN, type DirectFactory } from '@harbor/contracts'
+import {
+  DIRECT_STUN,
+  createPublicStunPeer,
+  type DirectEvents,
+  type DirectFactory
+} from '@harbor/contracts'
 
 // Keep unverified platforms on the public path. In addition to this
 // eligibility check require native mDNS host candidates at runtime.
@@ -11,7 +16,12 @@ export function supportsLocalIce(): boolean {
 }
 
 export const browserDirect: DirectFactory = async (events) => {
-  const pc = new RTCPeerConnection({ iceServers: events.fullIce ? [{ urls: DIRECT_STUN }] : [], iceCandidatePoolSize: 0 })
+  if (events.fullIce && events.publicStun) return createPublicStunPeer(events, false, createPeer)
+  return createPeer(events, DIRECT_STUN)
+}
+
+function createPeer(events: DirectEvents, urls: string) {
+  const pc = new RTCPeerConnection({ iceServers: events.fullIce ? [{ urls }] : [], iceCandidatePoolSize: 0 })
   pc.onconnectionstatechange = () => {
     if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) events.failed()
   }
@@ -24,10 +34,16 @@ export const browserDirect: DirectFactory = async (events) => {
     })
   dc.onmessage = (ev) => events.message(new Uint8Array(ev.data))
   dc.onerror = dc.onclose = events.failed
+  let gatheringEnded = false
   let finishGather: (() => void) | undefined
   let fallback: ReturnType<typeof setTimeout> | undefined
   return {
-    async describe(sdp) {
+    local() {
+      gatheringEnded = true
+      finishGather?.()
+      return pc.localDescription?.sdp
+    },
+    async describe(sdp?: string) {
       // Only pass an already validated alias to the native ICE resolver.
       // Give LAN checks a short lead; never look up a hostname via fetch/DNS.
       if (events.localName && sdp) {
@@ -52,13 +68,15 @@ export const browserDirect: DirectFactory = async (events) => {
         }
       }
       await pc.setRemoteDescription({ type: 'offer', sdp })
+      if (events.publicStun && events.fullIce && !events.current()) throw Error('Direct attempt cancelled')
       const answer = await pc.createAnswer()
+      if (events.publicStun && events.fullIce && !events.current()) throw Error('Direct attempt cancelled')
       await pc.setLocalDescription(answer)
       if (!events.fullIce) return answer.sdp!
       // Bound STUN gathering even on networks silently dropping UDP.
-      if (pc.iceGatheringState !== 'complete' && events.current()) {
+      if (!gatheringEnded && pc.iceGatheringState !== 'complete' && events.current()) {
         await new Promise<void>(resolve => {
-          const timer = setTimeout(done, 1500)
+          const timer = events.publicStun ? undefined : setTimeout(done, 1500)
           function done() {
             clearTimeout(timer)
             pc.onicegatheringstatechange = null
@@ -71,10 +89,11 @@ export const browserDirect: DirectFactory = async (events) => {
       }
       return pc.localDescription?.sdp ?? answer.sdp!
     },
-    async accept() {
+    async accept(_answer: string) {
       throw Error('Unexpected answer')
     },
     close() {
+      gatheringEnded = true
       finishGather?.()
       clearTimeout(fallback)
       pc.onicecandidate = null

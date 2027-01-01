@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { DIRECT_STUN, type DirectPipe } from '@harbor/contracts'
+import { DIRECT_STUN, PUBLIC_STUN, type DirectPipe } from '@harbor/contracts'
 import {
   browserDirect,
   supportsLocalIce,
@@ -43,7 +43,7 @@ it('gates native mDNS and coalesces Android link changes and iOS foreground even
   expect(retry).toHaveBeenCalledTimes(2)
 })
 
-function browserPeer(fullIce = false, localName?: string) {
+function browserPeer(fullIce = false, localName?: string, publicStun = false) {
   const config = vi.fn()
   const dc = {
     readyState: 'connecting',
@@ -78,6 +78,8 @@ function browserPeer(fullIce = false, localName?: string) {
   )
   const events = {
     fullIce,
+    publicStun,
+    provider: vi.fn(),
     localName,
     current: vi.fn(() => true),
     open: vi.fn<(p: DirectPipe) => void>(),
@@ -211,4 +213,116 @@ it('still tries a late native mDNS candidate after starting public checks', asyn
   pc.onicecandidate!({ candidate: { type: 'host', address: 'browser.local' } })
   expect(pc.addIceCandidate).toHaveBeenLastCalledWith({ candidate: 'candidate:5 1 udp 42 temporary.local 5000 typ host', sdpMid: '0' })
   p.close()
+})
+
+function description(ip: string) {
+  return [
+    'a=ice-ufrag:abcd',
+    'a=ice-pwd:abcdefghijklmnopqrstuv',
+    'a=fingerprint:sha-256 ' + Array(32).fill('AB').join(':'),
+    'a=setup:active',
+    'a=candidate:1 1 udp 42 ' + ip + ' 5000 typ srflx',
+    'a=candidate:2 1 udp 42 240e:1::2 5001 typ host',
+    ''
+  ].join('\r\n')
+}
+
+it('retires failed browser peers and stops on usable srflx', async () => {
+  vi.useFakeTimers()
+  const { pc, dc, events, config, peer } = browserPeer(true, undefined, true)
+  const p = await peer
+  const result = p.describe('offer')
+  await vi.advanceTimersByTimeAsync(0)
+  const staleClose = dc.onclose
+  const staleOpen = dc.onopen
+  pc.connectionState = 'failed'
+  pc.onconnectionstatechange()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(pc.close.mock.invocationCallOrder[0]).toBeLessThan(config.mock.invocationCallOrder[1]!)
+  pc.localDescription = { sdp: description('8.8.8.8') }
+  pc.iceGatheringState = 'complete'
+  pc.onicegatheringstatechange!()
+  expect(await result).toBe(pc.localDescription.sdp)
+  expect(events.provider.mock.calls).toEqual([[0], [1]])
+  staleClose()
+  staleOpen()
+  expect(events.failed).not.toHaveBeenCalled()
+  expect(events.open).not.toHaveBeenCalled()
+  events.current.mockReturnValue(false)
+  dc.onopen()
+  expect(events.open).toHaveBeenCalledOnce()
+  p.close()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('gives each browser server 1500ms and retains the final IPv6 answer', async () => {
+  vi.useFakeTimers()
+  const { pc, config, peer } = browserPeer(true, undefined, true)
+  const p = await peer
+  pc.localDescription = { sdp: description('10.0.0.1') }
+  const result = p.describe('offer')
+  await vi.advanceTimersByTimeAsync(1499)
+  expect(config).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(3001)
+  expect(await result).toContain('240e:1::2')
+  expect(config.mock.calls.map(([opts]) => opts.iceServers)).toEqual(PUBLIC_STUN.map(urls => [{ urls }]))
+  expect(pc.close).toHaveBeenCalledTimes(2)
+  p.close()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('requires Full ICE and stops browser fallback on close or consent withdrawal', async () => {
+  vi.useFakeTimers()
+  const lite = browserPeer(false, undefined, true)
+  const passive = await lite.peer
+  passive.close()
+  expect(lite.config).toHaveBeenCalledWith({ iceServers: [], iceCandidatePoolSize: 0 })
+  for (const close of [true, false]) {
+    const { events, config, peer } = browserPeer(true, undefined, true)
+    const p = await peer
+    const result = expect(p.describe('offer')).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(0)
+    if (close) p.close()
+    else events.current.mockReturnValue(false)
+    await vi.advanceTimersByTimeAsync(4500)
+    await result
+    expect(config).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  }
+})
+
+it('isolates retired native mDNS callbacks while keeping the final LAN fallback', async () => {
+  vi.useFakeTimers()
+  const { pc, peer } = browserPeer(true, 'temporary.local', true)
+  const p = await peer
+  const local = 'a=candidate:5 1 udp 42 temporary.local 5000 typ host'
+  pc.localDescription = { sdp: description('192.168.1.1') }
+  const result = p.describe('v=0\r\n' + local + '\r\n')
+  const stale = pc.onicecandidate!
+  pc.iceGatheringState = 'complete'
+  await result
+  const native = { candidate: { type: 'host', address: 'native.local' } }
+  const current = pc.onicecandidate!
+  stale(native)
+  expect(pc.addIceCandidate).not.toHaveBeenCalled()
+  current(native)
+  expect(pc.addIceCandidate).toHaveBeenCalledWith({ candidate: local.slice(2), sdpMid: '0' })
+  p.close()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('stops on revocation after applying the offer or creating the answer, before starting STUN', async () => {
+  for (const stage of ['offer', 'answer']) {
+    const { pc, peer, events, config } = browserPeer(true, undefined, true)
+    if (stage === 'offer') pc.setRemoteDescription.mockImplementationOnce(() => events.current.mockReturnValue(false))
+    else pc.createAnswer.mockImplementationOnce(async () => {
+      events.current.mockReturnValue(false)
+      return { sdp: 'cancelled' }
+    })
+    const p = await peer
+    await expect(p.describe('offer')).rejects.toThrow('cancelled')
+    expect(pc.setLocalDescription).not.toHaveBeenCalled()
+    expect(config).toHaveBeenCalledOnce()
+    p.close()
+  }
 })

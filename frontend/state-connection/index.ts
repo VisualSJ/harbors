@@ -1,4 +1,4 @@
-export { onWake } from '../protocol-client/index.js'
+export { onWake, browserStunConsent, setBrowserStunConsent } from '../protocol-client/index.js'
 export {
   RemotePausedContext, RemoteReconnectContext,
   watchLanAccess,

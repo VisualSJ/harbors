@@ -4,8 +4,8 @@ import { connectionService } from '../../../../frontend/state-connection/index.j
 import { authenticate } from '../../../../frontend/protocol-client/internal/boot-channel.js'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { DIRECT, DIRECT_FULL, DIRECT_MDNS, DIRECT_ROAM, officialBrowserOrigin, buildPairUrl, canonicalizeE2eeCapabilities, CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, computeE2eeTranscriptHash, createE2eeChannel, deriveE2eeSessionKeys, generateEd25519KeyPair, generateX25519KeyPair, HUB_CAPABILITIES, nodeIdFromPublicKey, randomHex, SERVER_CAPABILITIES, signE2eeTranscript } from '@harbor/contracts'
-import { cancelActiveHubPairing, consumePairFragmentFromLocation, resetHubClientMemoryForTests, resolveHubEndpointConfig, saveStoredHubTarget } from '../../../../frontend/protocol-client/index.js'
+import { DIRECT_PUBLIC, DIRECT, DIRECT_FULL, DIRECT_MDNS, DIRECT_ROAM, officialBrowserOrigin, buildPairUrl, canonicalizeE2eeCapabilities, CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, computeE2eeTranscriptHash, createE2eeChannel, deriveE2eeSessionKeys, generateEd25519KeyPair, generateX25519KeyPair, HUB_CAPABILITIES, nodeIdFromPublicKey, randomHex, SERVER_CAPABILITIES, signE2eeTranscript } from '@harbor/contracts'
+import { browserStunConsent, setBrowserStunConsent, cancelActiveHubPairing, consumePairFragmentFromLocation, resetHubClientMemoryForTests, resolveHubEndpointConfig, saveStoredHubTarget } from '../../../../frontend/protocol-client/index.js'
 import {
   selectHubTarget, removeStoredHubTarget, createHubE2eeSocket,
   getOrCreateBrowserDeviceSigner, hubBrowserAccess, listStoredHubTargets, onHubTargetsChanged
@@ -410,6 +410,7 @@ it.each([
       .map(message => message.payload as { kind?: string; capabilities?: string[] } | undefined)
       .find(payload => payload?.kind === 'e2ee.init')
     expect(init?.capabilities).toContain('host-workbench-v1')
+    expect(init?.capabilities).not.toContain(DIRECT_PUBLIC)
     for (const feature of [DIRECT, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS]) {
       if (rtc && feature !== DIRECT_MDNS) expect(init?.capabilities).toContain(feature)
       else expect(init?.capabilities).not.toContain(feature)
@@ -567,4 +568,23 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
   expect(await hubBrowserAccess('status')).toEqual({ state: 'authorized' })
   expect(authClientFrames.length).toBeGreaterThan(0)
   expect(authClientFrames[0]?.inviteId).toBeUndefined()
+})
+
+it('isolates third-party consent by official host and fails closed on storage errors', () => {
+  stubBrowserStorage()
+  const origin = new URL(officialBrowserOrigin('a'.repeat(64)))
+  vi.stubGlobal('location', origin)
+  expect(browserStunConsent()).toBe(false)
+  expect(setBrowserStunConsent(true)).toBe(true)
+  expect(browserStunConsent()).toBe(true)
+  vi.stubGlobal('location', new URL(officialBrowserOrigin('b'.repeat(64))))
+  expect(browserStunConsent()).toBe(false)
+  vi.stubGlobal('location', new URL(origin.origin + '.example.org'))
+  expect(setBrowserStunConsent(true)).toBe(false)
+  vi.stubGlobal('location', origin)
+  expect(setBrowserStunConsent(false)).toBe(true)
+  expect(browserStunConsent()).toBe(false)
+  vi.stubGlobal('sessionStorage', undefined)
+  expect(setBrowserStunConsent(true)).toBe(false)
+  expect(browserStunConsent()).toBe(false)
 })

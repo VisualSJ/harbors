@@ -169,6 +169,8 @@ pnpm release:bootstrap
 pnpm verify:bootstrap
 node scripts/check-direct.mjs
 node scripts/check-direct.mjs --legacy-host
+node scripts/check-direct.mjs --public-stun-loopback
+node scripts/check-direct.mjs --public-stun-loopback --stun-drop
 node scripts/check-workbench.mjs --continuity
 node scripts/check-workbench.mjs --continuity-disable
 node scripts/check-workbench.mjs --continuity-expiry
