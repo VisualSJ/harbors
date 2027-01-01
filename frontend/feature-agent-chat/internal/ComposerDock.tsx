@@ -823,18 +823,6 @@ export function ComposerDock({
       configOpen ||
       isMenuOpen)
 
-  const compactModeOption = configOptions.find((o) => resolveConfigCategory(o) === 'mode')
-  const compactModeLabel = compactModeOption
-    ? (() => {
-        const activeChoice = compactModeOption.options.find(
-          (c) => c.value === compactModeOption.currentValue
-        )
-        return activeChoice
-          ? localizeConfigChoiceLabel(compactModeOption, activeChoice, t)
-          : compactModeOption.currentValue
-      })()
-    : null
-
   const handleEscapeLayer = (): boolean => {
     if (isMenuOpen && triggerInstanceKey) {
       setDismissedTriggerKey(triggerInstanceKey)
@@ -1284,21 +1272,6 @@ export function ComposerDock({
             </div>
           )}
           <div className="hb-chat__input-row">
-            {!minimalSideChat && !isComposerExpanded && caps && (
-              <>
-                <input hidden multiple type="file" ref={picker} accept={attachmentAccept(caps)}
-                  onChange={event => {
-                    addFiles(Array.from(event.target.files ?? []))
-                    event.target.value = ''
-                  }}
-                />
-                <v-button type="button" className="hb-chat__config-btn hb-chat__attach"
-                  disabled={!canAttach} aria-label={t('chat.attach')} title={t('chat.attachHint')}
-                  onClick={() => picker.current?.click()}>
-                  <PaperclipIcon size={15} />
-                </v-button>
-              </>
-            )}
             <div className="hb-chat__textarea-wrap">
               <textarea
                 ref={textareaRef}
@@ -1346,32 +1319,16 @@ export function ComposerDock({
                 </div>
               ) : null}
             </div>
-            {minimalSideChat || !isComposerExpanded ? (
+            {minimalSideChat ? (
               <div className="hb-chat__composer-compact-actions">
-                {!minimalSideChat && compactModeLabel ? (
-                  <v-button
-                    type="button"
-                    className="hb-chat__compact-mode"
-                    disabled={isExited}
-                    title={permissionReason}
-                    aria-label={permissionReason ? compactModeLabel + ' · ' + permissionReason : t('chat.configCategoryMode')}
-                    onClick={() => {
-                      setComposerFocused(true)
-                      textareaRef.current?.focus()
-                    }}
-                  >
-                    {compactModeLabel}
-                  </v-button>
-                ) : null}
                 {primaryAction}
               </div>
             ) : null}
           </div>
           {!minimalSideChat && (
-          <div className="hb-chat__composer-footer-collapse" aria-hidden={!isComposerExpanded}>
           <div className="hb-chat__composer-footer">
             <div ref={footerLeftRef} className="hb-chat__composer-footer-left">
-              {isComposerExpanded && caps && (
+              {caps && (
                 <>
                   <input hidden multiple type="file" ref={picker} accept={attachmentAccept(caps)}
                     onChange={event => {
@@ -1474,12 +1431,7 @@ export function ComposerDock({
               ) : null}
             </div>
 
-            {isComposerExpanded ? (
-              <div className="hb-chat__composer-actions">
-                {primaryAction}
-              </div>
-            ) : null}
-          </div>
+            <div className="hb-chat__composer-actions">{primaryAction}</div>
           </div>
           )}
         </div>

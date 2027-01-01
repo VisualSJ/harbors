@@ -82,6 +82,15 @@ export function resolveParentSessionId(
   return delegationOrigin(session, localNodeId)?.parentSessionId ?? (session.createdBySessionId || undefined)
 }
 
+// The orphan fallback is for navigation only, not a direct delegation.
+export function directComposerWorkers(
+  sessionId: string,
+  byParent: ReadonlyMap<string, readonly SessionRecord[]>,
+  orphanParents: ReadonlyMap<string, string>
+) {
+  return (byParent.get(sessionId) ?? []).filter(worker => !orphanParents.has(worker.sessionId))
+}
+
 export function isBotOutboundOrChildWorker(
   session: Pick<
     SessionRecord,

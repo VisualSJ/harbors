@@ -75,6 +75,28 @@ describe('Workblock summary & live elapsed timer', () => {
     }
   })
 
+  it('omits redundant generic counts but keeps failure and interruption notices', () => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const generic = { toolName: 'custom_action', input: {} }
+    const turn: AgentTurnModel = {
+      turnId: 'generic', startedAtMs: 1000, status: 'completed', messages: [],
+      tools: [makeTool(1, generic), makeTool(2, generic)]
+    }
+    try {
+      act(() => root.render(<TurnView active={false} turn={turn} />))
+      expect(host.querySelector('.hb-chat-workblock__summary')).not.toBeNull()
+      expect(host.querySelector('.hb-chat-workblock__counts')).toBeNull()
+      act(() => root.render(<TurnView active={false} turn={{ ...turn, tools: [
+        makeTool(1, { ...generic, status: 'interrupted' }),
+        makeTool(2, { ...generic, status: 'failed' })
+      ] }} />))
+      expect(host.querySelector('.hb-chat-workblock__counts')?.textContent).toMatch(/^已?中断 · 失败 × 1$/)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
   it('summarizes the plan and tool attempts, exposes failures and folds details on completion', () => {
     const host = document.createElement('div')
     const root = createRoot(host)

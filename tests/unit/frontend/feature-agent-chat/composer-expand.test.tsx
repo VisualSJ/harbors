@@ -69,6 +69,20 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('preserves the same ordered toolbar controls across focus, typing and clearing', () => {
+  const props = makeProps()
+  act(() => root.render(<ComposerDock {...props} />))
+  const controls = () => Array.from(document.querySelectorAll('.hb-chat__composer-footer v-select, .hb-chat__composer-footer .hb-chat__primary-btn'))
+  const initial = controls()
+  expect(initial).toHaveLength(2)
+  act(() => document.querySelector('textarea')!.focus())
+  for (const draft of ['', 'hello', '']) {
+    act(() => root.render(<ComposerDock {...props} draft={draft} />))
+    expect(controls()).toHaveLength(initial.length)
+    initial.forEach((node, index) => expect(controls()[index]).toBe(node))
+  }
+})
+
 it('expands compact composer on focus, keeps open while Select menu is open on blur, and collapses on Escape or close', async () => {
   act(() =>
     root.render(
@@ -79,11 +93,11 @@ it('expands compact composer on focus, keeps open while Select menu is open on b
   )
 
   const card = document.querySelector('.hb-chat__composer-card')!
-  const footerCollapse = document.querySelector('.hb-chat__composer-footer-collapse')!
+  const footer = document.querySelector('.hb-chat__composer-footer')!
   const textarea = document.querySelector<HTMLTextAreaElement>('textarea.hb-chat__textarea')!
 
   expect(card.className).toContain('hb-chat__composer-card--compact')
-  expect(footerCollapse.getAttribute('aria-hidden')).toBe('true')
+  expect(footer.getAttribute('aria-hidden')).toBeNull()
 
   // Focus expands to two rows
   act(() => {
@@ -91,7 +105,7 @@ it('expands compact composer on focus, keeps open while Select menu is open on b
     textarea.dispatchEvent(new FocusEvent('focus', { bubbles: true }))
   })
   expect(card.className).toContain('hb-chat__composer-card--expanded')
-  expect(footerCollapse.getAttribute('aria-hidden')).toBe('false')
+  expect(document.querySelector('.hb-chat__composer-footer')).toBe(footer)
 
   // First Escape dismisses ghost suggestion (if visible); next Escape collapses empty non-running composer
   act(() => {

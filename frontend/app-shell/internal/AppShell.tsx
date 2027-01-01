@@ -106,6 +106,7 @@ import {
   computeReconnectBackoffMs,
   computeTotalAttentionCount,
   delegationOrigin,
+  directComposerWorkers,
   formatRelativeTime,
   isBotOutboundOrChildWorker,
   isUnrecoverableConnectionError,
@@ -1967,11 +1968,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     let composerPerch: ChatSessionPresentation['composerPerch']
     const perchPlugin = activeShellPlugins.find((p) => p.renderComposerPerch)
     if (session && !session.sideOfSessionId && perchPlugin?.renderComposerPerch) {
-      const ownChildWorkers = workersByParentSessionId.get(sessionId) ?? []
+      const ownChildWorkers = directComposerWorkers(sessionId, workersByParentSessionId, orphanParentByWorkerId)
       const parentId =
         resolveParentSessionId(session, localNodeId) ?? orphanParentByWorkerId.get(sessionId)
-      const orig = delegationOrigin(session, localNodeId)
-      const isChildWorker = Boolean(parentId || orig)
       const parentRecord = parentId ? sessionsById.get(parentId) : undefined
       const parentRef = parentRecord
         ? {
@@ -1983,29 +1982,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           }
         : undefined
 
-      if (!isChildWorker || ownChildWorkers.length > 0) {
+      if (ownChildWorkers.length > 0) {
         composerPerch = (
           <PluginBoundary fallback={null}>
             {perchPlugin.renderComposerPerch({
               workers: ownChildWorkers.map(toMascotItem),
               currentSessionId: sessionId,
               isInsideChildWorker: false,
-              parentSession: parentRef,
-              onOpenSession: openFromMascot
-            })}
-          </PluginBoundary>
-        )
-      } else {
-        const rawSiblings = parentId ? (workersByParentSessionId.get(parentId) ?? []) : []
-        const groupList = rawSiblings.some((w) => w.sessionId === sessionId)
-          ? rawSiblings
-          : [session, ...rawSiblings]
-        composerPerch = (
-          <PluginBoundary fallback={null}>
-            {perchPlugin.renderComposerPerch({
-              workers: groupList.map(toMascotItem),
-              currentSessionId: sessionId,
-              isInsideChildWorker: true,
               parentSession: parentRef,
               onOpenSession: openFromMascot
             })}

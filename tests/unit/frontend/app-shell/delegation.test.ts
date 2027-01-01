@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { hostKey, type SessionRecord } from '@harbor/contracts'
-import { delegationOrigin } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
+import { delegationOrigin, directComposerWorkers } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 import { sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { workbenchPlugin } from '../../../../frontend/app-shell/internal/workbench-plugin.js'
 import { botPlugin } from '../../../../frontend/feature-bot/index.js'
@@ -123,4 +123,15 @@ it('resolves same-host and cross-host delegation origins and exposes delegated B
   const projectView = sessionsForPicker([projectChat, projectWorker], workbenchPlugin.feature, 'ws_harbors', HOST_A)
   expect(projectView.chats.map((s) => s.sessionId)).toEqual(['sess_proj_main'])
   expect(projectView.workers.map((s) => s.sessionId)).toEqual(['sess_proj_worker'])
+})
+
+it('only lists immediate children at the composer, excluding siblings and inferred parents', () => {
+  const [child, sibling, leaf, orphan] = ['child', 'sibling', 'leaf', 'orphan']
+    .map(sessionId => makeSession({ sessionId, workspaceId: 'w' }))
+  const workers = new Map([['root', [child!, sibling!, orphan!]], ['child', [leaf!]]])
+  const orphans = new Map([['orphan', 'root']])
+  expect(directComposerWorkers('root', workers, orphans)).toEqual([child, sibling])
+  expect(directComposerWorkers('child', workers, orphans)).toEqual([leaf])
+  expect(directComposerWorkers('sibling', workers, orphans)).toEqual([])
+  expect(directComposerWorkers('leaf', workers, orphans)).toEqual([])
 })

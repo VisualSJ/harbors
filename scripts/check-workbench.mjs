@@ -847,7 +847,7 @@ experiment: try {
   await linkDialog.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
   await linkDialog.waitFor({ state: 'hidden' })
   await ui
-    .locator('.hb-chat__input-row input[type=file]')
+    .locator('.hb-chat__composer-card:visible input[type=file]')
     .first()
     .setInputFiles({ name: 'fixture.txt', mimeType: 'text/plain', buffer: Buffer.from('fixture-file') })
   await ui

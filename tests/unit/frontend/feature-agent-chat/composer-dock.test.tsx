@@ -321,7 +321,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     expect(sendBtnIdx).toBeGreaterThan(configBarIdx)
   })
 
-  it('renders compact single-row composer with muted mode label when empty and unfocused', () => {
+  it('keeps configuration and primary action in the footer when empty and unfocused', () => {
     const html = renderToStaticMarkup(
       <ComposerDock
         {...makeProps({
@@ -341,10 +341,10 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
       />
     )
     expect(html).toContain('hb-chat__composer-card--compact')
-    expect(html).toContain('hb-chat__composer-compact-actions')
-    expect(html).toContain('hb-chat__compact-mode')
-    expect(html).toContain('>Auto</v-button>')
-    expect(html).toContain('aria-hidden="true"')
+    expect(html).not.toContain('hb-chat__composer-compact-actions')
+    expect(html).not.toContain('hb-chat__compact-mode')
+    expect(html).toContain('hb-chat__config-bar')
+    expect(html).toContain('hb-chat__composer-actions')
   })
 
   it('keeps composer footer controls on a single elastic row without multi-line wrapping', () => {

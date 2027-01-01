@@ -194,7 +194,7 @@ export function describeRunningTool(tool: AgentToolCallModel, t: TranslatorFn): 
   }
 }
 
-export function summarizeRunBreakdown(tools: readonly AgentToolCallModel[], t: TranslatorFn): string {
+export function summarizeRunBreakdown(tools: readonly AgentToolCallModel[], t: TranslatorFn, includeGeneric = true): string {
   const counts: Record<ToolCategory, number> = {
     read: 0,
     search: 0,
@@ -236,7 +236,7 @@ export function summarizeRunBreakdown(tools: readonly AgentToolCallModel[], t: T
       })
     )
   }
-  if (counts.generic > 0) {
+  if (includeGeneric && counts.generic > 0) {
     parts.push(
       t(counts.generic === 1 ? 'tool.countGenericSingular' : 'tool.countGenericPlural', {
         count: counts.generic

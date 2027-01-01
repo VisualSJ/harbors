@@ -53,6 +53,7 @@ const initial: AgentHistoryState = {
 export const DEFAULT_HISTORY_PAGE_MAX_BYTES = 2 * 1024 * 1024
 const MIN_HISTORY_PAGE_MAX_BYTES = 64 * 1024
 const E2EE_FRAME_OVERHEAD_BYTES = 64 * 1024
+const MAX_OLDER_PAGES = 4
 const AUTO_RETRY_BASE_MS = 1500
 const AUTO_RETRY_MAX_SHIFT = 3
 
@@ -438,18 +439,27 @@ export function createAgentHistory(host: Host) {
     channel.olderFailed = false
     publish(channel, { loadingOlder: true, olderFailed: false, error: null })
     try {
-      const reply = await request(channel, version, {
-        beforeSeq: channel.first, throughSeq: channel.through
-      })
-      if (!reply || !owns(channel, version)) return
-      const { page, events } = reply
+      const throughSeq = channel.through
+      let beforeSeq = channel.first
+      const pages = []
+      // Stage the whole prepend so a split turn is replayed and anchored only once.
+      // A failed batch leaves the original cursor intact for retry.
+      while (pages.length < MAX_OLDER_PAGES) {
+        const reply = await request(channel, version, { beforeSeq, throughSeq })
+        if (!reply || !owns(channel, version)) return
+        pages.push(reply)
+        beforeSeq = reply.page.fromSeq
+        if (!reply.page.hasOlder || !reply.page.partialStart) break
+      }
+      const { page } = pages[pages.length - 1]!
+      const events = pages.reverse().flatMap(reply => reply.events)
       channel.projection.apply(events, true, page.hasOlder)
       channel.first = page.fromSeq
       publish(channel, {
         hasOlder: page.hasOlder, partialStart: page.partialStart, loadingOlder: false,
-        incomplete: channel.view.incomplete || page.gaps.length > 0
+        incomplete: channel.view.incomplete || pages.some(reply => reply.page.gaps.length > 0)
       }, updateBody(channel))
-      reply.applied()
+      for (const reply of pages) reply.applied()
     } catch (error) {
       if (owns(channel, version)) fail(channel, error, true)
     }

@@ -227,7 +227,7 @@ function ActivityWorkBlock({
       : t('chat.workblockSettledStepsOnly', { count: steps.length })
 
   const tools = steps.flatMap(step => step.kind === 'tool' ? [step.tool] : [])
-  const breakdown = summarizeRunBreakdown(tools, t)
+  const breakdown = summarizeRunBreakdown(tools, t, false)
   const interrupted = tools.some(tool => tool.status === 'interrupted')
   const failures = tools.filter(tool => tool.status === 'failed').length
   const handleToggleStep = (stepKey: string) => {
@@ -265,12 +265,12 @@ function ActivityWorkBlock({
             <strong className="hb-chat-workblock__title" title={planTitle}>{planTitle}</strong>
           )}
           <span className="hb-chat-workblock__summary hb-tabular">{summaryLabel}</span>
-          {breakdown && (
+          {(breakdown || interrupted || failures > 0) && (
             <span className="hb-chat-workblock__counts">
               {breakdown}
-              {interrupted && <span> · {t('tool.statusInterrupted')}</span>}
+              {interrupted && <span>{breakdown && ' · '}{t('tool.statusInterrupted')}</span>}
               {failures > 0 && (
-                <span className="hb-chat-workblock__failures"> · {t('tool.statusFailed')} × {failures}</span>
+                <span className="hb-chat-workblock__failures">{(breakdown || interrupted) && ' · '}{t('tool.statusFailed')} × {failures}</span>
               )}
             </span>
           )}
