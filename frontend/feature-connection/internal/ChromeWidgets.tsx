@@ -29,7 +29,8 @@ import { connectionLabel, connectionTone } from './connection-helpers.js'
 
 function catalogSummary(entry: NodeCatalogEntry | undefined, t: ReturnType<typeof useT>) {
   const data = entry?.catalog
-  if (!data) return entry?.error
+  if (entry?.error) return [t('nodes.syncFailed'), entry.error].join(' · ')
+  if (!data || (entry?.settled && Object.keys(entry.settled).length < 3)) return undefined
   return t('nodes.catalog', { bots: data.bots.length, projects: data.workspaces.length })
 }
 
@@ -223,6 +224,11 @@ export function NodeStatusMenu({
                 offline={!peerOnline}
               />
               <span className="hb-node-grant">{connectionLabel(p, t)}</span>
+              {peerOnline && items[p.nodeId]?.error && items[p.nodeId]?.retry && (
+                <v-button size="sm" className="hb-btn hb-btn--secondary hb-btn--sm" onClick={items[p.nodeId]?.retry}>
+                  {t('workbench.retry')}
+                </v-button>
+              )}
               {peerOnline && <small>{catalogSummary(items[p.nodeId], t) ?? t('nodes.loading')}</small>}
             </div>
           )

@@ -16,7 +16,7 @@ export type SettingsOpenSessionOutcome =
   | { readonly status: 'opened' }
   | { readonly status: 'pending' }
   | { readonly status: 'inspected' }
-  | { readonly status: 'unavailable'; readonly reason: 'not_found' | 'offline' | 'permission' | 'host_not_ready' }
+  | { readonly status: 'unavailable'; readonly reason: 'catalog_failed' | 'not_found' | 'offline' | 'permission' | 'host_not_ready' }
 
 type Snapshot = RequestResults['settings.read']
 export const SettingsResources = createContext<{

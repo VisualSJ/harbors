@@ -42,6 +42,7 @@ export interface UseSessionNavigationParams {
   readonly botsBySession: ReadonlyMap<string, BotRecord>
   readonly activeBotId: string | null
   readonly localNodeId: string | undefined
+  readonly sessionCatalogState?: (id: string) => 'loading' | 'failed' | 'ready'
   readonly isHostOffline: (id?: string | null) => boolean
   readonly openWorkbenchSession: (sessionId: string) => OpenSessionOutcome
   readonly pageHistoryOpen: (
@@ -57,6 +58,13 @@ export interface UseSessionNavigationParams {
   readonly onSessionOpenedInWorkspace?: (fromPending: boolean) => void
   readonly onPageNavigated?: (replace?: boolean) => void
   readonly timeoutMs?: number
+}
+
+function missingReason(params: UseSessionNavigationParams, id: string): OpenSessionUnavailableReason {
+  if (params.isHostOffline(id)) return 'offline'
+  const state = params.sessionCatalogState?.(id)
+  if (state === 'failed') return 'catalog_failed'
+  return state === 'loading' ? 'host_not_ready' : 'not_found'
 }
 
 export function useSessionNavigation(params: UseSessionNavigationParams) {
@@ -83,7 +91,7 @@ export function useSessionNavigation(params: UseSessionNavigationParams) {
       if (!target) {
         return {
           status: 'unavailable',
-          reason: stateRef.current.isHostOffline(sessionId) ? 'offline' : 'not_found'
+          reason: missingReason(stateRef.current, sessionId)
         }
       }
       if (target.management === 'archived' || target.dispatchStatus === 'uncertain') {
@@ -104,7 +112,7 @@ export function useSessionNavigation(params: UseSessionNavigationParams) {
       if (!target) {
         return {
           status: 'unavailable',
-          reason: stateRef.current.isHostOffline(sessionId) ? 'offline' : 'not_found'
+          reason: missingReason(stateRef.current, sessionId)
         }
       }
       if (target.management === 'archived' || target.dispatchStatus === 'uncertain') {

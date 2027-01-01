@@ -1,3 +1,4 @@
+import type { PeerHost } from '../../plugin-api/index.js'
 import { TaskCompletionButton } from './TaskCompletionButton.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -96,6 +97,7 @@ export function TaskInlineCreateCard({
   today,
   assignees = [],
   sessions = [],
+  hosts,
   sessionsById,
   candidateBlockers = [],
   knownTags = [],
@@ -116,6 +118,7 @@ export function TaskInlineCreateCard({
   today: string
   assignees?: readonly TaskAssigneeChoice[]
   sessions?: readonly TaskLinkedSessionOption[]
+  hosts?: readonly PeerHost[]
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   candidateBlockers?: readonly TaskBlockerChoice[]
   knownTags?: readonly string[]
@@ -285,11 +288,12 @@ export function TaskInlineCreateCard({
           assigneeBotId: null
         },
         {
+          hosts,
           sessionsById: effectiveSessionsById,
           locale
         }
       ),
-    [sessionIds, effectiveSessionsById, locale]
+    [sessionIds, hosts, effectiveSessionsById, locale]
   )
   const pendingNewSessionView = useMemo(() => {
     if (!pendingNewSession) return null
@@ -698,6 +702,7 @@ export function TaskInlineEditCard({
   today,
   assignees = [],
   sessions = [],
+  hosts,
   sessionsById,
   candidateBlockers = [],
   resolvedDependencies,
@@ -734,6 +739,7 @@ export function TaskInlineEditCard({
   today: string
   assignees?: readonly TaskAssigneeChoice[]
   sessions?: readonly TaskLinkedSessionOption[]
+  hosts?: readonly PeerHost[]
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   candidateBlockers?: readonly TaskBlockerChoice[]
   resolvedDependencies?: ReadonlyMap<string, TaskBlockerChoice & { readonly archived?: boolean }>
@@ -869,6 +875,7 @@ export function TaskInlineEditCard({
   const canChangeBot =
     linkedIds.length === 0 || (isRule && task.status === 'todo' && !task.activeCycleRunId)
   const resolvedSessions = resolveLinkedSessions(task, {
+    hosts,
     sessionsById,
     resolveMirror: resolveSessionMirror ?? (mirror ? () => mirror : undefined),
     botName,

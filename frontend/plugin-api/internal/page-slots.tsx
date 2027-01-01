@@ -19,6 +19,7 @@ export interface PageSessionOption {
 }
 
 export type OpenSessionUnavailableReason =
+  | 'catalog_failed'
   | 'not_found'
   | 'offline'
   | 'permission'

@@ -16,7 +16,7 @@ import {
   StatusDot,
   useI18n
 } from '../../design-system/index.js'
-import type { PageSelection } from '../../plugin-api/index.js'
+import type { PageSelection, PeerHost } from '../../plugin-api/index.js'
 import type { HostedTask } from '../../state-tasks/index.js'
 import type { useTaskFlags } from './task-flags.js'
 import { taskKey, type taskRelations } from './task-planning.js'
@@ -92,6 +92,7 @@ export function sortOpenRootTasks(
   roots: readonly HostedTask[],
   today: string,
   options: {
+    readonly hosts?: readonly PeerHost[]
     readonly sessionsById: ReadonlyMap<string, TaskLinkedSessionOption>
     readonly resolveMirror?: (id: string) => TaskSessionMirror | undefined
     readonly botName?: (botId: string) => string | undefined
@@ -185,6 +186,7 @@ export interface TaskTreeProps {
   readonly error?: string
   readonly emptyText: string
   readonly selection?: PageSelection
+  readonly hosts?: readonly PeerHost[]
   readonly sessionsById: ReadonlyMap<string, TaskLinkedSessionOption>
   readonly botName?: (botId: string) => string | undefined
   readonly resolveMirror?: (id: string) => TaskSessionMirror | undefined
@@ -214,6 +216,7 @@ export function TaskTree({
   error,
   emptyText,
   selection,
+  hosts,
   sessionsById,
   botName,
   resolveMirror,
@@ -345,12 +348,11 @@ export function TaskTree({
     if (owner.archived || owner.status === 'done' || owner.status === 'cancelled') {
       return { nodes: [] as ReactNode[], hasActiveSessionRow: false }
     }
-    const resolved = resolveLinkedSessions(owner, { sessionsById, resolveMirror, botName, locale }).filter(
+    const resolved = resolveLinkedSessions(owner, { hosts, sessionsById, resolveMirror, botName, locale }).filter(
       (item) => {
         const isActive = activeLinkedSessionId === item.id
         if (isActive) return true
-        const isClosedOrExited = (item.isClosed || item.mirror.state === 'exited') && !item.isLaunchFailed
-        return !isClosedOrExited
+        return !item.isExited
       }
     )
     const titleCounts = new Map<string, number>()
@@ -380,7 +382,6 @@ export function TaskTree({
             .filter(Boolean)
             .join(' · ')
         : [item.scopeName, item.title, item.stateText].filter(Boolean).join(' · ')
-      const isExited = (item.isClosed || item.mirror.state === 'exited') && !item.isLaunchFailed
 
       return (
         <SessionTreeRow
@@ -388,7 +389,7 @@ export function TaskTree({
           kind={item.kind} tone={item.tone} pulse={item.pulse} statusTitle={item.stateText}
           className="task-tree__session hb-tree-row"
           data-heat={item.heat}
-          data-exited={isExited ? 'true' : undefined}
+          data-exited={item.isExited ? 'true' : undefined}
           data-closed={item.isClosed ? 'true' : undefined}
           disabled={item.isClosed || undefined}
           title={fullTooltip}
@@ -433,7 +434,7 @@ export function TaskTree({
 
     const summary = summarizeTaskSessions(
       row,
-      { sessionsById, resolveMirror, botName, locale },
+      { hosts, sessionsById, resolveMirror, botName, locale },
       attention.get(key)
     )
     const hasLiveSession = !isClosed && Boolean(summary && (summary.heat !== 'cool' || summary.pulse))

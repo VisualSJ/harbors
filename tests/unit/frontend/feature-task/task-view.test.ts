@@ -10,6 +10,7 @@ import {
   isActivePersonalRecurringCycle,
   isUpcomingScheduledTask,
   parseChecklist,
+  resolveLinkedSessions,
   serializeChecklist,
   taskMarkdown,
   taskView
@@ -152,4 +153,45 @@ it('formats session:<id> history authors from live sessions, snapshots, bot fall
 it('counts uppercase checks across CRLF lines without counting empty boxes', () => {
   expect(checklistCounts('• [X] shipped\r\n\r\n- [x]   \r\n[ ] pending')).toEqual({ done: 1, total: 2 })
   expect(checklistCounts('[X]   \n- [ ]')).toBeUndefined()
+})
+
+it('keeps an online peer bookmark available while its catalog is missing, even with stale snapshots', () => {
+  const host = 'a'.repeat(64)
+  const id = `@${host}/sess-9`
+  const task = makeTask(1, {
+    sessionIds: [id],
+    sessionMirrors: { [id]: { state: 'waiting_approval' } }
+  })
+  const options = {
+    hosts: [{ id: host, name: 'Mini' }],
+    sessionsById: new Map(),
+    resolveMirror: () => undefined,
+    locale: 'zh' as const
+  }
+  expect(resolveLinkedSessions(task, options)[0]).toMatchObject({
+    stateText: 'Mini（会话未就绪）', isClosed: false, isRemoteOffline: false,
+    tone: 'muted', pulse: false, attentionRank: 4
+  })
+  expect(resolveLinkedSessions(task, {
+    ...options, resolveMirror: () => ({ state: 'running' })
+  })[0]).toMatchObject({ stateText: '运行中', pulse: true })
+})
+
+it('ignores cached activity for offline peers and never infers connectivity from a matching name', () => {
+  const host = 'a'.repeat(64)
+  const id = `@${host}/sess-9`
+  const task = makeTask(1, { sessionIds: [id], sessionRefs: { [id]: { hostId: host, hostName: 'Mini' } } })
+  const cached = {
+    id, host, title: 'Debug', scopeName: 'API', kind: 'project' as const, updatedAtMs: 1,
+    mirror: { state: 'running' as const }
+  }
+  for (const peer of [{ id: host, name: 'Mini', offline: true }, { id: 'b'.repeat(64), name: 'Mini' }]) {
+    expect(resolveLinkedSessions(task, {
+      hosts: [peer], sessionsById: new Map([[id, cached]]),
+      resolveMirror: () => cached.mirror, locale: 'en'
+    })[0]).toMatchObject({
+      stateText: 'Mini (offline)', isRemoteOffline: true, isClosed: false,
+      tone: 'muted', pulse: false, attentionRank: 4
+    })
+  }
 })

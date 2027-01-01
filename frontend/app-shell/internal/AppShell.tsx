@@ -194,7 +194,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             !status.enabled ||
             !peer ||
             peer.paused ||
-            (peer.online && (!peer.workbench || items[host]?.catalog))
+            (peer.online && (!peer.workbench || items[host]?.settled?.sessions === 'ready'))
           ) {
             agents.removeAgentSession(id)
           }
@@ -786,7 +786,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   // including publication of their sessions into the combined session store.
   const waitingForPeers =
     !nodes.error && saved && [...saved.hosts].some(host => !nodes.status ||
-      (network.hosts.some(h => h.id === host) && (!network.items[host] ||
+      (network.hosts.some(h => h.id === host) && (!network.items[host]?.settled?.sessions ||
+        !network.items[host]?.settled?.workspaces || !network.items[host]?.settled?.bots ||
         network.items[host]?.catalog?.sessions.some(s => !sessionsById.has(s.sessionId)))))
   // Restore Bot navigation only after its directory settles. Project startup
   // must remain independent of slow or unavailable optional plugins.
@@ -1138,6 +1139,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     activeBotId,
     localNodeId,
     isHostOffline,
+    sessionCatalogState: id => {
+      const host = resourceHost(id)
+      return host ? network.items[host]?.settled?.sessions ?? 'loading' : 'ready'
+    },
     openWorkbenchSession: tools.openSessionOutcome,
     pageHistoryOpen: pageHistory.open,
     onMarkPushNavigation: markPushNavigation,

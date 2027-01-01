@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { taskRecord } from './task-fixture.js'
 import { localDay } from '../../../../frontend/feature-task/internal/task-planning.js'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -763,4 +764,40 @@ it('supports buttonless inline subtask Enter chaining, non-empty blur auto-inser
   expect(el.querySelector('.task-subtask-add--active')).toBeNull()
   expect(el.querySelector('.task-subtasks-section')?.textContent).not.toContain('Discarded via Escape')
   expect(el.querySelectorAll('.task-subtask-row')).toHaveLength(3)
+})
+
+it('keeps an online peer with a missing session clickable and distinguishes sync failure from not found', async () => {
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    el.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+  const host = 'a'.repeat(64)
+  const id = `@${host}/sess-9`
+  const task = taskRecord(1, { sessionIds: [id], sessionMirrors: { [id]: { state: 'exited' } } })
+  const connected = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connected)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(connected)
+    return () => {}
+  })
+  vi.spyOn(client, 'callHost').mockResolvedValue({ ok: true, value: [task] })
+  let reason: 'catalog_failed' | 'not_found' = 'catalog_failed'
+  await act(async () => root.render(
+    <TaskCenter active hosts={[{ id: host, name: 'Mac' }]} resolveSessionMirror={() => undefined}
+      onOpenSession={() => ({ status: 'unavailable', reason })} />
+  ))
+  const session = el.querySelector<HTMLButtonElement>('.task-tree__session')!
+  const notReady = /Mac（会话未就绪）|Mac \(session not ready\)/
+  expect(session.title).toMatch(notReady)
+  expect(el.querySelector('.task-editor')?.textContent).toMatch(notReady)
+  await act(async () => session.click())
+  expect(el.textContent).toMatch(/会话目录同步失败，请重试|Failed to sync the session catalog. Please retry/)
+  reason = 'not_found'
+  await act(async () => session.click())
+  expect(el.textContent).toMatch(/未找到关联会话|Linked session not found/)
 })

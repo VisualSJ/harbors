@@ -61,7 +61,7 @@ export function NodePanel({
 }) {
   const t = useT()
   const contextNodes = useContext(NodesContext)
-  const runtimeNodes = useConnectionRuntime().nodes
+  const { nodes: runtimeNodes, catalogItems } = useConnectionRuntime()
   const nodes = contextNodes ?? runtimeNodes
   const status = nodes?.status
   const changed = nodes?.changed
@@ -497,6 +497,9 @@ export function NodePanel({
                 <span className="hb-node-info">
                   <strong>{p.name || p.alias || t('nodes.remote')}</strong>
                   {connectionHint(p, t)}
+                  {!targetHost && connected(p) && catalogItems[p.nodeId]?.error && (
+                    <small>{t('nodes.syncFailed')} · {catalogItems[p.nodeId]?.error}</small>
+                  )}
                 </span>
                 {p.online && (p.candidateHubCount ?? 0) > 1 && (
                   <Badge variant="neutral">{t('hub.backupRoutes', { count: p.candidateHubCount ?? 0 })}</Badge>
@@ -525,6 +528,13 @@ export function NodePanel({
 
       {device && (
         <>
+          {!targetHost && connected(device) && catalogItems[device.nodeId]?.error && (
+            <div className="hb-nodes-row">
+              <span>{t('nodes.syncFailed')} · {catalogItems[device.nodeId]?.error}</span>
+              <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm"
+                onClick={catalogItems[device.nodeId]?.retry}>{t('workbench.retry')}</v-button>
+            </div>
+          )}
           {connected(device) && (
             <div className="hb-nodes-row">
               <span>{t('nodes.deviceName')}</span>

@@ -1,3 +1,4 @@
+import type { PeerHost } from '../../plugin-api/index.js'
 import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
   isRecurringSchedule,
@@ -198,6 +199,7 @@ export interface ResolvedLinkedSession {
   readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
   readonly mirror: TaskSessionMirror
   readonly isClosed: boolean
+  readonly isExited: boolean
   readonly isLaunchFailed: boolean
   readonly isRemoteOffline: boolean
   readonly attentionRank: number
@@ -246,6 +248,7 @@ export function mirrorStateLabel(state: TaskSessionMirror['state'], locale: 'zh'
 export function resolveLinkedSessions(
   task: Pick<TaskRecord, 'sessionIds' | 'sessionId' | 'sessionRefs' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError' | 'launchSessionId'>,
   options: {
+    hosts?: readonly PeerHost[]
     sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
     resolveMirror?: (sessionId: string) => TaskSessionMirror | undefined
     botName?: (botId: string) => string | undefined
@@ -263,8 +266,12 @@ export function resolveLinkedSessions(
     const directLive = resolveMirror?.(id)
     const serverMirror = task.sessionMirrors?.[id] ?? (index === 0 ? task.sessionMirror : undefined)
     const liveMirror = directLive ?? meta?.mirror
-    const isRemoteOffline = Boolean(remoteHost && !meta && !directLive)
-    const isDeletedOnHost = Boolean(!isRemoteOffline && resolveMirror && !directLive && !meta)
+    // A peer can be connected before its session catalog arrives. Cached mirrors cannot prove connectivity.
+    const peer = remoteHost ? options.hosts?.find((host) => host.id === remoteHost) : undefined
+    const isRemoteOffline = Boolean(remoteHost && (!peer || peer.offline))
+    const isNotReady = Boolean(peer && !peer.offline && !meta && !directLive)
+    const unavailable = isRemoteOffline || isNotReady
+    const isDeletedOnHost = Boolean(!remoteHost && resolveMirror && !directLive && !meta)
     const isArchivedOnHost = Boolean(
       !isRemoteOffline && resolveMirror && directLive?.state === 'exited' && sessionsById && !meta
     )
@@ -286,49 +293,47 @@ export function resolveLinkedSessions(
     let attentionRank = 4
     let heat: SessionPillHeat = 'cool'
     let tone: ResolvedLinkedSession['tone'] =
-      isClosed || mirror.state === 'exited' || isRemoteOffline || isDormant ? 'muted' : 'idle'
+      isClosed || mirror.state === 'exited' || unavailable || isDormant ? 'muted' : 'idle'
+    let stateText = mirrorStateLabel(mirror.state, locale)
+    if (unavailable) {
+      const name = peer?.name || snap?.hostName || (locale === 'zh' ? '远程' : 'Remote')
+      stateText = locale === 'zh'
+        ? `${name}（${isRemoteOffline ? '离线' : '会话未就绪'}）`
+        : `${name} (${isRemoteOffline ? 'offline' : 'session not ready'})`
+    } else if (isClosed) {
+      stateText = locale === 'zh' ? '已关闭' : 'Closed'
+    } else if (isLiveTerminal) {
+      stateText = locale === 'zh' ? '终端' : 'Terminal'
+    }
     let pulse = false
-    let stateText = isRemoteOffline
-      ? locale === 'zh'
-        ? `${snap?.hostName || '远程'}（离线）`
-        : `${snap?.hostName || 'Remote'} (offline)`
-      : isClosed
-        ? locale === 'zh'
-          ? '已关闭'
-          : 'Closed'
-        : isLiveTerminal
-          ? locale === 'zh'
-            ? '终端'
-            : 'Terminal'
-          : mirrorStateLabel(mirror.state, locale)
 
     if (isLaunchFailed) {
       attentionRank = 0
       heat = 'danger'
       tone = 'error'
       stateText = locale === 'zh' ? '派发异常' : 'Launch error'
-    } else if (!isRemoteOffline && mirror.state === 'waiting_approval') {
+    } else if (!unavailable && mirror.state === 'waiting_approval') {
       attentionRank = 1
       heat = 'warning'
       tone = 'warning'
       pulse = true
-    } else if (!isRemoteOffline && mirror.state === 'error') {
+    } else if (!unavailable && mirror.state === 'error') {
       attentionRank = 1
       heat = 'danger'
       tone = 'error'
-    } else if (!isRemoteOffline && mirror.state === 'waiting_input') {
+    } else if (!unavailable && mirror.state === 'waiting_input') {
       attentionRank = 2
       heat = 'warm'
       tone = 'warning'
       pulse = true
-    } else if (!isRemoteOffline && mirror.state === 'running' && !isLiveTerminal) {
+    } else if (!unavailable && mirror.state === 'running' && !isLiveTerminal) {
       attentionRank = 3
       heat = 'running'
       tone = 'running'
       pulse = true
     }
 
-    if (!isLaunchFailed && !isRemoteOffline && !isClosed && !liveMirror && !serverMirror && !snap?.lastState) {
+    if (!isLaunchFailed && !unavailable && !isClosed && !liveMirror && !serverMirror && !snap?.lastState) {
       stateText = locale === 'zh' ? '已关闭' : 'Closed'
       tone = 'muted'
     }
@@ -341,6 +346,7 @@ export function resolveLinkedSessions(
       kind,
       mirror,
       isClosed,
+      isExited: !unavailable && !isLaunchFailed && mirror.state === 'exited',
       isLaunchFailed,
       isRemoteOffline,
       attentionRank,

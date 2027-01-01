@@ -1,3 +1,4 @@
+import type { PeerHost } from '../../plugin-api/index.js'
 import { TaskCompletionButton } from './TaskCompletionButton.js'
 import { useState } from 'react'
 import { isRecurringSchedule, type TaskRecord, type TaskSessionMirror, type TaskStatus } from '@harbor/contracts'
@@ -104,6 +105,7 @@ export interface TaskBoardProps {
   hostName?: (id: string) => string
   hostBadge?: (id: string) => HostBadgeMeta
   botName?: (botId: string) => string | undefined
+  hosts?: readonly PeerHost[]
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   resolveMirror?: (row: BoardTask) => TaskSessionMirror | undefined
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
@@ -137,6 +139,7 @@ export function TaskBoard({
   hostName,
   hostBadge,
   botName,
+  hosts,
   sessionsById,
   resolveMirror,
   resolveSessionMirror,
@@ -158,6 +161,7 @@ export function TaskBoard({
   }
 
   const attention = inherited ?? descendantAttention(relations?.byKey ?? new Map(visible.map(row => [taskKey(row), row])), {
+    hosts,
     sessionsById, resolveMirror: resolveSessionMirror, botName, locale
   })
   const lane = (states: TaskStatus[]) => visible.filter((t) => states.includes(t.status))
@@ -243,6 +247,7 @@ export function TaskBoard({
               const checklist = checklistCounts(t.acceptance)
               const hint = cardHint(t)
               const summary = summarizeTaskSessions(t, {
+                hosts,
                 sessionsById,
                 resolveMirror: resolveSessionMirror ?? (resolveMirror ? () => resolveMirror(t) : undefined),
                 botName,
