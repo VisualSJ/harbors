@@ -34,6 +34,7 @@ async function launch(mode = '') {
   const retry = { onclick: vi.fn(), after: vi.fn(), hidden: true }
   const post = vi.fn()
   const iframe = {
+    inert: false,
     onclick: vi.fn(),
     onload: vi.fn(),
     remove: vi.fn(),
@@ -79,6 +80,16 @@ async function launch(mode = '') {
   if (mode === 'restart') auth.mockRejectedValueOnce(Error('Hub connection closed (1012)'))
   if (mode === 'admission') auth.mockRejectedValueOnce(Error('admission'))
   if (['access', 'interrupted', 'target'].includes(mode)) auth.mockRejectedValueOnce(Error(mode))
+  if (mode === 'retain') {
+    location.hash = ''
+    const values = new Map<string, string>()
+    vi.stubGlobal('sessionStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key)
+    })
+  }
+  const grant = { approvedAtMs: 1 }
   const close = vi.fn()
   const attach = vi.fn()
   session.mockImplementation((_s, end) => {
@@ -91,8 +102,9 @@ async function launch(mode = '') {
         : ({
         capabilities: ['a'],
         deviceId: 'id',
+        ...grant,
         bootId: mode === 'expired-invalid' ? null : mode === 'missing' ? undefined : mode === 'invalid' ? 'bad' : '11111111-1111-4111-8111-111111111111',
-        expiresAtMs: mode.startsWith('expired') ? 1 : mode === 'finite' ? Date.now() + 200 : undefined
+        expiresAtMs: mode.startsWith('expired') ? 1 : mode === 'finite' ? Date.now() + 200 : mode === 'retain' ? Date.now() + 60000 : undefined
       })
     }
   })
@@ -100,7 +112,7 @@ async function launch(mode = '') {
     if (mode === 'bad') throw Error('unexpected')
     if (mode === 'transfer' || mode === 'integrity') throw Error(mode)
     if (mode === 'disconnect') socket.readyState = 3
-    return { saved: mode !== 'memory', version: 'v1' }
+    return { saved: mode !== 'memory', version: 'v1', key: 'manifest', files: [1, 2] }
   })
   if (mode === 'hidden' || mode === 'invalid') {
     location.hash = ''
@@ -111,7 +123,7 @@ async function launch(mode = '') {
   const send = (bytes: Uint8Array) => ports[0]!.onmessage({ data: { seq: ++seq, bytes } })
   const rpc = (method: string, id = 'id') =>
     send(frame(K.CTRL_RPC_REQ, { id, method, params: { capabilities: ['a'] } }))
-  return { ports, events, retry, post, dialog, iframe, reload, status, socket, attach, close, send, rpc }
+  return { grant, ports, events, retry, post, dialog, iframe, reload, status, socket, attach, close, send, rpc }
 }
 it('tears down on navigation and expires the live shell', async () => {
   const x = await launch('finite')
@@ -495,4 +507,135 @@ it('ignores a late action notice after the connection closes during confirmation
   expect(x.socket.send).not.toHaveBeenCalled()
   expect(x.status.textContent).toContain('Check device authorization')
   expect(document.body.dataset.state).toBe('error')
+})
+
+async function retainedShell(freeze = false) {
+  const x = await launch('retain')
+  x.iframe.onload()
+  const hello = (index: number) => x.ports[index]!.onmessage({ data: {
+    seq: 1, resumable: true, bytes: frame(K.CTRL_RPC_REQ, { id: '1', method: 'hello', params: { capabilities: ['a'] } })
+  } })
+  await hello(0)
+  if (freeze) x.events.freeze!()
+  else x.close(1006)
+  expect(x.iframe.inert).toBe(true)
+  expect(document.body.dataset.retained).toBe('true')
+  expect(x.ports[1]!.postMessage).toHaveBeenCalledWith('offline')
+  return { ...x, hello }
+}
+
+it.each(['manual', 'automatic'])('retains the sandbox across %s transport recovery with fresh ports', async mode => {
+  const x = await retainedShell()
+  if (mode === 'manual') {
+    x.retry.onclick()
+    x.retry.onclick()
+  }
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(auth).toHaveBeenCalledTimes(2)
+  expect(x.iframe.inert).toBe(true)
+  expect(x.ports[1]!.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'resume' }), [{}, {}])
+  await x.rpc('workspace.list')
+  expect(x.socket.send).not.toHaveBeenCalled()
+  await x.hello(2)
+  expect(document.body.dataset.state).toBe('ready')
+  expect(document.body.dataset.retained).toBeUndefined()
+  expect(x.iframe.inert).toBe(false)
+  expect(x.post).toHaveBeenCalledOnce()
+  expect(x.reload).not.toHaveBeenCalled()
+  expect(x.iframe.remove).not.toHaveBeenCalled()
+  x.close(4003)
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+})
+
+it('keeps the original workbench on transport failure but removes it when authorization is denied', async () => {
+  const x = await retainedShell()
+  auth.mockRejectedValueOnce(Error('Hub WebSocket unavailable'))
+  x.retry.onclick()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(x.iframe.remove).not.toHaveBeenCalled()
+  expect(x.iframe.inert).toBe(true)
+  auth.mockRejectedValueOnce(Error('access'))
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+  expect(x.ports[1]!.postMessage).toHaveBeenCalledTimes(1)
+})
+
+it('expires an offline sandbox even when no further connection can start', async () => {
+  const x = await retainedShell()
+  Object.defineProperty(document, 'hidden', { value: true })
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+  expect(document.body.dataset.retained).toBeUndefined()
+})
+
+it('never passes a changed manifest to the previously loaded sandbox', async () => {
+  const x = await retainedShell()
+  download.mockResolvedValueOnce({ key: 'other', files: [1, 2], version: 'v2' })
+  x.retry.onclick()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+  expect(x.ports[1]!.postMessage).toHaveBeenCalledTimes(1)
+  expect(document.body.append).toHaveBeenCalledTimes(2)
+})
+
+it('resumes once on thaw and keeps the same workbench', async () => {
+  const x = await retainedShell(true)
+  x.events.resume!()
+  x.events.pageshow!({ persisted: true })
+  await vi.advanceTimersByTimeAsync(0)
+  await x.hello(2)
+  expect(auth).toHaveBeenCalledTimes(2)
+  expect(x.reload).not.toHaveBeenCalled()
+  expect(x.iframe.remove).not.toHaveBeenCalled()
+  expect(x.iframe.inert).toBe(false)
+})
+
+it('requires a fresh sandbox after re-pairing even with identical assets', async () => {
+  const x = await retainedShell()
+  x.grant.approvedAtMs++
+  x.retry.onclick()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+  expect(download).toHaveBeenLastCalledWith('host', undefined, undefined)
+  expect(x.ports[1]!.postMessage).toHaveBeenCalledTimes(1)
+  expect(document.body.append).toHaveBeenCalledTimes(2)
+})
+
+it('can retry an interrupted manifest request without dropping the retained workspace', async () => {
+  const x = await retainedShell()
+  download.mockRejectedValueOnce(Error('transfer'))
+  x.retry.onclick()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(x.iframe.remove).not.toHaveBeenCalled()
+  expect(x.iframe.inert).toBe(true)
+  await vi.advanceTimersByTimeAsync(1500)
+  await x.hello(4)
+  expect(document.body.dataset.state).toBe('ready')
+  expect(x.post).toHaveBeenCalledOnce()
+})
+
+it('does not reuse a sandbox whose grant expired during manifest verification', async () => {
+  const x = await retainedShell()
+  download.mockImplementationOnce(async () => {
+    await new Promise(resolve => setTimeout(resolve, 2000))
+    return { key: 'manifest', files: [] }
+  })
+  Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+  await vi.advanceTimersByTimeAsync(59000)
+  Object.defineProperty(document, 'hidden', { value: false })
+  x.retry.onclick()
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+  expect(x.ports[1]!.postMessage).toHaveBeenCalledTimes(1)
+})
+
+it('removes the frozen workbench on ambiguous admission without delivering another port', async () => {
+  const x = await retainedShell(true)
+  auth.mockRejectedValueOnce(Error('admission'))
+  x.events.resume!()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(x.iframe.remove).toHaveBeenCalledOnce()
+  expect(document.body.dataset.retained).toBeUndefined()
+  expect(x.ports[1]!.postMessage).toHaveBeenCalledTimes(1)
+  expect(x.status.textContent).toContain('Host or authorization unavailable')
 })

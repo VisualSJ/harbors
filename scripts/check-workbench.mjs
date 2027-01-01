@@ -278,13 +278,14 @@ experiment: try {
           }
           return
         }
-        let seq = 0
+        const sequences = new WeakMap()
         const send = MessagePort.prototype.postMessage
         MessagePort.prototype.postMessage = function (data, ...rest) {
           if (data?.bytes instanceof Uint8Array && this === window.__harborSession?.port) {
             if (new TextDecoder().decode(data.bytes).includes('unsent-private-fixture'))
               throw Error('Draft left composer')
-            data.seq = ++seq
+            data.seq = (sequences.get(this) ?? 0) + 1
+            sequences.set(this, data.seq)
           }
           return send.call(this, data, ...rest)
         }
@@ -716,11 +717,10 @@ experiment: try {
     await read()
     const atLoss = page.dials
     await page.evaluate(() => window.rtc.close())
-    await until(() => page.frames().length === 1)
+    await page.locator('body[data-retained] iframe[inert]').waitFor()
     for (let i = 1; i <= 5; i++) {
-      const loaded = page.waitForEvent('load')
       await page.evaluate(() => window.dispatchEvent(new Event('online')))
-      await loaded
+      await until(() => page.dials >= atLoss + i)
       await page.locator('button').first().waitFor()
       assert.equal(page.dials, atLoss + i)
     }
@@ -729,7 +729,8 @@ experiment: try {
     await until(async () => (await a.call()).officialOnline)
     assert.equal(page.dials, atLoss + 5)
     await page.locator('button').first().click()
-    await until(() => page.frames().length === 2)
+    await page.locator('body[data-state="ready"] iframe:not([inert])').waitFor()
+    assert.equal(page.frames()[1], child)
     await ready()
     assert.equal(page.dials, atLoss + 6)
     assert.equal(a.identityProbe.fixtureHellos, 5)
@@ -887,23 +888,32 @@ experiment: try {
   assert.equal(await ready(), 0)
   await restored()
   console.log('Empty, null and oversized startup IDs isolated, zero resource requests; original draft and deadlines preserved')
-  const reconnect = page.waitForEvent('load')
-  await page.interrupt()
-  await until(() => page.frames().length === 1)
-  await page.evaluate(() => window.dispatchEvent(new Event('online')))
-  await reconnect
-  assert.equal(await ready(), 0)
-  await restored()
+  const liveFrame = page.frames()[1]
+  const liveEditor = await composer(liveFrame).elementHandle()
+  const route = liveFrame.url()
+  async function covered() {
+    await page.locator('body[data-retained] iframe[inert]').waitFor()
+    assert.equal(page.frames()[1], liveFrame)
+    assert.equal(await page.locator('button').first().isVisible(), true)
+  }
+  async function reconnected() {
+    await page.locator('body[data-state="ready"] iframe:not([inert])').waitFor()
+    assert.equal(page.frames()[1], liveFrame)
+    assert.equal(liveFrame.url(), route)
+    assert.equal(await liveEditor.evaluate(el => el.isConnected), true)
+    assert.equal(await ready(), 0)
+    await restored()
+  }
   const attempts = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('harbor.boot.retry'))?.[1])
-  assert.equal(await attempts(), 1)
-  const flap = page.waitForEvent('load')
-  await page.interrupt()
-  await until(() => page.frames().length === 1)
-  await page.evaluate(() => window.dispatchEvent(new Event('online')))
-  await flap
-  assert.equal(await ready(), 0)
-  await restored()
-  assert.equal(await attempts(), 2)
+  for (let i = 1; i <= 2; i++) {
+    const hellos = a.identityProbe.fixtureHellos
+    await page.interrupt()
+    await covered()
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await reconnected()
+    assert.equal(a.identityProbe.fixtureHellos, hellos + 1)
+    assert.equal(await attempts(), i)
+  }
   await until(async () => (await attempts()) === undefined)
   console.log('relay reconnect, short flap and stable reset verified')
   const cdp = await context.newCDPSession(page)
@@ -912,13 +922,10 @@ experiment: try {
   await page.evaluate(() => document.addEventListener('freeze', () => sessionStorage.setItem('frozen', '1')))
   await cdp.send('Page.setWebLifecycleState', { state: 'frozen' })
   await delay(500)
-  const resumed = page.waitForEvent('load')
   await cdp.send('Page.setWebLifecycleState', { state: 'active' })
-  await resumed
-  assert.equal(await page.evaluate(() => sessionStorage.getItem('frozen')), '1')
   await page.bringToFront()
-  assert.equal(await ready(), 0)
-  await restored()
+  await until(() => page.evaluate(() => sessionStorage.getItem('frozen') === '1'))
+  await reconnected()
   // Model a just-approved fifth attempt with real Chrome lifecycle events.
   // The existing fixture above exercises the stable, uncharged restore.
   const beforeFreeze = page.dials
@@ -933,13 +940,10 @@ experiment: try {
   await page.bringToFront()
   await until(async () => (await page.locator('output').innerText()).includes('Automatic reconnect paused'))
   assert.equal(page.dials, beforeFreeze)
-  assert.equal(page.frames().length, 1)
-  const manualThaw = page.waitForEvent('load')
+  await covered()
   await page.locator('button').first().click()
-  await manualThaw
-  assert.equal(await ready(), 0)
+  await reconnected()
   assert.equal(page.dials, beforeFreeze + 1)
-  await restored()
   console.log('seeded fifth attempt frozen: zero automatic dials, one manual, draft restored')
   await page.evaluate(async () => {
     const db = await new Promise((resolve) => {
@@ -1069,11 +1073,9 @@ experiment: try {
   await sleepy.send('Page.setWebLifecycleState', { state: 'frozen' })
   await delay(300)
   await b.call({ action: 'revokeDevice', deviceId: (await b.call()).devices[0].deviceId })
-  const awake = b.page.waitForEvent('load')
   await sleepy.send('Page.setWebLifecycleState', { state: 'active' })
-  await awake
   await b.page.bringToFront()
-  await until(() => b.page.locator('button').isVisible())
+  await until(async () => (await b.page.locator('output').innerText()).includes('Host or authorization unavailable'))
   assert.equal(b.page.frames().length, 1)
   assert.match(await b.page.locator('output').innerText(), /Host or authorization unavailable/)
   assert.ok(await b.page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1')?.includes('sleep-test')))

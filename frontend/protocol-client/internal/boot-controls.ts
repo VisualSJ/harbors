@@ -105,12 +105,12 @@ export function resetRecovery() {
 
 // Freeze/resume may reload an unstable document again. Keep its absolute
 // deadline until a fresh visit, an explicit retry, or a stable connection.
-export function reloadDeadline() {
+export function reloadDeadline(inPlace = false) {
   try {
     const raw = sessionStorage.getItem(retryKey)
     if (!raw) return Infinity
     const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
-    if (navigation?.type === 'navigate' || location.hash.includes('pair=')) {
+    if (!inPlace && (navigation?.type === 'navigate' || location.hash.includes('pair='))) {
       resetRecovery()
       return Infinity
     }
@@ -123,8 +123,12 @@ export function reloadDeadline() {
   }
 }
 
+export function retryableClose(code?: number) {
+  return [1006, 1012, 1013, 4005].includes(Number(code))
+}
+
 export function recover(code: number | undefined, pause: () => void = () => {}, reload = () => location.reload(), thaw = false) {
-  if (![1006, 1012, 1013, 4005].includes(Number(code))) return
+  if (!retryableClose(code)) return
   let budget: RetryBudget
   try {
     if (thaw && !globalThis.sessionStorage) return reload()

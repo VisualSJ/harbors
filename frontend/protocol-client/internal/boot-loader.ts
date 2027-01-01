@@ -4,6 +4,7 @@ function loader() {
     async (event) => {
       if (event.source !== parent || event.ports.length !== 2) return
       const port = event.ports[0]!
+      let storage = event.ports[1]!
       try {
         for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
           Object.defineProperty(window, name, { value: undefined })
@@ -19,7 +20,7 @@ function loader() {
             if (v === null) values.delete(k)
             else values.set(k, v)
             if (draft ? k.startsWith('harbor.draft.') : k.startsWith('harbor.layout.'))
-              event.ports[1]!.postMessage([k, v])
+              storage.postMessage([k, v])
           }
           Object.defineProperty(window, name, {
             value: {
@@ -43,18 +44,33 @@ function loader() {
             const link = e.target.closest('a[href]')
             if (link instanceof HTMLAnchorElement && link.target === '_blank') {
               e.preventDefault()
-              event.ports[1]!.postMessage(link.href)
+              storage.postMessage(link.href)
             }
           },
           true
         )
-        Object.defineProperty(window, '__harborSession', {
-          value: {
-            port,
-            save: (blob: Blob, name: string) => event.ports[1]!.postMessage({ blob, name }),
-            negotiated: event.data.negotiated
+        const session = {
+          port,
+          save: (blob: Blob, name: string) => storage.postMessage({ blob, name }),
+          negotiated: event.data.negotiated,
+          onTransport: undefined as ((online: boolean) => void) | undefined
+        }
+        // Only the original parent port can hand off a new authenticated transport.
+        function bind(control: MessagePort) {
+          control.onmessage = ({ data, ports }) => {
+            if (control !== storage) return
+            if (data === 'offline') return session.onTransport?.(false)
+            if (data?.type !== 'resume' || ports.length !== 2) return
+            control.close()
+            session.port = ports[0]!
+            session.negotiated = data.negotiated
+            storage = ports[1]!
+            bind(storage)
+            session.onTransport?.(true)
           }
-        })
+        }
+        bind(storage)
+        Object.defineProperty(window, '__harborSession', { value: session })
         const style = document.createElement('style')
         style.textContent = new TextDecoder().decode(event.data.files[1])
         document.head.append(style)

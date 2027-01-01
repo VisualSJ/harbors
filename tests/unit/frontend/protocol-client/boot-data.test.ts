@@ -29,7 +29,12 @@ it('commits two most recently verified versions atomically and rejects malformed
   data = 'YWJj'
   for (version of ['1', '2', '3']) expect(await get()).toMatchObject({ saved: true, transferred: 6 })
   version = '2'
-  expect((await get()).transferred).toBe(0)
+  const mounted = await get()
+  expect(mounted.transferred).toBe(0)
+  const manifestOnly = vi.fn(async () => ({ nodeId: id, files, version }))
+  const resumed = await download(id, manifestOnly, mounted.key)
+  expect(resumed.files).toEqual([])
+  expect(manifestOnly).toHaveBeenCalledOnce()
   version = '1'
   const put = IDBObjectStore.prototype.put
   vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(function (this: IDBObjectStore, v, k) {
@@ -80,7 +85,7 @@ it('restores layout under new boot id and clears failed or expired entries', () 
 it('ports enforce readiness and ordered binary writes', async () => {
   expect(portSocket()).toBeUndefined()
   const port = { postMessage: vi.fn(), close: vi.fn(), onmessage: vi.fn() }
-  vi.stubGlobal('window', { __harborSession: { port } })
+  vi.stubGlobal('window', { __harborSession: { port, onTransport: vi.fn() } })
   const socket = portSocket()!
   expect(() => socket.send(new Uint8Array())).toThrow('Closed')
   socket.onopen = vi.fn()
@@ -91,6 +96,8 @@ it('ports enforce readiness and ordered binary writes', async () => {
   socket.send(new Uint8Array(3))
   port.onmessage({ data: 2 })
   expect(socket.onmessage).toHaveBeenCalledWith({ data: 2 })
+  expect(port.postMessage.mock.calls[0]![0].resumable).toBe(true)
+  expect(port.postMessage.mock.calls[1]![0].resumable).toBeUndefined()
   expect(port.postMessage.mock.calls[1]![0].seq).toBe(2)
   socket.close()
   const next = portSocket()!

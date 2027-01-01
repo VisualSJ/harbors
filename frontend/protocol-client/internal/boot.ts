@@ -1,6 +1,6 @@
 import { validWorkbenchBootId } from './host.js'
 import { foreground, onWake } from './retry.js'
-import { manualRetryGate, review, reloadDeadline, recover, resetRecovery, offer } from './boot-controls.js'
+import { manualRetryGate, review, reloadDeadline, recover, resetRecovery, retryableClose, offer } from './boot-controls.js'
 import { bridgePolicy } from './bridge-policy.js'
 import { forgetDrafts, quarantineDrafts, tabDrafts } from './boot-drafts.js'
 import {
@@ -40,21 +40,48 @@ function notify(message: string) {
 show('loading', l('正在连接主机…', 'Connecting to host…'))
 let cancelRecovery: ReturnType<typeof recover>
 let navigating = false
+let retrying = false
+let later: HTMLButtonElement | undefined
+type Retained = {
+  iframe: HTMLIFrameElement
+  control: MessagePort
+  identity: string
+  manifest: string
+  expiry?: ReturnType<typeof setTimeout>
+}
+let retained: Retained | undefined
+function discard() {
+  clearTimeout(retained?.expiry)
+  retained?.control.close()
+  retained?.iframe.remove()
+  retained = undefined
+  delete document.body.dataset.retained
+}
+function retryConnection(manual = false) {
+  if (!retained || location.hash.includes('pair=')) return reload(manual)
+  retrying = true
+  cancelRecovery?.()
+  if (manual) resetRecovery()
+  later?.remove()
+  show('loading', l('正在重新连接主机…', 'Reconnecting to host…'))
+  launch()
+}
 function pause() {
   show('error', l('自动重连已暂停\n请检查网络和主机状态后重试。', 'Automatic reconnect paused.\nCheck the network and host, then retry.'))
-  const later = document.createElement('button')
+  later?.remove()
+  later = document.createElement('button')
   later.textContent = l('稍后', 'Later')
   later.onclick = () => {
-    later.remove()
+    later?.remove()
     show('error', l('自动重连已暂停', 'Reconnect paused'))
   }
   retry.after(later)
 }
 function scheduleRecovery(code: number | undefined) {
-  cancelRecovery = recover(code, pause, reload)
+  cancelRecovery = recover(code, pause, retryConnection)
   if (cancelRecovery) status.textContent += l('\n正在尝试自动重连…', '\nReconnecting automatically…')
 }
-function reload(manual = false) {
+function reload(manual: boolean) {
   if (navigating) return
   navigating = true
   cancelRecovery?.()
@@ -63,7 +90,7 @@ function reload(manual = false) {
 }
 const acceptRetry = manualRetryGate()
 retry.onclick = () => {
-  if (!navigating && acceptRetry()) reload(true)
+  if (!navigating && !retrying && acceptRetry()) retryConnection(true)
 }
 window.addEventListener('hashchange', () => {
   if (location.hash.includes('pair=')) reload(true)
@@ -87,14 +114,19 @@ const errors: Record<string, string> = {
 
 // Even hidden, offline or paused tabs must keep the original draft deadlines.
 quarantineDrafts()
-const retryDeadline = reloadDeadline()
 async function start() {
+  const retryDeadline = reloadDeadline(!!retained)
   if (Date.now() >= retryDeadline) throw Error('Retry deadline')
   const { id, socket } = await authenticate(code => {
+    discard()
     show('pair', l('请在主机上核对配对码', 'Verify this code on the host') + '\n' + code)
   }, retryDeadline)
   show('loading', l('正在验证主机…', 'Verifying host…'))
   let child: HTMLIFrameElement | undefined
+  let connected = false
+  let resumable = false
+  let identity = ''
+  let manifest = ''
   const { port1, port2 } = new MessageChannel()
   let ended = false
   let suspended = false
@@ -108,43 +140,77 @@ async function start() {
   const channel = session(socket, (code) => {
     clearTimeout(expiry)
     document.querySelector('dialog')?.close()
-    storage.port1.close()
+    window.removeEventListener('pagehide', suspend)
+    document.removeEventListener('freeze', suspend)
+    if (!suspended) stopResume()
+    storage.port1.onmessage = null
+    drafts?.stop()
     if (Date.now() >= deadline) code = 4003
-    if (code === 4003) {
-      drafts?.stop()
-      forgetDrafts()
-    }
+    if (code === 4003) forgetDrafts()
+    else quarantineDrafts()
     ended = true
     clearTimeout(stable)
     clearTimeout(timeout)
     port1.close()
-    child?.remove()
+    retrying = false
+    const transient = retryableClose(code)
+    if (transient && resumable && child) {
+      child.inert = true
+      document.body.dataset.retained = 'true'
+      storage.port1.postMessage('offline')
+      const saved: Retained = { iframe: child, control: storage.port1, identity, manifest }
+      retained = saved
+      // Even with no network, an expired grant must stop displaying the old workspace.
+      const expire = () => {
+        if (Date.now() < deadline) {
+          saved.expiry = setTimeout(expire, Math.min(deadline - Date.now(), 2147483647))
+          return
+        }
+        discard()
+        later?.remove()
+        forgetDrafts()
+        cancelRecovery?.()
+        show('error', errors.access!)
+      }
+      expire()
+    } else {
+      storage.port1.close()
+      child?.remove()
+      if (!transient) discard()
+    }
     show('error', code === 4003 || code === 4006 ? errors.access!
       : code === 4002 ? errors.legacy! : startupError ??
-        l('会话已结束\n请重新连接主机。', 'Session ended.\nReconnect to the host.'))
-    scheduleRecovery(code)
+        (retained ? l('与主机的连接已断开', 'Disconnected from host') :
+        l('会话已结束\n请重新连接主机。', 'Session ended.\nReconnect to the host.')))
+    if (!suspended) scheduleRecovery(code)
   })
   const suspend = () => {
     if (!ended) suspended = true
-    channel.close()
+    channel.close(resumable ? 1006 : undefined)
   }
   window.addEventListener('pagehide', suspend, { once: true })
   document.addEventListener('freeze', suspend, { once: true })
   const resume = () => {
     if (!suspended) return
     suspended = false
-    cancelRecovery = recover(1006, pause, reload, true)
+    stopResume()
+    cancelRecovery = recover(1006, pause, retryConnection, true)
+  }
+  const pageshow = (e: PageTransitionEvent) => { if (e.persisted) resume() }
+  const stopResume = () => {
+    document.removeEventListener('resume', resume)
+    window.removeEventListener('pageshow', pageshow)
   }
   document.addEventListener('resume', resume, { once: true })
-  window.addEventListener('pageshow', (e) => {
-    if (e.persisted) resume()
-  })
+  window.addEventListener('pageshow', pageshow)
   const active = () => !ended && socket.readyState === 1 && Date.now() < deadline
   try {
     const { approvedAtMs, expiresAtMs, ...hello } = await channel.hello()
     deadline = expiresAtMs ?? Infinity
     if (!active()) return channel.close()
     if (!validWorkbenchBootId(hello.bootId)) throw Error('identity')
+    identity = JSON.stringify([id, hello.deviceId, approvedAtMs, hello.bootId])
+    if (retained && retained.identity !== identity) discard()
     function checkDeadline() {
       if (Date.now() >= deadline) return channel.close(4003)
       if (!ended && Number.isFinite(deadline))
@@ -165,20 +231,28 @@ async function start() {
         }
     }
     show('loading', l('正在验证工作台…', 'Verifying workbench…'))
-    const assets = await download(id, channel.resource)
+    const assets = await download(id, channel.resource, retained?.manifest)
     if (!active()) return channel.close()
-    show('loading', l('正在打开工作台…', 'Opening workbench…'))
-    const iframe = (child = document.createElement('iframe'))
-    iframe.title = 'Harbors'
-    iframe.sandbox.add('allow-scripts')
-    iframe.referrerPolicy = 'no-referrer'
-    const nonce = crypto.randomUUID()
-    iframe.srcdoc = `<!doctype html><html data-theme="dark"><head>
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none';worker-src 'none';media-src blob:;script-src 'nonce-${nonce}' blob:;style-src 'unsafe-inline';img-src data: blob:;font-src data:;base-uri 'none';form-action 'none'">
-      <meta name="harbor-access" content="hub"></head><body><div id="root"></div>
-      <script nonce="${nonce}">${BOOT_LOADER}</script></body></html>`
-    let loaded = false
-    let connected = false
+    manifest = assets.key
+    if (retained && retained.manifest !== manifest) discard()
+    const previous = retained
+    // The grant could expire while fetching the manifest for a retained frame.
+    if (!previous && assets.files.length === 0) return channel.close(4003)
+    const iframe = previous?.iframe ?? document.createElement('iframe')
+    child = iframe
+    if (!previous) {
+      show('loading', l('正在打开工作台…', 'Opening workbench…'))
+      iframe.title = 'Harbors'
+      iframe.sandbox.add('allow-scripts')
+      iframe.referrerPolicy = 'no-referrer'
+      const nonce = crypto.randomUUID()
+      iframe.srcdoc = `<!doctype html><html data-theme="dark"><head>
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none';worker-src 'none';media-src blob:;script-src 'nonce-${nonce}' blob:;style-src 'unsafe-inline';img-src data: blob:;font-src data:;base-uri 'none';form-action 'none'">
+        <meta name="harbor-access" content="hub"></head><body><div id="root"></div>
+        <script nonce="${nonce}">${BOOT_LOADER}</script></body></html>`
+    }
+    let loaded = !!previous
+    resumable = !!previous
     let sequence = 0
     timeout = setTimeout(() => {
       if (!connected) {
@@ -196,6 +270,7 @@ async function start() {
       )
     }
     port1.onmessage = async ({ data }) => {
+      if (ended) return
       try {
         if (!active() || data?.seq !== ++sequence || !(data.bytes instanceof Uint8Array))
           return channel.close()
@@ -213,6 +288,7 @@ async function start() {
               : unpackAttachment(f.payload, false, true)
           if (String(req.id).startsWith('boot-')) return channel.close()
           if (!connected && req.method === 'hello' && f.kind === K.CTRL_RPC_REQ) {
+            resumable = data.resumable === true && !!manifest && Number.isSafeInteger(approvedAtMs) && approvedAtMs > 0 && Number.isSafeInteger(deadline)
             connected = true
             clearTimeout(timeout)
             const result = {
@@ -223,6 +299,9 @@ async function start() {
             channel.attach((bytes) => (active() ? port1.postMessage(bytes) : channel.close()))
             if (!active()) return
             status.dataset.version = assets.version
+            retrying = false
+            iframe.inert = false
+            delete document.body.dataset.retained
             show('ready', '')
             if (!assets.saved) notify(l('缓存不可用，本次仅在内存中运行。', 'Cache unavailable. Running in memory only.'))
             stable = setTimeout(resetRecovery, 3000)
@@ -262,20 +341,36 @@ async function start() {
         channel.close()
       }
     }
-    document.body.append(iframe)
+    if (previous) {
+      clearTimeout(previous.expiry)
+      retained = undefined
+      previous.control.postMessage({ type: 'resume', negotiated: socket.negotiated }, [port2, storage.port2])
+      previous.control.close()
+    } else {
+      document.body.append(iframe)
+    }
   } catch (error) {
     // An earlier close owns the outcome, even if hello times out later.
     if (ended) return
+    if (retained && error instanceof Error && ['offline', 'transfer'].includes(error.message)) {
+      channel.close(1006)
+      return
+    }
     channel.close()
     throw error
   }
 }
 function launch() {
   void start().catch((error) => {
+    retrying = false
     const reason = error?.message
+    // A frozen tab can miss revocation. Ambiguous admission must hide the old
+    // sandbox, but only confirmed denial may erase the quarantined draft.
+    if (['access', 'admission', 'target', 'interrupted'].includes(reason)) discard()
     if (reason === 'access') forgetDrafts()
     if (reason === 'Retry deadline') return pause()
     const incompatible = error?.name === 'HubCompatFailureError' || /^Hub connection closed \(4002\)/.test(reason)
+    if (incompatible) discard()
     show('error', incompatible ? errors.legacy! : errors[reason] ?? l('连接失败\n请检查网络后重试。', 'Connection failed.\nCheck your network and retry.'))
     if (!incompatible && (['admission', 'offline', 'Hub WebSocket unavailable', 'Hub connection timed out'].includes(reason) ||
         /^Hub connection closed \((1006|1012|1013)\)/.test(reason))) {

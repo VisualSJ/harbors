@@ -16,7 +16,7 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
     e: unknown
   ) => Promise<void>
   const p = { postMessage: vi.fn() },
-    storage = { postMessage: vi.fn() }
+    storage = { postMessage: vi.fn(), close: vi.fn(), onmessage: vi.fn() }
   await receive({ source: null })
   await receive({ source: parent, ports: [p] })
   expect(p.postMessage).not.toHaveBeenCalled()
@@ -54,4 +54,23 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
   expect(storage.postMessage).toHaveBeenCalledWith(a.href)
   child.__harborSession!.save(new Blob(), 'x')
   expect(storage.postMessage).toHaveBeenCalledWith(expect.objectContaining({ name: 'x' }))
+  const session = child.__harborSession!
+  session.onTransport = vi.fn()
+  storage.onmessage({ data: { type: 'resume' }, ports: [] })
+  expect(session.onTransport).not.toHaveBeenCalled()
+  storage.onmessage({ data: 'offline' })
+  expect(session.onTransport).toHaveBeenCalledWith(false)
+  const next = { postMessage: vi.fn(), onmessage: vi.fn() }
+  const rpc = { postMessage: vi.fn() }
+  storage.onmessage({ data: { type: 'resume', negotiated: { wireVersion: 1 } }, ports: [rpc, next] })
+  expect(storage.close).toHaveBeenCalledOnce()
+  expect(session.port).toBe(rpc)
+  expect(session.negotiated?.wireVersion).toBe(1)
+  expect(session.onTransport).toHaveBeenLastCalledWith(true)
+  storage.onmessage({ data: 'offline' })
+  expect(session.onTransport).toHaveBeenCalledTimes(2)
+  local.setItem('harbor.draft.x', 'new')
+  expect(next.postMessage).toHaveBeenCalledWith(['harbor.draft.x', 'new'])
+  next.onmessage({ data: 'offline' })
+  expect(session.onTransport).toHaveBeenLastCalledWith(false)
 })

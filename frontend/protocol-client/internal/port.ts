@@ -2,7 +2,12 @@ import type { SocketLike } from './hub-e2ee.js'
 
 declare global {
   interface Window {
-    __harborSession?: { port: MessagePort; save:(blob:Blob,name:string)=>void; negotiated: SocketLike['negotiated'] }
+    __harborSession?: {
+      port: MessagePort
+      save: (blob: Blob, name: string) => void
+      negotiated: SocketLike['negotiated']
+      onTransport?: (online: boolean) => void
+    }
   }
 }
 
@@ -20,7 +25,11 @@ export function portSocket(): SocketLike | undefined {
     onclose: null,
     send(data) {
       if (socket.readyState !== 1) throw Error('Closed')
-      port.postMessage({ seq: ++seq, bytes: data instanceof Uint8Array ? data : new Uint8Array(data) })
+      port.postMessage({
+        seq: ++seq,
+        ...(seq === 1 && session.onTransport ? { resumable: true } : {}),
+        bytes: data instanceof Uint8Array ? data : new Uint8Array(data)
+      })
     },
     close() {
       socket.readyState = 3

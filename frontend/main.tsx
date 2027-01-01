@@ -138,7 +138,13 @@ if (viewport) {
 const container = document.getElementById('root')
 if (container) {
   const Gate = window.__harborSession ? ({ children }: { children: React.ReactNode }) => children : LanGate
-  if (window.__harborSession) void sharedProtocolClient.connect()
+  if (window.__harborSession) {
+    window.__harborSession.onTransport = (online) => {
+      if (online) void sharedProtocolClient.connect({ reconnecting: true })
+      else sharedProtocolClient.disconnect()
+    }
+    void sharedProtocolClient.connect()
+  }
   createRoot(container).render(
     <StrictMode>
       <Gate onReset={resetClientStores}>

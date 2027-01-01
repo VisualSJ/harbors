@@ -156,7 +156,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const localConnected = !!daemonIdentity && layoutStorageKey(conn) === daemonIdentity
   const isConnConnected = conn.state === 'connected'
   useEffect(() => {
-    if (!hasDaemonSession || isConnConnected) {
+    if (!hasDaemonSession || isConnConnected || window.__harborSession?.onTransport) {
       setShowReconnectNotice(false)
       return
     }

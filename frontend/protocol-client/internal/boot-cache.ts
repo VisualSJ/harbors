@@ -39,11 +39,13 @@ function cache(key: string, files?: Uint8Array[]) {
   })
 }
 
-export async function download(id: string, request: (params: unknown) => Promise<unknown>) {
+export async function download(id: string, request: (params: unknown) => Promise<unknown>, mountedKey?: string) {
   const parsed = WorkbenchManifest.safeParse(await request({ manifest: true }))
   if (!parsed.success || parsed.data.nodeId !== id) throw Error('integrity')
   const manifest = parsed.data
   const key = JSON.stringify(manifest)
+  // A live sandbox already runs the verified bytes for this exact manifest.
+  if (key === mountedKey) return { key, files: [], transferred: 0, saved: true, version: manifest.version }
   const cached = await cache(key).catch(() => undefined)
   const files: Uint8Array[] = []
   let transferred = 0
@@ -76,5 +78,5 @@ export async function download(id: string, request: (params: unknown) => Promise
     () => true,
     () => false
   )
-  return { files, transferred, saved, version: manifest.version }
+  return { key, files, transferred, saved, version: manifest.version }
 }
