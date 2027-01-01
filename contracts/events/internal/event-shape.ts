@@ -271,7 +271,8 @@ export function isSessionAgentEvent(event: unknown): event is AgentEvent {
         (notice === undefined || isValidWorkerNotice(notice))
     }
     case 'message.delta':
-      return id(event.turnId) && id(event.messageId) && text(event.delta) &&
+      return (event.card === undefined || (event.role === 'assistant' && validCard(event.card))) &&
+        optionalText(event.answered) && id(event.turnId) && id(event.messageId) && text(event.delta) &&
         oneOf(event.role, 'assistant', 'thinking', 'system')
     case 'tool.started':
       return id(event.turnId) && id(event.toolCallId) && text(event.toolName) &&
@@ -309,4 +310,19 @@ export function isSessionAgentEvent(event: unknown): event is AgentEvent {
     default:
       return false
   }
+}
+
+function validCard(card: unknown): boolean {
+  return object(card) && id(card.requestId) && oneOf(card.delivery, 'sync', 'async') &&
+    Array.isArray(card.questions) && card.questions.length > 0 &&
+    card.questions.every(q => object(q) && id(q.id) && id(q.question) && optionalText(q.header) &&
+      (q.multiSelect === undefined || typeof q.multiSelect === 'boolean') &&
+      (q.options === undefined || (Array.isArray(q.options) && q.options.every(
+        (o: unknown) => object(o) && id(o.label) && optionalText(o.description)))))
+}
+
+export function isAgentQuestionReply(value: unknown): value is import('./agent-events.js').AgentQuestionReply {
+  return object(value) && id(value.turnId) && id(value.requestId) &&
+    oneOf(value.delivery, 'sync', 'async') && Array.isArray(value.answers) && value.answers.length > 0 &&
+    value.answers.every(row => Array.isArray(row) && row.length > 0 && row.every(id))
 }

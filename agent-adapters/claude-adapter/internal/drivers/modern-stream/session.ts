@@ -29,7 +29,7 @@ import {
   normalizeStatusTransition,
   publicTurn,
   readAttachments,
-  resolveClaudeAskUserAnswers,
+  matchesPendingQuestion, resolveClaudeAskUserAnswers,
   spawnPipeProcess,
   wrapHostedPipeProcess,
   writeTurn,
@@ -828,6 +828,11 @@ function createModernClaudeSession(
         return err(createHarborError('CONFLICT', 'Claude session has already exited'))
       }
 
+      const reply = turnOptions?.questionReply
+      const pending = parserState.pendingQuestion
+      if (reply && !matchesPendingQuestion(reply, pending?.requestId, pending?.questions)) {
+        return err(createHarborError('CONFLICT', 'Question is no longer active'))
+      }
       const attachments = turnOptions?.attachments ?? []
       if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
         if (parserState.pendingQuestion) {
@@ -861,7 +866,8 @@ function createModernClaudeSession(
           const updatedInput = resolveClaudeAskUserAnswers(
             pendingQ.originalInput,
             pendingQ.questions,
-            content
+            content,
+            reply?.answers
           )
           turnCounter += 1
           const nextTurnId = `turn-${turnCounter}`

@@ -515,7 +515,8 @@ export function parseClaudeStreamMessage(
             turnId: state.turnId,
             messageId: nextMessageId(state, `${requestId}:question`),
             role: 'assistant',
-            delta: markdown
+            delta: markdown,
+            card: { requestId, delivery: 'sync', questions }
           })
         }
         events.push({

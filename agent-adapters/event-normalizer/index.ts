@@ -33,6 +33,7 @@ export {
   type ProbeCliVersionOptions
 } from './internal/cli-version.js'
 export {
+  matchesPendingQuestion,
   parseCodexUserInputQuestions,
   parseClaudeAskUserQuestions,
   parseAcpElicitationQuestions,

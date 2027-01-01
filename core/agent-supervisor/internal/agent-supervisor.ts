@@ -612,6 +612,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       if (registry.activeStructured.get(sessionId) !== handle.value) {
         return err(createHarborError('CONFLICT', 'Agent exited before receiving the turn'))
       }
+      const reply = effectiveOptions?.questionReply
+      if (reply) {
+        const start = storage.latestAgentEvent(sessionId, 'turn.started')?.event
+        if (start?.type !== 'turn.started' || start.turnId !== reply.turnId)
+          return err(createHarborError('CONFLICT', 'Question is no longer active'))
+      }
       const stopping = effectiveOptions?.interrupt && !content.trim()
       if (!stopping && handle.value.sending) {
         return err(createHarborError('CONFLICT', 'A message is being sent to this session'))
@@ -634,13 +640,17 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         registry.refreshIdleTimer(sessionId)
         return err(createHarborError('CONFLICT', 'Background notification is no longer ready'))
       }
+      if (reply?.delivery === 'async') {
+        // Steering does not start a new turn or replace the retry submission.
+        return handle.value.liveSession.sendTurn(content, { questionReply: reply })
+      }
       registry.clearIdleTimer(sessionId)
       const send = async (trace?: TraceContext) => {
         if (trace) handle.value.nextTurn = trace
         const restriction = effectiveOptions?.readOnly
           ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate or perform side effects.'
           : ''
-        const context = restriction + (effectiveOptions?.workerContext ?? '') +
+        const context = reply ? '' : restriction + (effectiveOptions?.workerContext ?? '') +
           (stopping ? '' : (options.turnContext?.(sessionId, content) ?? '') +
             (handle.value.systemContextApplied ? '' : handoff(session)))
         handle.value.workerContext = context || undefined
@@ -661,6 +671,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           sent = await handle.value.liveSession.sendTurn(
             content + context,
             effectiveOptions && {
+              ...(reply ? { questionReply: reply } : {}),
               interrupt: effectiveOptions.interrupt,
               attachments,
               readOnly: effectiveOptions.readOnly,

@@ -266,7 +266,10 @@ export function parseAcpJsonRpcMessage(
         turnId: state.turnId,
         messageId: nextMessageId(state, 'assistant'),
         role: 'assistant',
-        delta: markdown
+        delta: markdown,
+        ...(rpcId !== undefined ? {
+          card: { requestId: String(rpcId), delivery: 'sync' as const, questions }
+        } : {})
       })
     }
     events.push({

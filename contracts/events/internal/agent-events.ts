@@ -106,6 +106,8 @@ export type AgentEvent =
     }
   | {
       readonly type: 'message.delta'
+      readonly card?: AgentQuestionCard
+      readonly answered?: string
       readonly turnId: TurnId
       readonly messageId: string
       readonly role: 'assistant' | 'thinking' | 'system'
@@ -180,4 +182,25 @@ export interface AgentEventEnvelope {
   readonly sessionId: SessionId
   readonly workspaceId: WorkspaceId
   readonly event: AgentEvent
+}
+
+export interface AgentQuestion {
+  readonly id: string
+  readonly question: string
+  readonly header?: string
+  readonly multiSelect?: boolean
+  readonly options?: readonly { readonly label: string; readonly description?: string }[]
+}
+
+export interface AgentQuestionCard {
+  readonly requestId: string
+  readonly delivery: 'sync' | 'async'
+  readonly questions: readonly AgentQuestion[]
+}
+
+export interface AgentQuestionReply {
+  readonly requestId: string
+  readonly turnId: string
+  readonly delivery: 'sync' | 'async'
+  readonly answers: readonly (readonly string[])[]
 }

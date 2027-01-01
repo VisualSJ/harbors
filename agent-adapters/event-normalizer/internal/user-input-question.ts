@@ -23,7 +23,7 @@ export function parseCodexUserInputQuestions(
   for (let i = 0; i < rawList.length; i += 1) {
     const rec = asRecord(rawList[i])
     if (!rec) continue
-    const question = asString(rec.question)?.trim()
+    const question = (asString(rec.question) ?? asString(rec.title))?.trim()
     if (!question) continue
     const id = asString(rec.id)?.trim() || `q_${i + 1}`
     const header = asString(rec.header)?.trim()
@@ -31,7 +31,7 @@ export function parseCodexUserInputQuestions(
     const options: NormalizedQuestionOption[] = []
     for (const opt of rawOptions) {
       const optRec = asRecord(opt)
-      const label = asString(optRec?.label)?.trim()
+      const label = (asString(optRec?.label) ?? asString(opt))?.trim()
       if (!label) continue
       const description = asString(optRec?.description)?.trim()
       options.push({
@@ -43,6 +43,7 @@ export function parseCodexUserInputQuestions(
       id,
       ...(header ? { header } : {}),
       question,
+      ...(rec.multiSelect === true ? { multiSelect: true } : {}),
       ...(options.length > 0 ? { options } : {})
     })
   }
@@ -303,9 +304,17 @@ function matchSingleQuestionReply(
 
 function splitRepliesAcrossQuestions(
   questions: readonly NormalizedUserQuestionItem[],
-  userReply: string
+  userReply: string,
+  rows?: readonly (readonly string[])[]
 ): ReadonlyMap<string, readonly string[]> {
   const out = new Map<string, readonly string[]>()
+  if (rows) {
+    // Card values are literal. Never split punctuation or reinterpret numbers as option indexes.
+    questions.forEach((q, i) => out.set(q.id, (rows[i] ?? []).map(
+      label => q.options?.find(o => o.label === label)?.value ?? label
+    )))
+    return out
+  }
   if (questions.length === 0) return out
   if (questions.length === 1) {
     const q = questions[0]!
@@ -331,9 +340,10 @@ function splitRepliesAcrossQuestions(
 
 export function resolveCodexUserInputAnswers(
   questions: readonly NormalizedUserQuestionItem[],
-  userReply: string
+  userReply: string,
+  rows?: readonly (readonly string[])[]
 ): { readonly answers: Readonly<Record<string, { readonly answers: readonly string[] }>> } {
-  const mapped = splitRepliesAcrossQuestions(questions, userReply)
+  const mapped = splitRepliesAcrossQuestions(questions, userReply, rows)
   const answers: Record<string, { readonly answers: readonly string[] }> = {}
   for (const q of questions) {
     answers[q.id] = { answers: mapped.get(q.id) ?? [userReply.trim()] }
@@ -344,10 +354,11 @@ export function resolveCodexUserInputAnswers(
 export function resolveClaudeAskUserAnswers(
   originalInput: unknown,
   questions: readonly NormalizedUserQuestionItem[],
-  userReply: string
+  userReply: string,
+  rows?: readonly (readonly string[])[]
 ): Record<string, unknown> {
   const base = asRecord(originalInput) ?? {}
-  const mapped = splitRepliesAcrossQuestions(questions, userReply)
+  const mapped = splitRepliesAcrossQuestions(questions, userReply, rows)
   const answers: Record<string, string> = {}
   for (const q of questions) {
     const vals = mapped.get(q.id) ?? [userReply.trim()]
@@ -365,9 +376,10 @@ export function resolveClaudeAskUserAnswers(
 
 export function resolveAcpElicitationResult(
   questions: readonly NormalizedUserQuestionItem[],
-  userReply: string
+  userReply: string,
+  rows?: readonly (readonly string[])[]
 ): { readonly action: 'accept'; readonly content: Record<string, unknown> } {
-  const mapped = splitRepliesAcrossQuestions(questions, userReply)
+  const mapped = splitRepliesAcrossQuestions(questions, userReply, rows)
   const content: Record<string, unknown> = {}
   if (questions.length === 0) {
     content.answer = userReply.trim()
@@ -392,4 +404,14 @@ export function resolveAcpElicitationResult(
     }
   }
   return { action: 'accept', content }
+}
+
+export function matchesPendingQuestion(
+  reply: import('@harbor/contracts').AgentQuestionReply,
+  requestId: string | number | undefined,
+  questions: readonly NormalizedUserQuestionItem[] | undefined
+): boolean {
+  return reply.delivery === 'sync' && requestId !== undefined && String(requestId) === reply.requestId &&
+    questions?.length === reply.answers.length &&
+    questions.every((q, i) => q.multiSelect || reply.answers[i]?.length === 1)
 }

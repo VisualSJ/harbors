@@ -415,3 +415,9 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 `task.approval` 为可选的业务请求。旧服务拒绝时不得回退为直接写入。受管 Unix 会话以 `request` 提交 UUID 和完整 TaskCommand，使用 `get` 查询原申请。工作台用 `list` 按会话读取，`decide` 提交申请 ID 与 allow 或 deny。允许时可以通过 changes 调整原有的 title、description、acceptance、timeOfDay，禁止增加字段或替换目标。回执返回最终确认的命令。受管身份不可代批。重复决定返回已有回执。
 
 服务端保存本机申请，核对发起会话、可见任务、版本、有效期和动作策略。pending 状态在 15 分钟内可转为 applied、denied 或 failed，超时转为 expired。任务与 applied 回执在同一 SQLite 事务内提交，回执记录任务 ID、版本和适用时的下次时间。回执在有效期结束一天后清理，不参与跨主机任务账本复制。
+
+### 结构化提问与回答
+
+助手的 `message.delta` 可附带 `card`，包括 `requestId`、`delivery`（`sync` 或 `async`）与有序的 `questions`。原有 `delta` 保留文本。已流式发送正文时，空增量按消息 ID 补充卡片。异步回答确认后，同 ID 空增量以 `answered` 保存回答。同步回答沿用下一条 `turn.started` 的用户消息。
+
+`agent.sendTurn` 可附带 `questionReply`，包括当前 `turnId`、`requestId`、`delivery` 和按题目顺序排列的二维字符串数组 `answers`。不与附件、排队或中断合用。同步回答交由等待中的原生请求处理。异步回答通过活动轮次的操作权限检查后使用 Codex `turn/steer`，携带 `expectedTurnId`，不启动新轮次。失效请求返回冲突。

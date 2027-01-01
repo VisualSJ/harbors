@@ -29,7 +29,7 @@
 | `agent.exited` | `agentKind: AgentKind`、`exitCode: number \| null`、`confirmed: boolean` |
 | `session.status` | `agentSwitch?: { readonly from: AgentKind; readonly to: AgentKind }`、`status: AgentStatus`、`reason?: string`、`retry?: AgentTurnRetryInfo` |
 | `turn.started` | `attachments?: readonly ChatAttachmentMeta[]`、`turnId: TurnId`、`clientMessageId?: string`、`userPrompt?: string`、`workerNotice?: WorkerNotice`、`decisionMessage?: string`、`decisionScope?: readonly string[]` |
-| `message.delta` | `turnId: TurnId`、`messageId: string`、`role: 'assistant' \| 'thinking' \| 'system'`、`delta: string` |
+| `message.delta` | `card?: AgentQuestionCard`、`answered?: string`、`turnId: TurnId`、`messageId: string`、`role: 'assistant' \| 'thinking' \| 'system'`、`delta: string` |
 | `tool.started` | `turnId: TurnId`、`toolCallId: string`、`toolName: string`、`toolKind?: string`、`input: unknown` |
 | `tool.finished` | `turnId: TurnId`、`toolCallId: string`、`ok: boolean`、`outputSummary: string`、`subagents?: readonly SubagentUpdate[]`、`durationMs?: number` |
 | `approval.requested` | `requestId: RequestId`、`turnId?: TurnId`、`action: string`、`title: string`、`detail: unknown` |

@@ -4,6 +4,7 @@ import { workerDirectory } from '@harbor/core'
 import { randomUUID } from 'node:crypto'
 import type { WorkerDispatch } from '@harbor/contracts'
 import {
+  isAgentQuestionReply,
   ADAPTER_API_VERSION,
   AgentPluginsParamsSchema,
   CHAT_ATTACHMENT_LIMITS,
@@ -159,6 +160,9 @@ export function createAgentHandlers(
       refs.some((ref) => !ref || typeof ref.id !== 'string' || Object.keys(ref).length !== 1)
     )
       return invalid('Expected at most eight attachment IDs')
+    const questionReply = params.questionReply
+    if (questionReply !== undefined && (!isAgentQuestionReply(questionReply) ||
+        interrupt || enqueueRequested || refs.length || source)) return invalid('Invalid question reply')
     if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
     const stopping = interrupt && !content.trim()
     if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
@@ -207,8 +211,11 @@ export function createAgentHandlers(
             })
           : rpcErr(id, createHarborError('CONFLICT', 'Request already assigned to a different Worker'))
     }
-    const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
+    const rejected = denied(id, sessionId, interrupt || questionReply?.delivery === 'async' ? 'interrupt' : 'send')
     if (rejected) return rejected
+    if (questionReply && worker?.status !== (questionReply.delivery === 'async' ? 'running' : 'waiting_input')) {
+      return rpcErr(id, createHarborError('CONFLICT', 'Question is no longer active'))
+    }
     const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
     if (stopping && worker?.botId && workers) {
       workers.interruptByParent(sessionId)
@@ -256,7 +263,7 @@ export function createAgentHandlers(
         dispatch = entry
       }
       const workerContext =
-        chat && !stopping
+        chat && !stopping && !questionReply
           ? workers?.context(sessionId, true)
           : undefined
       const clearInterruptFollowUp =
@@ -267,9 +274,10 @@ export function createAgentHandlers(
         agentSupervisor.sendTurn(
           sessionId,
           content,
-          beforeSend || batch || workerContext || interrupt !== undefined || clientMessageId !== undefined
+          questionReply || beforeSend || batch || workerContext || interrupt !== undefined || clientMessageId !== undefined
             ? {
                 beforeSend,
+                ...(questionReply ? { questionReply } : {}),
                 interrupt,
                 workerContext,
                 attachments: batch?.attachments,

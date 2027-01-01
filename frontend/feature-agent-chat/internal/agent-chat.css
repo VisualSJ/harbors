@@ -2254,3 +2254,32 @@
   border-radius: var(--radius-sm);
   resize: vertical;
 }
+
+.hb-question {
+  padding: 14px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  overflow-wrap: anywhere;
+  font-size: var(--chat-text-sm);
+}
+.hb-question fieldset { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
+.hb-question legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
+.hb-question summary { cursor: pointer; }
+.hb-question label {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.hb-question label:hover { background: var(--bg-hover); }
+.hb-question label:has(:checked) { background: var(--accent-soft); border-color: var(--accent-border); }
+.hb-question label:focus-within { outline: 2px solid var(--border-focus); }
+.hb-question input { margin: 0; accent-color: var(--accent); }
+.hb-question small { color: var(--chat-fg-muted); font-weight: 400; }
+.hb-question span small { display: block; }
+.hb-question v-input { width: 100%; margin-top: 6px; }
+.hb-question__result { white-space: pre-wrap; margin-top: 10px; color: var(--accent-text); }

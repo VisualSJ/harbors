@@ -879,6 +879,7 @@ export class HarborProtocolClient {
 
   sendAgentTurn(sessionId: SessionId, content: string, options?: {
     interrupt?: boolean
+    readonly questionReply?: import('@harbor/contracts').AgentQuestionReply
     enqueue?: boolean
     clientMessageId?: string
     attachments?: readonly ChatAttachmentRef[]
@@ -888,6 +889,7 @@ export class HarborProtocolClient {
       sessionId,
       content,
       ...(options?.interrupt !== undefined ? { interrupt: options.interrupt } : {}),
+      ...(options?.questionReply ? { questionReply: options.questionReply } : {}),
       ...(options?.enqueue ? { enqueue: true } : {}),
       ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
       ...(options?.attachments?.length ? { attachments: options.attachments.map(({ id }) => ({ id })) } : {})

@@ -72,6 +72,7 @@ export interface IStructuredAgentSession {
     options?: {
       readonly readOnly?: boolean
       readonly interrupt?: boolean
+      readonly questionReply?: import('../../events/index.js').AgentQuestionReply
       readonly attachments?: readonly ResolvedChatAttachment[]
       readonly clientMessageId?: string
     }

@@ -555,6 +555,7 @@ describe('Module 3: claude-adapter generational drivers (modern-stream + legacy-
           askEvents.some((e) => e.type === 'session.status' && e.status === 'waiting_input')
         ).toBe(true)
       })
+      expect(askEvents.some(e => e.type === 'message.delta' && e.card?.delivery === 'sync')).toBe(true)
       expect(askEvents.some((e) => e.type === 'turn.finished')).toBe(false)
 
       // Reply "2" -> selects "PostgreSQL" via updatedInput.answers

@@ -46,6 +46,7 @@ import { UnifiedPreviewProvider } from '../../markdown-renderer/index.js'
 import {
   hasTurnSubstantiveProgress,
   mapStatus,
+  questionMode,
   resolveFallbackStatusErrorReason,
   SparkIcon
 } from './chat-helpers.js'
@@ -839,6 +840,9 @@ function SessionChat({
                       key={turn.turnId}
                       workingHost={index === turns.length - 1 ? workingHost : null}
                       active={isRunning && index === turns.length - 1}
+                      questionMode={index === turns.length - 1 && !unknown && !busy &&
+                        visible && isStructured && !updatingConfig && record?.management !== 'archived'
+                          ? questionMode(status, canSend, canInterrupt) : undefined}
                       turn={turn}
                       onContinue={
                         index === turns.length - 1 &&

@@ -183,6 +183,7 @@ export interface AgentsState extends AgentHistoryActions {
     options?: {
       readonly attachments?: readonly ChatAttachmentRef[]
       readonly interrupt?: boolean
+      readonly questionReply?: import('@harbor/contracts').AgentQuestionReply
       readonly enqueue?: boolean
       readonly clientMessageId?: string
       readonly parent?: TraceContext
@@ -918,7 +919,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
 
   sendTurn: async (sessionId, content, options) => {
     if (removed.has(sessionId) || get().busyBySession[sessionId]) {
-      if (!options?.interrupt) cancelDraftSend(sessionId)
+      if (!options?.interrupt && !options?.questionReply) cancelDraftSend(sessionId)
       return false
     }
     const current = generation
@@ -938,11 +939,11 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     }))
     const res = await sharedProtocolClient.sendAgentTurn(sessionId, content, { ...options, parent: trace })
     if (generation !== current || removed.has(sessionId)) {
-      if (!options?.interrupt) cancelDraftSend(sessionId)
+      if (!options?.interrupt && !options?.questionReply) cancelDraftSend(sessionId)
       return false
     }
     if (!res.ok) {
-      if (!options?.interrupt) cancelDraftSend(sessionId)
+      if (!options?.interrupt && !options?.questionReply) cancelDraftSend(sessionId)
       set((state) => ({
         busyBySession: { ...state.busyBySession, [sessionId]: false },
         error: res.error.message,
@@ -954,7 +955,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       })
       return false
     }
-    if (!options?.interrupt) {
+    if (!options?.interrupt && !options?.questionReply) {
       acknowledgeSentDraft(sessionId, content)
     }
     set(state => {

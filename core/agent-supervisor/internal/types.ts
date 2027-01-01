@@ -156,6 +156,7 @@ export interface IAgentSupervisor {
       readonly workerContext?:string
       readonly workerNotice?: WorkerNotice
       readonly interrupt?: boolean
+      readonly questionReply?: import('@harbor/contracts').AgentQuestionReply
     }
   ): Promise<Result<void>>
   approve(

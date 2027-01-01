@@ -190,3 +190,9 @@ export function ChevronIcon({ open }: { readonly open: boolean }) {
     </svg>
   )
 }
+
+export function questionMode(status: AgentStatus, canSend: boolean, canInterrupt: boolean) {
+  if (status === 'waiting_input' && canSend) return 'sync'
+  if (status === 'running' && canInterrupt) return 'async'
+  return undefined
+}

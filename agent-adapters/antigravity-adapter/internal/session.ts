@@ -25,7 +25,7 @@ import {
   normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
   normalizeStatusTransition,
-  resolveAcpElicitationResult
+  matchesPendingQuestion, resolveAcpElicitationResult
 } from '../../event-normalizer/index.js'
 import type { AcpHandshakeResult, AcpRpcTransport } from './acp-client.js'
 import {
@@ -429,6 +429,11 @@ export async function createAntigravitySession(
         return err(createHarborError('CONFLICT', 'Antigravity session has already exited'))
       }
 
+      const reply = turnOptions?.questionReply
+      const pending = state.pendingQuestion
+      if (reply && !matchesPendingQuestion(reply, pending?.rpcId, pending?.questions)) {
+        return err(createHarborError('CONFLICT', 'Question is no longer active'))
+      }
       const attachments = turnOptions?.attachments ?? []
       if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
         if (state.pendingQuestion) {
@@ -454,7 +459,7 @@ export async function createAntigravitySession(
         if (state.pendingQuestion && !turnOptions?.interrupt) {
           const pendingQ = state.pendingQuestion
           state.pendingQuestion = null
-          const answerResult = resolveAcpElicitationResult(pendingQ.questions, content)
+          const answerResult = resolveAcpElicitationResult(pendingQ.questions, content, reply?.answers)
           turnCounter += 1
           const nextTurnId = `turn-${turnCounter}`
           state.turnId = nextTurnId

@@ -33,7 +33,7 @@ import {
   normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
   normalizeStatusTransition,
-  resolveAcpElicitationResult,
+  matchesPendingQuestion, resolveAcpElicitationResult,
   spawnPipeProcess,
   wrapHostedPipeProcess,
   type ManagedPipeProcess
@@ -399,6 +399,11 @@ function buildAcpSession(
       if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'ACP session has already exited'))
       }
+      const reply = turnOptions?.questionReply
+      const pending = state.pendingQuestion
+      if (reply && !matchesPendingQuestion(reply, pending?.rpcId, pending?.questions)) {
+        return err(createHarborError('CONFLICT', 'Question is no longer active'))
+      }
       const attachments = turnOptions?.attachments ?? []
       if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
         if (state.pendingQuestion) {
@@ -419,7 +424,7 @@ function buildAcpSession(
         if (state.pendingQuestion && !turnOptions?.interrupt) {
           const pendingQ = state.pendingQuestion
           state.pendingQuestion = null
-          const answerResult = resolveAcpElicitationResult(pendingQ.questions, content)
+          const answerResult = resolveAcpElicitationResult(pendingQ.questions, content, reply?.answers)
           turnCounter += 1
           const nextTurnId = `acp-turn-${turnCounter}`
           state.turnId = nextTurnId

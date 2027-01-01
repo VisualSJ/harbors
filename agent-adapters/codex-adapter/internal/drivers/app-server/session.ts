@@ -28,7 +28,7 @@ import {
   normalizeStatusTransition,
   publicTurn,
   readAttachments,
-  resolveCodexUserInputAnswers,
+  matchesPendingQuestion, resolveCodexUserInputAnswers,
   spawnPipeProcess,
   wrapHostedPipeProcess,
   writeTurn,
@@ -169,6 +169,13 @@ function buildAppServerController(
     }
   }
 
+  if (state.activeCodexTurnId && !state.turnClosed) {
+    for (const [id, count] of Object.entries(asRecord(custom?.asyncQuestions) ?? {})) {
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count > 0)
+        state.asyncQuestions.set(id, count)
+    }
+  }
+
   const savedQuestion = asRecord(custom?.pendingQuestion)
   if (
     savedQuestion &&
@@ -226,6 +233,8 @@ function buildAppServerController(
           ...(explicitModel ? { model: explicitModel } : {}),
           ...(configController?.currentSpeed() ? { speed: configController.currentSpeed() } : {}),
           ...(explicitEffort ? { effort: explicitEffort } : {}),
+          ...(!state.turnClosed && state.asyncQuestions.size
+            ? { asyncQuestions: Object.fromEntries(state.asyncQuestions) } : {}),
           ...(state.pendingQuestion ? { pendingQuestion: state.pendingQuestion } : {})
         }
       },
@@ -560,6 +569,35 @@ function buildAppServerController(
       if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'Codex session has already exited'))
       }
+      const reply = turnOptions?.questionReply
+      if (reply?.delivery === 'async') {
+        const count = state.asyncQuestions.get(reply.requestId)
+        const turnId = state.turnId
+        if (!count || count !== reply.answers.length || sendingTurn ||
+            state.pendingQuestion || !state.activeCodexTurnId || !state.threadId || state.turnClosed ||
+            currentStatus !== 'running') {
+          return err(createHarborError('CONFLICT', 'Question is no longer active'))
+        }
+        sendingTurn = true
+        try {
+          const result = await sendRuntimeRpc('turn/steer', {
+            threadId: state.threadId, expectedTurnId: state.activeCodexTurnId,
+            input: [{ type: 'text', text: content, text_elements: [] }]
+          }, TURN_START_TIMEOUT_MS)
+          if (!result.ok) return result
+          state.asyncQuestions.delete(reply.requestId)
+          syncMeta()
+          emitEvent({ type: 'message.delta', turnId, messageId: reply.requestId,
+            role: 'assistant', delta: '', answered: content })
+          return ok(undefined)
+        } finally {
+          sendingTurn = false
+        }
+      }
+      const pending = state.pendingQuestion
+      if (reply && !matchesPendingQuestion(reply, pending?.rpcId, pending?.questions)) {
+        return err(createHarborError('CONFLICT', 'Question is no longer active'))
+      }
       const attachments = turnOptions?.attachments ?? []
 
       if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
@@ -596,9 +634,10 @@ function buildAppServerController(
       sendingTurn = true
       try {
         if (state.pendingQuestion && !turnOptions?.interrupt) {
+          state.asyncQuestions.clear()
           const pendingQ = state.pendingQuestion
           state.pendingQuestion = null
-          const responsePayload = resolveCodexUserInputAnswers(pendingQ.questions, content)
+          const responsePayload = resolveCodexUserInputAnswers(pendingQ.questions, content, reply?.answers)
           turnCounter += 1
           const nextTurnId = `codex-turn-${turnCounter}`
           state.turnId = nextTurnId

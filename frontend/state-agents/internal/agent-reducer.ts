@@ -17,6 +17,8 @@ import type {
 } from '@harbor/contracts'
 
 export interface AgentMessageModel {
+  readonly card?: import('@harbor/contracts').AgentQuestionCard
+  readonly answered?: string
   readonly startSeq?: number
   readonly messageId: string
   readonly role: 'assistant' | 'thinking' | 'system'
@@ -344,7 +346,17 @@ export function reduceAgentEvent(
               }
             : finalizeThinking(turn, envelope.timestampMs)
 
+        // A completion can enrich an already streamed message, even after tool output.
+        if (!ev.delta && (ev.card || ev.answered)) {
+          const enrich = (items: readonly AgentMessageModel[]) => items.map(msg =>
+            msg.messageId === ev.messageId && msg.role === ev.role
+              ? { ...msg, ...(ev.card ? { card: ev.card } : {}), ...(ev.answered ? { answered: ev.answered } : {}) }
+              : msg)
+          return { ...prepared, messages: enrich(prepared.messages),
+            ...(prepared.messageSegments ? { messageSegments: enrich(prepared.messageSegments) } : {}) }
+        }
         const part: AgentMessageModel = {
+          ...(ev.card ? { card: ev.card } : {}),
           startSeq: envelope.seq,
           messageId: ev.messageId,
           role: ev.role,

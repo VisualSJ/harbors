@@ -1,6 +1,7 @@
 import type { AgentTurnRetryInfo } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { QuestionCard } from './QuestionCard.js'
 import { SubagentPanel } from './SubagentPanel.js'
 import { activityTimeline } from './activity-timeline.js'
 import {
@@ -824,6 +825,7 @@ function ReplyMetaBar({
 }
 
 export interface TurnViewProps {
+  readonly questionMode?: 'sync' | 'async'
   readonly onOpenWorker?: () => void
   readonly resolveWorkerAction?: (worker: string) => (() => void) | undefined
   readonly sessionId?: string
@@ -840,6 +842,7 @@ export interface TurnViewProps {
 }
 
 export function TurnView({
+  questionMode,
   onOpenWorker,
   resolveWorkerAction,
   sessionId,
@@ -1190,13 +1193,18 @@ export function TurnView({
                 <BotIcon size={18} />
               </span>
             )}
-            <MarkdownContent
+            {msg.card && sessionId ? (
+              <QuestionCard key={sessionId + '/' + turn.turnId + '/' + msg.card.requestId}
+                sessionId={sessionId} turnId={turn.turnId} card={msg.card}
+                answered={msg.answered}
+                enabled={questionMode === msg.card.delivery && turn.status === 'running'} />
+            ) : <MarkdownContent
               content={msg.text}
               resources={sessionId ? resources : undefined}
               streaming={seg.isStreaming}
               resolveLocalImageUrl={resolveLocalImageUrl}
               loadLocalImageUrl={loadLocalImageUrl}
-            />
+            />}
           </div>
         )
       })}

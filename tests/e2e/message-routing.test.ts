@@ -40,6 +40,7 @@ function fixture(securityAudit?: ReturnType<typeof createSecurityAuditLogger>) {
     emit({ type: 'approval.resolved', requestId, decision, resolvedBy: 'user' })
     return ok(undefined)
   })
+  const sendTurn = vi.fn(async () => ok(undefined))
   agentRegistry.register({
     kind: 'fixture', supportsStructured: true,
     manifest: {
@@ -49,7 +50,7 @@ function fixture(securityAudit?: ReturnType<typeof createSecurityAuditLogger>) {
     async spawnStructured({ sessionId }) {
       return ok({
         sessionId, agentKind: 'fixture', resolveApproval, stop: async () => ok(undefined),
-        sendTurn: async () => ok(undefined),
+        sendTurn,
         onEvent(listener) { emit = listener; return () => {} }
       })
     }
@@ -58,7 +59,7 @@ function fixture(securityAudit?: ReturnType<typeof createSecurityAuditLogger>) {
     defaults: storage.defaults, diagnostics, storage, eventBus, ptyRuntime, sessionService, agentRegistry
   })
   sessionService.registerRuntime({
-    kind: 'structured', isLive: agentSupervisor.hasLiveSession, stop: agentSupervisor.stop
+    kind: 'structured', supportsInterrupt: () => true, isLive: agentSupervisor.hasLiveSession, stop: agentSupervisor.stop
   })
   const workspaceService = createWorkspaceService({
     diagnostics, storage, eventBus, worktreesRoot: '/unused', removalsDir: '/unused'
@@ -99,7 +100,7 @@ function fixture(securityAudit?: ReturnType<typeof createSecurityAuditLogger>) {
     diagnostics.dispose()
   }
   return {
-    peer, emit: (event: AgentEvent) => emit(event), release, resolveApproval, close,
+    peer, sendTurn, emit: (event: AgentEvent) => emit(event), release, resolveApproval, close,
     storage, agentSupervisor, eventBus
   }
 }
@@ -332,4 +333,36 @@ it('blocks plugin management from WebSocket peers', async () => {
     const response = await f.peer('frontend').call(RPC_METHOD.DAEMON_PLUGINS, { action: 'status' })
     expect(response.error?.code).toBe('UNAUTHORIZED')
   } finally { await f.close() }
+})
+
+it('routes answers only to the live turn through the dispatcher and supervisor', async () => {
+  const f = fixture()
+  try {
+    const created = await f.agentSupervisor.createStructuredAgent({ workspaceId, cwd: '/unused', kind: 'fixture' })
+    if (!created.ok) throw new Error(created.error.message)
+    const { sessionId } = created.value
+    const desktop = f.peer('frontend')
+    await desktop.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId, content: 'initial' })
+    f.emit({ type: 'turn.started', turnId: 't', userPrompt: 'initial' })
+    f.emit({ type: 'session.status', status: 'running' })
+    f.emit({ type: 'message.delta', role: 'assistant', messageId: 'ask', turnId: 't', delta: 'Where?',
+      card: { delivery: 'async', requestId: 'ask', questions: [{ id: 'q', question: 'Where?' }] } })
+    const start = f.storage.latestAgentEvent(sessionId, 'turn.started')?.event
+    if (start?.type !== 'turn.started') throw Error('missing turn')
+    const reply = { delivery: 'async', requestId: 'ask', turnId: start.turnId, answers: [['home']] }
+    const send = (questionReply: object) => desktop.call(RPC_METHOD.AGENT_SEND_TURN,
+      { sessionId, content: 'home', questionReply })
+    f.sendTurn.mockClear()
+    expect((await send({ ...reply, answers: [[]] })).error?.code).toBe('INVALID_ARGUMENT')
+    expect((await send({ ...reply, turnId: 'old' })).error?.code).toBe('CONFLICT')
+    expect(f.sendTurn).not.toHaveBeenCalled()
+    expect((await send(reply)).error).toBeUndefined()
+    expect(f.sendTurn).toHaveBeenCalledWith('home', { questionReply: reply })
+    f.emit({ type: 'session.status', status: 'waiting_input' })
+    const sync = { ...reply, delivery: 'sync' }
+    expect((await send(sync)).error).toBeUndefined()
+    expect(f.sendTurn).toHaveBeenLastCalledWith('home', expect.objectContaining({ questionReply: sync }))
+  } finally {
+    await f.close()
+  }
 })

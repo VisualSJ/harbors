@@ -155,6 +155,12 @@ rl.on('line', (line) => {
     });
     return;
   }
+  if (msg.method === 'turn/steer') {
+    if (msg.params.expectedTurnId !== 'cturn-1' || msg.params.input[0].text !== '整页重连，回到首页') {
+      send({ id: msg.id, error: { message: 'Wrong turn or answer' } });
+    } else send({ id: msg.id, result: { turnId: msg.params.expectedTurnId } });
+    return;
+  }
   if (msg.method === 'turn/interrupt') {
     if (process.env.MOCK_REJECT_INTERRUPT === '1') {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Interrupt refused' } });
@@ -184,6 +190,17 @@ rl.on('line', (line) => {
       params: { threadId: msg.params.threadId, turn: { id: cTurnId, status: 'inProgress' } }
     });
 
+    if (promptText === 'async-question') {
+      send({ method: 'item/agentMessage/delta', params: { turnId: cTurnId, itemId: 'ask', delta: '重连' } });
+      send({ method: 'item/completed', params: { turnId: cTurnId, item: {
+        type: 'agentMessage', id: 'ask', delivery: 'async', text: '重连',
+        questions: [
+          { title: '你点「重连」时，屏幕上还看得到原来的工作台吗？', options: ['看得到','看不到','不确定'] },
+          { title: '重连后具体跳到了哪里？', options: ['其他会话','滚动位置变了','首页','不确定'] }
+        ]
+      } } });
+      return;
+    }
     if (promptText === 'stream-and-tools') {
       send({
         jsonrpc: '2.0',
@@ -631,6 +648,36 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
     }
   })
 
+  it('steers a live async card once without interrupting or duplicating streamed text', async () => {
+    const dir = await makeTempDir('hb-async-question-')
+    const spawned = await createCodexAdapter().spawnStructured({
+      sessionId: 'sess-async', workspaceId: 'ws-q', cwd: dir,
+      commandOverride: await createMockCodexBinary(dir)
+    })
+    expect(spawned.ok).toBe(true)
+    if (!spawned.ok) return
+    const session = spawned.value
+    activeSessions.push(session)
+    const events: AgentEvent[] = []
+    session.onEvent(e => events.push(e))
+    expect((await session.sendTurn('async-question')).ok).toBe(true)
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      type: 'message.delta', delta: '', card: expect.objectContaining({
+        requestId: 'ask', delivery: 'async', questions: [
+          expect.objectContaining({ options: expect.arrayContaining([{ label: '看不到' }]) }),
+          expect.objectContaining({ question: '重连后具体跳到了哪里？' })
+        ]
+      })
+    })))
+    const reply = { turnId: 'codex-turn-1', delivery: 'async' as const, requestId: 'ask',
+      answers: [['看不到'], ['首页']] }
+    expect((await session.sendTurn('整页重连，回到首页', { questionReply: reply })).ok).toBe(true)
+    expect((await session.sendTurn('整页重连，回到首页', { questionReply: reply })).ok).toBe(false)
+    expect(events.some(e => e.type === 'message.delta' && e.answered)).toBe(true)
+    expect(events.some(e => e.type === 'turn.finished' ||
+      (e.type === 'session.status' && e.status === 'waiting_input'))).toBe(false)
+  })
+
   it('handles native item/tool/requestUserInput via waiting_input status and chat reply round-trip', async () => {
     const dir = await makeTempDir('hb-codex-question-')
     const wsDir = path.join(dir, 'ws')
@@ -659,6 +706,7 @@ describe('Module 2: codex-adapter generational drivers (app-server + legacy-exec
     })
 
     // Turn must NOT have prematurely emitted turn.finished while waiting for user answer
+    expect(events.some(e => e.type === 'message.delta' && e.card?.delivery === 'sync')).toBe(true)
     expect(events.some((e) => e.type === 'turn.finished')).toBe(false)
     const questionRendered = events
       .filter((e): e is Extract<AgentEvent, { type: 'message.delta' }> => e.type === 'message.delta')

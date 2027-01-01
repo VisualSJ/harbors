@@ -528,7 +528,10 @@ export function parseAntigravityAcpMessage(
         turnId: state.turnId,
         messageId: nextMessageId(state, 'agy-question'),
         role: 'assistant',
-        delta: markdown
+        delta: markdown,
+        ...(rpcId !== undefined ? {
+          card: { requestId: String(rpcId), delivery: 'sync' as const, questions }
+        } : {})
       })
     }
     events.push({

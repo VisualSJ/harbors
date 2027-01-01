@@ -514,6 +514,7 @@ describe('Module 4: antigravity-adapter generational drivers (acp-modern + acp-l
         agyEvents.some((e) => e.type === 'session.status' && e.status === 'waiting_input')
       ).toBe(true)
     })
+    expect(agyEvents.some(e => e.type === 'message.delta' && e.card?.delivery === 'sync')).toBe(true)
     expect(agyEvents.some((e) => e.type === 'turn.finished')).toBe(false)
     const renderedQ = agyEvents
       .filter((e): e is Extract<AgentEvent, { type: 'message.delta' }> => e.type === 'message.delta')
@@ -555,11 +556,26 @@ describe('Module 4: antigravity-adapter generational drivers (acp-modern + acp-l
         acpEvents.some((e) => e.type === 'session.status' && e.status === 'waiting_input')
       ).toBe(true)
     })
+    expect(acpEvents.some(e => e.type === 'message.delta' && e.card)).toBe(false)
     expect(acpEvents.some((e) => e.type === 'turn.finished')).toBe(false)
 
     expect((await acpSpawned.value.sendTurn('feat/new-branch')).ok).toBe(true)
     await vi.waitFor(() => {
       expect(acpEvents.filter((e) => e.type === 'turn.finished')).toHaveLength(2)
+    })
+
+    // A native request, unlike a plain waiting_input stop, provides real options.
+    expect((await acpSpawned.value.sendTurn('elicit-choice')).ok).toBe(true)
+    await vi.waitFor(() => {
+      expect(acpEvents.some(e => e.type === 'message.delta' && e.card?.delivery === 'sync')).toBe(true)
+    })
+    const answer = { delivery: 'sync' as const, requestId: '901', turnId: 'turn-3', answers: [['Vitest']] }
+    expect((await acpSpawned.value.sendTurn('Vitest', {
+      questionReply: { ...answer, requestId: 'stale' }
+    })).ok).toBe(false)
+    expect((await acpSpawned.value.sendTurn('Vitest', { questionReply: answer })).ok).toBe(true)
+    await vi.waitFor(() => {
+      expect(acpEvents.some(e => e.type === 'message.delta' && e.delta.includes('Runner=vitest'))).toBe(true)
     })
   })
 })

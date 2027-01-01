@@ -149,6 +149,7 @@ export interface CodexAppServerProtocolState {
   lastTurnError: string | undefined
   pendingQuestion: PendingCodexQuestion | null
   readonly turnIdByCodexTurnId: Map<string, TurnId>
+  readonly asyncQuestions: Map<string, number>
   readonly streamedTextItemIds: Set<string>
   readonly streamedThoughtItemIds: Set<string>
   readonly childThreads: Set<string>
@@ -171,6 +172,7 @@ export function createCodexAppServerProtocolState(
     lastTurnError: undefined,
     pendingQuestion: null,
     turnIdByCodexTurnId: new Map(),
+    asyncQuestions: new Map(),
     streamedTextItemIds: new Set(),
     streamedThoughtItemIds: new Set(),
     childThreads: new Set(),
@@ -190,6 +192,7 @@ export function resetCodexTurnStreamState(
   state.lastTurnUsage = undefined
   state.lastTurnError = undefined
   state.childThreads.clear()
+  state.asyncQuestions.clear()
   state.streamedTextItemIds.clear()
   state.streamedThoughtItemIds.clear()
 }
@@ -427,7 +430,10 @@ export function parseCodexAppServerMessage(
         turnId,
         messageId: nextMessageId(state, asString(params.itemId) ? `${asString(params.itemId)}:question` : undefined),
         role: 'assistant',
-        delta: markdown
+        delta: markdown,
+        ...(rpcId !== undefined ? {
+          card: { requestId: String(rpcId), delivery: 'sync' as const, questions }
+        } : {})
       })
     }
     events.push({
@@ -583,6 +589,20 @@ export function parseCodexAppServerMessage(
       }
 
       if (itemType === 'agentMessage' || itemType === 'agent_message' || itemType === 'plan') {
+        if (item.delivery === 'async' && itemId && turnId === state.turnId && !state.turnClosed &&
+            (!params.turnId || params.turnId === state.activeCodexTurnId)) {
+          const questions = parseCodexUserInputQuestions(item)
+          if (questions.length) {
+            if (state.asyncQuestions.has(itemId)) return []
+            state.asyncQuestions.set(itemId, questions.length)
+            return [{
+              type: 'message.delta', turnId, messageId: itemId, role: 'assistant',
+              delta: state.streamedTextItemIds.has(itemId) ? '' :
+                asString(item.text) || formatUserQuestionsMarkdown(questions),
+              card: { requestId: itemId, delivery: 'async', questions }
+            }]
+          }
+        }
         if (itemId && state.streamedTextItemIds.has(itemId)) {
           return []
         }

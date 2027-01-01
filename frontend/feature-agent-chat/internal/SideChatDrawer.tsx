@@ -32,6 +32,7 @@ import { OptimisticTurnView, type MessageQuotePayload } from './TurnView.js'
 import {
   hasTurnSubstantiveProgress,
   mapStatus,
+  questionMode,
   resolveFallbackStatusErrorReason
 } from './chat-helpers.js'
 import type { ChatQuoteItem } from './quote-helpers.js'
@@ -278,6 +279,9 @@ export function SideChatDrawer({
                     key={turn.turnId}
                     sessionId={activeSideId ?? undefined}
                     active={isRunning && index === turns.length - 1}
+                    questionMode={index === turns.length - 1 && !unknown && !busy &&
+                      open && !creating && activeRecord?.management !== 'archived'
+                        ? questionMode(status, canSend, canInterrupt) : undefined}
                     turn={turn}
                     onContinue={
                       activeSideId &&

@@ -1,4 +1,5 @@
 export {
+  isAgentQuestionReply,
   isSessionAgentEvent,
   isSubagentUpdates,
   isValidWorkerNotice,
@@ -17,6 +18,7 @@ export type {
   AgentComposerCommand,
   WorkspaceMentionEntry,
   AgentTurnRetryInfo,
+  AgentQuestion, AgentQuestionCard, AgentQuestionReply,
   AgentEvent,
   AgentEventEnvelope
 } from './internal/agent-events.js'
