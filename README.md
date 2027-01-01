@@ -32,7 +32,7 @@ Harbors brings your agents, terminals, and machines into a single **local-first 
 | **Persistent sessions & terminals** | Closing a window or disconnecting interrupts your view | Headless background daemon (`node:sqlite` + `@xterm/headless`) keeps agent sessions and POSIX PTY terminals alive across browser reloads and daemon restarts. |
 | **Bots and project sessions** | Copy-pasting preferences and rules into every new chat | **Persistent Bots** maintain transparent `SOUL.md` / `MEMORY.md` files and can start project child sessions or contact another Bot on request. |
 | **Multi-host and mobile access** | Separate machines are hard to manage from a phone | Pair your own devices. Desktop and mobile support equivalent actions through the same access path. The [official isolated workspace](./docs/security/permission-matrix.md) limits host management. |
-| **Optional Kanban extension** | Heavyweight task trackers tightly coupled to chats | Built-in personal Kanban (`todo` / `in_progress` / `done` / `cancelled`) is completely decoupled — optionally assign a Bot to start a clean chat when dependencies finish, or disable the plugin entirely. |
+| **Optional Tasks plugin** | Tracking personal work across chats | Track tasks yourself or assign a Bot. Start explicitly or set a schedule. Resolving a dependency alone does not request a new run. |
 
 ---
 
@@ -68,7 +68,7 @@ pnpm start
 > pnpm --filter @harbor/cli link --global
 > harbor start
 > ```
-> The browser opened by `harbor start` authenticates automatically. To authorize another local browser or phone, open `http://127.0.0.1:4310/` and confirm the 6-digit pairing code.
+> The browser opened by `harbor start` authenticates automatically. Another browser on the same computer can request access at `http://127.0.0.1:4310/`. On a phone, use the [pairing link or QR code](./docs/guides/usage/lan-access.md) from the host’s connection settings and verify the host and pairing code.
 
 ### First 30 Seconds
 
@@ -78,7 +78,7 @@ pnpm start
    ```
 2. Install the Agent plugin on the target host from **Agents → +** before starting a chat. Hosts ship without plugins. Before upgrading, install the plugins used by existing Bots and sessions.
 
-   **Start a chat or persistent terminal**: click **New Chat** (lazy-starts on first message, or resumes an existing local CLI session) and switch seamlessly to a persistent PTY terminal in the same workspace.
+   From the project menu, choose **New Chat** to start the engine on your first message. The same menu lets you resume a supported local CLI session or open a persistent terminal.
 3. **Or drive everything from the CLI**:
    ```bash
    harbor session start --project my-feature --kind codex --prompt "Inspect build scripts and run tests" --wait
@@ -88,15 +88,19 @@ pnpm start
 
 ## How It Works
 
+The [product guide](./docs/design/README.md) covers Tasks, Bots, Projects, Agents, and Settings. See the [feature map](./docs/design/information-architecture.md) for how they work together.
+
 ```mermaid
 flowchart LR
-    User["Developer (Desktop Web / CLI / Mobile LAN)"] --> Chat["Native Agent Session / Persistent Bot"]
-    Chat -->|"Project chats and terminals"| Proj["Project / Git Worktree"]
-    Chat -->|"Creates"| Child["Project child session"]
-    Chat -.->|"On request"| Peer["Another Bot session"]
-    Child --> Proj
-    Child -->|"Persistent Outbox result"| Chat
-    User -. "Optional decoupled plugin" .-> Kanban["Task Kanban (List / Board / Tree)"]
+  U["User"] --> P["Project"]
+  P --> C["Project chat"]
+  P --> T["Persistent terminal"]
+  U --> B["Bot chat"]
+  U --> K["Tasks"]
+  K -.->|"Explicit start or scheduled run"| B
+  B -->|"Same host"| W["Project child session"]
+  W -->|"Report result"| B
+  B -.->|"On explicit request"| R["Another Bot"]
 ```
 
 - **Project context**. Ordinary project chats use repository instructions without Bot memory. Side questions include the selected text and recent conversation context. Bot and Task can be enabled independently. A Bot session can open child sessions in local projects. Disabling a plugin preserves its data. Active dispatches or unresolved reports can block shutdown. Re-enable Bot to refresh its catalog and resume report reconciliation.
@@ -150,7 +154,8 @@ harbors/
 ### Development & Quality Gates
 
 ```bash
-pnpm check                 # Full quality gate: check:docs -> build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security
+pnpm check                 # Run the local quality gate
+pnpm test:product          # Run Playwright journeys separately against the built workbench
 pnpm build                 # Build backend, CLI, and frontend bundle (with build-time SRI)
 pnpm check:docs            # Check documentation links, indexes, and record status
 pnpm check:arch            # Verify five-level (eight-package) unidirectional module & plugin boundaries
@@ -162,7 +167,7 @@ pnpm test                  # Run unit and E2E tests
 pnpm test:main             # Enforce main-flow coverage and <60s runtime budget
 ```
 
-See [AGENTS.md](./AGENTS.md) and [`docs/README.md`](./docs/README.md) for detailed architecture, wire protocol specifications, and contribution guidelines.
+See the [repository rules](./AGENTS.md), [browser test setup](./docs/guides/contributing/testing-strategy.md#三层自动化测试), and [documentation index](./docs/README.md).
 
 ## License
 

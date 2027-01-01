@@ -1,6 +1,8 @@
 # 设计系统
 
-视觉规范服务于三件事：辨认当前对象、读清长内容、找到下一步动作。布局与导航见[工作台](workbench.md)，控件选择见[组件库](component-library.md)，对话排版见[对话视觉](agent-chat-ux.md)。
+[产品设计](README.md#通用设计规范) / 通用设计规范
+
+先让用户辨认当前主机与对象，再保证长内容可读、下一步操作可见。布局见[工作台](workbench.md)，控件见[组件库](component-library.md)，消息排版见[对话视觉](agent-chat-ux.md)。
 
 ## 主题与实现边界
 
@@ -78,3 +80,5 @@
 xterm 使用 [getTerminalTheme](../../frontend/design-system/internal/theme.ts) 提供的独立调色板，包含前背景、光标、选区和 16 个 ANSI 色位。终端画布不要求与应用背景数值相同。[终端偏好](../../frontend/feature-terminal/internal/terminal-preferences.ts)可跟随界面或独立固定配色，字号可选 10–24px，默认 13px。
 
 切换界面主题后核对两种终端模式、原缓冲和滚动位置。浅色下重点查看黄色、青色、白色及其高亮版本，检查选区中仍可读。再检查工具补丁增删行、代码块、关闭按钮、焦点和禁用项。相关测试见[主题映射](../../tests/unit/frontend/design-system/theme.test.ts)与[终端偏好](../../tests/module/frontend/feature-terminal/terminal-preferences.test.tsx)。
+
+[通用交互验收](checklist.md#可访问性与交付核验) · [功能地图](information-architecture.md)

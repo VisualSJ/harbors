@@ -2,14 +2,15 @@
 
 Harbors 在本机和已连接的主机上管理项目、终端、Bot 与原生 Agent 会话。初次安装见[中文快速开始](../README.zh-CN.md#快速开始)或 [Quick Start](../README.md#quick-start)。
 
-> 设备配对和跨端操作的决策背景见[个人工作台决策](adr/ADR-0021-personal-workbench.md)。现行 Agent 配置见[设置中心](design/features/settings.md)。判断某一版本是否支持时，另查实现和验收记录。
+> 设备配对和跨端操作的决策背景见[个人工作台决策](adr/ADR-0021-personal-workbench.md)。安装和用量见 [Agents](design/features/agents.md)，默认值与覆盖规则见[会话配置来源](design/features/settings.md#会话配置的来源)。判断某一版本是否支持时，另查实现和验收记录。
 
 ## 从哪里开始
 
 | 我要做什么 | 阅读路径 |
 | --- | --- |
 | 在电脑和手机上使用 Harbors | [使用与开发指南](guides/README.md) → [手机访问](guides/usage/lan-access.md)或[多机互联](guides/usage/multi-host-nodes.md) |
-| 了解某项功能或评审交互 | [产品与界面设计](design/README.md) → [通用交互](design/interaction.md) → 对应模块 → [验收清单](design/checklist.md) |
+| 理解产品范围 | [产品概述](design/product.md) → [五个一级模块与四项共用能力](design/README.md) → [功能地图](design/information-architecture.md) |
+| 调整功能或评审交互 | [产品设计索引](design/README.md) → 对应功能页 → [通用交互](design/interaction.md) → [验收清单](design/checklist.md) |
 | 开始贡献代码 | [仓库规则](../AGENTS.md) → [开发流程](guides/contributing/development-workflow.md) → [架构与模块分工](architecture/README.md) |
 | 追踪跨端请求或权限问题 | [通信协议](protocol/README.md) → [安全边界与验证](security/README.md) |
 | 提需求或整理文档 | [文档归属与流转规则](guides/contributing/documentation-rules.md) → [路线图与需求池](roadmap/README.md) |

@@ -1,34 +1,47 @@
-# Harbors 产品与界面设计
+# Harbors 产品设计
 
-Harbors 是个人多机工作台。项目提供原生 Agent 对话与持久终端。Bot（含委派）和任务看板可独立启停。同一入口的桌面与手机以操作能力对等为目标，布局适配屏幕，原厂和系统限制就地说明。已知差异见[待讨论问题](open-questions.md)。
+Harbors 是个人多机工作台。**5 个一级模块**对应功能轨上的入口，**4 项跨模块能力**支撑它们。任务中心和 Bots 可按主机独立启停，因此实际可见的入口数量会变化。
 
-想知道“点开子会话后应该留在哪里”，先读[工作台](workbench.md)和 [项目子会话与会话通信](features/worker.md)。想知道“这个会话在哪台主机执行、手机和桌面能力是否一致”，查[对象关系](information-architecture.md)与[多主机与跨设备](features/multi-host.md)。
+初次阅读从[产品概述](product.md)开始。想了解任务、角色、引擎与会话之间的关系，查看[功能地图与对象关系](information-architecture.md)。发布前按[产品验收清单](checklist.md)逐项检查。
 
-## 如何使用
+## 五个一级功能模块
 
-| 要做的事 | 先读 | 交付时核对 |
+| 模块 | 用它完成什么 | 主要入口与结果 |
 | --- | --- | --- |
-| 讨论新能力和分层归属 | [产品原则](product.md)、[信息架构](information-architecture.md) | 属于多机底座、内置核心（项目与基础会话）还是可选插件（Bot、Task） |
-| 设计工作台功能或调整布局 | [界面框架设计规范](../architecture/ui-framework.md) | 核对功能与布局解耦、组件复用和工作现场恢复 |
-| 改导航、搜索或视图切换 | [工作台](workbench.md)、[通用交互](interaction.md) | [响应式布局](responsive.md)、同一入口的桌面与手机能力对等 |
-| 改核心业务或扩展页面 | 下方对应模块 | 模块末尾的验收场景 |
-| 改颜色、控件或对话排版 | [设计系统](design-system.md)、[组件库](component-library.md)、[对话视觉](agent-chat-ux.md) | 双主题、键盘与移动端触控、辅助说明 |
-| 评审和回归 | [验收清单](checklist.md) | [待讨论问题](open-questions.md)与本次范围 |
+| [任务中心](features/task.md) | 记录待办、拆子任务、设置依赖和验收项、标记排序、安排单次或循环执行 | 在任务树、看板或「全部任务」进入详情。本人处理或指派 Bot，跟进关联会话、历次运行和完成状态 |
+| [Bots](features/bot.md) | 创建长期角色，编辑工作方式和记忆，设置新会话默认值，委派项目工作 | 点击名称进入主页。展开后进入主会话，从[全部会话](features/bot.md#全部会话)跨主机找回对话与终端 |
+| [项目](features/project.md) | 管理主机目录与工作树，核对分支、复制路径、设置默认 Agent | 主页查看目录和会话概况。行菜单新建对话、接续本机 CLI 会话或打开终端 |
+| [Agents](features/agents.md) | 安装、更新或卸载插件，检查 CLI 就绪状态、运行默认值、用量和订阅余量 | 从功能轨底部选择主机，查看用量分布，进入商城或单个引擎详情 |
+| [设置](features/settings.md) | 管理外观、终端偏好、开机自启、模块启停、设备与连接，使用[开发者工具](features/settings.md#开发者工具) | 点击齿轮，选择分类。浏览器偏好在当前设备生效，主机配置写入所选主机 |
 
-## 按层次与用户目标查找
+## 四项跨模块核心能力
 
-| 层次 | 用户目标 | 主文档 | 关联路径 |
-| --- | --- | --- | --- |
-| **多机与跨设备底座** | 连接多台主机、按接入路径操作资源 | [多主机与跨设备](features/multi-host.md) | [多机互联指南](../guides/usage/multi-host-nodes.md)、[手机访问](../guides/usage/lan-access.md) |
-| **核心：项目与基础会话** | 在代码目录运行原厂 Agent 对话或持久终端 | [项目工作台](features/project.md) | [Agent 对话](features/agent-chat.md)、[终端](features/terminal.md) |
-| **可选插件：Bot 与编排** | 与常驻角色长期协作、创建同机项目子会话或跨机委托 Bot | [Bot 与会话](features/bot.md)、[项目子会话与会话通信](features/worker.md) | [Agent 对话](features/agent-chat.md)、[项目工作台](features/project.md) |
-| **平台设置** | 管理外观、设备连接、Agent 基础参数、项目与 Bot 覆盖项 | [设置中心](features/settings.md) | [安装和使用 Agent](../guides/usage/agents.md)、[多主机与跨设备](features/multi-host.md) |
-| **可选插件：Task** | 记录个人待办或可选按依赖指派 Bot 开普通对话 | [任务看板（扩展）](features/task.md) | [路线图与需求池](../roadmap/backlog.md) |
+| 能力 | 在哪里使用 | 关键行为 |
+| --- | --- | --- |
+| [工作台](workbench.md) | 全部模块 | 切换资源、查看待处理提示、进入专注模式或窄屏抽屉，按标签页恢复地址、选中项和工作现场 |
+| [Agent 对话](features/agent-chat.md) | 项目、Bot 和任务关联的对话 | 发送和排队、模型与权限、附件与引用、旁路问答、工具授权、[单选与多选提问及异步回答](features/agent-chat.md#对话中的提问卡片)、历史与交接 |
+| [持久终端](features/terminal.md) | 项目目录 | 运行命令、恢复画面、在手机接管输入。退出后保留只读记录 |
+| [多机互联](features/multi-host.md) | 设置中的设备与连接，以及各模块的远端资源 | 配对与撤销、直连与中继切换、P2P 加速与双方 STUN 诊断、目录同步与离线恢复 |
 
-## 阅读边界
+## 跨模块操作速查
 
-- **设计规则**以[产品原则](product.md)和各功能页为准。
+| 用户的问题 | 从哪里开始 | 在哪里核对结果 |
+| --- | --- | --- |
+| 为什么选了 Bot 还没有执行？ | [任务详情](features/task.md#核心业务流程) | 保存、指派、关联各自独立。明确启动或定时触发后核对投递回执、会话行主机标识及离线角标 |
+| 谁在执行这项工作？ | [Bots 下的项目子会话与跨 Bot 通信](features/worker.md) | 同机项目子会话可从父对话或项目进入。另一 Bot 使用自身配置。引擎内部线程在[执行进度](features/agent-chat.md#跟进执行进度)中查看 |
+| 这次修改会影响后续对话吗？ | [配置来源表](features/settings.md#会话配置的来源) | 对照插件、项目、Bot 和会话四个范围，检查新建与续派的差别 |
+| 如何接着上次的工作？ | [全部会话](features/bot.md#全部会话)或项目树 | 可在[同一会话换引擎](features/agent-chat.md#在已有会话更换-agent)，也可[交接到另一会话](features/agent-chat.md#交接到另一会话) |
+| 提问、授权与任务申请有什么区别？ | [当前对话](features/agent-chat.md#核心业务流程) | 回答问题补充信息，工具授权决定工具能否执行，[任务申请](features/task.md#会话内申请与可见范围)按独立回执确认 |
+| 手机掉线后如何继续？ | [工作台恢复](workbench.md#哪些状态会恢复) | 检查接入主机和执行主机，核实上次发送状态。终端恢复画面后再接管输入 |
 
-- **验收**描述可重复检查的预期。模拟预览仅说明布局，实际支持范围以对应版本的实现和验证结果为准。
-- **待讨论**单独收录于 [open-questions.md](open-questions.md)，零散产品与技术演进诉求收录于 [backlog.md](../roadmap/backlog.md)，未确认前不能直接当作已实现能力。
-- 文档责任与更新流程见[维护规范](../guides/contributing/documentation-rules.md)。返回[知识库首页](../README.md)。
+## 通用设计规范
+
+- [通用交互](interaction.md)规定选中、返回、确认、状态与焦点。[响应式布局](responsive.md)规定断点、抽屉和触控输入。
+- [设计系统](design-system.md)规定视觉层次与主题。[组件库](component-library.md)说明控件选型及无障碍要求。[对话视觉](agent-chat-ux.md)说明消息、步骤和附件的呈现。
+- 前端布局实现参见[界面框架](../architecture/ui-framework.md)。设备权限参见[入口能力表](../security/permission-matrix.md#入口能力表)。
+
+## 产品验收与维护
+
+每个功能页按定位、清单、入口、流程、数据与状态、模块关系、异常与权限、验收标准组织。先核对本页场景，再按[验收清单](checklist.md)检查跨模块路径。验收预期和实测结果分别记录。
+
+[待讨论问题](open-questions.md)与[需求池](../roadmap/backlog.md)不代表已交付能力。参见[文档维护规范](../guides/contributing/documentation-rules.md)或返回[知识库首页](../README.md)。

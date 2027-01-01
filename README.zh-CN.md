@@ -52,7 +52,7 @@ pnpm start
 > pnpm --filter @harbor/cli link --global
 > harbor start
 > ```
-> 命令自动打开的浏览器会直接完成本机鉴权连接；其他本机浏览器或手机首次访问 `http://127.0.0.1:4310/` 时，点击「授权此浏览器」并核对 6 位验证码即可完成绑定。
+> 启动命令打开的浏览器会自动连接。其他本机浏览器可打开 `http://127.0.0.1:4310/` 申请授权。手机请使用目标电脑「设置 → 设备与连接」提供的[配对入口](./docs/guides/usage/lan-access.md)，核对主机和配对短码。
 
 - `harbor daemon restart`：平滑重启后端守护进程，保留工作台、终端与受管 Agent 进程。
 - `harbor daemon stop --preserve`：停止守护进程但保留外置进程托管，稍后用 `harbor daemon start` 恢复。
@@ -65,7 +65,7 @@ pnpm start
 
    **启动原生 Agent 会话或持久终端**：
    - 在项目下点击「新建对话」免弹窗直接开聊（首条消息懒启动，或点击「接续本机 CLI 会话」无缝续聊已有外部历史对话）；
-   - 点击同项目下的持久终端即可秒级切换；也可在侧栏创建持久 **Bot**，通过 `SOUL.md` 维护长期记忆并按需调度项目子会话。
+   - 从项目行菜单打开终端，或切回已有终端。启用 Bots 后，可在角色主页编辑 `SOUL.md` 中的职责与工作方式，用 `MEMORY.md` 和专题笔记管理[长期记忆](./docs/guides/usage/bot-memory.md)。
 3. **（可选）通过命令行或个人看板驱动**：
 
 ```bash
@@ -73,9 +73,11 @@ pnpm start
 harbor session start --project my-feature --kind codex --prompt "检查构建脚本并运行测试" --wait
 
 # 可选：使用独立的个人任务看板规划日常事项
-harbor task create --title "核对新版本发布清单" --planned 2026-12-19 --priority 1 --tags release
-harbor task start 1
-harbor task complete 1
+harbor task create --title "核对新版本发布清单" --priority 1 --tags release
+harbor task list  # 查看刚创建的任务 ID
+# 将 <id> 替换为实际任务 ID
+# harbor task start <id>
+# harbor task complete <id>
 ```
 
 ---
@@ -98,20 +100,24 @@ Harbors 将多 Agent 会话、持久终端与多台开发机收敛为一个干�
 
 ## 核心能力与工作流
 
+从[产品设计索引](./docs/design/README.md)查看任务中心、Bots、项目、Agents 和设置。详见[功能地图](./docs/design/information-architecture.md)与[产品验收清单](./docs/design/checklist.md)。
+
 ```mermaid
 flowchart LR
-    User["开发者 (桌面工作台 / CLI / 局域网手机)"] --> Chat["原生 Agent 会话 / 持久 Bot 对话"]
-    Chat -->|"项目对话或终端操作"| Proj["项目 / Git Worktree (纯粹代码空间 + 原生代码仓规则)"]
-    Chat -->|"创建"| Child["同机项目子会话"]
-    Chat -.->|"按用户要求联系"| Peer["其他 Bot 会话"]
-    Child --> Proj
-    Child -->|"持久化 Outbox 结果通知"| Chat
-    User -. "可选独立扩展 (外部开启普通对话 & 只读镜像进度)" .-> Kanban["任务看板 (清单 / 三栏看板 / 层级树)"]
+  U["用户"] --> P["项目"]
+  P --> C["项目对话"]
+  P --> T["持久终端"]
+  U --> B["Bot 主会话"]
+  U --> K["任务中心"]
+  K -.->|"明确启动或定时触发"| B
+  B -->|"同机委派"| W["项目子会话"]
+  W -->|"回报结果"| B
+  B -.->|"用户明确要求"| R["另一 Bot"]
 ```
 
-- **纯粹原生会话交互**：会话内唯一的特殊阻塞卡片是底层 Agent 原生触发的工具权限内联审批（`agent.approve`，仅限人工放行/拒绝）；Agent 的提问与方案确认全部通过原生对话完成。
+- **会话内交互**。在[提问卡片](./docs/design/features/agent-chat.md#对话中的提问卡片)回答问题，按原厂提示处理工具权限。受管会话发起的[任务变更申请](./docs/design/features/task.md#会话内申请与可见范围)单独确认并显示回执。
 - **专注视图与无头 PTY**：守护进程内置 `@xterm/headless` 快照与基于前台进程组（`fg_pgid`）的围栏写入，对话与终端秒级无损切换；内置 Git Worktree 生命周期与防误删保护。
-- **多主机互联与手机局域网访问**：多台电脑通过一次性邀请链接与 TLS 1.3 双向证书绑定，离线节点安静标灰点不刷屏告警（详见 [多机节点互联指南](./docs/guides/usage/multi-host-nodes.md) 与 [手机访问指南](./docs/guides/usage/lan-access.md)）。
+- **多机互联**。通过[节点互联](./docs/guides/usage/multi-host-nodes.md)接入已授权主机，从[手机](./docs/guides/usage/lan-access.md)继续工作。资源旁标明所属主机，离线时保留可读历史。
 
 ---
 
@@ -216,7 +222,8 @@ harbors/
 ### 本地开发与质量门禁
 
 ```bash
-pnpm check                 # 一键运行完整质量门禁（check:docs -> build:full -> check:tests -> check:arch -> check:compat -> check:frontend-async -> test -> test:zero-egress -> test:security）
+pnpm check                 # 运行本地统一门禁，浏览器产品旅程单独执行
+pnpm test:product          # 在已构建的工作台运行 Playwright 产品旅程
 pnpm build                 # 全量构建后端、CLI 与前端（自动注入 SHA-384 SRI）
 pnpm check:docs            # 检查文档链接、索引与记录状态
 pnpm check:arch            # dependency-cruiser 8 个包、五层单向 DAG 边界检查
@@ -228,7 +235,7 @@ pnpm test                  # 运行单元测试与 E2E 测试 (Vitest)
 pnpm test:main             # 主流程覆盖率与 60 秒耗时门禁
 ```
 
-提交代码前请阅读 [AGENTS.md](./AGENTS.md) 与 [标准开发流程](./docs/guides/contributing/development-workflow.md)。
+提交代码前请阅读 [AGENTS.md](./AGENTS.md) 与[标准开发流程](./docs/guides/contributing/development-workflow.md)。浏览器准备与测试范围见[测试策略](./docs/guides/contributing/testing-strategy.md#三层自动化测试)。
 
 ---
 

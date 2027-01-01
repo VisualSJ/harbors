@@ -4,6 +4,8 @@
 
 官方中继的网关、引导页与主机工作台见[系统概览](system-overview.md)和[设计背景 ADR-0024](../adr/ADR-0024-host-workbench.md)。发布步骤见[发版规范](../../RELEASING.md)。
 
+产品层面的入口、用户目标和对象关系见[功能地图](../design/information-architecture.md)。本目录说明实现这些行为的模块职责、依赖和协议边界。
+
 首次阅读从[系统概览](system-overview.md)了解进程和模块如何协作。设计变更时，先确定谁维护状态，再核对允许的依赖方向。
 
 | 问题 | 归属页 | 评审时核对 |
