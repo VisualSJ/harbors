@@ -61,7 +61,7 @@ import {
 } from './record.js'
 
 export type TaskCommandActor =
-  | { readonly kind: 'user'; readonly localOnly?: boolean }
+  | { readonly kind: 'user'; readonly localOnly?: boolean; readonly pairedWorkbench?: boolean }
   | { readonly kind: 'local_admin' }
   | { readonly kind: 'managed_session'; readonly sessionId: string }
 
@@ -628,10 +628,10 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     approval?: { session: string; finish: (task: TaskRecord) => void }): TaskRecord {
     const actor: TaskCommandActor = rawActor ?? { kind: 'user' }
     function commit(changes: { prev?: TaskRecord; next: TaskRecord }[], deleted: TaskRecord[] = []) {
-      if (actor.kind === 'user' && actor.localOnly) {
+      if (actor.kind === 'user' && (actor.localOnly || actor.pairedWorkbench)) {
         assertLocalTargets(localNodeId, rows, [
           ...changes.flatMap(({ prev, next }) => prev ? [prev, next] : [next]), ...deleted
-        ])
+        ], actor.localOnly ? undefined : isPeerOnlineFn)
       }
       commitLocal(changes, deleted, approval ? () => approval.finish(changes[0]!.next) : undefined)
     }

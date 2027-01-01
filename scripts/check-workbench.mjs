@@ -770,6 +770,93 @@ experiment: try {
     break experiment
   }
 
+  if (process.argv.includes('--peers')) {
+    // Exercise the packaged parent bridge, not just the local CLI or the LAN UI.
+    async function run(host, method, params = {}) {
+      const reply = await host.rpc.call(method, params)
+      if (!reply.ok) throw Error(method + ' ' + reply.error.code)
+      return reply.value
+    }
+    const { nodeId } = await run(b, 'node.status')
+    const { invite } = await a.call({ action: 'createInvite', hubId: 'official', kind: 'node' })
+    await Promise.all([
+      run(b, 'node.manage', { action: 'pair', link: invite.url, confirmNewHub: true }),
+      (async () => {
+        const pending = await until(async () => (await a.call()).pending.find(p => p.kind === 'node'))
+        await a.call({ action: 'decidePairing', requestId: pending.requestId, allow: true })
+      })()
+    ])
+    await until(async () => (await run(a, 'node.status')).peers.some(p => p.nodeId === nodeId && p.online && p.workbench))
+    const { botId } = await run(b, 'bot.create', { name: 'Peer Research', agentKind: 'task-fixture' })
+    const { sessionId } = await run(b, 'bot.createSession', { botId })
+    const child = page.frames()[1]
+    await page.bringToFront()
+    await child.evaluate(async ({ nodeId, botId, sessionId }) => {
+      const remote = async (method, params = {}, denied = false) => {
+        const reply = await window.checkCall('node.call', { nodeId, input: { op: 'workbench', method, params } }, denied)
+        if (denied) return
+        if (reply.error) throw Error(method + ' ' + reply.error.code)
+        return reply.result
+      }
+      if (!(await remote('bot.list')).some(b => b.botId === botId)) throw Error('Missing peer Bot')
+      await remote('workspace.list')
+      if (!(await remote('session.list', { includeArchived: true })).some(s => s.sessionId === sessionId))
+        throw Error('Missing peer session')
+      await remote('session.rename', { sessionId, title: 'Remote rename' })
+      const metadata = await remote('agent.plugins', { action: 'list' })
+      if (metadata.canManageLocal || metadata.agentsDir || !metadata.catalog.some(a => a.kind === 'task-fixture'))
+        throw Error('Expected read-only peer catalog')
+      const ref = '@' + nodeId + '/' + sessionId
+      const local = await window.checkCall('task.change', {
+        action: 'create', fields: { title: 'Local assignment', assigneeBotId: '@' + nodeId + '/' + botId }
+      })
+      await window.checkCall('task.change', {
+        action: 'link', id: local.id, version: local.version, sessionId: ref, sessionSnapshot: { hostId: nodeId }
+      })
+      await remote('agent.sendTurn', { sessionId, content: 'peer fixture' })
+      const snapshot = await remote('agent.subscribe', { sessionId, paged: true, limit: 1 })
+      const requestId = snapshot.pendingApprovals[0].event.requestId
+      await remote('agent.approve', { sessionId, requestId, decision: 'allow' }, true)
+      await remote('agent.quota')
+      await remote('agent.usage', { startDay: 20000, days: 1 })
+      await remote('task.change', { action: 'create', fields: { title: 'Peer task' } })
+      if (!(await remote('task.list', { compact: true })).some(t => t.title === 'Peer task')) throw Error('Missing peer task')
+      await remote('node.call', {}, true)
+      await remote('agent.plugins', { action: 'reload' }, true)
+      await remote('hub.manage', { action: 'setDirect', enabled: false }, true)
+    }, { nodeId, botId, sessionId })
+    assert.ok(prompts.at(-1).includes(nodeId) && prompts.at(-1).includes('Review fixture'))
+    assert.ok((await run(a, 'task.list')).some(t => t.sessionIds?.includes('@' + nodeId + '/' + sessionId)))
+    assert.ok((await run(b, 'session.list')).some(s => s.sessionId === sessionId && s.title === 'Remote rename'))
+    assert.ok(!(await run(a, 'task.list')).some(t => t.title === 'Peer task'))
+    await child.locator('.hb-mobile-nav-trigger:visible').first().click()
+    await child.locator('.hb-rail-btn[aria-label="Bots"]:visible').click()
+    await child.getByText('Peer Research', { exact: true }).first().waitFor()
+    await child.getByRole('button', { name: 'Agents', exact: true }).press('Enter')
+    const peerToggle = child.locator('.hb-agent-host').filter({ hasText: /远程|Remote/ }).locator('[aria-expanded]')
+    if (await peerToggle.getAttribute('aria-expanded') === 'false') await peerToggle.click()
+    const panelId = await peerToggle.getAttribute('aria-controls')
+    await child.locator('[id="' + panelId + '"]').getByText('Fixture', { exact: true }).first().waitFor()
+    await child.locator('.hb-rail-btn[aria-label="Bots"]:visible').click()
+    const row = child.locator('.hb-resource:has(.hb-bot-row)').filter({ hasText: 'Peer Research' }).first()
+    const expandPeer = row.locator('.hb-resource__head [aria-expanded]').first()
+    if (await expandPeer.getAttribute('aria-expanded') === 'false') await expandPeer.click()
+    await row.locator('.hb-session-picker__list .hb-sidebar__item').filter({ hasText: 'Remote rename' }).first().click()
+    const peerRoute = () => decodeURIComponent(new URL(page.url()).hash).includes('/session/@' + nodeId + '/' + sessionId)
+    await until(peerRoute)
+    await page.reload()
+    await ready()
+    const resumed = page.frames()[1]
+    await resumed.locator('.hb-mobile-nav-trigger:visible').first().click()
+    await resumed.getByRole('button', { name: /任务中心|Tasks/ }).first().click()
+    // The task plugin keeps its own route when opening the linked session.
+    await resumed.locator('.task-tree__session').filter({ hasText: 'Remote rename' }).first().click()
+    await resumed.getByText('peer fixture', { exact: true }).first().waitFor()
+    assert.deepEqual(unexpected, [])
+    console.log('Authenticated mobile bridge to paired peer verified')
+    break experiment
+  }
+
   const unchanged = await rpc.call('task.list', {})
   assert.ok(unchanged.ok)
   assert.deepEqual(unchanged.value.find(row => row.id === remote.value.id), remote.value)

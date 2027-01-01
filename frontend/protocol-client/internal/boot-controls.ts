@@ -5,9 +5,10 @@ export async function review(
   method: string,
   p: { sessionId: string; requestId: string; decision: string },
   snapshot: (id: string) => Promise<unknown>,
-  active: () => boolean
+  active: () => boolean,
+  peerId?: string
 ) {
-  const prefix = location.host + '\n' + method + '\n'
+  const prefix = location.host + '\n' + (peerId ? 'Peer: ' + peerId + '\n' : '') + method + '\n'
   if (method !== 'agent.approve') {
     const fields = JSON.stringify(p)
     const names = [

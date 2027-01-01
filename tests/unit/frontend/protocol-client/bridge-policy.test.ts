@@ -113,3 +113,41 @@ it('limits task approval bridge access to inspection and an explicit workbench d
   expect(bridgePolicy('task.approval', { action: 'request' })).toBe('deny')
   expect(bridgePolicy('task.approval', null)).toBe('deny')
 })
+
+it('permits a single peer workbench hop and applies the inner policy without trusting routing fields', () => {
+  const nodeId = 'b'.repeat(64)
+  const peer = (method: string, params = {}) => ({ nodeId, input: { op: 'workbench', method, params } })
+  const policy = (value: unknown) => bridgePolicy('node.call', value, 'a'.repeat(64))
+  for (const method of ['bot.list', 'workspace.list', 'session.list', 'session.stop', 'task.list',
+    'agent.catalog', 'agent.quota', 'agent.usage', 'agent.subscribe', 'agent.sendTurn', 'pty.write'])
+    expect(policy(peer(method))).toBe('allow')
+  for (const method of ['agent.approve', 'bot.update', 'agent.setConfig'])
+    expect(policy(peer(method))).toBe('confirm')
+  expect(policy(peer('agent.plugins', { action: 'list' }))).toBe('allow')
+  const request = peer('bot.list')
+  for (const value of [
+    null, { ...request, nodeId: 'peer' }, { ...request, nodeId: 'a'.repeat(64) },
+    { ...request, channel: 'other' }, { ...request, input: { ...request.input, channel: 'other' } },
+    { ...request, input: { ...request.input, op: 'delegate' } },
+    peer('node.call', request), peer('node.manage'), peer('hub.manage', { action: 'setDirect', enabled: false }),
+    peer('settings.save'), peer('agent.plugins', { action: 'install' }), peer('unknown'),
+    peer('agent.subscribe', { sessionId: '@' + nodeId + '/wrong' }),
+    peer('pty.write', { method: 'other' }), peer('bot.update', { nested: { targetHost: nodeId } })
+  ]) expect(policy(value)).toBe('deny')
+})
+
+it('recognizes only typed session and assignee references on the connected task ledger', () => {
+  const hostId = 'd'.repeat(64)
+  const sessionId = '@' + hostId + '/s'
+  const link = { action: 'link', id: 't', sessionId, sessionSnapshot: { hostId } }
+  expect(bridgePolicy('task.change', link)).toBe('allow')
+  expect(bridgePolicy('task.change', { action: 'create', fields: {
+    title: 'Task', assigneeBotId: '@' + hostId + '/bot', sessionIds: [sessionId], sessionRefs: { [sessionId]: { hostId } }
+  } })).toBe('allow')
+  for (const value of [
+    { ...link, sessionSnapshot: { hostId: 'other' } },
+    { ...link, sessionId: '@' + hostId + '/' + sessionId }, { ...link, method: 'other' },
+    { ...link, fields: { sessionRefs: { extra: { hostId } } } }
+  ]) expect(bridgePolicy('task.change', value)).toBe('deny')
+  expect(bridgePolicy('node.call', { nodeId: hostId, input: { op: 'workbench', method: 'task.change', params: link } })).toBe('deny')
+})

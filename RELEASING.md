@@ -130,7 +130,7 @@ node scripts/verify-release-integrity.mjs \
 1. `pnpm release:gateway` 仅构建 contracts 和 Hub，通过干净解包启动验证，输出 `dist-release/harbor-gateway-v<version>.tar.gz`。使用原网关 CLI 的 `--public --host-domain relay.itharbors.com --no-web`。保留公共 /healthz、守护端 /ws 和各专属来源 /ws。不要把整个前端目录放到网关。
 2. `pnpm release:bootstrap` 生成 `dist-release/harbor-bootstrap.tar.gz`。只将 index.html 和 boot.js 作为原子版本提供给主机专属 HTTPS 来源，设置正确 MIME、禁止缓存过期入口、禁止被其他站点嵌入。保留 HTML 中的 SRI、CSP 和 no-referrer。公共介绍页不承载配对片段或密钥。独立静态归档需要通过可信渠道核验来源，SRI 无法保护已被篡改的 HTML。
 3. `pnpm build:full && pnpm pack:full` 生成完整主机归档。按原有签名流程发布。工作台内联业务模块及样式，随主机更新。自建使用原 `pnpm release:hub`。切换前先部署支持分发的主机，在隔离环境验收网关和引导，再切换专属静态入口。旧版用户需保留可用的原部署或 LAN 入口。
-4. 设置 PLAYWRIGHT_CORE 指向本机 playwright-core，运行 `node scripts/check-workbench.mjs` 和 `node scripts/check-workbench.mjs --direct`。后者要求可用的本机 ICE 路径。测试仅在临时解包副本替换 WebSocket 拨号地址，使用本机 Chrome、测试身份与离线 Agent。禁止指向生产。
+4. 设置 PLAYWRIGHT_CORE 指向本机 playwright-core，运行 `node scripts/check-workbench.mjs`、`node scripts/check-workbench.mjs --peers` 和 `node scripts/check-workbench.mjs --direct`。第二项验证已配对双机经可信页的窄屏操作，第三项要求可用的本机 ICE 路径。测试仅在临时解包副本替换 WebSocket 拨号地址，使用本机 Chrome、测试身份与离线 Agent。禁止指向生产。
 5. 回滚主机时重新认证并校验旧清单。网关和引导分别回滚到已验证归档，必要时由发布人员显式恢复原 Hub 静态入口。不得在浏览器校验失败后自动加载旧代码。
 
 混版回归可在独立临时目录解出 `git archive e5630e0f`，在该目录执行 `pnpm install --frozen-lockfile --offline && pnpm build:full && pnpm pack:full`，将生成的完整归档绝对路径作为 `LEGACY_FULL` 传给当前仓库的 `node scripts/check-workbench.mjs`。只使用可信本地构建。新引导应提示升级旧主机。测试随后显式加载旧入口，检查旧前端连接旧主机和新主机。脚本使用临时 Chrome 用户目录及本机 CDP，须使用支持 noDefaults 的 playwright-core，非默认安装路径可设置 CHROME_PATH。不要指定个人配置目录。独立网关可在另一份干净源码解包目录安装依赖后直接执行 `pnpm release:gateway`，核对没有生成 frontend/dist。

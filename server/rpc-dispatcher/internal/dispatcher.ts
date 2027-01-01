@@ -1,3 +1,4 @@
+import { adapterMetadata } from './workbench-reads.js'
 import { readRunConfig } from '@harbor/contracts'
 import { realpathSync } from 'node:fs'
 import { resolve as resolvePath } from 'node:path'
@@ -570,7 +571,11 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           })
         }
         return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {
-          const updated = tasks.command(parsed.data, { kind: 'user', localOnly: conn.hostWorkbench === true })
+          const updated = tasks.command(parsed.data, {
+            kind: 'user',
+            pairedWorkbench: conn.hostWorkbench === true,
+            localOnly: conn.id.startsWith('peer-')
+          })
           ctx.deps.onTasksChanged?.()
           return projectTask(updated, false)
         })
@@ -1115,6 +1120,21 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           return rpcErr(id, createHarborError('UNAUTHORIZED', '设备授权已失效或已被吊销'))
         }
         const onNodeRequest = deps.onNodeRequest
+        // The peer sees a normal paired channel. Never ask its plugin manager
+        // for paths or deployment rights on behalf of the isolated workbench.
+        const input = params.input as Record<string, unknown> | undefined
+        if (conn.hostWorkbench && method === RPC_METHOD.NODE_CALL &&
+            input?.op === 'workbench' && input.method === RPC_METHOD.AGENT_PLUGINS) {
+          const metadata = adapterMetadata(id, input.params)
+          if (metadata.error) return metadata
+          return rpcTry(id, 'UNAVAILABLE', '节点请求失败', async () => {
+            const reply = await onNodeRequest(method, {
+              nodeId: params.nodeId, input: { op: 'workbench', method: RPC_METHOD.AGENT_CATALOG, params: {} }
+            }, conn) as RpcResponse
+            if (reply.error) return reply
+            return { id: reply.id, result: { ...metadata.result as object, catalog: reply.result } }
+          })
+        }
         return rpcTry(id, 'UNAVAILABLE', '节点请求失败', () => onNodeRequest(method, params, conn))
       }
 

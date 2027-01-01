@@ -178,6 +178,7 @@ jobs:
         run: |
           export CHROME_PATH="$(command -v google-chrome)"
           node scripts/check-workbench.mjs
+          node scripts/check-workbench.mjs --peers
           pnpm test:product
 
   required:

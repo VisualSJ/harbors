@@ -98,12 +98,18 @@ async function launch(mode = '') {
   }
   const grant = { approvedAtMs: 1 }
   const close = vi.fn()
+  const approvals = vi.fn(async () => ({
+    sessionId: 's', pendingApprovals: [
+      { sessionId: 's', event: { type: 'approval.requested', requestId: 'r', action: 'read', title: 'review' } }
+    ]
+  }))
   const attach = vi.fn()
   session.mockImplementation((_s, end) => {
     close.mockImplementation(end)
     return {
       close,
       attach,
+      approvals,
       hello: async () => mode === 'slow'
         ? new Promise((_, reject) => setTimeout(() => reject(Error('offline')), 12000))
         : ({
@@ -130,7 +136,7 @@ async function launch(mode = '') {
   const send = (bytes: Uint8Array) => ports[0]!.onmessage({ data: { seq: ++seq, bytes } })
   const rpc = (method: string, id = 'id') =>
     send(frame(K.CTRL_RPC_REQ, { id, method, params: { capabilities: ['a'] } }))
-  return { grant, ports, events, retry, post, anchor, dialog, iframe, reload, status, socket, attach, close, send, rpc }
+  return { approvals, grant, ports, events, retry, post, anchor, dialog, iframe, reload, status, socket, attach, close, send, rpc }
 }
 it('tears down on navigation and expires the live shell', async () => {
   const x = await launch('finite')
@@ -678,4 +684,21 @@ it('removes the frozen workbench on ambiguous admission without delivering anoth
   expect(document.body.dataset.retained).toBeUndefined()
   expect(x.ports[1]!.postMessage).toHaveBeenCalledTimes(1)
   expect(x.status.textContent).toContain('Host or authorization unavailable')
+})
+
+it('checks both approval snapshots on the same peer and forwards only the reviewed frame', async () => {
+  const x = await launch()
+  x.iframe.onload()
+  await x.rpc('hello')
+  const nodeId = 'a'.repeat(64)
+  const request = frame(K.CTRL_RPC_REQ, {
+    id: 'approve', method: 'node.call', params: {
+      nodeId, input: { op: 'workbench', method: 'agent.approve', params: { sessionId: 's', requestId: 'r', decision: 'allow' } }
+    }
+  })
+  vi.mocked(confirm).mockReturnValueOnce(true)
+  await x.send(request)
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(nodeId))
+  expect(x.approvals.mock.calls).toEqual([['s', nodeId], ['s', nodeId]])
+  expect(x.socket.send).toHaveBeenCalledExactlyOnceWith(request)
 })
