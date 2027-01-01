@@ -25,6 +25,9 @@ export interface NodeCatalog {
 }
 
 export interface NodeCatalogEntry {
+  readonly settled?: Partial<Record<keyof NodeCatalog, 'ready' | 'failed'>>
+  readonly failures?: Partial<Record<keyof NodeCatalog, string>>
+  readonly retry?: () => void
   readonly catalog?: NodeCatalog
   readonly error?: string
 }
@@ -168,36 +171,35 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
 export type NodesController = ReturnType<typeof useNodes>
 export const NodesContext = createContext<NodesController | null>(null)
 
-async function readCatalog(peer: NodePeer): Promise<NodeCatalog> {
-  const id = peer.nodeId
-  const [botResult, workspaces, sessions] = await Promise.all([
-    client.callHost<BotRecord[]>(id, 'bot.list').catch(() => undefined),
-    client.callHost<WorkspaceInfo[]>(id, 'workspace.list'),
-    client.callHost<SessionRecord[]>(id, 'session.list', { includeArchived: true })
-  ])
-  // A disabled or unavailable Bot service must not hide projects and terminals.
-  const bots = botResult?.ok && Array.isArray(botResult.value) &&
-    botResult.value.every(b => b && resourceHost(b.botId) === id && typeof b.name === 'string')
-    ? botResult.value : []
-  if (!workspaces.ok) throw Error(workspaces.error.message)
-  if (!sessions.ok) throw Error(sessions.error.message)
-  if (
-    !Array.isArray(workspaces.value) ||
-    !Array.isArray(sessions.value) ||
-    workspaces.value.some(
-      (w) => resourceHost(w.workspaceId) !== id || typeof w.name !== 'string'
-    ) ||
-    sessions.value.some(
-      (s) => resourceHost(s.sessionId) !== id || resourceHost(s.workspaceId) !== id
-    )
-  ) {
-    throw Error('设备返回的数据无效')
-  }
-  return {
-    bots,
-    workspaces: workspaces.value.filter((w) => w.workspaceId !== hostKey(id, '__harbor_bots__')),
-    sessions: sessions.value
-  }
+const methods = {
+  bots: 'bot.list',
+  workspaces: 'workspace.list',
+  sessions: 'session.list'
+} as const
+type Part = keyof NodeCatalog
+const parts = Object.keys(methods) as Part[]
+
+function validRow(host: string, key: Part, row: unknown): boolean {
+  if (!row || typeof row !== 'object') return false
+  const value = row as Record<string, unknown>
+  const scoped = (id: unknown) => typeof id === 'string' && resourceHost(id) === host && id.length > host.length + 2
+  if (key === 'sessions') return scoped(value.sessionId) && scoped(value.workspaceId)
+  return typeof value.name === 'string' && scoped(key === 'bots' ? value.botId : value.workspaceId)
+}
+
+async function readPart(host: string, key: Part) {
+  const response = await client.callHost<unknown>(host, methods[key],
+    key === 'sessions' ? { includeArchived: true } : undefined)
+  if (!response.ok) return { failure: response.error.code }
+  if (!Array.isArray(response.value)) return { failure: 'INVALID_RESPONSE' }
+  const rows = response.value.filter(row => validRow(host, key, row))
+  const rejected = response.value.length - rows.length
+  const failure = rejected ? `INVALID_ROWS (${rejected}/${response.value.length})` : undefined
+  if (failure && !rows.length) return { failure }
+  const data = key === 'workspaces'
+    ? rows.filter(w => w.workspaceId !== hostKey(host, '__harbor_bots__'))
+    : rows
+  return { failure, data }
 }
 
 function upsertById<T>(list: readonly T[], item: T, getId: (value: T) => string): T[] {
@@ -236,9 +238,11 @@ export function useNodeCatalog(
   reconnectEpoch = 0,
   bridge?: NodeCatalogBridge
 ) {
+  const [retry, setRetry] = useState<{ host: string }>()
   const [items, setItems] = useState<Record<string, NodeCatalogEntry>>({})
   const bridgeRef = useRef(bridge)
   bridgeRef.current = bridge
+  const lastRefresh = useRef({ status, connection, reconnectEpoch, retry })
   const requests = useRef(
     new Map<
       string,
@@ -353,14 +357,19 @@ export function useNodeCatalog(
     const ids = new Set(allowed.map((p) => p.nodeId))
     for (const id of current.keys()) if (!ids.has(id)) current.delete(id)
     setItems((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => retained.has(id))))
+    const prevRefresh = lastRefresh.current
+    lastRefresh.current = { status, connection, reconnectEpoch, retry }
+    const single = prevRefresh.retry !== retry && prevRefresh.status === status &&
+      prevRefresh.connection === connection && prevRefresh.reconnectEpoch === reconnectEpoch
     for (const p of allowed) {
       const id = p.nodeId
+      if (single && retry?.host !== id) continue
       const prev = current.get(id)
       if (prev) {
         prev.dirty = true
         continue
       }
-      const r: { dirty: boolean; overlay: NodeCatalogOverlay } = {
+      const r = {
         dirty: false,
         overlay: { bots: new Map(), workspaces: new Map(), sessions: new Map() }
       }
@@ -368,25 +377,51 @@ export function useNodeCatalog(
       async function update() {
         do {
           r.dirty = false
-          r.overlay = { bots: new Map(), workspaces: new Map(), sessions: new Map() }
-          let entry: NodeCatalogEntry
-          try {
-            const fetched = await readCatalog(p)
-            entry = { catalog: mergeCatalogWithOverlay(fetched, r.overlay) }
-          } catch (e) {
-            entry = { error: errorMessage(e) }
-          }
-          if (current.get(id) !== r) return
-          setItems((old) => ({
-            ...old,
-            [id]: entry.error ? { ...old[id], error: entry.error } : entry
+          const overlay = { bots: new Map(), workspaces: new Map(), sessions: new Map() }
+          r.overlay = overlay
+          // Publish each resource immediately. Only refresh coalescing waits for all three.
+          await Promise.all(parts.map(async key => {
+            const result = await readPart(id, key).catch(() => ({ failure: 'UNAVAILABLE', data: undefined }))
+            if (current.get(id) !== r) return
+            setItems(old => {
+              const entry = old[id]
+              const settled = { ...entry?.settled, [key]: result.failure ? 'failed' : 'ready' } as const
+              const failures = { ...entry?.failures, [key]: result.failure }
+              const error = parts.filter(k => failures[k]).map(k => methods[k] + ' ' + failures[k]).join(', ')
+              const base = entry?.catalog ?? { bots: [], workspaces: [], sessions: [] }
+              const data = result.failure === 'UNAUTHORIZED' ? [] : result.data
+              const catalog = data
+                ? mergeCatalogWithOverlay({ ...base, [key]: data }, result.failure === 'UNAUTHORIZED'
+                  ? { bots: new Map(), workspaces: new Map(), sessions: new Map() } : overlay)
+                : entry?.catalog
+              return { ...old, [id]: { catalog, settled, failures, error: error || undefined,
+                retry: () => setRetry({ host: id }) } }
+            })
           }))
+          if (current.get(id) !== r) return
         } while (r.dirty)
         current.delete(id)
       }
       void update()
     }
-  }, [status, connection, reconnectEpoch])
+  }, [status, connection, reconnectEpoch, retry])
+
+  // One short retry per peer and status snapshot. Further attempts follow node status refreshes.
+  const retried = useRef(new Set<string>())
+  useEffect(() => { retried.current.clear() }, [status, connection, reconnectEpoch])
+  useEffect(() => {
+    const timers: ReturnType<typeof setTimeout>[] = []
+    for (const peer of status?.peers ?? []) {
+      const entry = items[peer.nodeId]
+      if (!connected(peer) || retried.current.has(peer.nodeId) || !entry?.retry ||
+          !Object.values(entry.failures ?? {}).some(code => code === 'TIMEOUT' || code === 'UNAVAILABLE')) continue
+      timers.push(setTimeout(() => {
+        retried.current.add(peer.nodeId)
+        entry.retry?.()
+      }, 3000))
+    }
+    return () => timers.forEach(timer => clearTimeout(timer))
+  }, [items, status, connection, reconnectEpoch])
 
   const catalog = useMemo(() => {
     const hosts: ConnectionPeerHost[] = []
@@ -398,7 +433,7 @@ export function useNodeCatalog(
       const data = items[p.nodeId]?.catalog
       if (connected(p)) hosts.push({ id: p.nodeId, name: peerName(p) })
       if (data) {
-        if (!items[p.nodeId]?.error) bots.push(...data.bots)
+        bots.push(...data.bots)
         workspaces.push(...data.workspaces)
         sessions.push(...data.sessions)
       }

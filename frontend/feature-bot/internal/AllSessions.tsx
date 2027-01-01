@@ -25,6 +25,7 @@ export function AllSessionsPage({ active, sessions = [], hosts = [], localName, 
     setError({
       permission: zh ? '没有权限访问该会话' : 'Permission denied for this session',
       offline: zh ? '会话所在主机离线' : 'Session host is offline',
+      catalog_failed: zh ? '远端会话同步失败，请在设备连接中重试' : 'Session sync failed. Retry in Device connections.',
       host_not_ready: zh ? '主机尚未就绪，请稍后重试' : 'Host not ready. Try again later.',
       not_found: zh ? '会话不存在' : 'Session not found'
     }[outcome.reason])

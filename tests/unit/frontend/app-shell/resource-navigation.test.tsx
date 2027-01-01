@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { connectionService, useConnectionRuntime } from '../../../../frontend/state-connection/index.js'
 import type { ExplorerProps } from '../../../../frontend/plugin-api/index.js'
 import { taskPlugin } from '../../../../frontend/feature-task/index.js'
 import { act, useContext } from 'react'
@@ -28,9 +29,18 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
+function mockConnectedMac(id: string) {
+  vi.spyOn(connectionService, 'nodeStatus').mockResolvedValue(ok({
+    enabled: true, nodeId: 'local', name: 'Mini', pairingVersion: 3, discovery: false,
+    port: 4310, hosts: [], nearby: [],
+    peers: [{ nodeId: id, name: 'Mac', online: true, paused: false, supportsControl: true, workbench: true }]
+  }))
+}
+
 it('keeps the unified task-and-session sidebar with native panels, preserves drafts across switches and back navigation, and retires page history on disable', async () => {
   const remote = hostKey('a'.repeat(64), LOCAL_SESSION.sessionId)
   const { emitSnapshot } = setupShellFixture()
+  mockConnectedMac('a'.repeat(64))
   const sessions: SessionRecord[] = [LOCAL_SESSION, {
     ...LOCAL_SESSION, sessionId: remote, runtimeKind: 'pty', sessionKind: 'terminal'
   }]
@@ -570,6 +580,56 @@ it('keeps disclosure independent of resource selection and restores the prior la
     await click('.hb-session-area__empty .hb-dock-bar__leading [aria-pressed=true]')
     expect(el.querySelector('.hb-sidebar')?.getAttribute('aria-hidden')).toBe('false')
     expect(el.querySelector('.hb-workspace-sidebar')?.getAttribute('data-state')).toBe('open')
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('keeps Mac online in the task UI when its session query fails and restores the link on retry', async () => {
+  const { emitSnapshot } = setupShellFixture()
+  const id = 'a'.repeat(64)
+  const sid = hostKey(id, 'session')
+  const ws = { ...LOCAL_WS, workspaceId: hostKey(id, 'workspace'), name: 'Peer Demo' }
+  const bot = { ...LOCAL_BOT, botId: hostKey(id, 'bot'), name: 'Mac Bot' }
+  const session = { ...LOCAL_SESSION, sessionId: sid, workspaceId: ws.workspaceId }
+  mockConnectedMac(id)
+  let failed = true
+  vi.spyOn(sharedProtocolClient, 'callHost').mockImplementation(async (host, method) => {
+    if (method === 'task.list') return ok([{
+      id: 'linked', title: 'Check Mac', planned: '2020-01-01', status: 'todo', description: '', priority: 2,
+      tags: [], depends: [], acceptance: '', version: 1, history: [], created: 1, sessionIds: [sid],
+      sessionRefs: { [sid]: { hostId: id, hostName: 'Mac', title: 'Session', scopeName: 'Peer Demo', kind: 'project' } }
+    }])
+    if (host !== id) return ok([])
+    if (method === 'session.list' && failed) throw Error('timeout')
+    return ok(method === 'workspace.list' ? [ws] : method === 'bot.list' ? [bot] : [session])
+  })
+  let runtime!: ReturnType<typeof useConnectionRuntime>
+  function Probe() {
+    runtime = useConnectionRuntime()
+    return null
+  }
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  const click = (selector: string) => act(async () => el.querySelector<HTMLElement>(selector)!.click())
+  try {
+    await import('../../../../frontend/feature-task/internal/TaskCenter.js')
+    await act(async () => root.render(<><AppShell plugins={[taskPlugin, botPlugin]} /><Probe /></>))
+    await act(async () => emitSnapshot({
+      state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 }
+    }))
+    await click('.task-entry')
+    expect(runtime.catalogItems[id]?.catalog?.bots).toEqual([bot])
+    expect(runtime.catalogItems[id]?.catalog?.workspaces).toEqual([ws])
+    expect(el.querySelector('.task-editor')?.textContent).toMatch(/会话未就绪|session not ready/i)
+    await click('.task-tree__session')
+    expect(el.textContent).toMatch(/会话目录同步失败|Failed to sync the session catalog/i)
+    failed = false
+    await act(async () => runtime.catalogItems[id]?.retry?.())
+    expect(runtime.catalogItems[id]?.error).toBeFalsy()
+    expect(useTerminalsStore.getState().sessions.some(s => s.sessionId === sid)).toBe(true)
+    expect(el.querySelector('.task-editor')?.textContent).not.toMatch(/会话未就绪|session not ready/i)
   } finally {
     act(() => root.unmount())
   }

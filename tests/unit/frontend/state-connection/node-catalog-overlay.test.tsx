@@ -226,3 +226,98 @@ it('keeps remote projects and sessions when the optional Bot catalog fails', asy
     act(() => root.unmount())
   }
 })
+
+it.each(['workspace.list', 'session.list'])('isolates %s failure and recovers on refresh', async failed => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  let fail = true
+  vi.spyOn(client, 'callHost').mockImplementation(async (_, method) => {
+    if (fail && method === failed) throw Error('timeout')
+    return ok(method === 'bot.list' ? [remoteBot] : method === 'workspace.list' ? [remoteWorkspace] : [remoteSession])
+  })
+  let latest!: ReturnType<typeof useNodeCatalog>
+  function Harness({ status }: {status: NodeStatus}) {
+    latest = useNodeCatalog(status, 'conn')
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  const refresh = () => act(async () => root.render(<Harness status={makePeerStatus()} />))
+  try {
+    await refresh()
+    expect(latest.hosts[0]?.id).toBe(PEER_ID)
+    expect(latest.bots).toEqual([remoteBot])
+    expect(latest.workspaces).toEqual(failed === 'workspace.list' ? [] : [remoteWorkspace])
+    expect(latest.sessions).toEqual(failed === 'session.list' ? [] : [remoteSession])
+    expect(latest.items[PEER_ID]?.error).toContain(failed)
+    fail = false
+    await refresh()
+    expect(latest.items[PEER_ID]?.error).toBeFalsy()
+    fail = true
+    await refresh()
+    expect(latest.sessions).toEqual([remoteSession])
+    expect(latest.workspaces).toEqual([remoteWorkspace])
+    expect(latest.bots).toEqual([remoteBot])
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('publishes healthy rows before slow sessions, isolates bad IDs and rejects late replies after revocation', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  let complete!: () => void
+  vi.spyOn(client, 'callHost').mockImplementation(async (_, method) => {
+    if (method === 'session.list') {
+      await new Promise<void>(resolve => { complete = resolve })
+      return ok([remoteSession])
+    }
+    if (method === 'bot.list') return ok([remoteBot])
+    return ok([remoteWorkspace, null, { ...remoteWorkspace, workspaceId: hostKey('b'.repeat(64), 'foreign') }])
+  })
+  let latest!: ReturnType<typeof useNodeCatalog>
+  function Harness({ status }: {status: NodeStatus}) {
+    latest = useNodeCatalog(status, 'conn')
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  try {
+    await act(async () => root.render(<Harness status={makePeerStatus()} />))
+    expect(latest.workspaces).toEqual([remoteWorkspace])
+    expect(latest.bots).toEqual([remoteBot])
+    expect(latest.items[PEER_ID]?.error).toContain('INVALID_ROWS (2/3)')
+    await act(async () => root.render(<Harness status={{ ...makePeerStatus(), peers: [] }} />))
+    await act(async () => complete())
+    expect(latest.items).toEqual({})
+    expect(latest.sessions).toEqual([])
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('automatically recovers a transient read once without a status event', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  const status = makePeerStatus()
+  let attempts = 0
+  vi.spyOn(client, 'callHost').mockImplementation(async (_, method) => {
+    if (method !== 'session.list') return ok([])
+    if (++attempts === 1) throw Error('timeout')
+    return ok([remoteSession, { ...remoteSession, workspaceId: '' }])
+  })
+  let latest!: ReturnType<typeof useNodeCatalog>
+  function Harness() {
+    latest = useNodeCatalog(status, 'conn')
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  try {
+    await act(async () => root.render(<Harness />))
+    expect(latest.sessions).toEqual([])
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(latest.sessions).toEqual([remoteSession])
+    expect(latest.items[PEER_ID]?.error).toContain('INVALID_ROWS')
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    expect(attempts).toBe(2)
+  } finally {
+    act(() => root.unmount())
+    vi.useRealTimers()
+  }
+})

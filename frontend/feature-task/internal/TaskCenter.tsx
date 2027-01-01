@@ -614,7 +614,7 @@ export function TaskCenter({
         .sort(recentlyUpdatedTaskFirst),
     [allArchived, allArchivedKeys]
   )
-  const mirrorOptions = { sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
+  const mirrorOptions = { hosts, sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
   const attention = descendantAttention(relations.byKey, mirrorOptions)
 
   // Build unified three-section open roots (In progress -> Scheduled -> To do)
@@ -693,6 +693,12 @@ export function TaskCenter({
     selected && (selected.host ? progressByHost.get(selected.host)?.get(selected.id) : progress.get(selected.id))
 
   function unavailableSessionMessage(reason: OpenSessionUnavailableReason) {
+    if (reason === 'catalog_failed') {
+      return l('会话目录同步失败，请重试', 'Failed to sync the session catalog. Please retry.')
+    }
+    if (reason === 'not_found') {
+      return l('未找到关联会话，请确认会话是否仍在原主机上', 'Linked session not found. Check whether it still exists on the original host.')
+    }
     if (reason === 'offline') {
       return l('会话所在主机离线，无法打开会话', 'The session host is offline and cannot be opened.')
     }
@@ -1439,6 +1445,7 @@ export function TaskCenter({
         error={selection?.sessionId ? navigationError || error : undefined}
         emptyText={loaded && !loadError ? emptyTitle : ''}
         selection={effectiveSelection}
+        hosts={hosts}
         sessionsById={sessionsById}
         botName={botName}
         resolveMirror={resolveSessionMirror}
@@ -1717,6 +1724,7 @@ export function TaskCenter({
           today={today}
           assignees={displayAssignees}
           sessions={displaySessions}
+          hosts={hosts}
           sessionsById={sessionsById}
           candidateBlockers={rowCandidateBlockers}
           resolvedDependencies={resolvedDependencies}
@@ -2229,6 +2237,7 @@ export function TaskCenter({
                   today={today}
                   assignees={displayAssignees}
                   sessions={displaySessions}
+                  hosts={hosts}
                   sessionsById={sessionsById}
                   candidateBlockers={createCandidateBlockers}
                   knownTags={knownTags}
@@ -2417,6 +2426,7 @@ export function TaskCenter({
                   })
                 }}
                 botName={botName}
+                hosts={hosts}
                 sessionsById={sessionsById}
                 resolveSessionMirror={resolveSessionMirror}
                 onOpenSession={(id, owner) => openTask(owner, id)}

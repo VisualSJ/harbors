@@ -110,6 +110,7 @@ describe('useSessionNavigation & usePageHistory', () => {
         activeBotId: null,
         localNodeId: 'local',
         isHostOffline: () => false,
+        sessionCatalogState: id => id === 'missing_remote' ? 'failed' : 'loading',
         openWorkbenchSession: host.openSessionOutcome,
         pageHistoryOpen: pageHistory.open,
         onMarkPushNavigation: () => {},
@@ -140,6 +141,11 @@ describe('useSessionNavigation & usePageHistory', () => {
       await act(async () => root.render(<Harness />))
       const settled = vi.fn()
 
+      for (const [sessionId, reason] of [['missing_remote', 'catalog_failed'], ['loading_remote', 'host_not_ready']] as const) {
+        await act(async () => {
+          expect(capturedOpenNav({ id: 'task_1', host: '', sessionId })).toEqual({ status: 'unavailable', reason })
+        })
+      }
       // Call the T0-captured navigation.open BEFORE sess_late exists and while waiting === true
       let initialOutcome!: OpenSessionOutcome
       await act(async () => {
