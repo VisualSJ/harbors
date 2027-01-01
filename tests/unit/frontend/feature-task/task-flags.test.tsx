@@ -108,6 +108,7 @@ it('migrates this boot’s flags and retains order across boots only for the sam
   const root = createRoot(document.createElement('div'))
   onTestFinished(() => {
     act(() => root.unmount())
+    sessionStorage.removeItem('harbor.taskFlagBinding')
     localStorage.removeItem('boot1.flagged')
     localStorage.removeItem('harbor.taskFlags.node1')
     vi.unstubAllGlobals()
@@ -118,4 +119,71 @@ it('migrates this boot’s flags and retains order across boots only for the sam
   expect(flags.order).toEqual([':2', ':1'])
   act(() => root.render(<View key="three" boot="boot3" node="node2" />))
   expect(flags.order).toEqual([])
+})
+
+it('keeps the boot binding through a reload, stages new flags and isolates unknown boots', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  let flags!: ReturnType<typeof useTaskFlags>
+  function View({ boot, node }: { boot: string; node: string }) {
+    flags = useTaskFlags(boot, [], node)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  const show = (boot: string, node = 'local', instance = boot) =>
+    act(() => root.render(<View key={instance} boot={boot} node={node} />))
+  onTestFinished(() => {
+    act(() => root.unmount())
+    for (const key of ['a.flagged', 'b.flagged', 'unknown.flagged', 'harbor.taskFlags.A', 'harbor.taskFlags.B'])
+      localStorage.removeItem(key)
+    sessionStorage.removeItem('harbor.taskFlagBinding')
+    vi.unstubAllGlobals()
+  })
+  localStorage.setItem('unknown.flagged', '[":9"]')
+  localStorage.setItem('harbor.taskFlags.A', '[":2",":1"]')
+  show('a')
+  act(() => flags.toggle(':3'))
+  show('a', 'A')
+  expect(flags.order).toEqual([':2', ':1', ':3'])
+  expect(localStorage.getItem('a.flagged')).toBeNull()
+  show('a', 'local', 'refresh')
+  expect(flags.order).toEqual([':2', ':1', ':3'])
+  act(() => flags.move(':3', ':2'))
+  show('b')
+  expect(flags.order).toEqual([])
+  show('b', 'B')
+  expect(flags.order).toEqual([])
+  show('c', 'A')
+  expect(flags.order).toEqual([':3', ':2', ':1'])
+  expect(localStorage.getItem('unknown.flagged')).toBe('[":9"]')
+})
+
+it('recovers flags staged before node discovery across a restart of the same local home only', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const meta = document.head.appendChild(document.createElement('meta'))
+  meta.name = 'harbor-local'
+  let flags!: ReturnType<typeof useTaskFlags>
+  function View({ boot, node }: { boot: string; node: string }) {
+    flags = useTaskFlags(boot, [], node)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  onTestFinished(() => {
+    act(() => root.unmount())
+    meta.remove()
+    localStorage.removeItem('harbor.taskFlagPending.harbor.local.homeA')
+    localStorage.removeItem('harbor.taskFlags.A')
+    sessionStorage.removeItem('harbor.taskFlagBinding')
+    vi.unstubAllGlobals()
+  })
+  meta.dataset.scope = 'homeA'
+  act(() => root.render(<View key="a" boot="a" node="local" />))
+  act(() => flags.toggle(':7'))
+  meta.dataset.scope = 'homeB'
+  act(() => root.render(<View key="b" boot="b" node="B" />))
+  expect(flags.order).toEqual([])
+  meta.dataset.scope = 'homeA'
+  act(() => root.render(<View key="c" boot="c" node="A" />))
+  expect(flags.order).toEqual([':7'])
+  expect(localStorage.getItem('harbor.taskFlags.A')).toBe('[":7"]')
+  expect(localStorage.getItem('harbor.taskFlagPending.harbor.local.homeA')).toBeNull()
 })

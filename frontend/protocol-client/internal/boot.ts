@@ -268,7 +268,7 @@ async function start() {
       if (loaded || !active()) return channel.close()
       loaded = true
       iframe.contentWindow!.postMessage(
-        { linkKey, files: assets.files, negotiated: socket.negotiated, initial: drafts?.initial() },
+        { nodeId: id, linkKey, files: assets.files, negotiated: socket.negotiated, initial: drafts?.initial() },
         '*',
         [port2, storage.port2]
       )

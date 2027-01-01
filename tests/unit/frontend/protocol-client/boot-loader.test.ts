@@ -24,10 +24,13 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
     source: parent,
     ports: [p, storage],
     data: {
+      nodeId: 'host',
       linkKey: 'first',
       initial: [
         ['harbor.layout.x', 'layout'],
         ['harbor.draft.x', 'draft'],
+        ['harbor.taskFlags.host', '[":1"]'],
+        ['harbor.taskFlags.other', '[":2"]'],
         ['secret', 's']
       ],
       files: [new Uint8Array(), new Uint8Array()]
@@ -37,7 +40,14 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
   expect(revoke).toHaveBeenCalledOnce()
   const local = child.localStorage
   expect(local.getItem('secret')).toBeNull()
-  expect(local.length).toBe(1)
+  expect(local.length).toBe(2)
+  expect(child.__harborSession?.nodeId).toBe('host')
+  expect(local.getItem('harbor.taskFlags.host')).toBe('[":1"]')
+  expect(local.getItem('harbor.taskFlags.other')).toBeNull()
+  local.setItem('harbor.taskFlags.other', '[]')
+  local.setItem('harbor.taskFlags.host', '[":3"]')
+  expect(storage.postMessage).toHaveBeenCalledExactlyOnceWith(['harbor.taskFlags.host', '[":3"]'])
+  storage.postMessage.mockClear()
   expect(local.getItem(local.key(0)!)).toBe('draft')
   expect(local.key(3)).toBeNull()
   local.setItem('other', 'not persisted')

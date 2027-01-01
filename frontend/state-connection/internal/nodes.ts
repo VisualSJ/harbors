@@ -82,7 +82,10 @@ function errorMessage(err: unknown): string {
 }
 
 export function useNodes(connection: string, reconnectEpoch = 0, targetHost = '') {
-  const [status, setStatus] = useState<NodeStatus>()
+  // Do not expose the previous host for one render while the connection effect resets.
+  const [snapshot, setSnapshot] = useState<{ connection: string; targetHost: string; value: NodeStatus }>()
+  const status = snapshot?.connection === connection && snapshot.targetHost === targetHost ? snapshot.value : undefined
+  const setStatus = (value?: NodeStatus) => setSnapshot(value && { connection, targetHost, value })
   const [error, setError] = useState('')
   const [refresh, reload] = useState(0)
   const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)

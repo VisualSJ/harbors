@@ -19,6 +19,7 @@ export function forgetDrafts() {
 export function tabDrafts(host: string, device: string, approved: number, boot: string, expires: number) {
   cancelQuarantine()
   const scope = JSON.stringify([host, device, approved])
+  const flags = 'harbor.taskFlags.' + host
   const layout = 'harbor.layout.' + boot
   const enabled =
     /^[0-9a-f]{64}$/.test(device) &&
@@ -30,6 +31,7 @@ export function tabDrafts(host: string, device: string, approved: number, boot: 
   let timer: ReturnType<typeof setTimeout> | undefined
   function valid(key: string) {
     return (
+      key === flags ||
       key === 'layout' ||
       key === 'layout.navigation' ||
       (typeof key === 'string' && key.startsWith('harbor.draft.') && key.length <= 512)
@@ -73,7 +75,7 @@ export function tabDrafts(host: string, device: string, approved: number, boot: 
     update(key: string, value: unknown) {
       if (!enabled || typeof key !== 'string') return
       if (key === layout || key === layout + '.navigation') key = 'layout' + key.slice(layout.length)
-      else if (!key.startsWith('harbor.draft.') || !valid(key)) return
+      else if (key !== flags && (!key.startsWith('harbor.draft.') || !valid(key))) return
       entries = entries.filter((e) => e.key !== key)
       if (typeof value === 'string' && value && value.length <= 16384)
         entries.push({ key, value, until: Math.min(expires, Date.now() + lifetime) })

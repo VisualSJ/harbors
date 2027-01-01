@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { workbenchGrantKey } from '../../state-connection/index.js'
 import type { HostedTask } from '../../state-tasks/index.js'
 import { taskKey } from './task-planning.js'
 
@@ -12,11 +13,37 @@ function readFlags(key?: string): string[] | undefined {
   }
 }
 
+// Reuse an authenticated binding only for the exact same boot in this tab.
+// A task ID alone cannot identify the owner of an older boot's flags.
+const bindingKey = 'harbor.taskFlagBinding'
+function previousNode(storageKey?: string): string | undefined {
+  if (!storageKey) return
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(bindingKey) ?? 'null')
+    if (saved?.boot === storageKey && typeof saved.node === 'string') return saved.node
+  } catch { /* Storage may be disabled. */ }
+}
+
 // Keep unavailable hosts' flags. Only a known terminal task retires its flag.
 export function useTaskFlags(storageKey: string | undefined, rows: readonly HostedTask[], nodeId?: string) {
   // Layout selection follows a daemon boot, flags follow the paired node.
   const legacy = storageKey && storageKey + '.flagged'
-  const key = nodeId && nodeId !== 'local' ? 'harbor.taskFlags.' + nodeId : legacy
+  const confirmed = nodeId && nodeId !== 'local' ? nodeId : undefined
+  const [binding, setBinding] = useState(() => ({ boot: storageKey, node: previousNode(storageKey) }))
+  const node = confirmed || (binding.boot === storageKey ? binding.node : previousNode(storageKey))
+  // The local workbench identifies the Harbor home before node.status arrives.
+  // Use only its public scope, never the grant value or the loopback URL.
+  const pending = useMemo(() => {
+    const scope = storageKey && workbenchGrantKey()
+    return scope ? 'harbor.taskFlagPending.' + scope : undefined
+  }, [storageKey])
+  const key = node ? 'harbor.taskFlags.' + node : pending || legacy
+  useLayoutEffect(() => {
+    if (!storageKey || !confirmed || (binding.boot === storageKey && binding.node === confirmed)) return
+    const next = { boot: storageKey, node: confirmed }
+    setBinding(next)
+    try { sessionStorage.setItem(bindingKey, JSON.stringify(next)) } catch { /* Keep the in-memory binding. */ }
+  }, [storageKey, confirmed, binding])
   const fallback = useRef<{ key?: string; order: string[] } | null>(null)
   const [state, setState] = useState(() => ({ key, order: readFlags(key) ?? [] }))
   const order = state.key === key ? state.order : readFlags(key) ?? []
@@ -55,19 +82,22 @@ export function useTaskFlags(storageKey: string | undefined, rows: readonly Host
         fallback.current = { key, order: next }
       }
     }
-    if (key && navigator.locks?.request) void navigator.locks.request(key, write).catch(write)
+    // Stage edits synchronously before node discovery can start the migration.
+    if (node && key && navigator.locks?.request) void navigator.locks.request(key, write).catch(write)
     else write()
   }
   useLayoutEffect(() => {
-    if (!legacy || !key || legacy === key) return
-    if (!readFlags(legacy)?.length) return
-    update(current => {
-      const prior = readFlags(legacy)
-      return prior?.length ? [...new Set([...current, ...prior])] : current
-    }, legacy)
-  }, [key, legacy])
+    if (!key) return
+    for (const source of [legacy, pending]) {
+      if (!source || source === key || !readFlags(source)?.length) continue
+      update(current => {
+        const prior = readFlags(source)
+        return prior?.length ? [...new Set([...current, ...prior])] : current
+      }, source)
+    }
+  }, [key, legacy, pending])
   useLayoutEffect(() => {
-    if (state.key !== key) setState({ key, order })
+    if (state.key !== key) setState(latest => latest.key === key ? latest : { key, order })
     if (!order.length) return
     const terminal = new Set(rows.filter(t => t.archived || t.status === 'done' || t.status === 'cancelled')
       .map(t => taskKey(t)))

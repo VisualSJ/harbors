@@ -2286,7 +2286,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                       {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
                         views={tools.objectViews}
                         onAttentionChange={setPageAttention}
-                        plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} localNodeId={localHostId} hosts={network.peerHosts} defaultHost={nodes.preferred} activeHost={activeQuotaHost} active={!settingsOpen && activePage === plugin}
+                        plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} localNodeId={window.__harborSession?.nodeId || localHostId} hosts={network.peerHosts} defaultHost={nodes.preferred} activeHost={activeQuotaHost} active={!settingsOpen && activePage === plugin}
                         assignees={taskAssignees}
                         workspaces={taskWorkspaces}
                         sessions={pageSessions}

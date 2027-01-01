@@ -9,18 +9,19 @@ function loader() {
         for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
           Object.defineProperty(window, name, { value: undefined })
         }
+        const nodeId = event.data.nodeId
+        const flags = 'harbor.taskFlags.' + nodeId
         for (const name of ['localStorage', 'sessionStorage']) {
-          const draft = name === 'localStorage'
+          const accepts = (key: string) => name === 'localStorage'
+            ? key.startsWith('harbor.draft.') || key === flags
+            : key.startsWith('harbor.layout.')
           const values = new Map<string, string>(
-            event.data.initial.filter(([k]: string[]) =>
-              draft ? k?.startsWith('harbor.draft.') : k?.startsWith('harbor.layout.')
-            )
+            event.data.initial.filter(([k]: string[]) => typeof k === 'string' && accepts(k))
           )
           function update(k: string, v: string | null) {
             if (v === null) values.delete(k)
             else values.set(k, v)
-            if (draft ? k.startsWith('harbor.draft.') : k.startsWith('harbor.layout.'))
-              storage.postMessage([k, v])
+            if (accepts(k)) storage.postMessage([k, v])
           }
           Object.defineProperty(window, name, {
             value: {
@@ -53,6 +54,7 @@ function loader() {
         document.addEventListener('click', follow, true)
         document.addEventListener('auxclick', follow, true)
         const session = {
+          nodeId,
           port,
           save: (blob: Blob, name: string) => storage.postMessage({ blob, name }),
           negotiated: event.data.negotiated,

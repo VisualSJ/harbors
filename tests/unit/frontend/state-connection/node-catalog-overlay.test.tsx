@@ -14,6 +14,7 @@ import {
 import {
   mergeCatalogWithOverlay,
   useNodeCatalog,
+  useNodes,
   type NodeCatalogBridge
 } from '../../../../frontend/state-connection/index.js'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
@@ -319,5 +320,27 @@ it('automatically recovers a transient read once without a status event', async 
   } finally {
     act(() => root.unmount())
     vi.useRealTimers()
+  }
+})
+
+it('never renders the previous node under a new connection key', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const seen: (string | undefined)[] = []
+  let nodes!: ReturnType<typeof useNodes>
+  function View({ connection }: { connection: string }) {
+    nodes = useNodes(connection)
+    seen.push(nodes.status?.nodeId)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  try {
+    act(() => root.render(<View connection="old" />))
+    act(() => nodes.changed(makePeerStatus()))
+    expect(nodes.status?.nodeId).toBe('local-node')
+    seen.length = 0
+    act(() => root.render(<View connection="new" />))
+    expect(seen).not.toContain('local-node')
+  } finally {
+    act(() => root.unmount())
   }
 })
