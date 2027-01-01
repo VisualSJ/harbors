@@ -14,20 +14,23 @@ interface Props {
   readonly origin?: string
   readonly session: SessionRecord
   readonly workspace: string
+  readonly historyOffline?: boolean
   readonly canMutate?: boolean
   readonly extraSections?: readonly ShellSessionDetailSection[]
   readonly onClose: () => void
 }
 
 // Inspection never attaches a PTY or asks the supervisor to wake an agent.
-function SessionHistory({ session }: { session: SessionRecord }) {
+function SessionHistory({ session, historyOffline }: Pick<Props, 'session' | 'historyOffline'>) {
   const { t } = useI18n()
   const id = session.sessionId
   const feed = useRef<HTMLDivElement>(null)
   const positioned = useRef(false)
   const history = useAgentsStore(s => s.historyBySession[id])
   const turns = useAgentsStore(s => s.bySession[id]?.turns) ?? []
-  useEffect(() => useAgentsStore.getState().retainHistory(id, 'readonly'), [id])
+  useEffect(() => {
+    if (!historyOffline) return useAgentsStore.getState().retainHistory(id, 'readonly')
+  }, [id, historyOffline])
   useLayoutEffect(() => {
     if (!feed.current || positioned.current || !history || history.loading || history.error) return
     feed.current.scrollTop = feed.current.scrollHeight
@@ -37,11 +40,13 @@ function SessionHistory({ session }: { session: SessionRecord }) {
     <section className="hb-session-history">
       <h3>{t('session.history')}</h3>
       <div className="hb-session-history__feed" ref={feed}>
-        <HistoryPager page={history} viewport={feed}
+        {historyOffline ? (
+          <p>{t(turns.length ? 'nodes.hostOfflineReadonly' : 'history.noCachedMessages')}</p>
+        ) : <HistoryPager page={history} viewport={feed}
           onEarlier={() => useAgentsStore.getState().loadOlder(id)}
-          onRetry={() => void useAgentsStore.getState().retryHistory(id)} />
+          onRetry={() => void useAgentsStore.getState().retryHistory(id)} />}
         {history && <PastApprovals entries={history.approvals} />}
-        {!turns.length && history && !history.loading && !history.error && !history.incomplete &&
+        {!historyOffline && !turns.length && history && !history.loading && !history.error && !history.incomplete &&
           <p>{t(session.runtimeKind === 'pty' ? 'session.terminalHistory' : 'session.noHistory')}</p>}
         {turns.map(turn => (
           <article data-history-row key={turn.turnId}>
@@ -62,7 +67,7 @@ function SessionHistory({ session }: { session: SessionRecord }) {
   )
 }
 
-export function SessionDetails({ session, workspace, onClose, origin, parentSessionId, onOpen, canMutate = true, extraSections }: Props) {
+export function SessionDetails({ session, workspace, onClose, origin, parentSessionId, onOpen, historyOffline, canMutate = true, extraSections }: Props) {
   const { t, locale } = useI18n()
   const [draft, setDraft] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<'stop' | 'delete' | null>(null)
@@ -203,7 +208,7 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
               busy={busy} setBusy={setBusy} onClose={onClose} />
           )}
           <Banner>{t(hint)}</Banner>
-          {archived && <SessionHistory key={sessionId} session={session} />}
+          {archived && <SessionHistory key={sessionId} session={session} historyOffline={historyOffline} />}
         </>
       )}
     </Modal>

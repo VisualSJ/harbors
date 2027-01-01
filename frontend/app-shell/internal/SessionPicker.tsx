@@ -194,6 +194,10 @@ export function pickerGroups<T extends PickerRow>(
         if (pb === undefined) return -1
         return pa - pb
       }
+      if (isBotScope && rows === groups['tools.sessions'] && activeParentIds) {
+        const priority = Number(activeParentIds.has(b.sessionId)) - Number(activeParentIds.has(a.sessionId))
+        if (priority) return priority
+      }
       return (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)
     })
   return (Object.keys(groups) as (keyof typeof groups)[]).map((key) => ({

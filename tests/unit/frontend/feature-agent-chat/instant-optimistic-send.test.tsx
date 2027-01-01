@@ -13,6 +13,7 @@ import {
   type SessionRecord
 } from '@harbor/contracts'
 import { SessionDetails, hasAgentSwitch } from '../../../../frontend/app-shell/internal/SessionDetails.js'
+import { t } from '../../../../frontend/design-system/index.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/internal/AgentChatPane.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { createEmptyAgentSession, useAgentsStore } from '../../../../frontend/state-agents/index.js'
@@ -22,6 +23,39 @@ import { setupComposer, makeRecord, imageMeta } from './optimistic-send-fixture.
 describe('Instant 0ms optimistic send, flicker-free reconciliation, failure recovery & queue UX', () => {
   const composer = setupComposer()
   const { emitServerEvent, textarea, sendBtn, setTextarea } = composer
+
+  it('shows unavailable offline history and resumes live and read-only reads on reconnect', async () => {
+    const retain = vi.spyOn(useAgentsStore.getState(), 'retainHistory').mockImplementation(() => () => {})
+    const live = makeRecord('peer:live')
+    const archived = makeRecord('peer:past', { management: 'archived', capabilities: [] })
+    const render = (offline: boolean) => act(async () => {
+      composer.root.render(<>
+        <AgentChatPane sessionId={live.sessionId} record={live} hostOffline historyOffline={offline} />
+        <SessionDetails workspace="Peer" session={archived} canMutate={false} historyOffline={offline} onClose={() => {}} />
+      </>)
+    })
+    await render(true)
+    expect(retain).not.toHaveBeenCalled()
+    for (const selector of ['.hb-chat__feed', '.hb-session-history']) {
+      const text = document.querySelector(selector)?.textContent
+      expect(text).toContain(t('history.noCachedMessages'))
+      expect(text).not.toContain(t('history.loading'))
+    }
+    act(() => useAgentsStore.setState({ bySession: {
+      [archived.sessionId]: {
+        ...createEmptyAgentSession(archived.sessionId, 'ws-1', { mode: 'structured', status: 'idle' }),
+        turns: [{ turnId: 'past', userPrompt: 'Cached prompt', status: 'completed', startedAtMs: 1, messages: [], tools: [] }]
+      }
+    } }))
+    const feed = document.querySelector('.hb-session-history')!
+    expect(feed.textContent).toContain('Cached prompt')
+    expect(feed.textContent).toContain(t('nodes.hostOfflineReadonly'))
+    expect(feed.textContent).not.toContain(t('history.noCachedMessages'))
+    await render(false)
+    expect(retain).toHaveBeenCalledWith(live.sessionId, 'live', expect.any(Function))
+    expect(retain).toHaveBeenCalledWith(archived.sessionId, 'readonly')
+    expect(document.body.textContent).not.toContain(t('history.noCachedMessages'))
+  })
 
   it('keeps the session action picker out of the composer after switching to an unused engine', async () => {
     const sid = 'switch-agent'

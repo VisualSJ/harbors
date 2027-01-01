@@ -391,6 +391,22 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
   expect(toggleBtn.textContent).toMatch(/Side Q&A|旁路问答/)
   act(() => toggleBtn.click())
 
+  const sessions = useAgentsStore.getState().bySession
+  act(() => useAgentsStore.setState({ bySession: {
+    ...sessions, 'sess-side-1': { ...sessions['sess-side-1']!, status: 'running' }
+  } }))
+  for (const selector of ['.hb-side-drawer textarea', '.hb-chat > .hb-chat__dock textarea']) {
+    const input = document.querySelector<HTMLTextAreaElement>(selector)!
+    await act(async () => {
+      input.focus()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(sendTurnSpy).not.toHaveBeenCalled()
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('false')
+    act(() => toggleBtn.click())
+  }
+  act(() => useAgentsStore.setState({ bySession: sessions }))
+
   const drawer = document.querySelector('.hb-side-drawer')!
   expect(drawer).not.toBeNull()
   expect(drawer.textContent).toContain('WAL lets concurrent readers avoid writer locks.')

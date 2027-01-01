@@ -117,16 +117,32 @@
 | [历史分组](features/bot.md)与[项目](features/project.md) | 准备已完成委派、已退出终端及闲置 24 小时的未置顶会话。展开各折叠组，阅读不跳组，实际发送后再核对位置。确认没有手动创建 Worker 入口。 |
 | [导航与恢复](interaction.md) | 从任务进入会话，再打开设置或大图，逐层后退及前进。双标签页分别刷新，核对各自选中项、待处理标题、未保存设置和上传离开保护。检查 PWA 清单、主题色与横滑防误退。 |
 | [手机与终端](features/terminal.md) | 390px 下新建项目、编辑 Bot 记忆、调整对话参数、接管终端。核对软键盘遮挡及 Esc、Tab、Ctrl+C、方向键。软键盘与系统手势另用真机验证。 |
-| [离线主机](features/multi-host.md) | 断开其中一台主机，继续本机工作，再从全部会话打开远端历史。区分加载、离线只读和无快照，禁止写入其他主机。 |
+| [离线主机](features/multi-host.md) | 断开其中一台主机，继续本机工作，在「全部会话」确认该主机未归档项禁用、已归档项可查看。已打开的对话和归档详情有缓存时只读，无缓存时提示重连后读取。验证重连恢复、撤销授权后缓存不可见，禁止改投。 |
 | [设置](features/settings.md)与[委派配置](features/worker.md) | 分别验证首次打开项目、复用上次选择、Bot 单字段覆盖、同机 Worker 继承父会话与跨 Bot 采用目标端配置。比较实际启动参数，再测切换引擎、手改后续派及休眠恢复。 |
 | [原厂权限](features/agent-chat.md) | 三端核对当前支持的模式和需新建会话的限制。受管进程不能改设置、自批、代批或从项目 Worker 继续派发。 |
-| [输入与旁路问答](features/agent-chat.md) | 验证空闲、聚焦与输入时工具栏位置和顺序稳定、弹层焦点、命令与文件补全、建议采纳、输入历史、中文组词和 Esc 顺序。划选正文与代码后引用或旁问，检查手机回填焦点、关闭保留、确认清空和升格后独立保留。 |
+| [输入与旁路问答](features/agent-chat.md) | 验证空闲、聚焦与输入时工具栏位置和顺序稳定、弹层焦点、命令与文件补全、建议采纳、输入历史、中文组词和 Esc 顺序。主对话和旁问同时运行时，分别聚焦两侧输入框，关闭上层弹窗后按 Esc 只收起旁问，两侧均不中断。划选正文与代码后引用或旁问，检查手机回填焦点、关闭保留、确认清空和升格后独立保留。 |
 | [委派与人工介入](features/worker.md) | A 委派 B 并尝试再次转包。分别测试审批、入队、纠正重发、纯中断和空闲后单聊，核对原派发、回报对象和次数。模拟丢回执后重连，排除重复执行。 |
 | [任务](features/task.md) | 同一任务连续触发两期，核对任务编号不变、历次运行可区分。首期未结束时不得叠跑。模拟停机错过多期，按[错过策略](features/task.md)核对补跑、跳过和待确认。跨机绑定、离线合并后断连回滚，检查对端未误删。另验目标主机自启限制提示。 |
 | [适配器](../guides/contributing/agent-plugin-system.md) | 分别放入兼容、过旧和过新的包。核对拒载发生在执行前，提示升级方向。重扫后新会话可用，存量会话继续。 |
 | [重连与导航](interaction.md) | 在任务内切换父子 Worker，保留草稿并短断线。核对 2 秒内无提示闪烁、长断线提示、恢复后当前任务与远端选择，再单独验证后台重启。 |
 | [文件预览](features/agent-chat.md) | 核对工作区内图片自动内联、工作区外图片阻断零点击加载与主动点击灯箱直读、敏感路径黑名单拦截及视频解码失败后的下载入口。 |
 | [多 Hub](../protocol/nodes.md) | 关闭官方中继时核对默认零外连。启用双路径后核对节点去重、配对短码、刷新重连、附件预览及陌生节点不可枚举。逐条断开和恢复路径，分别记录故障发现、切路和业务恢复时间，核对终端、会话、任务与撤销结果。 |
+
+## 自动化覆盖索引
+
+按[功能地图](information-architecture.md)选择回归入口。每行列出代表用例，最后一列须另行核对。
+
+| 范围 | 自动化用例 | 补充验收 |
+|---|---|---|
+| 任务中心 | [创建、刷新与悬浮按钮](../../tests/product/journeys/task/create-and-reload.spec.ts)、[完成与撤销](../../tests/unit/frontend/feature-task/manual-flow.test.tsx) | 慢请求或失败时不提前勾选或提示成功 |
+| Bots 与 Worker | [手动置顶、活跃父项与折叠](../../tests/unit/frontend/app-shell/session-folding.test.tsx)、[离线入口](../../tests/unit/frontend/feature-bot/all-sessions.test.tsx) | 父会话归档时，正在人工续聊的项目子会话保持可用 |
+| 项目 | [配对后浏览项目与 Bot](../../tests/product/journeys/nodes/catalog.spec.ts) | 跨设备核对同名项目的目标主机 |
+| Agents | [余量读取失败和空结果](../../tests/unit/frontend/feature-agent/quota-menu.test.tsx) | 使用真实订阅重试并核对更新值 |
+| 设置 | [主机切换和目标失效](../../tests/unit/frontend/feature-settings/settings.test.tsx) | 确认未保存修改不会写入其他主机 |
+| 工作台 | [侧栏选择和置顶](../../tests/unit/frontend/app-shell/workspace-sidebar.test.tsx) | 手机抽屉返回后核对焦点和滚动位置 |
+| Agent 对话 | [旁问与 Esc](../../tests/unit/frontend/feature-agent-chat/quote-and-side-chat.test.tsx)、[触屏发送](../../tests/unit/frontend/feature-agent-chat/composer-ux.test.tsx) | 真机软键盘与中文组词 |
+| 持久终端 | [接管、辅助键和离线](../../tests/module/frontend/feature-terminal/terminal-pane.test.tsx) | 退出后重新打开记录，确认不回放输出 |
+| 多机互联 | [离线缓存与重连订阅](../../tests/unit/frontend/feature-agent-chat/instant-optimistic-send.test.tsx) | 真实断网、恢复和撤销授权后检查历史可见范围 |
 
 ## 可访问性与交付核验
 

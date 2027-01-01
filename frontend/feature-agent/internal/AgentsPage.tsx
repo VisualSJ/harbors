@@ -205,7 +205,12 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '' }: {
             refreshing={!!quota?.loading || quota?.refreshingKind === kind}
             disabled={offline || !!quota?.refreshingKind}
             onRefresh={() => void useAgentsStore.getState().loadQuotas(host, { refresh: true, agentKind: kind })} />
-            : <section><h3>{t('quota.title')}</h3><p>{offline ? t('quota.hostOffline') : quota?.loading ? t('quota.loading') : t('quota.unsupported')}</p></section>}
+            : (offline || !quota?.error) && (
+              <section>
+                <h3>{t('quota.title')}</h3>
+                <p>{offline ? t('quota.hostOffline') : quota?.loading ? t('quota.loading') : t('quota.unsupported')}</p>
+              </section>
+            )}
           <section>
             <header className="hb-agent-preview__defaults">
               <h3>{agent?.supportsStructured ? l('运行默认值', 'Run defaults') : t('prefs.adapters')}</h3>

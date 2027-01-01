@@ -34,6 +34,26 @@ afterEach(() => {
 })
 
 describe('Agents page, quota windows and rail entry', () => {
+  it('distinguishes a failed quota read from a successful empty response', async () => {
+    vi.spyOn(useAgentsStore.getState(), 'loadPlugins').mockResolvedValue(undefined)
+    vi.spyOn(useAgentsStore.getState(), 'loadQuotas').mockResolvedValue(undefined)
+    const empty = { items: [], loading: false, refreshingKind: null }
+    useAgentsStore.setState({
+      catalog: [{
+        kind: 'local-cli', displayName: 'Local CLI', description: 'Local', defaultCommand: 'local',
+        source: 'builtin', installed: true, supportsStructured: true, supportsPty: false, resolvedBinaryPath: null
+      }],
+      quotasByHost: { '': { ...empty, error: 'READ_FAILED' } }
+    })
+    const View = usagePlugin.page.View
+    await act(async () => root.render(<View active />))
+    expect(document.body.textContent).toContain('READ_FAILED')
+    expect(document.body.textContent).not.toContain('该 Agent 未提供余量信息')
+    act(() => useAgentsStore.setState({ quotasByHost: { '': { ...empty, error: null } } }))
+    expect(document.body.textContent).not.toContain('READ_FAILED')
+    expect(document.body.textContent).toContain('该 Agent 未提供余量信息')
+  })
+
   it('computes accurate SVG stroke-dashoffset metrics with 0..100 clamping', () => {
     expect(QUOTA_RING_CIRCUMFERENCE).toBeCloseTo(94.25, 2)
     expect(computeQuotaRingMetrics(100)).toEqual({

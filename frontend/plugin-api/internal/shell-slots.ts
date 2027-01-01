@@ -197,6 +197,8 @@ export interface CreateSideChatInput {
 }
 
 export interface ChatSessionPresentation {
+  /** Unlike the write gate, this only marks a disconnected peer. */
+  readonly historyOffline?: boolean
   readonly onProjectStarted?: (record: SessionRecord) => void
   readonly runDefaults?: { model?: string; effort?: string; safetyMode?: PermissionTier }
   readonly remoteCatalog?: readonly AgentCatalogEntry[]

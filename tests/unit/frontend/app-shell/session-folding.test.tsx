@@ -323,6 +323,12 @@ it('auto-folds 24h idle chats and exited or 24h idle unpinned terminals into Old
     }
   ]
 
+  const botOrder = (active: boolean) => pickerGroups(chats.slice(0, 6), workers, [], ['old-pinned'], {
+    bot: true, nowMs, activeParentIds: new Set(active ? ['old-parent'] : [])
+  }).find(group => group.key === 'tools.sessions')!.rows.map(row => row.sessionId)
+  expect(botOrder(true).slice(0, 3)).toEqual(['old-pinned', 'old-parent', 'fresh'])
+  expect(botOrder(false)).not.toContain('old-parent')
+
   const grouped = pickerGroups(chats, workers, [], ['old-pinned', 'term-pinned'], {
     nowMs,
     activeId: 'old-open',

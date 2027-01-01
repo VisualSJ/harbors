@@ -6,6 +6,7 @@ export function taskCenter(page: Page) {
   const create = page.getByRole('button', { name: /新建任务|New task/ }).first()
   return {
     create,
+    floatingCreate: page.locator('.task-fab'),
     titleInput: page.getByRole('textbox', { name: /任务标题|Task title/ }),
     item: (title: string) => page.getByTitle(title, { exact: true }),
     open: () => entry.click(),

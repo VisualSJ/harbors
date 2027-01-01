@@ -103,6 +103,7 @@ function SessionChat({
   modelOptions,
   sessionId,
   hostOffline = false,
+  historyOffline = false,
   visible = true,
   focused = true,
   record,
@@ -196,8 +197,8 @@ function SessionChat({
   } = useChatScroll(visible, sessionId, mode)
 
   useEffect(() => {
-    if (sessionId && visible) return useAgentsStore.getState().retainHistory(sessionId, 'live', followsTail)
-  }, [sessionId, visible, followsTail])
+    if (sessionId && visible && !historyOffline) return useAgentsStore.getState().retainHistory(sessionId, 'live', followsTail)
+  }, [sessionId, visible, historyOffline, followsTail])
 
   const launchCatalog = useModelCatalog(resourceHost(sessionId ?? ''),
     visible && !hostOffline && record?.status === 'dormant' && !record.externalSessionId && !record.resumable
@@ -781,7 +782,7 @@ function SessionChat({
           <div className="hb-chat__viewport">
             <div ref={feedRef} className="hb-chat__feed" onScroll={handleFeedScroll}>
               <div className="hb-chat__feed-inner">
-                <HistoryPager
+                {!historyOffline && <HistoryPager
                   page={history}
                   viewport={feedRef}
                   visible={visible}
@@ -789,9 +790,10 @@ function SessionChat({
                   onEarlier={() => useAgentsStore.getState().loadOlder(sessionId)}
                   onRetry={() => void useAgentsStore.getState().retryHistory(sessionId)}
                   unpin={unpin} followsTail={followsTail}
-                />
+                />}
                 {history && <PastApprovals entries={history.approvals} />}
                 {turns.length === 0 && optimisticTurns.length === 0 ? (
+                  historyOffline ? <p>{t('history.noCachedMessages')}</p> :
                   !history || history.loading || history.error ? null : !canSend ||
                     history.incomplete ||
                     history.hasOlder ? (
@@ -970,7 +972,7 @@ function SessionChat({
               )}
               pendingApprovals={pendingApprovals}
               historySyncError={
-                history?.error && !history.olderFailed
+                !historyOffline && history?.error && !history.olderFailed
                   ? {
                       message: history.error,
                       retrying: history.loading || history.loadingOlder,
@@ -982,6 +984,7 @@ function SessionChat({
               outcomeUnknown={unknown}
               statusErrorReason={statusErrorReason}
               onSubmit={submitPrompt}
+              sideChatOpen={sideOpen}
               onStop={() => void handleStop()}
               onApprove={(requestId, decision) => {
                 if (visible && canApprove) void approve(sessionId, requestId, decision)
@@ -1030,6 +1033,7 @@ function SessionChat({
         {sideChatSupported ? (
           <SideChatDrawer
             open={sideOpen}
+            historyOffline={historyOffline}
             hostOffline={hostOffline}
             parentRecord={record}
             sideSession={activeSideRecord}

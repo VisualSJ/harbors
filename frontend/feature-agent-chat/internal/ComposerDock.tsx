@@ -345,6 +345,7 @@ export interface ComposerDockProps {
   readonly onRemoveQuote?: (quoteId: string) => void
   readonly focusSignal?: number
   readonly sideChatEnabled?: boolean
+  readonly sideChatOpen?: boolean
   readonly minimalSideChat?: boolean
   readonly onSideChatCommand?: (command: 'btw' | 'side', question: string) => void
   readonly taskApprovals?: ReactNode
@@ -413,6 +414,7 @@ export function ComposerDock({
   onRemoveQuote,
   focusSignal,
   sideChatEnabled = false,
+  sideChatOpen = false,
   minimalSideChat = false,
   onSideChatCommand,
   taskApprovals,
@@ -828,6 +830,8 @@ export function ComposerDock({
       setDismissedGhostKey(ghostSuggestion.stateKey)
       return true
     }
+    // Let the chat layout close the drawer before either composer can interrupt a turn.
+    if (sideChatOpen || minimalSideChat) return false
     if (running && canInterrupt && !busy && !queue?.busy) {
       onStop()
       return true
@@ -853,6 +857,7 @@ export function ComposerDock({
     if (isImeComposing(event)) return
 
     if (event.key === 'Escape') {
+      if (event.repeat) return
       if (handleEscapeLayer()) {
         event.preventDefault()
         event.stopPropagation()
@@ -1024,7 +1029,7 @@ export function ComposerDock({
       }}
       onKeyDown={(event) => {
         if (!visible || !focused || event.defaultPrevented || isImeComposing(event)) return
-        if (event.key === 'Escape' && handleEscapeLayer()) {
+        if (event.key === 'Escape' && !event.repeat && handleEscapeLayer()) {
           event.preventDefault()
           event.stopPropagation()
         }

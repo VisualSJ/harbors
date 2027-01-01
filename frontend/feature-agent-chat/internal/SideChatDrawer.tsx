@@ -42,6 +42,7 @@ import { useChatScroll } from './use-chat-scroll.js'
 export interface SideChatDrawerProps {
   readonly open: boolean
   readonly hostOffline?: boolean
+  readonly historyOffline?: boolean
   readonly parentRecord?: SessionRecord
   readonly sideSession: SessionRecord | null
   readonly draftStore: StoreApi<string>
@@ -74,6 +75,7 @@ function SideComposer({ draftStore, ...props }: Omit<ComposerDockProps, 'draft' 
 export function SideChatDrawer({
   open,
   hostOffline = false,
+  historyOffline = false,
   parentRecord,
   sideSession,
   draftStore,
@@ -116,10 +118,10 @@ export function SideChatDrawer({
   const { feedRef, handleFeedScroll, showJumpButton, handleJumpToLatest, pinToBottom, followsTail, unpin } = useChatScroll(open, activeSideId)
 
   useEffect(() => {
-    if (open && activeSideId) {
+    if (open && activeSideId && !historyOffline) {
       return useAgentsStore.getState().retainHistory(activeSideId, 'live', followsTail)
     }
-  }, [open, activeSideId, followsTail])
+  }, [open, activeSideId, historyOffline, followsTail])
 
   const status: AgentStatus = activeRecord
     ? activeRecord.capabilities
@@ -253,7 +255,7 @@ export function SideChatDrawer({
             <div className="hb-chat__feed-inner">
               {activeSideId && history ? (
                 <>
-                  <HistoryPager
+                  {!historyOffline && <HistoryPager
                     key={activeSideId}
                     page={history}
                     viewport={feedRef}
@@ -262,13 +264,13 @@ export function SideChatDrawer({
                     onEarlier={() => useAgentsStore.getState().loadOlder(activeSideId)}
                     onRetry={() => void useAgentsStore.getState().retryHistory(activeSideId)}
                     unpin={unpin} followsTail={followsTail}
-                  />
+                  />}
                   <PastApprovals entries={history.approvals} />
                 </>
               ) : null}
 
               {turns.length === 0 && optimisticTurns.length === 0 ? (
-                <EmptyState
+                historyOffline && activeSideId ? <p>{t('history.noCachedMessages')}</p> : <EmptyState
                   compact
                   title={t('chat.sideChatEmptyTitle')}
                   description={t('chat.sideChatEmptyDesc')}
@@ -426,7 +428,7 @@ export function SideChatDrawer({
             agentModeLabel="Plan"
             pendingApprovals={pendingApprovals}
             historySyncError={
-              activeSideId && history?.error && !history.olderFailed
+              activeSideId && !historyOffline && history?.error && !history.olderFailed
                 ? {
                     message: history.error,
                     retrying: history.loading || history.loadingOlder,

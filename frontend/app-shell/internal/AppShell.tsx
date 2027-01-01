@@ -2006,6 +2006,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         ...sideChatProps,
         composerPerch,
         record: session,
+        historyOffline: offline,
         hostOffline: !canMutateHost(sessionId),
         runDefaults: runDefaults || undefined,
         remoteCatalog: host ? (host === settingsHost ? remoteDefaults.catalog : undefined) : undefined,
@@ -2023,6 +2024,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       ...sideChatProps,
       composerPerch,
       record: session,
+      historyOffline: offline,
       hostOffline: !canMutateHost(sessionId),
       runDefaults: runDefaults || undefined,
       remoteCatalog: host ? (host === settingsHost ? remoteDefaults.catalog : undefined) : undefined,
@@ -2369,6 +2371,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             <SessionDetails
               key={inspected.sessionId + inspected.management}
               session={inspected}
+              historyOffline={isHostOffline(inspected.sessionId)}
               canMutate={canMutateHost(inspected.sessionId)}
               parentSessionId={orig?.parentSessionId}
               extraSections={pluginSessionDetails.length > 0 ? pluginSessionDetails : undefined}
