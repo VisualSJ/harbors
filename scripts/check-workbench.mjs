@@ -215,8 +215,10 @@ experiment: try {
     await writeTrustedSingleFilePlugin(
       join(harborHome, 'config/agents'),
       'fixture.mjs',
+      // The upgrade restarts the daemon. Only a bound, resumable chat can restore an editable draft.
       plugin
-        .replace('supportsPty:false', 'supportsPty:false,attachmentCapabilities:{files:true,images:false}')
+        .replace('supportsPty:false', 'supportsPty:false,supportsResume:true,attachmentCapabilities:{files:true,images:false}')
+        .replace('emit=listener;', "emit=listener; emit({type:'agent.session_bound',externalSessionId:'ext_'+sessionId,resumable:true});")
         .replace("summary:'delivered'", "summary:'[FixtureLink](https://external.invalid/preview)'")
         .replace(
           ' return {ok:true}\n }}}',
@@ -887,6 +889,7 @@ experiment: try {
   async function restored() {
     const editor = composer(page.frames()[1])
     await editor.waitFor()
+    assert.ok(await editor.isEditable())
     assert.equal(await editor.inputValue(), draft)
     const box = await editor.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= 390)

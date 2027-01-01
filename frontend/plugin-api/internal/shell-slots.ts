@@ -217,7 +217,6 @@ export interface ChatSessionPresentation {
   readonly workerAction?: (worker: string) => (() => void) | undefined
   readonly onContinueInterrupted?: (resumeChat: () => void) => void
   readonly onLaunchAgent?: () => void
-  readonly onImportExternal?: () => void
   readonly botMentionTargets?: readonly BotContextMentionTarget[]
   readonly sideSessions?: readonly SessionRecord[]
   readonly onCreateSideChat?: (input: CreateSideChatInput) => Promise<SessionRecord | null>

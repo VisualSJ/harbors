@@ -50,7 +50,7 @@ afterEach(() => {
 })
 
 describe('TaskCenter async session navigation & snapshot integrity', () => {
-  it('opens newly created Bot session without stale-closure warning banner and persists sessionSnapshot', async () => {
+  it('links a new Bot session alongside an ended one without navigating or dispatching', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const dir = mkdtempSync(join(tmpdir(), 'task-async-nav-'))
     const db = createTaskService(join(dir, 'tasks.db'))
@@ -80,13 +80,16 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
         fields: { title: 'Investigate warning banner', planned: new Date().toLocaleDateString('sv-SE') }
       })
 
+      const ended = makeBotSession('sess_ended', 'Previous investigation', { status: 'exited' })
+      db.command({ action: 'link', id: createdTask.id, version: createdTask.version, sessionId: ended.sessionId })
+
       let resolveCreate!: (res: Result<SessionRecord>) => void
       let latestPageSession: string | undefined
 
       const { View } = taskPlugin.page
       function ShellHarness() {
         const [resources, setResources] = useState<readonly Resource[]>([])
-        const [sessionsById, setSessionsById] = useState<ReadonlyMap<string, SessionRecord>>(() => new Map())
+        const [sessionsById, setSessionsById] = useState<ReadonlyMap<string, SessionRecord>>(() => new Map([[ended.sessionId, ended]]))
         const pageHistory = usePageHistory('daemon-1', taskPlugin)
         const nav = useSessionNavigation({
           connectionKey: 'daemon-1',
@@ -136,7 +139,7 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
           scopeName: 'Steward',
           kind: 'bot' as const,
           updatedAtMs: s.updatedAtMs,
-          mirror: { state: 'idle' as const }
+          mirror: { state: s.status === 'exited' ? 'exited' as const : 'idle' as const }
         }))
 
         return (
@@ -175,6 +178,8 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
         root.render(<ShellHarness />)
       })
 
+      expect(document.querySelector('.task-session-item')?.textContent).toMatch(/已结束|Ended/)
+      expect(document.querySelector('.task-session-item__send')).toBeNull()
       // Click "+ 新建会话" and pick Bot "Steward"
       const newSessionBtn = document.querySelector<HTMLButtonElement>(
         ':is(button, v-button)[aria-label="新建会话"], :is(button, v-button)[aria-label="New session"]'
@@ -184,6 +189,8 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
         b.textContent?.includes('Steward')
       )!
       await act(async () => botOption.click())
+
+      expect(document.querySelector('.task-page[data-plugin-busy]')).not.toBeNull()
 
       // Resolve create asynchronously AFTER a re-render boundary
       const newSess = makeBotSession('sess_bot_new_1', 'Investigate warning banner')
@@ -209,7 +216,8 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
         })
       })
       expect(db.list()[0]?.id).toBe(createdTask.id)
-      expect(db.list()[0]?.history.map((h) => h.action)).toEqual(['create', 'link'])
+      expect(db.list()[0]?.sessionIds).toEqual([ended.sessionId, newSess.sessionId])
+      expect(db.list()[0]?.history.map((h) => h.action)).toEqual(['create', 'link', 'link'])
     } finally {
       act(() => root.unmount())
       db.close()

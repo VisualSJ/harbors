@@ -7,8 +7,6 @@ import {
 } from '@harbor/contracts'
 import {
   ClockIcon,
-  PauseIcon,
-  PlayIcon,
   ActionSurface,
   RepeatIcon,
   SegmentedControl,
@@ -68,14 +66,11 @@ export function TaskSchedulePopover({
   isRemoteBot = false,
   disabled,
   busy,
-  blocked,
   tooltip,
   trigger,
   autostartState,
   onOpenSettings,
   onChange,
-  onRunNow,
-  onTogglePause
 }: {
   schedule?: TaskSchedule
   today: string
@@ -83,14 +78,11 @@ export function TaskSchedulePopover({
   isRemoteBot?: boolean
   disabled?: boolean
   busy?: boolean
-  blocked?: boolean
   tooltip?: ReactNode
   trigger: ReactNode
   autostartState?: DaemonAutostartResult | null
   onOpenSettings?: (section: string) => void
   onChange: (next: ScheduleDraftValue) => void
-  onRunNow?: () => void
-  onTogglePause?: (paused: boolean) => void
 }) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -460,34 +452,6 @@ export function TaskSchedulePopover({
         {validationError && <p className="task-schedule-popover__error" role="alert">{validationError}</p>}
 
         <div className="task-schedule-popover__footer">
-          <div className="task-schedule-popover__quick">
-            {schedule && onRunNow && (
-              <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                size="sm"
-                disabled={busy || blocked}
-                onClick={() => {
-                  onRunNow()
-                  setOpen(false)
-                }}
-              >
-                <PlayIcon size={11} aria-hidden />
-                {l('立即运行一次', 'Run now')}
-              </v-button>
-            )}
-            {schedule && onTogglePause && (
-              <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
-                size="sm"
-                disabled={busy}
-                onClick={() => {
-                  onTogglePause(!schedule.paused)
-                  setOpen(false)
-                }}
-              >
-                {schedule.paused ? <PlayIcon size={11} aria-hidden /> : <PauseIcon size={11} aria-hidden />}
-                {schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
-              </v-button>
-            )}
-          </div>
           <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={busy} onClick={applySchedule}>
             {tier === 'none' ? l('取消定时', 'Clear') : l('确定', 'Apply')}
           </v-button>

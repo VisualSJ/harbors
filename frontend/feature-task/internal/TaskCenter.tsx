@@ -1060,12 +1060,19 @@ export function TaskCenter({
     if (!mounted.current || !onCreateSession) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
+    const lock = taskKey(latest)
+    if (inFlight.current.has(lock)) return
+    inFlight.current.add(lock)
+    setPendingKeys(new Set(inFlight.current))
     setError('', String(taskId))
-    const createdResult = await onCreateSession({
-      targetType,
-      targetId,
-      title: latest.title,
-    })
+    let createdResult
+    try {
+      createdResult = await onCreateSession({ targetType, targetId, title: latest.title })
+    } finally {
+      // Hand the task lock straight to the link mutation without yielding.
+      inFlight.current.delete(lock)
+      if (mounted.current) setPendingKeys(new Set(inFlight.current))
+    }
     if (!mounted.current) return
     if (!createdResult.ok) {
       setError(createdResult.error.message, String(taskId))
@@ -1254,29 +1261,6 @@ export function TaskCenter({
       ? [
           ...(!selected.archived && selected.schedule
             ? [
-                {
-                  id: 'task-run-now',
-                  disabled: selected.status === 'in_progress' || !!selected.activeCycleRunId || selected.missedScheduleAtMs !== undefined,
-                  label: l('立即运行一次', 'Run once now'),
-                  onSelect: () =>
-                    void mutateTask(selected.host ?? '', {
-                      action: 'runNow',
-                      id: selected.id,
-                      version: selected.version
-                    })
-                },
-                {
-                  id: 'task-toggle-pause',
-                  label: selected.schedule.paused
-                    ? l('恢复定时', 'Resume schedule')
-                    : l('暂停定时', 'Pause schedule'),
-                  onSelect: () =>
-                    void mutateTask(selected.host ?? '', {
-                      action: selected.schedule?.paused ? 'resume' : 'pause',
-                      id: selected.id,
-                      version: selected.version
-                    })
-                },
                 {
                   id: 'task-unschedule',
                   label: l('取消定时', 'Clear schedule'),

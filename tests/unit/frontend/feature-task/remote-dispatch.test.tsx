@@ -371,7 +371,7 @@ it.each([false, true])('dispatches a 152-char Chinese+Emoji subtask to a remote 
 
   // 4. Sending task details to the linked remote session also enforces isCrossHost redaction & routes via node.call(agent.sendTurn)
   const run = document.querySelector<HTMLButtonElement>('.task-inline-card__start v-button')!
-  expect(run.textContent).toMatch(/开始执行|Run task/)
+  expect(run.textContent).toMatch(/发送任务详情|Send task details/)
   await act(async () => run.click())
   await vi.waitFor(() => expect(document.body.textContent).toContain('Dispatch rejected'))
   expect(localTasks.list().find((t) => t.id === subtask.id)?.status).toBe('todo')

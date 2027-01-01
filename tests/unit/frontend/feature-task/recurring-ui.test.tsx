@@ -138,7 +138,7 @@ it('sorts Scheduled section (missed/error first -> active asc -> paused last), k
 
   // Confirm missed run button dispatches confirmMissedRun
   const confirmBtn = [...el.querySelectorAll<HTMLButtonElement>('.hb-banner :is(button, v-button)')].find((b) =>
-    /立即运行|Run now/.test(b.textContent || '')
+    /立即补跑|Run missed task/.test(b.textContent || '')
   )!
   await act(async () => confirmBtn.click())
   expect(actions[0]).toMatchObject({ action: 'confirmMissedRun', id: 't-missed' })
@@ -223,6 +223,7 @@ it('omits permissions and fixed deadline for recurring Bot tasks', async () => {
     /循环定时|Recurring/.test(b.textContent || '')
   )!
   await act(async () => recurringSegmentAgain.click())
+  expect(document.querySelectorAll('.task-schedule-popover__footer v-button')).toHaveLength(1)
   const applyBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-schedule-popover__footer :is(button, v-button)')].find((b) =>
     /确定|Apply/.test(b.textContent || '')
   )!

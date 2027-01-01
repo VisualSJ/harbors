@@ -339,10 +339,8 @@ export interface ComposerDockProps {
   readonly onResetConfig?: () => Promise<void>
   readonly onConfigChange: (configId: string, value: string) => void
   readonly onDismissError: () => void
-  readonly newBotChat?: boolean
   readonly autoFocus?: boolean
   readonly inlineConfig?: boolean
-  readonly onLaunchAgent?: () => void
   readonly quotes?: readonly ChatQuoteItem[]
   readonly onRemoveQuote?: (quoteId: string) => void
   readonly focusSignal?: number
@@ -409,10 +407,8 @@ export function ComposerDock({
   onApprove,
   onResetConfig, onConfigChange,
   onDismissError,
-  newBotChat,
   autoFocus,
   inlineConfig,
-  onLaunchAgent,
   quotes = [],
   onRemoveQuote,
   focusSignal,
@@ -1116,20 +1112,7 @@ export function ComposerDock({
           <Banner variant="danger">{statusErrorReason}</Banner>
         ) : null}
 
-        {isExited ? (
-          <Banner
-            variant="warning"
-            action={
-              onLaunchAgent ? (
-                <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" onClick={onLaunchAgent}>
-                  {t(newBotChat ? 'bot.newChat' : 'chat.startNewAgent')}
-                </v-button>
-              ) : undefined
-            }
-          >
-            {t('chat.sessionEndedBanner')}
-          </Banner>
-        ) : null}
+        {isExited && <Banner variant="warning">{t('chat.sessionEndedBanner')}</Banner>}
 
         {!composerPerch && stopChildren ? (
           <div className="hb-chat__subtask-bar" role="status" aria-live="polite">
@@ -1141,7 +1124,7 @@ export function ComposerDock({
           </div>
         ) : null}
 
-        {queue && (
+        {!isExited && queue && (
           <QueueStrip
             control={queue}
             insert={canInsert}
@@ -1155,7 +1138,7 @@ export function ComposerDock({
             onDismissOptimistic={onDismissOptimistic}
           />
         )}
-        <div
+        {!isExited && <div
           className={`hb-chat__composer-wrap${
             !minimalSideChat && composerPerch ? ' hb-chat__composer-wrap--with-perch' : ''
           }`}
@@ -1211,8 +1194,6 @@ export function ComposerDock({
             isComposerExpanded ? ' hb-chat__composer-card--expanded' : ' hb-chat__composer-card--compact'
           }${
             minimalSideChat ? ' hb-chat__composer-card--minimal' : ''
-          }${
-            isExited ? ' hb-chat__composer-card--disabled' : ''
           }`}
           onFocusCapture={() => {
             if (!minimalSideChat) setComposerFocused(true)
@@ -1297,7 +1278,7 @@ export function ComposerDock({
                   onDraftChange(e.target.value)
                 }}
                 onKeyDown={handleKeyDown}
-                disabled={isExited || hostOffline || (!canSend && !canQueue && !running && !canInterrupt)}
+                disabled={hostOffline || (!canSend && !canQueue && !running && !canInterrupt)}
               />
               {ghostSuggestion ? (
                 <div className="hb-chat__ghost-layer">
@@ -1435,7 +1416,7 @@ export function ComposerDock({
           </div>
           )}
         </div>
-        </div>
+        </div>}
       </div>
     </div>
   )
