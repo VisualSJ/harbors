@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { parseArgv, resolveCommandRoute, runCli } from '../../../../cli/entry/index.js'
 
 describe('parseArgv & command routing', () => {
+  it('keeps --wait boolean outside task commands', () => {
+    const parsed = parseArgv(['agent', 'send', '--wait', 'message'])
+    expect(parsed.flags.wait).toBe(true)
+    expect(parsed.positionals).toEqual(['message'])
+  })
+
   it('parses boolean flags, value flags, equals syntax, and positionals', () => {
     const parsed = parseArgv([
       '--json',

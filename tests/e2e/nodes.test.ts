@@ -586,3 +586,51 @@ it('pairs personal hosts directly during SAS pairing and preserves trust across 
     await rm(root, { recursive: true, force: true })
   }
 }, 30000)
+
+it('confirms an edited schedule once on its originating host through a paired workbench', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-ap-'))
+  const harborHome = join(root, 'a')
+  const a = await boot(harborHome)
+  const b = await boot(join(root, 'b'))
+  try {
+    const host = (await a.manage('enable')).nodeId
+    await b.manage('enable')
+    const pairing = b.manage('pair', { link: await a.invite(), confirmNewHub: true })
+    await vi.waitFor(async () => {
+      const { pending } = await a.call<{ pending: { requestId: string; kind: string }[] }>('hub.status', {})
+      const req = pending.find(p => p.kind === 'node')
+      expect(req).toBeTruthy()
+      await a.call('hub.manage', { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairing
+    const bot = await a.call<BotRecord>('bot.create', { name: 'Owner', agentKind: 'task-fixture' })
+    const { sessionId } = await a.call<{ sessionId: string }>('bot.createSession', { botId: bot.botId })
+    const agent = await connectRpcClient({ harborHome, autoStart: false, managedSessionId: sessionId })
+    if (!agent.ok) throw Error(agent.error.message)
+    try {
+      const requestId = 'f46f45e8-2892-4b71-bf79-f939f8de912a'
+      const command = { action: 'create', fields: { title: 'Before', acceptance: 'A' },
+        recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '06:00', timeZone: 'Asia/Shanghai' } }
+      const request = { action: 'request', requestId, command }
+      const remote = (params: object) => b.send(host, { op: 'workbench', method: 'task.approval', params })
+      expect(await agent.value.call('task.approval', request)).toMatchObject({ ok: true, value: { status: 'pending' } })
+      expect(await remote({ action: 'list', sessionId })).toMatchObject({ result: [{ requestId }] })
+      const decision = { action: 'decide', requestId, decision: 'allow' }
+      expect(await remote({ ...decision, changes: { assigneeBotId: bot.botId } })).toHaveProperty('error')
+      expect(await a.call('task.list')).toEqual([])
+      const changes = { title: 'After', timeOfDay: '07:00', acceptance: 'A\nB' }
+      const result = await remote({ ...decision, changes }) as { result: unknown }
+      expect(result).toMatchObject({ result: { status: 'applied', command: { fields: { title: 'After' } } } })
+      expect(await remote(decision)).toMatchObject({ result: result.result })
+      expect(await agent.value.call('task.approval', request)).toMatchObject({ ok: true, value: { status: 'applied' } })
+      expect(await a.call('task.list')).toMatchObject([{ title: 'After', acceptance: changes.acceptance,
+        schedule: { recurrence: { timeOfDay: '07:00' } } }])
+      expect(await b.call('task.list')).toEqual([])
+    } finally {
+      await agent.value.close()
+    }
+  } finally {
+    await Promise.all([a.close(), b.close()])
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30000)

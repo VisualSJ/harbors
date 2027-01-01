@@ -1,13 +1,18 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import {
   createHarborError,
   isRecurringSchedule,
+  managedTaskDecision,
   RPC_METHOD,
+  TaskApprovalParamsSchema,
   TaskCommandSchema,
   TaskRecurrenceSchema,
   TaskStatusSchema,
   TaskUnmergeRequestSchema,
+  type TaskApproval,
+  type TaskCommand,
   type TaskRecurrence,
   type TaskRecord,
   type TaskSchedule,
@@ -15,7 +20,7 @@ import {
   type TaskUnmergePreview,
   type TaskUnmergeResult
 } from '@harbor/contracts'
-import { connectRpcClient } from '../../rpc-client/index.js'
+import { connectRpcClient, type HarborRpcClient } from '../../rpc-client/index.js'
 import type { ParsedArgv } from './argv-parser.js'
 
 export function formatTaskStatus(t: Pick<TaskRecord, 'status'>): string {
@@ -45,29 +50,79 @@ const MANAGED_ALLOWED_SUBCOMMANDS = new Set([
   'list',
   'get',
   'create',
+  'approval',
+  'schedule',
   'rename',
   'edit',
   'note',
   'comment'
 ])
 
-const MANAGED_RENAME_ALLOWED_FLAGS = new Set(['title', 'note', 'task-version', 'json', 'home'])
+const OUTPUT_FLAGS = ['json', 'home']
+const CHANGE_FLAGS = [...OUTPUT_FLAGS, 'note', 'task-version']
+const EDIT_FIELDS = ['title', 'description', 'acceptance', 'priority', 'planned', 'due', 'tags', 'bot']
+const SCHEDULE_FLAGS = ['at', 'every', 'time', 'timezone', 'tz', 'days', 'day-of-month', 'on-miss']
+const MANAGED_FLAGS: Record<string, readonly string[]> = {
+  create: [...OUTPUT_FLAGS, 'note', ...EDIT_FIELDS, 'parent', 'depends', ...SCHEDULE_FLAGS, 'wait'],
+  edit: [...CHANGE_FLAGS, ...EDIT_FIELDS, ...SCHEDULE_FLAGS, 'wait'],
+  rename: [...CHANGE_FLAGS, 'title'],
+  schedule: [...CHANGE_FLAGS, ...SCHEDULE_FLAGS, 'wait'],
+  note: CHANGE_FLAGS,
+  comment: CHANGE_FLAGS
+}
 
-const MANAGED_CREATE_ALLOWED_FLAGS = new Set([
-  'title',
-  'description',
-  'acceptance',
-  'priority',
-  'planned',
-  'due',
-  'tags',
-  'parent',
-  'depends',
-  'bot',
-  'note',
-  'json',
-  'home'
-])
+async function taskApproval(
+  client: HarborRpcClient,
+  params: { action: 'request'; command: TaskCommand; requestId: string } | { action: 'get'; requestId: string },
+  waitMs = 0
+) {
+  const { requestId } = params
+  const checkCommand = `harbor task approval ${requestId}`
+  const deadline = Date.now() + waitMs
+  // The write may have succeeded even when its reply was lost. Only poll by ID.
+  const first = waitMs
+    ? await client.call<TaskApproval>(RPC_METHOD.TASK_APPROVAL, params, Math.min(waitMs, 15_000))
+    : await client.call<TaskApproval>(RPC_METHOD.TASK_APPROVAL, params)
+  const transient = (code: string) => ['OUTCOME_UNKNOWN', 'TIMEOUT', 'UNAVAILABLE'].includes(code)
+  if (!first.ok && !transient(first.error.code)) return { exitCode: 1, error: first.error }
+  let receipt = first.ok ? first.value : undefined
+  while (waitMs && (!receipt || receipt.status === 'pending')) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    await new Promise(resolve => setTimeout(resolve, Math.min(500, remaining)))
+    const budget = deadline - Date.now()
+    if (budget <= 0) break
+    const poll = await client.call<TaskApproval>(
+      RPC_METHOD.TASK_APPROVAL, { action: 'get', requestId }, Math.min(2_000, budget)
+    )
+    if (poll.ok) receipt = poll.value
+    else if (!transient(poll.error.code)) {
+      return { exitCode: 1, error: createHarborError(poll.error.code,
+        `${poll.error.message} Do not resubmit. Check: ${checkCommand}`, { requestId, checkCommand }) }
+    }
+  }
+  if (!receipt) {
+    return { exitCode: 1, error: createHarborError('OUTCOME_UNKNOWN',
+      `Approval result unknown. Do not resubmit. Check: ${checkCommand}`, { requestId, checkCommand }) }
+  }
+  const timedOut = waitMs > 0 && receipt.status === 'pending'
+  const lines = [`Task approval ${receipt.requestId}: ${receipt.status}`]
+  if (receipt.targetTitle) lines.push(receipt.targetTitle)
+  if (receipt.status === 'pending') {
+    lines.push(
+      timedOut
+        ? 'Wait timed out. Last known status: pending. Do not resubmit.'
+        : `Awaiting user confirmation. No changes applied. Expires at ${new Date(receipt.expiresAt).toISOString()}`,
+      `Check: ${checkCommand}`
+    )
+  }
+  if (receipt.taskId) lines.push(`Task: #${receipt.taskId}`)
+  if (receipt.version !== undefined) lines.push(`Version: ${receipt.version}`)
+  if (receipt.nextRunAt !== undefined) lines.push(`Next run: ${new Date(receipt.nextRunAt).toISOString()}`)
+  if (receipt.error) lines.push(receipt.error)
+  const data = timedOut ? { ...receipt, timedOut, checkCommand } : receipt
+  return { exitCode: 0, data, text: lines.join('\n') }
+}
 
 export function isManagedTaskEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(
@@ -280,9 +335,17 @@ export async function runTask(
   })
   if ('project' in input.flags) return invalid('Tasks do not take --project.')
   const managed = isManagedTaskEnv()
+  let waitMs = 0
+  if ('wait' in input.flags) {
+    const seconds = flag('wait') ?? ''
+    if (!managed || !['create', 'edit', 'schedule'].includes(sub) || !/^[1-9]\d?$/.test(seconds) || Number(seconds) > 90) {
+      return invalid('Use --wait <seconds> (1..90) with managed task create, edit or schedule')
+    }
+    waitMs = Number(seconds) * 1000
+  }
   if (managed && !MANAGED_ALLOWED_SUBCOMMANDS.has(sub)) {
     return invalid(
-      'Managed sessions can only inspect visible tasks (current/list/get), create todo drafts (create), rename title (rename/edit --title), or add notes (note/comment).'
+      'Managed sessions can inspect visible tasks, create drafts, rename tasks, add notes, request edits or schedules, and check approvals.'
     )
   }
 
@@ -290,37 +353,43 @@ export async function runTask(
     return invalid('harbor task current is only available inside a managed session; use harbor task list instead')
   }
 
+  if (sub === 'approval') {
+    const params = TaskApprovalParamsSchema.safeParse({ action: 'get', requestId: arg?.trim() })
+    if (
+      !params.success ||
+      params.data.action !== 'get' ||
+      input.positionals.length !== 1 ||
+      Object.keys(input.flags).some((key) => !OUTPUT_FLAGS.includes(key))
+    ) {
+      return invalid('Use harbor task approval <requestId> to check a receipt')
+    }
+    const client = await connectRpcClient({ harborHome: input.harborHome })
+    if (!client.ok) return { exitCode: 1, error: client.error }
+    try {
+      return await taskApproval(client.value, params.data)
+    } finally {
+      await client.value.close()
+    }
+  }
+
+  const allowed = managed || sub === 'rename' ? MANAGED_FLAGS[sub] : undefined
+  if (allowed) {
+    for (const key of Object.keys(input.flags)) {
+      if (!allowed.includes(key)) return invalid(`Unsupported flag --${key} for task ${sub}`)
+      if (key !== 'json' && flag(key) === undefined) return invalid(`Missing value for --${key}`)
+      if (SCHEDULE_FLAGS.includes(key) && !flag(key)?.trim()) return invalid(`Missing value for --${key}`)
+    }
+  }
   if (managed && sub === 'create') {
     if (input.positionals.length > 0) {
       return invalid('Use harbor task create --title <title> without positional task ID')
     }
-    const forbiddenFlag = Object.keys(input.flags).find((k) => !MANAGED_CREATE_ALLOWED_FLAGS.has(k))
-    if (forbiddenFlag) {
-      return invalid(
-        `Managed sessions can only create plain todo draft tasks without scheduling, safety overrides, session bindings, or custom source (unsupported flag --${forbiddenFlag})`
-      )
-    }
-    if (!flag('title')?.trim()) {
-      return invalid('Use --title <title> to create a task')
-    }
+    if (!flag('title')?.trim()) return invalid('Use --title <title> to create a task')
   }
   if ('native-mode' in input.flags || 'safety' in input.flags) {
     return invalid('--safety and --native-mode are no longer supported. Tasks inherit Bot permissions. Configure permissions in Bot settings.')
   }
-
-  if (sub === 'rename' || (managed && sub === 'edit')) {
-    const forbiddenFlag = Object.keys(input.flags).find((k) => !MANAGED_RENAME_ALLOWED_FLAGS.has(k))
-    if (forbiddenFlag) {
-      return invalid(
-        managed
-          ? `Managed sessions can only rename task title with --title (unsupported flag --${forbiddenFlag})`
-          : `harbor task rename only accepts --title (unsupported flag --${forbiddenFlag})`
-      )
-    }
-    if (!flag('title')?.trim()) {
-      return invalid('Use --title <title> to rename a task')
-    }
-  }
+  if (sub === 'rename' && !flag('title')?.trim()) return invalid('Use --title <title> to rename a task')
 
   let explicitTargetRef = arg?.trim() || undefined
   let resolvedNote = flag('note')
@@ -460,6 +529,16 @@ export async function runTask(
       ? parseCliRecurrence(flag)
       : { ok: true as const }
   if (!recParsed.ok) return invalid(recParsed.message)
+  if (managed && sub === 'schedule' && !recParsed.recurrence && !flag('at')) {
+    return invalid('Use --at or --every to schedule a task')
+  }
+  if (managed && sub === 'create' && (recParsed.recurrence || flag('at')) &&
+      (fields.parent !== undefined || fields.depends !== undefined)) {
+    return invalid('Scheduled task requests cannot include --parent or --depends')
+  }
+  if (managed && sub === 'edit' && !Object.keys(fields).length) {
+    return invalid('Specify at least one task field to edit')
+  }
   const action =
     sub === 'import'
       ? 'create'
@@ -588,9 +667,14 @@ export async function runTask(
       if (!resolved.ok) return resolved.result
       commandPayload = { ...baseCommandPayload, id: resolved.task.id }
     }
-    const parsed = TaskCommandSchema.safeParse(commandPayload)
+    const parsed = preParsed ?? TaskCommandSchema.safeParse(commandPayload)
     if (!parsed.success)
       return invalid('Invalid task command or fields. See harbor --help')
+    const decision = managed ? managedTaskDecision(parsed.data) : 'allow'
+    if (decision === 'deny') return invalid('Unsupported task change in a managed session')
+    if (decision === 'confirm') {
+      return await taskApproval(client.value, { action: 'request', command: parsed.data, requestId: randomUUID() }, waitMs)
+    }
     const res = await client.value.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, parsed.data)
     return res.ok ? { exitCode: 0, data: res.value } : { exitCode: 1, error: res.error }
   } finally {

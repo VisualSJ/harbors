@@ -349,6 +349,7 @@ export interface ComposerDockProps {
   readonly sideChatEnabled?: boolean
   readonly minimalSideChat?: boolean
   readonly onSideChatCommand?: (command: 'btw' | 'side', question: string) => void
+  readonly taskApprovals?: ReactNode
   readonly composerPerch?: ReactNode
   readonly activeChildTaskCount?: number
   readonly onStopChildTasks?: () => void
@@ -418,6 +419,7 @@ export function ComposerDock({
   sideChatEnabled = false,
   minimalSideChat = false,
   onSideChatCommand,
+  taskApprovals,
   composerPerch,
   activeChildTaskCount = 0,
   onStopChildTasks
@@ -1070,6 +1072,7 @@ export function ComposerDock({
           addFiles(Array.from(event.dataTransfer.files))
         }}
       >
+        {taskApprovals}
         <ApprovalDock
           approvals={pendingApprovals}
           busy={busy || !canApprove}

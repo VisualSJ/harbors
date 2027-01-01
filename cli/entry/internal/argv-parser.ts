@@ -124,13 +124,15 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
         continue
       }
 
-      if (BOOLEAN_FLAGS.has(body)) {
+      // Other commands use --wait as a switch. Task approvals take a duration.
+      if (BOOLEAN_FLAGS.has(body) && !(body === 'wait' && positionalTokens[0] === 'task')) {
         flags[body] = true
         continue
       }
 
       const next = argv[i + 1]
-      if (next !== undefined && !next.startsWith('-')) {
+      // A quoted Markdown checklist starts with a dash but is one argument.
+      if (next !== undefined && (!next.startsWith('-') || (body === 'acceptance' && /^-\s/.test(next)))) {
         flags[body] = next
         i += 1
       } else {

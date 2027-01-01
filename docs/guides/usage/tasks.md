@@ -75,7 +75,16 @@
 | 更新 | 对可见任务用 `rename` 或 `edit --title` 修改标题，用 `note` 或 `comment` 追加备注 |
 | 创建 | 用户明确要求时，Bot 和项目会话（含项目子会话）可用 `create` 创建 `todo` 草稿。旁路侧聊不能创建 |
 
-草稿可用 `--title`、`--description`、`--acceptance`、`--priority`、`--planned`、`--due`、`--tags`、`--parent`、`--depends` 和 `--bot`。父任务与依赖须可见，指派不会自动启动。不能配置定时、循环、`--safety`、`--native-mode`、`--session` 或 `--source`。服务端记录作者 `session:<sessionId>`。其他任务操作和无关私人任务对受管会话不可用。
+草稿可用 `--title`、`--description`、`--acceptance`、`--priority`、`--planned`、`--due`、`--tags`、`--parent`、`--depends` 和 `--bot`。父任务与依赖须可见，指派不会自动启动。直接写入草稿时不能配置定时、循环、`--safety`、`--native-mode`、`--session` 或 `--source`。服务端记录作者 `session:<sessionId>`。其他任务操作和无关私人任务对受管会话不可用。
+
+**需要确认的变更**。非旁路的本机受管会话可以申请创建定时任务、修改已有可见任务的普通字段或设置排期。可一次提交清单和排期。父子关系和依赖变更不在确认范围内。
+
+```sh
+harbor task edit ID --acceptance $'- [ ] 核对来源\n- [ ] 生成选题卡' --every daily --time 06:00 --timezone Asia/Shanghai --on-miss catch-up --json
+harbor task approval REQUEST_ID --json
+```
+
+受管申请可加 `--wait 60` 等待工作台决定（1 至 90 秒），让当前工具调用直接收到结果。省略时立即返回。超时后用原编号查询，避免重复创建。申请返回 pending 时未写入任务。在原会话确认卡核对目标、执行者、时间和字段后选择允许或拒绝。可以修改原申请已有的标题、描述、检查清单及循环时间，核对预览后再确认。其他变更需拒绝后重新申请。15 分钟未处理自动过期。执行结果可在原会话查看，到期时间过后保留一天。applied 表示已保存变更，实际执行结果见任务运行记录。暂停中的排期修改后仍暂停，循环会清空截止时间。
 
 所有命令均支持 `--json` 与 `--home <path>`；任务 `<id>` 同时支持完整 `TaskUid`、4~8 位唯一短前缀（如 `a7f3`）以及本机存量旧整数别名：
 

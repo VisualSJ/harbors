@@ -175,6 +175,7 @@ export const RPC_METHOD = {
   AGENT_HOOK: 'agent.hook',
   TASK_LIST: 'task.list',
   RESOURCE_READ: 'resource.read',
+  TASK_APPROVAL: 'task.approval',
   TASK_CHANGE: 'task.change',
   TASK_SYNC_LOG: 'task.syncLog',
   TASK_UNMERGE_PREVIEW: 'task.unmergePreview',

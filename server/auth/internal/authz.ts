@@ -1,4 +1,5 @@
 import {
+  managedTaskDecision,
   NON_RPC_AUTHZ_RULES,
   resolveCompositeSubAction,
   RPC_METHOD,
@@ -93,67 +94,6 @@ function isBypassRequestedByParams(action: string, params?: Readonly<Record<stri
   return false
 }
 
-const MANAGED_CREATE_ALLOWED_FIELDS: ReadonlySet<string> = new Set([
-  'title',
-  'description',
-  'acceptance',
-  'priority',
-  'planned',
-  'due',
-  'tags',
-  'parent',
-  'depends',
-  'assigneeBotId'
-])
-
-function hasDisallowedManagedTaskCommandTopLevelParams(
-  params: Readonly<Record<string, unknown>>
-): boolean {
-  return (
-    params.at !== undefined ||
-    params.minutes !== undefined ||
-    params.recurrence !== undefined ||
-    params.keepCurrentInstance !== undefined ||
-    params.endRecurrence !== undefined ||
-    params.runNowSafetyMode !== undefined ||
-    params.runNowNativeLaunchMode !== undefined ||
-    params.sessionId !== undefined ||
-    params.sessionSnapshot !== undefined
-  )
-}
-
-function isManagedAgentAllowedTaskCreate(params?: Readonly<Record<string, unknown>>): boolean {
-  if (!params || typeof params !== 'object') return false
-  if (params.action !== 'create') return false
-  if (params.id !== undefined || params.version !== undefined) return false
-  if (hasDisallowedManagedTaskCommandTopLevelParams(params)) return false
-  const rawFields = params.fields
-  if (!rawFields || typeof rawFields !== 'object' || Array.isArray(rawFields)) return false
-  const fields = rawFields as Record<string, unknown>
-  if (typeof fields.title !== 'string' || fields.title.trim().length === 0) return false
-  const presentKeys = Object.keys(fields).filter((k) => fields[k] !== undefined)
-  return presentKeys.every((k) => MANAGED_CREATE_ALLOWED_FIELDS.has(k))
-}
-
-function isManagedAgentAllowedTaskChange(params?: Readonly<Record<string, unknown>>): boolean {
-  if (!params || typeof params !== 'object') return false
-  if (params.action === 'comment') return true
-  if (params.action !== 'edit') return false
-  if (hasDisallowedManagedTaskCommandTopLevelParams(params)) {
-    return false
-  }
-  const rawFields = params.fields
-  if (!rawFields || typeof rawFields !== 'object' || Array.isArray(rawFields)) return false
-  const fields = rawFields as Record<string, unknown>
-  const presentKeys = Object.keys(fields).filter((k) => fields[k] !== undefined)
-  return (
-    presentKeys.length === 1 &&
-    presentKeys[0] === 'title' &&
-    typeof fields.title === 'string' &&
-    fields.title.trim().length > 0
-  )
-}
-
 function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule): AuthzDecision {
   const { subject, action, params, resource } = ctx
   if (subject.kind !== 'managed_agent') return deny('MANAGED_AGENT_DENIED', 'Invalid managed agent subject')
@@ -165,12 +105,16 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
     if (action === RPC_METHOD.TASK_LIST) {
       return allow('Managed agent may list tasks visible to its own session')
     }
+    if (action === RPC_METHOD.TASK_APPROVAL && !subject.isSideChat &&
+        (params?.action === 'get' || (params?.action === 'request' && managedTaskDecision(params.command) === 'confirm'))) {
+      return allow('May propose a change or read its own receipt')
+    }
     if (action === RPC_METHOD.TASK_CHANGE) {
       if (params?.action === 'create') {
         if (subject.isSideChat === true) {
           return deny('MANAGED_AGENT_DENIED', 'Side-chat session cannot create tasks')
         }
-        if (isManagedAgentAllowedTaskCreate(params)) {
+        if (managedTaskDecision(params) === 'allow') {
           return allow('Managed agent may create plain todo draft tasks')
         }
         return deny(
@@ -178,7 +122,7 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
           'Managed agent can only create plain todo draft tasks without schedule or safety overrides'
         )
       }
-      if (isManagedAgentAllowedTaskChange(params)) {
+      if (managedTaskDecision(params) === 'allow') {
         return allow('Managed agent may rename title or add comment on tasks visible to its own session')
       }
     }

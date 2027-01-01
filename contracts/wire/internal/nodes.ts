@@ -83,6 +83,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'pty.fencedWrite',
         'task.list',
         'task.change',
+        'task.approval',
         'task.syncLog',
         'task.unmergePreview',
         'task.unmerge',

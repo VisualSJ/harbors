@@ -106,3 +106,10 @@ it('accepts only the two startup reads without optional paths, progress or refre
       expect(bridgePolicy(method, { ...params, ...extra })).toBe('deny')
   }
 })
+
+it('limits task approval bridge access to inspection and an explicit workbench decision', () => {
+  expect(bridgePolicy('task.approval', { action: 'list', sessionId: 's' })).toBe('allow')
+  expect(bridgePolicy('task.approval', { action: 'decide', decision: 'allow' })).toBe('confirm')
+  expect(bridgePolicy('task.approval', { action: 'request' })).toBe('deny')
+  expect(bridgePolicy('task.approval', null)).toBe('deny')
+})

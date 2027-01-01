@@ -882,3 +882,62 @@ export function formatTaskPrompt(
   }
   return truncateUtf16Safe(prompt, maxLength)
 }
+
+export const TaskApprovalChangesSchema = z.object({
+  title: title.optional(),
+  description: body.optional(),
+  acceptance: body.optional(),
+  timeOfDay: TaskRecurrenceSchema.shape.timeOfDay
+}).strict()
+export type TaskApprovalChanges = z.infer<typeof TaskApprovalChangesSchema>
+
+const approvalId = z.string().uuid()
+export const TaskApprovalParamsSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('request'), requestId: approvalId, command: TaskCommandSchema }).strict(),
+  z.object({ action: z.literal('get'), requestId: approvalId }).strict(),
+  z.object({ action: z.literal('list'), sessionId: z.string().min(1).max(256) }).strict(),
+  z.object({ action: z.literal('decide'), requestId: approvalId, decision: z.enum(['allow', 'deny']), changes: TaskApprovalChangesSchema.optional() }).strict()
+])
+
+export interface TaskApproval {
+  requestId: string
+  sessionId: string
+  command: TaskCommand
+  status: 'pending' | 'applied' | 'denied' | 'failed' | 'expired'
+  createdAt: number
+  expiresAt: number
+  targetTitle?: string
+  targetBotId?: string
+  targetDue?: number
+  paused?: boolean
+  taskId?: string
+  version?: number
+  nextRunAt?: number
+  error?: string
+}
+
+/** Field policy only. The caller must still verify identity, ownership and version. */
+export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny' {
+  const parsed = TaskCommandSchema.safeParse(input)
+  if (!parsed.success) return 'deny'
+  const c = parsed.data
+  const fields = c.fields ?? {}
+  const keys = Object.keys(fields).filter(k => fields[k as keyof typeof fields] !== undefined)
+  const scheduled = c.at !== undefined || c.recurrence !== undefined || c.minutes !== undefined
+  if (c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
+      c.endRecurrence !== undefined || c.runNowSafetyMode !== undefined || c.runNowNativeLaunchMode !== undefined ||
+      c.recurrence?.launchSafetyMode !== undefined || c.recurrence?.nativeLaunchMode !== undefined) return 'deny'
+  if (c.action === 'comment') return !scheduled && !keys.length ? 'allow' : 'deny'
+  if (c.action === 'schedule') return c.id && scheduled && !keys.length ? 'confirm' : 'deny'
+  if (c.action !== 'edit' && c.action !== 'create') return 'deny'
+  if (!keys.every(k => ['title','description','acceptance','priority','planned','due','tags','parent','depends','assigneeBotId'].includes(k))) return 'deny'
+  if (c.action === 'create') {
+    if (c.id !== undefined || c.version !== undefined || !fields.title) return 'deny'
+    if (!scheduled) return 'allow'
+  } else {
+    if (!scheduled && keys.length === 1 && fields.title) return 'allow'
+    if (!c.id || (!keys.length && !scheduled)) return 'deny'
+  }
+  // Graph changes need their own multi-object preview.
+  return fields.parent !== undefined || fields.depends !== undefined ? 'deny' : 'confirm'
+}

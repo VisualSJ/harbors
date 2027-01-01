@@ -144,18 +144,18 @@ describe('CLI personal task list filtering and status formatting', () => {
       const fromBotScheduledCreate = await runTask({
         subcommand: 'create',
         positionals: [],
-        flags: { title: 'Scheduled', every: 'daily' }
+        flags: { title: 'Scheduled', every: 'daily', session: 'other' }
       })
       expect(fromBotScheduledCreate.exitCode).toBe(2)
-      expect('error' in fromBotScheduledCreate ? fromBotScheduledCreate.error?.message : '').toContain('--every')
+      expect('error' in fromBotScheduledCreate ? fromBotScheduledCreate.error?.message : '').toContain('--session')
 
       const fromBotEditDesc = await runTask({
         subcommand: 'edit',
         positionals: ['t1'],
-        flags: { title: 'ok', description: 'forbidden' }
+        flags: { description: 'ok', source: 'forbidden' }
       })
       expect(fromBotEditDesc.exitCode).toBe(2)
-      expect('error' in fromBotEditDesc ? fromBotEditDesc.error?.message : '').toContain('--description')
+      expect('error' in fromBotEditDesc ? fromBotEditDesc.error?.message : '').toContain('--source')
     } finally {
       if (prevBot === undefined) delete process.env.HARBOR_BOT_ID
       else process.env.HARBOR_BOT_ID = prevBot
