@@ -9,10 +9,26 @@ import {
   log,
   requireTask,
   resolveTaskRef,
+  taskHasSession,
   validateGraph
 } from '../../../../core/task/internal/domain.js'
 import { createTaskRepository, taskDocument } from '../../../../core/task/internal/record.js'
 import type { TaskRecord } from '@harbor/contracts'
+
+it('matches launch, current and legacy bindings without accepting a foreign host or stale alias', () => {
+  const task = add([], '1', { title: 'bound' }, 'user')
+  const node = 'a'.repeat(64)
+  const local = '@' + node + '/s'
+  const foreign = '@' + 'b'.repeat(64) + '/s'
+  expect(taskHasSession(task, 's', '')).toBe(false)
+  expect(taskHasSession({ ...task, sessionId: 's' }, 's', '')).toBe(true)
+  expect(taskHasSession({ ...task, sessionId: local }, 's', '')).toBe(false)
+  expect(taskHasSession({ ...task, sessionIds: [], sessionId: local }, 's', node)).toBe(true)
+  expect(taskHasSession({ ...task, sessionIds: [foreign], sessionId: 's' }, 's', node)).toBe(false)
+  expect(taskHasSession({ ...task, launchSessionId: local, sessionIds: [foreign] }, 's', node)).toBe(true)
+  expect(taskHasSession({ ...task, launchSessionId: foreign, sessionIds: [local] }, 's', node)).toBe(true)
+  expect(taskHasSession({ ...task, launchSessionId: foreign }, 's', node)).toBe(false)
+})
 
 it('validates task lookup, DAG dependencies, hierarchy cycles and blockers', () => {
   const rows: TaskRecord[] = []
@@ -174,6 +190,7 @@ it('covers resolveTaskRef edge cases, deterministic cycle breaker branches, and 
   expect(resolveTaskRef(rows, 999)).toBeUndefined()
   expect(resolveTaskRef(rows, 'beta')?.id).toBe('beta-1')
   expect(resolveTaskRef(rows, 'zzz')).toBeUndefined()
+  expect(resolveTaskRef(rows, 'alpha', 'unmatched')).toBeUndefined()
   expect(() => resolveTaskRef(rows, 'alpha')).toThrow('任务编号前缀不唯一')
 
   // Break parent-child cycle with equal HLC tie-break (parent edge < depends? or depends < parent)

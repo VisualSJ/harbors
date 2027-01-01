@@ -38,15 +38,15 @@ it('recovers exactly the committed owner after process exit and refuses unsafe l
       flush(fd)
     }
     syncBuiltinESMExports()
-    const {runtime,request} = createBusinessControl(dir,async()=>[{id:'bot',revision:'r'}],ids=>{
+    const {runtime,request} = createBusinessControl(dir,ids=>{
       const runtime = createBusinessRuntime(['task','bot'].map(id=>({id,activate(){}})))
       for (const id of ids) runtime.setEnabled(id,true)
       return runtime
     })
-    const [{business}] = await request({action:'status',businessVersion:1})
+    const {business,revision} = (await request({action:'status',businessVersion:1})).find(row=>row.id==='bot')
     if(stage!=='read') {
       try {
-        await request({action:'setEnabled',businessVersion:1,id:'bot',revision:'r',
+        await request({action:'setEnabled',businessVersion:1,id:'bot',revision,
           generation:business.generation,enabled:!business.enabled})
         if(stage==='flush'||stage==='rename') throw Error('false success')
       } catch (e) {

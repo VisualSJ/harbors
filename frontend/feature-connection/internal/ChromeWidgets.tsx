@@ -344,16 +344,6 @@ export function RemoteHubHostMenu({
   )
 }
 
-export function ConnectionTopbarPhoneWidget({
-  openSettings
-}: {
-  readonly openSettings: (location: SettingsLocation) => void
-}) {
-  const { conn } = useConnectionRuntime()
-  if (conn.state !== 'connected') return null
-  return <PhonePairingButton onOpen={openSettings} />
-}
-
 export function ConnectionTopbarStatusWidget({
   openSettings
 }: {
@@ -403,53 +393,4 @@ export function ConnectionTopbarStatusWidget({
       <span className={isConnected ? 'hb-topbar__connected' : undefined}>{connMeta.label}</span>
     </v-button>
   )
-}
-
-export function ConnectionRailStatusWidget({
-  compact,
-  connectionKey,
-  openSettings
-}: {
-  readonly compact: boolean
-  readonly connectionKey: string
-  readonly openSettings: (location: SettingsLocation) => void
-}) {
-  const t = useT()
-  const { conn, nodes, catalogItems } = useConnectionRuntime()
-  const { hubRemote, targets, currentNodeId, selectHost, switchHost } = useSavedHubTargets()
-
-  if (!compact || !connectionKey) return null
-  const openConnection = () => openSettings({ section: 'connection' })
-
-  if (!(hubRemote && targets.length >= 2) && nodes?.status?.enabled) {
-    return (
-      <NodeStatusMenu
-        status={nodes.status}
-        items={catalogItems}
-        compact
-        onOpenConnection={openConnection}
-      />
-    )
-  }
-
-  if (hubRemote && targets.length >= 2) {
-    return (
-      <RemoteHubHostMenu
-        targets={targets}
-        currentNodeId={currentNodeId}
-        compact
-        onSelectHost={selectHost}
-        onSwitchHost={switchHost}
-        onOpenConnection={openConnection}
-      />
-    )
-  }
-
-  const status = connectionTone(conn.state, t)
-  return <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-rail-btn hb-rail-status-btn" size="sm"
-    title={status.label} aria-label={status.label} onClick={openConnection}>
-    <StatusIcon tone={status.tone} pulse={status.pulse}>
-      <ServerIcon size={17} aria-hidden />
-    </StatusIcon>
-  </v-button>
 }

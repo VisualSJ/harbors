@@ -1,6 +1,8 @@
 export {
   buildTaskPromptContext,
-  createTaskRepository,
+  isTaskVisibleToSession,
+  taskHasSession,
+  resolveTaskRef,
   createTaskService,
   formatScheduledRunLabel,
   formatTaskPrompt,

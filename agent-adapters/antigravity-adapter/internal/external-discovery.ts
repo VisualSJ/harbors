@@ -192,9 +192,3 @@ export async function listCachedAntigravitySessions(
   inFlightDiscovery.set(key, run)
   return run
 }
-
-export async function listAntigravityExternalSessions(
-  listOpts: ListAntigravitySessionsOptions
-): Promise<Result<readonly ExternalAgentSessionSummary[]>> {
-  return listCachedAntigravitySessions(listOpts, listAntigravitySessionsViaAcp)
-}

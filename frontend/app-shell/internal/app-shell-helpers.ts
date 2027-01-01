@@ -1,28 +1,9 @@
 import { sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
-import { hostKey, resourceHost, type AgentCatalogEntry, type AgentStatus, type SessionRecord } from '@harbor/contracts'
+import { hostKey, resourceHost, type AgentStatus, type SessionRecord } from '@harbor/contracts'
 import { formatRelativeTime, t, type HarborLocale, type TranslatorFn } from '../../design-system/index.js'
 import type { ConnectionSnapshot } from '../../protocol-client/index.js'
 
 export { formatRelativeTime }
-const INSTALL_CMD_PATTERN = /^(npm|pnpm|yarn|brew|pip|pipx|cargo|curl|npx|uv|go|bun|gh)\s/i
-
-export function resolveDefaultAgentMode(entry: AgentCatalogEntry): 'structured' | 'pty' {
-  return entry.supportsStructured ? 'structured' : 'pty'
-}
-
-export function canLaunchAgentSelection(
-  activeWorkspaceId: string | null,
-  selectedEntry: AgentCatalogEntry | null,
-  commandOverride: string
-): boolean {
-  if (!activeWorkspaceId || !selectedEntry) return false
-  return selectedEntry.installed || commandOverride.trim().length > 0
-}
-
-export function isInstallCommandHint(hint?: string): boolean {
-  if (!hint) return false
-  return INSTALL_CMD_PATTERN.test(hint.trim())
-}
 
 export function formatSessionSubtitle(
   session: Pick<SessionRecord, 'agentKind' | 'agentMode' | 'sessionKind'>,

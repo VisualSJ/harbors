@@ -401,7 +401,9 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
     await manager.installPackage(zeroAcp.value.bytes.toString('base64'), true)
     const genBefore = registry.getGeneration!('gemini-acp')
 
-    // Hot-update built-in `acp` itself with a custom implementation recording delegated command & args
+    const changed = vi.fn()
+    const unsubscribe = registry.onAdapterChanged!(changed)
+    // Install the ACP engine after its dependent plugin.
     const hotAcp = encodeHarborAgentPackage({
       manifest: {
         id: 'acp',
@@ -443,8 +445,12 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
     const installedAcp = await manager.installPackage(hotAcp.value.bytes.toString('base64'), true)
     expect(installedAcp.ok).toBe(true)
 
-    // Generation of zero-code `gemini-acp` automatically bumped when `acp` updated!
-    expect(registry.getGeneration!('gemini-acp')).toBeGreaterThan(genBefore)
+    unsubscribe()
+    const generation = registry.getGeneration!('gemini-acp')
+    expect(generation).toBeGreaterThan(genBefore)
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'gemini-acp', generation, reason: 'updated'
+    }))
 
     const delegated = registry.getAdapter('gemini-acp')!
     const spawned = await delegated.spawnStructured({
@@ -497,6 +503,7 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
     // Simulate environment without esbuild -> succeeds for zero-relative-import .mjs!
     const fallbackPack = await runAgentCommand({
       subcommand: 'pack',
+      harborHome,
       positionals: [srcDir],
       flags: { out: outPkg },
       json: true,
@@ -513,6 +520,7 @@ describe('ADR-0023: .harbor-agent packaging, zero-cache <sha256>.mjs hot update,
     )
     const relNoEsbuild = await runAgentCommand({
       subcommand: 'pack',
+      harborHome,
       positionals: [srcDir],
       flags: { out: path.join(root, 'rel.harbor-agent') },
       json: true,

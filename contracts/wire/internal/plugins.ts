@@ -1,8 +1,8 @@
 import { z } from 'zod'
 
-// SDK 1 has a fixed set of host slots. Bundles cannot add RPC methods.
+// Preserve historical V1 status rows. Only task and bot can be toggled.
 export const pluginIds = ['task', 'bot', 'chat', 'codex', 'claude', 'antigravity', 'acp'] as const
-// A workbench can manage installed versions without receiving executable assets.
+// Legacy restart/rollback still parse so the host can return a compatible rejection.
 export const WorkbenchReleaseRequest = z.discriminatedUnion('action', [
   z.object({ action: z.literal('status'), businessVersion: z.literal(1).optional() }).strict(),
   z.object({ action: z.literal('restart'), id: z.enum(pluginIds), revision: z.string().uuid() }).strict(),
@@ -26,7 +26,7 @@ export const PluginManifest = z.object({
   (!m.backend || m.id !== 'chat'))
 export type PluginBundle = z.infer<typeof PluginManifest>
 export interface PluginStatus {
-  /** Local status opt-in only. Never a grant to bundle code. */
+  /** Negotiated status metadata only. It does not grant management rights. */
   business?: { version: 1; generation: string; enabled: boolean; execution: 1 | null }
   id: PluginId
   frontend?: { version: string; hash: string; integrity: string; cssIntegrity?: string; generation: string }

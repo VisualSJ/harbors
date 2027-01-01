@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { onTestFinished, vi, type Mock, type MockInstance } from 'vitest'
-import { type IAgentRegistry, type SessionRecord } from '@harbor/contracts'
+import { type SessionRecord } from '@harbor/contracts'
 import { createEventBus, createSqliteStorage, createWorkerService, type BotServiceOptions, type IAgentSupervisor } from '@harbor/core'
 import { createBusinessPlugins, type TaskBotLauncher } from '../../../../server/bootstrap/internal/business-plugins.js'
 import { createPluginSlots } from '../../../../server/bootstrap/internal/plugin-slots.js'
@@ -10,7 +10,7 @@ import type { BusinessId } from '../../../../server/bootstrap/internal/business-
 
 type Slots = ReturnType<typeof createPluginSlots>
 type Workers = ReturnType<typeof createWorkerService>
-type BusinessFixture = Pick<Slots, 'tasks' | 'releases' | 'bots'> & {
+type BusinessFixture = Pick<Slots, 'tasks' | 'bots'> & {
   shutdown(): void
   dir: string
   host: ReturnType<typeof createBusinessPlugins>
@@ -27,17 +27,16 @@ export function fixture(enabled: BusinessId[], taskLauncher?: TaskBotLauncher, d
   const storage = createSqliteStorage(path)
   const eventBus = createEventBus()
   const workers = createWorkerService(path, eventBus)
-  const { tasks, releases, bots } = createPluginSlots(
-    dir,
+  const slots = createPluginSlots(
     path,
     {
       storage,
       eventBus,
       botsRootDir: dir,
       sessionService: {} as BotServiceOptions['sessionService']
-    },
-    { listKinds: () => [] } as unknown as IAgentRegistry
+    }
   )
+  const { tasks, bots } = slots
   const send = vi.fn<IAgentSupervisor['sendTurn']>()
   const scheduler = vi.spyOn(tasks, 'tick')
   const reports = vi.spyOn(workers.outbox, 'due')
@@ -70,7 +69,7 @@ export function fixture(enabled: BusinessId[], taskLauncher?: TaskBotLauncher, d
     if (closed) return
     closed = true
     host.close()
-    releases.close()
+    slots.close()
     workers.close()
     storage.close()
   }
@@ -78,5 +77,5 @@ export function fixture(enabled: BusinessId[], taskLauncher?: TaskBotLauncher, d
     shutdown()
     rmSync(dir, { recursive: true, force: true })
   })
-  return { shutdown, dir, host, tasks, workers, eventBus, hasLiveExecution, scheduler, reports, send, releases, bots }
+  return { shutdown, dir, host, tasks, workers, eventBus, hasLiveExecution, scheduler, reports, send, bots }
 }

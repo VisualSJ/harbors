@@ -10,14 +10,11 @@ import {
 import { createAcpRpcTransport, performAcpHandshake } from '../../acp-client.js'
 import { resolveAntigravityBinary } from '../../binary.js'
 import {
-  listAntigravitySessionsViaAcp,
   listCachedAntigravitySessions,
   type ListAntigravitySessionsOptions
 } from '../../external-discovery.js'
 import { attachAntigravityProcess, spawnAntigravityProcess } from '../../process.js'
 import { createAntigravitySession } from '../../session.js'
-
-export const ANTIGRAVITY_LEGACY_EFFORT_LEVELS = ['low', 'medium', 'high'] as const
 
 export function buildLegacyAntigravityArgs(
   options: StructuredAgentSpawnOptions
@@ -41,7 +38,7 @@ export function buildLegacyAntigravityArgs(
 export async function listLegacyAntigravityExternalSessions(
   listOpts: ListAntigravitySessionsOptions
 ): Promise<Result<readonly ExternalAgentSessionSummary[]>> {
-  return listCachedAntigravitySessions(listOpts, listAntigravitySessionsViaAcp)
+  return listCachedAntigravitySessions(listOpts)
 }
 
 export async function spawnLegacyAntigravitySession(

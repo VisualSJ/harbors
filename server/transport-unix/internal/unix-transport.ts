@@ -29,14 +29,10 @@ import {
   type RpcDeliveryObserver, type TransportConnection, type TransportHandler
 } from '../../transport-common/index.js'
 
-export type UnixClientKind = TransportConnection['clientKind']
-export type UnixTransportConnection = TransportConnection
-export type UnixTransportHandler = TransportHandler
-
 export interface UnixTransportOptions {
   readonly socketPath: string
   readonly token?: string
-  readonly handler: UnixTransportHandler
+  readonly handler: TransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
   readonly securityAudit?: SecurityAuditPort
   readonly authTimeoutMs?: number
@@ -269,7 +265,7 @@ export async function startUnixTransport(
             : {})
         }
 
-        const conn: UnixTransportConnection = {
+        const conn: TransportConnection = {
           id: `unix_${randomUUID()}`,
           transport: 'unix',
           localAdminSource: !identityFields.managedAgent,

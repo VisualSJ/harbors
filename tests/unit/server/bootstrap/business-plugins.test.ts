@@ -89,16 +89,18 @@ it('refuses to detach the current sender while its inert send is suspended', asy
 })
 
 it('serves built-in task and bot slots and rejects retired dynamic code bundle install/rollback', async () => {
-  const { host, releases, reports } = fixture(['task', 'bot'])
-  const status = await releases.request({ action: 'status' })
+  const { host, dir, reports } = fixture(['task', 'bot'])
+  const { request } = createBusinessControl(dir, () => host)
+  const status = await request({ action: 'status' })
   expect(status).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ id: 'task', revision: 'builtin', rollback: false }),
       expect.objectContaining({ id: 'bot', revision: 'builtin', rollback: false })
     ])
   )
-  await expect(releases.request({ action: 'install', archive: '{}' })).rejects.toThrow()
-  await expect(releases.request({ action: 'rollback', id: 'bot' })).rejects.toThrow()
+  for (const action of ['install', 'restart', 'rollback', 'uninstall', 'assets']) {
+    await expect(request({ action, id: 'bot' })).rejects.toThrow('retired')
+  }
   host.setEnabled('bot', false)
   expect(host.available('bot')).toBe(false)
   host.tick()
@@ -203,14 +205,13 @@ it('enforces target-host availability at the dispatcher and node operation bound
 })
 
 it('negotiates local control only, persists switches across boots and rejects stale or broken writes', async () => {
-  const { dir, tasks, workers, eventBus, releases, host, reports, scheduler, hasLiveExecution } =
+  const { dir, tasks, workers, eventBus, host, reports, scheduler, hasLiveExecution } =
     fixture([])
   host.close()
   const notify = vi.fn()
   function boot() {
     return createBusinessControl(
       dir,
-      releases.request,
       (enabled) =>
         createBusinessPlugins(
           {
@@ -376,11 +377,11 @@ it('negotiates local control only, persists switches across boots and rejects st
   expect(service.runtime.available('bot')).toBe(true)
 })
 
-it('preserves task state and enabled set across built-in release status checks', async () => {
-  const { host, releases, tasks, reports } = fixture(['task'])
+it('preserves task state and enabled set across legacy status checks', async () => {
+  const { host, dir, tasks, reports } = fixture(['task'])
   const record = tasks.command({ action: 'create', fields: { title: 'Synthetic draft' } })
-  await releases.restore()
-  expect(await releases.request({ action: 'status' })).toEqual(
+  const { request } = createBusinessControl(dir, () => host)
+  expect(await request({ action: 'status' })).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ id: 'task', revision: 'builtin' }),
       expect.objectContaining({ id: 'bot', revision: 'builtin' })

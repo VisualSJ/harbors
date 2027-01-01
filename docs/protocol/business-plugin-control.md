@@ -9,7 +9,8 @@
 目标主机在已认证的管理入口协商 `businessVersion: 1`，持久化 `task`、`bot` 的启停选择。首次安装和无选择文件的旧安装默认双开。手机、电脑与人工 CLI 使用相同的版本及冲突校验。受管进程不能自行启停插件。
 
 - `daemon.plugins` 的 `status` 查询内置业务模块（`task`、`bot`）的版本与启用状态（固定 `revision: "builtin"`；详见 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)）。
-- 本地工作台与跨机全信任工作台均通过已认证的目标主机 `daemon.plugins` 管理入口提交 `setEnabled`（旧 `/api/plugins` 动态脚本路由与 `scripts/plugins.mjs` 已随 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md) 退役）。
+- 具备管理权限的完整工作台通过已认证的目标主机 `daemon.plugins` 管理入口提交 `setEnabled`（旧 `/api/plugins` 动态脚本路由与 `scripts/plugins.mjs` 已随 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md) 退役）。
+- 本机 CLI 用 `harbor daemon modules status` 查询，`harbor daemon modules enable task` 和 `harbor daemon modules disable task` 切换 Task。降级前用 `harbor daemon modules check-downgrade` 核对。见[命令入口](../../cli/cmd-daemon/internal/daemon-cmd.ts)。
 - 切换启停前先读取目标主机 `status`（`businessVersion: 1`），再携带 `revision` 与 `generation` 两个版本标识发起 CAS 写入，保留既有错误码和权限检查。
 - 跨机管理由目标主机核验本人身份并执行。隐藏本地页面不改变目标主机运行状态。
 
@@ -17,13 +18,13 @@
 
 ## 2. `daemon.plugins` 目标主机契约
 
-远程工作台先协商 `workbench-management-v1` 通道能力，再以 `businessVersion: 1` 选择业务请求格式。写入时同时校验包版本 `revision` 与启停选择 `generation`。通道能力不授予管理权限，冲突后重新读取目标状态。
+远程工作台先协商 `workbench-management-v1` 通道能力，再以 `businessVersion: 1` 选择业务请求格式。写入时同时校验内置模块标识 `revision` 与启停选择 `generation`。通道能力不授予管理权限。按[入口能力表](../security/permission-matrix.md#入口能力表)核验身份与入口，官方隔离工作台仅可查询受限状态。写入冲突后重新读取目标状态。
 
 | 方法与操作 | 输入 | 返回与冲突 |
 | --- | --- | --- |
-| `daemon.plugins` / `status` | 不带 `businessVersion` | 原有 `PluginStatus[]` 原样返回，旧包与旧工具无需更新 |
+| `daemon.plugins` / `status` | 不带 `businessVersion` | 返回兼容旧客户端的 `PluginStatus[]`，历史状态行不提供可切换的业务能力 |
 | `daemon.plugins` / `status` | `businessVersion: 1` | 仅 `task`、`bot` 项增加 `business`：`{ version: 1, generation: string, enabled: boolean, execution: 1 \| null }`。只有启用的 `bot` 提供执行能力 |
-| `daemon.plugins` / `setEnabled` | `action`、`businessVersion: 1`、`id`（`task` \| `bot`）、`enabled`、`revision`、`generation` 共六项 | 返回协商后的状态列表。`revision` 比对所选包，`generation` 比对本机业务选择。重复设置相同值不重启、不换代；过期写先刷新，不自动重试 |
+| `daemon.plugins` / `setEnabled` | `action`、`businessVersion: 1`、`id`（`task` \| `bot`）、`enabled`、`revision`、`generation` 共六项 | 返回协商后的状态列表。`revision` 必须匹配 `builtin`，`generation` 比对本机业务选择。重复设置相同值不重启、不换代；过期写先刷新，不自动重试 |
 
 请求示例（由本人从可信工作台或目标主机 CLI 发起）：
 
@@ -61,7 +62,7 @@
 ## 4. 内部能力隔离与独立作业边界
 
 - [业务插件组合器](../../server/bootstrap/internal/business-plugins.ts) 将 `task` 与 `bot` 作为源码与生命周期分别隔离的业务能力装配。自动开聊取决于执行主机的能力。
-  - `task` 提供 `task.manage` 能力，维护本机个人漫游任务账本、HLC 增量合并及个人定时/循环待办 `scheduler` 作业；即使停用 `bot`，个人任务创建、流转、备注、归档、跨主力机账本同步与回滚以及循环生成个人待办仍完整可用。
+  - `task` 提供 `task.manage` 能力，维护本机个人漫游任务账本、HLC 增量合并及个人定时/循环待办 `scheduler` 作业；即使停用 `bot`，个人任务创建、流转、备注、归档、跨主力机账本同步与回滚以及个人待办的循环提醒仍完整可用。
   - `bot` 提供 `bot.execute` 能力并独占 Worker 结果通知 `reports` 作业；即使远端纯计算服务器停用了 `task` 插件，其 Bot 对话、同机项目 Worker、一跳 Bot 委派与持久终端仍完整可用，且依然支持被主控台上的任务卡跨机绑定为活书签或通过确定性 `reservedSessionId` 跨机指派启动普通原生对话。
 - 每次启用 Task 都有独立的同步周期。停用时取消待发同步，旧请求返回后不得写账本、更新时钟偏差、继续分页或向其他节点传播。重新启用后从当前版本向量重新同步。
 - 工作台依据本机插件状态清空或重新加载本机 Bot 目录，丢弃旧连接和停用前的迟到结果。远端候选按各自的工作台连接和目录筛选，实际启动仍由目标主机校验。
@@ -72,10 +73,10 @@
 | 运行条件 | 验收结果 |
 | --- | --- |
 | 本机两项均停用 | 重启后可打开项目、使用已安装且就绪的 Agent、操作终端 |
-| 本机仅启用 task | 编辑、账本同步和循环生成继续，本机 Bot 自动开聊等待 |
+| 本机仅启用 task | 编辑、账本同步和个人待办调度继续，本机 Bot 自动开聊等待 |
 | 本机仅启用 bot | Worker 回报和普通委派可用，任务管理不可用 |
 | 来源启用 task，目标仅启用 bot，未共享账本 | 来源预留会话号委派，目标无需任务执行器，响应丢失只查状态 |
-| 双方共享账本 | 来源跳过远程启动，目标提交合并后由本机调度器检查授权和 Bot 可用性。账本同步不复制执行授权，缺少有效本机授权时不启动 |
+| 双方共享账本，定时任务指派给对端 Bot | 来源跳过该 Bot 的定时调度。目标提交合并后，由本机调度器检查计划、依赖和 Bot 可用性。配对不会自动开启同步，同步本身不触发无计划的任务。见[任务权限](../security/permission-matrix.md) |
 
 ## 5. 验证基线
 

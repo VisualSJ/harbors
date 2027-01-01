@@ -263,10 +263,15 @@ export function createBusinessPlugins(
 
       if (isRemote) {
         if (!taskLauncher.isPeerOnline?.(targetHost)) continue
-        const reserved = taskReservedSessionId(ready.id, ready.activeCycleRunId)
-        const qualifiedReserved = hostKey(targetHost, reserved)
         const botId = ready.assigneeBotId
-        const pending = tasks.remoteLaunchPending(ready.id, launchId, botId, qualifiedReserved)
+        const base = taskReservedSessionId(ready.id, ready.activeCycleRunId)
+        // Older hosts journaled ordinary retries under the original task reservation.
+        // Probe that exact reservation after upgrade, even if the peer now shares the ledger.
+        const retry = !ready.activeCycleRunId && ready.activeLaunchId?.startsWith('retry-')
+        const legacyPending = retry && tasks.remoteLaunchPending(ready.id, launchId, botId, hostKey(targetHost, base))
+        const reserved = retry && !legacyPending ? taskReservedSessionId(ready.id, launchId) : base
+        const qualifiedReserved = hostKey(targetHost, reserved)
+        const pending = legacyPending || tasks.remoteLaunchPending(ready.id, launchId, botId, qualifiedReserved)
         // A new ledger relationship must not turn an existing reservation into another start.
         if (pending) {
           if (!taskLauncher.probeRemoteConversation || backoff.shouldSkip(ready.id)) continue

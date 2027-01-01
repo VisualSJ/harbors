@@ -678,34 +678,36 @@ export function formatScheduleNextRun(
   }
 }
 
-export function defaultRecurrenceForPreset(
-  preset: string,
-  hasBot: boolean,
-  timeOfDay = '09:00',
-  todayStr = localDay(),
-  previous?: TaskRecurrence
-): TaskRecurrence | undefined {
-  const [y, m, d] = todayStr.split('-').map(Number)
-  const dateObj = y && m && d ? new Date(y, m - 1, d) : new Date()
-  const isoWd = dateObj.getDay() === 0 ? 7 : dateObj.getDay()
-  const baseMissed = previous?.missedPolicy ?? (hasBot ? 'remind_only' : 'catch_up_once')
-  const timeZone = previous?.timeZone || browserTimeZone()
-  if (preset === 'daily') {
-    return { mode: 'calendar', frequency: 'daily', interval: 1, timeOfDay, timeZone, missedPolicy: baseMissed }
+export function scheduleRecurrence(input: {
+  pattern: 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'after_completion'
+  interval: number
+  afterDays: number
+  daysOfWeek: readonly number[]
+  dayOfMonth: number | 'last'
+  timeOfDay: string
+  timeZone: string
+  missedPolicy: NonNullable<TaskRecurrence['missedPolicy']>
+}): TaskRecurrence {
+  const { pattern, interval, afterDays, daysOfWeek, dayOfMonth, timeOfDay, timeZone, missedPolicy } = input
+  const common = {
+    timeOfDay: /^([01]\d|2[0-3]):[0-5]\d$/.test(timeOfDay) ? timeOfDay : '09:00',
+    timeZone,
+    missedPolicy
   }
-  if (preset === 'weekdays') {
-    return { mode: 'calendar', frequency: 'weekdays', timeOfDay, timeZone, missedPolicy: baseMissed }
+  const bounded = (value: number, max: number) => Math.max(1, Math.min(max, Math.floor(value) || 1))
+  if (pattern === 'after_completion') {
+    return { ...common, mode: 'after_completion', afterDays: bounded(afterDays, 365) }
   }
-  if (preset === 'weekly') {
-    return { mode: 'calendar', frequency: 'weekly', daysOfWeek: [isoWd], timeOfDay, timeZone, missedPolicy: baseMissed }
+  const calendar = { ...common, mode: 'calendar' as const, frequency: pattern }
+  switch (pattern) {
+    case 'weekdays': return calendar
+    case 'weekly': {
+      const sorted = [...new Set(daysOfWeek)].filter(d => d >= 1 && d <= 7).sort((a, b) => a - b)
+      return { ...calendar, daysOfWeek: sorted.length ? sorted : [1] }
+    }
+    case 'monthly': return { ...calendar, dayOfMonth: dayOfMonth === 'last' ? 'last' : bounded(dayOfMonth, 31) }
+    case 'daily': return { ...calendar, interval: bounded(interval, 365) }
   }
-  if (preset === 'monthly') {
-    return { mode: 'calendar', frequency: 'monthly', dayOfMonth: dateObj.getDate(), timeOfDay, timeZone, missedPolicy: baseMissed }
-  }
-  if (preset === 'after_7d') {
-    return { mode: 'after_completion', afterDays: 7, timeOfDay, timeZone, missedPolicy: baseMissed }
-  }
-  return undefined
 }
 
 export function upcomingDayOf(t: Pick<TaskRecord, 'planned' | 'due' | 'schedule'>, today: string): string | undefined {

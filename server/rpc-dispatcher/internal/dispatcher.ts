@@ -5,8 +5,6 @@ import { createQueueHandler } from './message-queue.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
-  formatTaskSessionAuthor,
-  hostKey,
   NON_RPC_AUTHZ_ACTIONS,
   onHostId,
   resourceHost,
@@ -23,7 +21,7 @@ import {
   type SessionRecord,
   type WorkerDispatch
 } from '@harbor/contracts'
-import { RuntimeDiagnostics } from '@harbor/core'
+import { RuntimeDiagnostics, isTaskVisibleToSession, resolveTaskRef, taskHasSession } from '@harbor/core'
 import { createDefaultAuthzPort } from '../../auth/index.js'
 import type {
   RpcReceiver,
@@ -234,70 +232,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     return compact ? { ...mirrored, history: [] } : mirrored
   }
 
-  function taskHasSession(task: import('@harbor/contracts').TaskRecord, sessionId: string): boolean {
-    const ids = task.sessionIds?.length ? task.sessionIds : task.sessionId ? [task.sessionId] : []
-    const localNodeId = ctx.deps.tasks?.getNodeId()
-    const qualified = localNodeId ? hostKey(localNodeId, sessionId) : undefined
-    return (
-      task.launchSessionId === sessionId ||
-      (qualified !== undefined && task.launchSessionId === qualified) ||
-      ids.some((sid) => sid === sessionId || (qualified !== undefined && sid === qualified))
-    )
-  }
-
-  function isTaskBoundToSessionOrParent(
-    task: import('@harbor/contracts').TaskRecord,
-    callerSession: SessionRecord
-  ): boolean {
-    if (taskHasSession(task, callerSession.sessionId)) return true
-    if (!callerSession.botId && callerSession.createdBySessionId && taskHasSession(task, callerSession.createdBySessionId)) {
-      return true
-    }
-    return false
-  }
-
-  function isTaskReadableByManagedSession(
-    task: import('@harbor/contracts').TaskRecord,
-    callerSession: SessionRecord
-  ): boolean {
-    if (isTaskVisibleToManagedSession(task, callerSession.sessionId)) return true
-    if (!callerSession.botId && callerSession.createdBySessionId && taskHasSession(task, callerSession.createdBySessionId)) {
-      return true
-    }
-    return false
-  }
-
-  function isTaskVisibleToManagedSession(
-    task: import('@harbor/contracts').TaskRecord,
-    sessionId: string
-  ): boolean {
-    if (taskHasSession(task, sessionId)) return true
-    const localNodeId = ctx.deps.tasks?.getNodeId()
-    const qualified = localNodeId ? hostKey(localNodeId, sessionId) : undefined
-    return (
-      task.author === formatTaskSessionAuthor(sessionId) ||
-      (qualified !== undefined && task.author === formatTaskSessionAuthor(qualified))
-    )
-  }
-
-  function matchVisibleTaskRef(
-    visibleRows: readonly import('@harbor/contracts').TaskRecord[],
-    ref?: string | number | null
-  ): import('@harbor/contracts').TaskRecord | undefined {
-    if (ref === undefined || ref === null) return undefined
-    const raw = String(ref).trim()
-    if (!raw) return undefined
-    const exact = visibleRows.find((t) => t.id === raw)
-    if (exact) return exact
-    if (/^\d+$/.test(raw)) {
-      const num = Number(raw)
-      const legacy = visibleRows.find((t) => t.legacyLocalId === num)
-      if (legacy) return legacy
-    }
-    const matches = visibleRows.filter((t) => t.id.startsWith(raw))
-    return matches.length === 1 ? matches[0] : undefined
-  }
-
   function resolveActiveManagedCallerSession(conn: DispatcherConnection): SessionRecord | undefined {
     const sid = conn.managedSessionId
     if (!sid) return undefined
@@ -488,14 +422,13 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少有效的活跃会话身份，无权读取任务'))
         }
         const boundOnly = params.boundOnly === true
+        const node = ctx.deps.tasks?.getNodeId() ?? ''
+        const direct = boundOnly ? taskHasSession : isTaskVisibleToSession
+        const parent = !callerSession.botId && callerSession.createdBySessionId
         return rpcOk(
           id,
           allTasks
-            .filter((t) =>
-              boundOnly
-                ? isTaskBoundToSessionOrParent(t, callerSession)
-                : isTaskReadableByManagedSession(t, callerSession)
-            )
+            .filter(t => direct(t, callerSession.sessionId, node) || (parent && taskHasSession(t, parent, node)))
             .map((t) => projectTask(t, false))
         )
       }
@@ -564,9 +497,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             return rpcErr(id, createHarborError('UNAUTHORIZED', '受管 Agent 进程缺少有效的活跃会话身份，无权修改任务'))
           }
           const verifiedSessionId = callerSession.sessionId
+          const node = tasks.getNodeId()
           const visibleTasks = tasks
             .list()
-            .filter((t) => isTaskVisibleToManagedSession(t, verifiedSessionId))
+            .filter((t) => isTaskVisibleToSession(t, verifiedSessionId, node))
 
           if (parsed.data.action === 'create') {
             const ineligible = checkManagedTaskCreateEligibility(conn)
@@ -584,7 +518,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             }
             const nextFields = { ...parsed.data.fields }
             if (nextFields.parent !== undefined && nextFields.parent !== null) {
-              const matchedParent = matchVisibleTaskRef(visibleTasks, nextFields.parent)
+              const matchedParent = resolveTaskRef(visibleTasks, nextFields.parent, 'unmatched')
               if (!matchedParent) {
                 return rpcErr(
                   id,
@@ -596,7 +530,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             if (nextFields.depends !== undefined) {
               const resolvedDepends: string[] = []
               for (const depRef of nextFields.depends) {
-                const matchedDep = matchVisibleTaskRef(visibleTasks, depRef)
+                const matchedDep = resolveTaskRef(visibleTasks, depRef, 'unmatched')
                 if (!matchedDep) {
                   return rpcErr(
                     id,
@@ -622,7 +556,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           if (!allowedOp) {
             return rpcErr(id, createHarborError('UNAUTHORIZED', '受管会话仅允许受控创建待办草稿、修改可见任务标题或添加备注'))
           }
-          const target = matchVisibleTaskRef(visibleTasks, parsed.data.id)
+          const target = resolveTaskRef(visibleTasks, parsed.data.id, 'unmatched')
           if (!target) {
             return rpcErr(id, createHarborError('UNAUTHORIZED', '只能修改当前会话可见的任务'))
           }

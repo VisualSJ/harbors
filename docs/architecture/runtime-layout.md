@@ -38,7 +38,7 @@
 │   ├── config.toml                    # [规划态 / 未实现占位] 全局静态配置文件，当前设置通过 RPC 持久化于 state.db
 │   ├── business-v1.json               # 主机级内置业务模块（task / bot）启停状态与防并发降级代数标记 (0o600)
 │   ├── agent-links.json               # 本机显式链接 (--link) 的外部自定义 Agent Adapter 开发目录列表 (0o600)
-│   └── agents/                        # Agent 插件目录 (<id>/adapter.json + <bundleSha256>.mjs，支持覆盖内置 5 大引擎及卸载恢复基线；0o700/0o600，全树禁软链)
+│   └── agents/                        # Agent 插件目录 (<id>/adapter.json + 可选的 <bundleSha256>.mjs，卸载后不回退到宿主版本；0o700/0o600，全树禁软链)
 │
 └── worktrees/                         # [隔离工作树] 与控制数据物理分离，便于空间管理
     └── <repo-slug>/

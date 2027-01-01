@@ -3,7 +3,6 @@ import { useContext, type ReactNode } from 'react'
 import { RemotePausedContext, RemoteReconnectContext } from '../../state-connection/index.js'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
-  Badge,
   Banner, RetryNotice,
   BotIcon,
   CopyButton,
@@ -11,7 +10,6 @@ import {
   FolderIcon,
   ScopeIcon,
   ScopeIconPicker,
-  SidebarIcon,
   StatusDot,
   useI18n,
   type StatusDotTone
@@ -22,37 +20,6 @@ import {
 } from '../../protocol-client/index.js'
 import { useRefreshWorkspaceBranch } from '../../state-workspaces/index.js'
 import { HarborMark } from './shell-status.js'
-
-export interface LeftSidebarToggleProps {
-  readonly collapsed: boolean
-  readonly pendingTotal: number
-  readonly onToggleSidebar: () => void
-}
-
-export function LeftSidebarToggle({
-  collapsed,
-  pendingTotal,
-  onToggleSidebar
-}: LeftSidebarToggleProps) {
-  const { t } = useI18n()
-  return (
-    <v-button className="hb-btn hb-btn--ghost hb-btn--sm hb-topbar__sidebar-btn"
-      size="sm"
-      aria-expanded={String(!collapsed)}
-      aria-controls="hb-sidebar"
-      aria-label={t(collapsed ? 'layout.expand' : 'layout.collapse')}
-      title={t(collapsed ? 'layout.expand' : 'layout.collapse')}
-      onClick={onToggleSidebar}
-    >
-      <SidebarIcon size={18} aria-hidden />
-      {collapsed && pendingTotal > 0 && (
-        <span title={t('sidebar.attention', { count: pendingTotal })}>
-          <Badge variant="warning">{pendingTotal}</Badge>
-        </span>
-      )}
-    </v-button>
-  )
-}
 
 export function SidebarBrand({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
   return (

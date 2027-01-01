@@ -8,6 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { t } from '../../../../frontend/design-system/index.js'
 import { pickerGroups, sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
+import { workbenchPlugin } from '../../../../frontend/app-shell/internal/workbench-plugin.js'
+import { botPlugin } from '../../../../frontend/feature-bot/index.js'
 import { formatParentActiveWorkerSummary } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 import { ProjectSessionRow } from '../../../../frontend/app-shell/internal/ProjectSessionRow.js'
 import { ProjectRow, ProjectTree, projectMenu, projectSessionsByWorkspace } from '../../../../frontend/app-shell/internal/ProjectTree.js'
@@ -192,10 +194,10 @@ describe('project session tree', () => {
     const archived = { ...worker, sessionId: 'archived', management: 'archived' as const }
     const peer = { ...worker, sessionId: 'mini/worker', createdByBotId: 'mini/bot', workspaceId: 'mini/a' }
     const rows = [chat, shell, worker, other, main, archivedBotChat, archived, peer]
-    expect(sessionsForPicker(rows, { botId: 'bot' })).toEqual({
+    expect(sessionsForPicker(rows, botPlugin.feature, 'bot')).toEqual({
       chats: [chat, main], workers: [], archived: [archivedBotChat]
     })
-    expect(sessionsForPicker(rows, alpha)).toEqual({
+    expect(sessionsForPicker(rows, workbenchPlugin.feature, alpha.workspaceId)).toEqual({
       chats: [shell], workers: [worker], archived: [archived]
     })
   })

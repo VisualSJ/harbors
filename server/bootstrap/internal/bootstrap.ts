@@ -26,7 +26,6 @@ import {
 } from '@harbor/agent-adapters'
 import {
   defaultAttachmentCapabilities,
-  hostKey,
   onHostId,
   PROTOCOL_VERSION,
   resolveDefaults,
@@ -48,6 +47,7 @@ import {
   builtInSessionTypes,
   createAgentSupervisor,
   latestTurn,
+  taskHasSession,
   createEventBus,
   createSessionService,
   createSqliteStorage,
@@ -558,28 +558,20 @@ export async function startHarborDaemon(
     }
   })
   let taskPluginAvailable = () => false
-  const slots = createPluginSlots(paths.configDir, paths.dbPath, {
+  const slots = createPluginSlots(paths.dbPath, {
     storage,
     eventBus,
     sessionService,
     botsRootDir: paths.botsDir,
     pending: new Map(),
     isTaskPluginEnabled: () => taskPluginAvailable()
-  }, agentRegistry, { securityAudit })
-  const { bots: botService, releases } = slots
+  })
+  const { bots: botService } = slots
   resolveInheritedTaskId = ({ sessionId, createdBySessionId }) => {
     if (!taskPluginAvailable()) return undefined
     const localNid = slots.tasks.getNodeId()
-    const matchesSession = (t: import('@harbor/contracts').TaskRecord, sid: string): boolean => {
-      if (t.archived) return false
-      const ids = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
-      const qualified = localNid ? hostKey(localNid, sid) : undefined
-      return (
-        t.launchSessionId === sid ||
-        (qualified !== undefined && t.launchSessionId === qualified) ||
-        ids.some((item) => item === sid || (qualified !== undefined && item === qualified))
-      )
-    }
+    const matchesSession = (t: import('@harbor/contracts').TaskRecord, sid: string) =>
+      !t.archived && taskHasSession(t, sid, localNid)
     const all = slots.tasks.list()
     const direct = all.find((t) => matchesSession(t, sessionId))
     if (direct) return direct.id
@@ -593,7 +585,6 @@ export async function startHarborDaemon(
     const session = sessionService.getSession(id)
     if (session) eventBus.publish({ kind: 'session', payload: { type: 'session.updated', session } })
   })
-  await releases.restore()
   botSync.attachBotService(botService)
   function readSessionPreview(sessionId: string): string | undefined {
     if (resourceHost(sessionId)) return undefined
@@ -625,16 +616,20 @@ export async function startHarborDaemon(
     return undefined
   }
 
-  const control = createBusinessControl(paths.configDir, releases.request, enabled => createBusinessPlugins({
+  // Scheduling and dispatch must agree about ownership and reachability.
+  const taskPeerChecks = {
+    isLedgerPeer: (hostId: string) => nodes.isLedgerPeer(hostId),
+    isPeerOnline: (hostId: string) => {
+      const peer = nodes.nodeStatus()?.peers.find(p => p.nodeId === hostId)
+      return Boolean(peer && !peer.paused && peer.online && peer.workbench)
+    }
+  }
+  const control = createBusinessControl(paths.configDir, enabled => createBusinessPlugins({
     openTasks: () => slots.tasks, workers, eventBus, recoverWorkers,
     taskLauncher: {
       maxRunning: 4,
       localNodeId: () => nodes.nodeId(),
-      isLedgerPeer: (hostId) => nodes.isLedgerPeer(hostId),
-      isPeerOnline: (hostId) => {
-        const peer = nodes.nodeStatus()?.peers.find((p) => p.nodeId === hostId)
-        return Boolean(peer && !peer.paused && peer.online && peer.workbench)
-      },
+      ...taskPeerChecks,
       peerName: (hostId) => {
         const peer = nodes.nodeStatus()?.peers.find((p) => p.nodeId === hostId)
         return peer?.alias || peer?.name || hostId.slice(0, 8)
@@ -821,13 +816,7 @@ export async function startHarborDaemon(
   })
   function configureTasks() {
     if (available('task') && nodes.nodeId()) slots.tasks.setNodeId(nodes.nodeId())
-    slots.tasks.setPeerChecks({
-      isLedgerPeer: (hostId) => nodes.isLedgerPeer(hostId),
-      isPeerOnline: (hostId) => {
-        const peer = nodes.nodeStatus()?.peers.find((p) => p.nodeId === hostId)
-        return Boolean(peer && !peer.paused && peer.online && peer.workbench)
-      }
-    })
+    slots.tasks.setPeerChecks(taskPeerChecks)
   }
   if (available('task')) configureTasks()
   let reconcilingRemote = false
@@ -1465,7 +1454,7 @@ export async function startHarborDaemon(
       clearInterval(taskTimer)
       clearInterval(attachmentTimer)
       evolution?.dispose()
-      releases.close()
+      slots.close()
       dispatcher.dispose()
       workers.close()
       await botSync.dispose()

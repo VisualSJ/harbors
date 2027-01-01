@@ -55,9 +55,9 @@
 | [配置继承](../design/features/settings.md) | 插件保存各自的默认值，项目和 Bot 独立选择 Agent 并按字段覆盖。浏览器保存普通项目的上次启动选择，Session 保存当前值。[解析函数](../../contracts/events/internal/defaults.ts)不持有状态 | 核对[项目启动与权限](../../tests/unit/frontend/app-shell/project-launch-and-task-session.test.tsx)、目标 Bot 的配置、同机 Worker 的继承与跨引擎回退。续派保留子会话当前值 |
 | [会话与进程](system-overview.md) | Runtime 报告进程存活和轮次事实，Supervisor 协调执行，Session 决定可用操作。工作台持有选中项和本地草稿 | 关闭页面后后台继续；休眠后能续聊；未发送草稿与服务端队列分别恢复 |
 | [配对与连接](../security/permission-matrix.md) | 目标主机决定设备信任。连接端维护在线状态与路径选择。Hub 管准入和中继 | 切换路径不丢配对。撤销已信任的创建端后释放其全部路径，其他设备仍可用，本人安排的下一期任务仍按计划执行。旧受限关系另按[迁移策略](../security/compatibility-and-migration.md)核对 |
-| [任务与执行](../protocol/business-plugin-control.md) | Task 管事项、依赖、启动意图、周期实例和账本合并。宿主按可用能力协调启动，目标端按预留标识创建普通会话。Bot 插件管理回报作业，Dispatch 决定回报对象和去重 | 重试同一次启动不多建会话。会话结束不自动勾选任务。停用 Task 后委派仍可回报，停用 Bot 后个人待办仍可用 |
+| [任务与执行](../protocol/business-plugin-control.md) | Task 管事项、依赖、启动意图、运行期次和账本合并。宿主按可用能力协调启动，目标端按预留标识创建普通会话。Bot 插件管理回报作业，Dispatch 决定回报对象和去重 | 重试同一次启动不多建会话。普通任务由人确认完成。日历循环由调度器按[期次规则](../design/features/task.md)收尾。停用 Task 后委派仍可回报，停用 Bot 后个人待办仍可用 |
 | [记忆提炼](../guides/usage/bot-memory.md) | Evolution 提交候选，用户确认，Bot 维护生效内容。宿主装配所需能力 | 并发编辑不覆盖已确认内容，候选不进入生效指令 |
-| [插件管理](plugin-boundaries.md) | 业务插件、Agent 适配器、工作台插件各自负责发现、兼容与生命周期。设置页展示管理结果 | 对相应类型验证缺席、版本拒绝、停用与资源释放。卸载视图不删除持久会话 |
+| [插件管理](plugin-boundaries.md) | 设置管理内置业务模块启停，Agents 管理目标主机的适配器，工作台宿主管理视图注册和释放 | 对相应类型验证缺席、版本拒绝、停用与资源释放。卸载视图不删除持久会话 |
 
 ## 4. 如何分配测试
 

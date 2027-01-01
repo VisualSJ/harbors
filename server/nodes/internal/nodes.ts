@@ -669,6 +669,12 @@ export function createNodes(options: CreateNodesOptions) {
     )
   }
 
+  function isLedgerPeer(peer?: StoredPeer): boolean {
+    if (!peer?.syncTasks || !isTrustedPeerRecord(peer)) return false
+    const active = selectOptimalRoute(peer.nodeId)
+    return Boolean(active?.workbench && active.syncTasks)
+  }
+
   function localPermissions(peerNodeId: string): PeerPermissionsPayload {
     const p = findPeer(peerNodeId)
     const trusted = isTrustedPeerRecord(p)
@@ -3496,17 +3502,10 @@ export function createNodes(options: CreateNodesOptions) {
 
     nodeId: () => ensureIdentity().nodeId,
     connected: () => state.peers.some((p) => Boolean(selectOptimalRoute(p.nodeId))),
-    isLedgerPeer: (nodeId: string) => {
-      const p = findPeer(nodeId)
-      const active = selectOptimalRoute(nodeId)
-      return Boolean(isTrustedPeerRecord(p) && p?.syncTasks && active?.workbench && active?.syncTasks)
-    },
+    isLedgerPeer: (nodeId: string) => isLedgerPeer(findPeer(nodeId)),
     ledgerPeers: () =>
       state.peers
-        .filter((p) => {
-          const active = selectOptimalRoute(p.nodeId)
-          return isTrustedPeerRecord(p) && Boolean(p.syncTasks && active?.workbench && active?.syncTasks)
-        })
+        .filter(isLedgerPeer)
         .map((p) => ({ nodeId: p.nodeId, name: p.alias || p.name || p.nodeId.slice(0, 8) })),
     setClockDrift: (nodeId: string, driftMs?: number) => {
       if (driftMs && driftMs > 0) clockDrifts.set(nodeId, driftMs)

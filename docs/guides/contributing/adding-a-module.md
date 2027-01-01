@@ -9,7 +9,7 @@
 1. **确定归属层级**
    - 先按[模块职责与粒度](../../architecture/module-responsibilities.md)说明谁决定变更、谁保存状态、谁验证结果。已有模块能承担时优先在其内部实现。
    - 对照 [module-boundaries.md](../../architecture/module-boundaries.md) 确认该模块属于哪一个顶层隔离目录（`contracts` / `pty` / `agent-adapters` / `hub` / `core` / `server` / `cli` / `frontend`）。
-   - 确认该模块只负责**单一逻辑职责**；若横跨两个职责，必须拆成两个独立文件夹。
+   - 明确每项决定的归属。具有独立变更规则、生命周期或可替换边界，并能说明对外契约时再拆分。
 2. **按标准骨架创建文件夹**
    ```text
    <layer>/<module-name>/
@@ -38,29 +38,11 @@
 
 ## 2. 新增一个 AI Agent CLI 适配器的标准流程
 
-以新增 `gemini-adapter` 为例，全过程**不允许修改任何其他已存在的 `*-adapter/` 文件夹**：
-
-1. **检查契约是否满足**
-   - 核对 [agent-event-schema.md](../../protocol/agent-event-schema.md) 与 `contracts/events/`：优先复用现有标准 `AgentEvent` 类型；仅在确有跨 Agent 通用新能力时才扩展 `contracts/`（并同步更新协议文档）。
-2. **创建孤岛适配器目录**
-   - 在 `agent-adapters/gemini-adapter/` 下创建标准结构：
-     ```text
-     agent-adapters/gemini-adapter/
-     ├── index.ts              # 导出 createGeminiAdapter()
-     └── internal/
-         ├── launcher.ts       # 启动参数与环境变量构造
-         ├── parser.ts         # CLI 输出/JSONL/ACP/Hook 信号解析
-         └── mapper.ts         # 映射为标准 AgentEvent（可调用 ../event-normalizer）
-     ```
-   - 依赖检查：`gemini-adapter/` 只允许依赖 `contracts/` 与 `agent-adapters/event-normalizer/`，**严禁**依赖 `pty/` 或其他 `*-adapter/`。
-3. **补充探测规则（如支持自由终端识别）**
-   - 在 `agent-adapters/process-detector/` 中注册进程特征匹配规则（如二进制名、argv 特征）；
-   - 如该 CLI 支持 Hook，在 `agent-adapters/hook-bridge/` 中补充 Hook 事件映射。
-4. **在注册中心完成单向接入**
-   - 在 `agent-adapters/adapter-registry/` 中注册 `gemini-adapter`，使其对外通过 `IAgentRegistry` 自动可用。
-5. **验证无越界与零前端改造**
-   - 运行依赖边界检查确认零违规；
-   - 验证前端无需为新 Agent 编写硬编码解析代码，即可直接渲染标准聊天流、工具卡片与审批弹窗。
+1. **确认事件契约**。优先复用 [AgentEvent](../../protocol/agent-event-schema.md)。仅为跨引擎通用能力扩展契约。厂商协议转换留在各自的适配器内。
+2. **声明插件**。按[插件指南](agent-plugin-system.md)准备 `adapter.json`。有代码的插件提供可加载的 JavaScript 入口并导出 `createAdapter(ctx)`。零代码 ACP 插件依赖目标主机已安装的 ACP 实现。
+3. **检查依赖**。仓库内各适配器互相隔离，不直接依赖 PTY。外部插件通过宿主上下文使用能力，禁止导入 `@harbor/*`。终端识别与结构化会话注册分别验证。
+4. **安装到目标主机**。用 `harbor agent validate <dir>` 静态检查，再打包安装或显式链接开发目录。编译宿主不会注册插件。通过 `agent.catalog` 确认加载结果，另查原厂 CLI 是否就绪。
+5. **验证生命周期**。覆盖空目录、安装、升级、卸载和同 ID 补装。检查旧会话历史可读、在途会话能完成、下一次启动采用已安装版本。用标准事件验证聊天、工具和审批界面。
 
 ## 3. 接入内置工作区工具
 

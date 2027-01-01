@@ -20,7 +20,7 @@ Harbors 提供同构的动态 Agent 适配器架构，允许官方维护团队�
 - 正式和开发环境初始均为零插件。只加载当前主机已安装或明确链接的插件。克隆源码、编译宿主或安装原厂 CLI 均不会注册 Agent。
 - 开发时先构建 CLI，例如执行 `pnpm build:full`，再运行 `node cli/dist/index.js agent pack agent-adapters/codex-adapter`，通过「Agents → ＋」导入生成的包。开发链接需要可加载的 JavaScript 入口，不能直接指向 TypeScript 源文件。
 - 升级旧主机前，请先安装已有 Bot 和会话依赖的插件。已安装目录、链接、会话历史和配置继续保留。缺失插件的会话需要补装同 ID 插件才能继续执行，宿主不会自动联网安装。
-- **底层 CLI 分代兼容（`cliCompatibility`）**：主力插件在 `adapter.json` 中声明 `cliCompatibility`（推荐版本区间 `recommended` 与按从新到旧排序的 `profiles` 档位表），并将最新协议与旧版兼容协议物理隔离在 `internal/drivers/<profile>/` 独立子目录中。运行时通过带 `mtime` 校验与短 TTL 缓存的 `probeCliVersion` 探测本机 CLI 版本（自动剥离 `-alpha.*` 等预发布后缀）匹配对应驱动，未来更高版本默认命中顶层最新驱动，握手/参数不支持时安全降级；`AgentCatalogEntry` 同步返回 `detectedCliVersion` 与 `matchedCliProfileId` 供设置中心可视化展示。
+- **底层 CLI 分代兼容（`cliCompatibility`）**：主力插件在 `adapter.json` 中声明 `cliCompatibility`（推荐版本区间 `recommended` 与按从新到旧排序的 `profiles` 档位表），并将最新协议与旧版兼容协议物理隔离在 `internal/drivers/<profile>/` 独立子目录中。运行时通过带 `mtime` 校验与短 TTL 缓存的 `probeCliVersion` 探测本机 CLI 版本（自动剥离 `-alpha.*` 等预发布后缀）匹配对应驱动，未来更高版本默认命中顶层最新驱动，握手/参数不支持时安全降级；`AgentCatalogEntry` 同步返回 `detectedCliVersion` 与 `matchedCliProfileId` 供 Agents 详情展示。
 - **原厂结构化交互提问（`waiting_input`）**：当底层引擎通过原厂交互提问协议（Codex `item/tool/requestUserInput`、Claude `AskUserQuestion` `control_request`、ACP `elicitation/create` / `stopReason: "waiting_input"`）在回合中挂起等待用户回答时，适配器渲染问题与选项并发出 `session.status: "waiting_input"`（不提前结束在途派发），用户通过标准聊天输入框回复后将答案回传底层引擎继续当前回合。
 - 卸载后插件从当前主机移除。取消链接保留原始目录。
 
@@ -28,7 +28,7 @@ Harbors 提供同构的动态 Agent 适配器架构，允许官方维护团队�
 1. **绝不扫描项目 Git 工作区脚本**：严禁扫描任何克隆仓库目录（如 `<repo>/.harbor/agents/`），杜绝打开陌生仓库触发 RCE。插件仅从 `$HARBOR_HOME/config/agents/`（`0o700`）或本人显式挂载写入 `$HARBOR_HOME/config/agent-links.json` 的目录加载。
 2. **全树 `lstat` 禁软链与 POSIX 属主/写权限强校验**：加载前递归遍历插件整个目录树执行 `lstat`，发现任何软链接、非常规特殊文件、`uid !== process.getuid()` 或包含 `0o022` group/world 写权限即刻拒载（零代码执行）。
 3. **默认纯静态零代码校验**：`harbor agent validate` 默认仅执行静态清单、路径边界与双向版本校验（零 JS 代码执行）；仅显式传入 `--exec-probe` 时才动态探测 `createAdapter(ctx)`。
-4. **调用方身份与完整性**。受管 Agent 和非全信任设备不能管理插件。下载时校验版本、来源、大小与文件 SHA-256，安装时核对清单和包内内容 SHA-256。索引与包均不签名。
+4. **调用方身份与完整性**。安装、卸载和更换来源由本人通过允许的管理入口操作。本机活跃的非旁路结构化会话可检查默认源更新，也可在目录指纹未变时重载。详见[入口权限](../../security/permission-matrix.md)和[插件协议](../../protocol/wire-protocol.md)。下载时校验版本、来源、大小与文件 SHA-256，安装时核对清单和包内内容 SHA-256。索引与包均不签名。
 
 ---
 
@@ -63,12 +63,12 @@ Harbors 提供同构的动态 Agent 适配器架构，允许官方维护团队�
 ## 3. 存量会话三态平滑排空（Graceful Drain）与全端实时同步
 
 1. **启动顺序保证**：`daemon` 启动时，`agentPluginManager.ensureFresh()` 先于 `processHost` 存活会话重附着（`attachHostedSession`）执行，确保重启交接会话直接由最新热更版 `attachStructured` 接管。
-2. **`acp` 动态委托**：`driver: "acp"` 零代码插件在每次启动/重附着会话时动态委托给 `agentRegistry` 当前激活的 `acp` 实现；已安装的 `acp` 热更后，所有零代码 ACP 插件同步递增 `generation` 并无缝生效。
+2. **`acp` 动态委托**：`driver: "acp"` 零代码插件在每次启动/重附着会话时动态委托给 `agentRegistry` 当前激活的 `acp` 实现；已安装的 `acp` 热更后，依赖它的零代码插件分别递增 `generation`。[注册表](../../../agent-adapters/adapter-registry/internal/registry.ts)按各依赖插件自己的 ID 发出通知，监督器据此定位旧句柄。见[插件加载回归](../../../tests/module/agent-adapters/plugin-loader/plugin-loader.test.ts)。
 3. **三态平滑交接（`core/agent-supervisor`）**：
    - `ActiveStructuredHandle` 创建时固化 `{ adapterInstance, adapterGeneration, supportsInterrupt, supportsResume }` 快照；即使插件在会话运行中途被热更或卸载，在途会话仍凭自身快照正常支持 `interrupt` 与可恢复休眠。
    - 当某 `kind` 产出新 `generation` 或被卸载时：
-     - **`online idle` 空闲存活会话**：立即静默 `hibernate` 回收旧进程，下一条消息用新版 Adapter 无感唤醒；
-     - **`running` / `waiting_approval` 在途会话**：不断连，标记 `handle.draining = true`，在当前 Turn 完成回到 `idle` 边界时立即自动静默 `hibernate` 切入新版；
+     - **可回收的会话**。到达 `idle` 或 `error` 后，[监督器](../../../core/agent-supervisor/internal/agent-supervisor.ts)还要检查发送、在途轮次、审批、重试和队列。满足条件后，可恢复的空闲会话进入休眠。错误会话释放运行时并保留错误状态，无历史的空会话可直接回收。更新后下次唤醒使用新版，卸载后须先补装同 ID 插件。
+     - **在途会话**。运行中、等待工具审批或等待用户回答（`waiting_input`）时保留旧句柄。轮次结束后重新检查回收条件。见[热更新交接回归](../../../tests/unit/core/agent-supervisor/graceful-drain-hot-update.test.ts)。
      - **旧版实例销毁**：旧版 `IAgentAdapter` 活跃引用计数归零后自动调用 `await prevAdapter.dispose?.()`，并同步清空该 `kind` 的 `quotaTracker` 与 `commandCache` 缓存。
 4. **全端 WS 实时广播**：插件变更后，后端广播 `settings.changed`、`node.changed(topic: "catalog")`、配对节点 `nodes.publish("catalog")` 及受影响会话的 `session.updated`；前端防抖联动刷新本机与远端主机的 `loadCatalog()`、`loadPlugins(host)` 与 `modelOptions`。
 

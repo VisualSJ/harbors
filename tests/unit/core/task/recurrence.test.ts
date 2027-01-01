@@ -291,13 +291,13 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
       const missedTask = svc.list().find((t) => t.id === remindTask.id)!
       expect(missedTask.status).toBe('todo')
       expect(missedTask.missedScheduleAtMs).toBe(baseAt)
-      expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(remindTask.id)
+      expect(svc.readyForBot().map((t) => t.id)).not.toContain(remindTask.id)
 
       // One-click confirmMissedRun clears missedScheduleAtMs and readies Bot dispatch
       const confirmed = svc.command({ action: 'confirmMissedRun', id: remindTask.id })
       expect(confirmed.missedScheduleAtMs).toBeUndefined()
       expect(confirmed.status).toBe('in_progress')
-      expect(svc.readyForBot(nowMs).map((t) => t.id)).toContain(remindTask.id)
+      expect(svc.readyForBot().map((t) => t.id)).toContain(remindTask.id)
 
       // 2. Bot recurring with catch_up_once: lag > 2h safely degrades to remind-only confirmation
       const catchUpTask = svc.command({
@@ -317,7 +317,7 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
       const downgraded = svc.list().find((t) => t.id === catchUpTask.id)!
       expect(downgraded.missedScheduleAtMs).toBe(baseAt)
       expect(downgraded.launchSafetyMode).toBeUndefined()
-      expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(catchUpTask.id)
+      expect(svc.readyForBot().map((t) => t.id)).not.toContain(catchUpTask.id)
 
       // 3. Skip policy > 15m records skipped run and does not launch
       const skipTask = svc.command({
@@ -349,10 +349,10 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
       expect(missedOneShot.status).toBe('todo')
       expect(missedOneShot.missedScheduleAtMs).toBe(baseAt)
       expect(missedOneShot.schedule).toBeUndefined()
-      expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(oneShotBot.id)
+      expect(svc.readyForBot().map((t) => t.id)).not.toContain(oneShotBot.id)
       const confirmedOneShot = svc.command({ action: 'confirmMissedRun', id: oneShotBot.id })
       expect(confirmedOneShot.status).toBe('in_progress')
-      expect(svc.readyForBot(nowMs).map((t) => t.id)).toContain(oneShotBot.id)
+      expect(svc.readyForBot().map((t) => t.id)).toContain(oneShotBot.id)
 
       // 5. Stale > 7 days: Bot skips, personal catch_up_once activates 1 reminder
       const staleBase = zonedLocalToUtcMs(2026, 7, 1, 9, 0, TZ)

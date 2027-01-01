@@ -153,7 +153,7 @@ it('inherits remote Bot permissions and records launchFailed to stop silent retr
   host.tick()
   expect(startRemoteConversation).toHaveBeenCalledTimes(1)
 
-  tasks.command({ action: 'reopen', id: task.id })
+  const retry = tasks.command({ action: 'reopen', id: task.id })
   host.tick()
   await vi.waitFor(() =>
     expect(tasks.list()[0]).toMatchObject({
@@ -162,9 +162,36 @@ it('inherits remote Bot permissions and records launchFailed to stop silent retr
     })
   )
   expect(startRemoteConversation).toHaveBeenCalledTimes(2)
+  expect(startRemoteConversation.mock.calls.map(call => call[2])).toEqual([
+    `sess_task_${task.id}`, `sess_task_${task.id}_${retry.activeLaunchId}`
+  ])
 })
 
-it('blocks managed Bot and Worker callers from invoking task.* RPC methods at the dispatcher', async () => {
+it.each([false, true])('only probes a journaled retry after switching to ledger sync (legacy=%s)', async legacy => {
+  const peer = 'a'.repeat(64)
+  const bot = `@${peer}/B`
+  const startRemoteConversation = vi.fn(async () => null)
+  const probeRemoteConversation = vi.fn(async (_host: string, _bot: string, sessionId: string) => ({ sessionId }))
+  const { tasks, host } = fixture(['task'], {
+    localNodeId: () => 'b'.repeat(64), isLedgerPeer: () => true, isPeerOnline: () => true,
+    hasBot: () => false, isSessionRunning: () => false, startConversation: async () => null,
+    startRemoteConversation, probeRemoteConversation
+  })
+  const { id } = tasks.command({ action: 'create', fields: { title: 'Retry', assigneeBotId: bot } })
+  const started = tasks.command({ action: 'start', id })
+  tasks.launchFailed(id, `@${peer}/sess_task_${id}`, 'rejected', started.activeLaunchId)
+  const retry = tasks.command({ action: 'reopen', id })
+  const reserved = legacy ? `sess_task_${id}` : `sess_task_${id}_${retry.activeLaunchId}`
+  const qualified = `@${peer}/${reserved}`
+  tasks.reserveRemoteLaunch(id, retry.activeLaunchId!, bot, qualified)
+  host.tick()
+  await vi.waitFor(() => expect(tasks.list()[0]?.sessionId).toBe(qualified))
+  host.tick()
+  expect(probeRemoteConversation).toHaveBeenCalledExactlyOnceWith(peer, 'B', reserved)
+  expect(startRemoteConversation).not.toHaveBeenCalled()
+})
+
+it('limits managed task RPCs to visible records and unscheduled drafts', async () => {
   const { host, tasks, workers, bots, eventBus } = fixture(['task', 'bot'])
   const rpc = createRpcDispatcher({
     tasks,

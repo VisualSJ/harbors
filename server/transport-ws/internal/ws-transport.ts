@@ -43,10 +43,6 @@ import {
   type RpcDeliveryObserver, type TransportConnection, type TransportHandler
 } from '../../transport-common/index.js'
 
-export type WsClientKind = TransportConnection['clientKind']
-export type WsTransportConnection = TransportConnection
-export type WsTransportHandler = TransportHandler
-
 export interface WsTransportOptions {
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
   readonly localResourceAction?: (query: {sessionId: string; turnId: string; path: string; parent?: string}, action: 'open' | 'reveal') => Promise<void>
@@ -56,7 +52,7 @@ export interface WsTransportOptions {
   readonly port?: number
   readonly allowedOrigins?: readonly string[]
   readonly token: string
-  readonly handler: WsTransportHandler
+  readonly handler: TransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
   readonly securityAudit?: SecurityAuditPort
   readonly authTimeoutMs?: number
@@ -898,7 +894,7 @@ export function bindWsConnection(
       clearTimeout(authTimer)
 
       const baseSender = frameSender(active, bytes => ws.send(bytes))
-      const conn: WsTransportConnection = {
+      const conn: TransportConnection = {
         id: `ws_${randomUUID()}`,
         transport: 'ws',
         localAdminSource: localAdminSource && !device && !parsedHello.data.managedAgent && !parsedHello.data.managedSessionId,

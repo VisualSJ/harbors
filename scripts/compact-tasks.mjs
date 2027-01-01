@@ -6,7 +6,7 @@ import { resolve, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
 
-import { taskDocument } from '../core/dist/task/internal/record.js'
+import { taskDocument } from '../core/dist/task/index.js'
 
 export function compact(task) {
   const result = taskDocument(task)

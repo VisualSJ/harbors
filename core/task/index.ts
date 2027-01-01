@@ -1,8 +1,10 @@
-export { createTaskRepository, taskDocument } from './internal/record.js'
+export { taskDocument } from './internal/record.js'
 export {
   add,
   blockers,
   buildTaskPromptContext,
+  isTaskVisibleToSession,
+  taskHasSession,
   findAndBreakCycles,
   formatTaskPrompt,
   log,

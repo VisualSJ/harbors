@@ -143,15 +143,11 @@ export function createRegistryBoundDrivers(registry: IAgentRegistry): AgentPlugi
 
 export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegistry {
   const adapters = new Map<AgentKind, IAgentAdapter>()
-  const builtinBaselines = new Map<AgentKind, IAgentAdapter>()
   const generations = new Map<AgentKind, number>()
   const changeListeners = new Set<(notice: AdapterChangeNotice) => void>()
 
   if (options?.extraAdapters !== undefined) {
     for (const adapter of options.extraAdapters) {
-      if (adapter.manifest.source === 'builtin') {
-        builtinBaselines.set(adapter.kind, adapter)
-      }
       adapters.set(adapter.kind, adapter)
       generations.set(adapter.kind, 1)
     }
@@ -176,7 +172,7 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
       listener(notice)
     }
 
-    // When the built-in `acp` engine hot-updates or restores to baseline,
+    // When the ACP engine is installed, replaced or removed,
     // propagate a generation bump to all zero-code `driver === "acp"` plugins
     // so idle/running delegated sessions drain seamlessly onto the new ACP runtime.
     if (kind === 'acp') {
@@ -185,7 +181,7 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
           const depGen = (generations.get(otherKind) ?? 0) + 1
           generations.set(otherKind, depGen)
           const depNotice: AdapterChangeNotice = {
-            kind,
+            kind: otherKind,
             generation: depGen,
             reason: 'updated',
             previousAdapter: otherAdapter,
@@ -245,8 +241,6 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
       const currentAdapters = Array.from(adapters.values())
       return Promise.all(
         currentAdapters.map(async (adapter): Promise<AgentCatalogEntry> => {
-          const baseline = builtinBaselines.get(adapter.kind)
-          const hasOverride = baseline !== undefined && adapter !== baseline
           const resolvedBinaryPath = adapter.resolveBinary
             ? await adapter.resolveBinary(probeEnv)
             : await probeExecutableOnPath(adapter.manifest.defaultCommand, probeEnv)
@@ -265,13 +259,6 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
           return {
             ...adapter.manifest,
             ...(effortLevels?.length ? { effortLevels } : {}),
-            ...(baseline !== undefined
-              ? {
-                  source: 'builtin' as const,
-                  builtinVersion: baseline.manifest.version,
-                  hasOverride
-                }
-              : {}),
             ...(adapter.safetyCapabilities?.enforce
               ? { supportedSafetyModes: adapter.safetyCapabilities.supportedModes }
               : {}),
@@ -301,15 +288,6 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
     unregister(kind: AgentKind): boolean {
       const prev = adapters.get(kind)
       if (!prev) return false
-      const baseline = builtinBaselines.get(kind)
-      if (baseline !== undefined) {
-        if (prev === baseline) {
-          return false
-        }
-        adapters.set(kind, baseline)
-        emitChange(kind, 'restored_builtin', prev, baseline)
-        return true
-      }
       adapters.delete(kind)
       emitChange(kind, 'unregistered', prev, undefined)
       return true

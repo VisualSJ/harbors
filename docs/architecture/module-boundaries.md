@@ -74,7 +74,7 @@ tests/unit/<layer>/<module-name>/  # 独立单元测试
 
 ## 4. 各层级内部逻辑模块与单向 DAG 清单
 
-较高 Level 才能依赖较低 Level，同级默认隔离，独立扩展另受专门规则约束。目录树中的 `->` 表示允许的依赖方向，仍须满足模块隔离规则。下表另列本次检查得到的实际静态导入。
+较高 Level 才能依赖较低 Level，同级默认隔离，独立扩展另受专门规则约束。目录树中的 `->` 表示允许的依赖方向，仍须满足模块隔离规则。核对实际导入时使用下方的依赖检查命令。
 
 ### 4.1 `contracts/`（L0 契约层）
 ```text
@@ -94,7 +94,7 @@ pty/
 ├── foreground-probe/    # [Level 0] 前台进程组 fg_pgid 与 argv 探测
 ├── flow-control/        # [Level 0] 有界队列与 pause/resume 背压控制
 ├── vt-emulator/         # [Level 0] @xterm/headless + SerializeAddon 快照与 OSC 扫描
-├── session-runtime/     # [Level 1] 组合以上 4 个原子模块，实现 IPtyRuntime
+├── session-runtime/     # [Level 1] 实现 IPtyRuntime -> process-spawn, foreground-probe, flow-control, vt-emulator
 └── index.ts             # 导出 createPtyRuntime 与 spawnPtyProcess 底层进程原语
 ```
 
@@ -110,8 +110,8 @@ agent-adapters/
 ├── claude-adapter/      # [Level 1] Claude Code 适配 -> event-normalizer
 ├── acp-adapter/         # [Level 1] 通用 ACP 协议适配 -> event-normalizer
 ├── generic-pty-adapter/ # [Level 1] 未知 CLI 兜底适配 -> event-normalizer
-├── adapter-registry/    # [Level 2] 动态注册表 (register/unregister/catalog) -> Level 0 & 1
-└── index.ts             # 仅导出 createAgentRegistry 与 loadAgentPluginsIntoRegistry
+├── adapter-registry/    # [Level 2] 动态注册表 (register/unregister/catalog) -> event-normalizer, hook-bridge, plugin-loader, process-detector
+└── index.ts             # 公开注册表、插件管理器、驱动工厂、模型查询以及加载、验证与分发接口
 ```
 > 每个 `*-adapter/` 文件夹都是完全孤立的模块，禁止互相引用。
 
@@ -141,7 +141,7 @@ core/
 └── index.ts             # 导出领域服务构造器（由外部注入 contracts/ports 实现）
 ```
 
-`core/task` 不持有会话、Bot 或 Worker 引用。组合根负责能力装配，见[模块职责](module-responsibilities.md)。
+`core/task` 可以保存目标 Bot 标识、会话书签和离线快照，不依赖 Session、Bot 或 Worker 的服务实现。组合根负责能力装配，见[模块职责](module-responsibilities.md)。
 
 ### 4.5 `server/`（L3 后台隐藏守护服务 & 唯一组合根）
 ```text
@@ -152,9 +152,9 @@ server/
 ├── transport-common/    # [Level 0] 鉴权后帧路由、连接契约、回包编码与送达观察 -> contracts
 ├── process-host/        # [Level 1] Detached 子进程 Sidecar 与客户端（无业务状态，仅依赖 contracts/pty/auth/socket-publisher）
 ├── transport-unix/      # [Level 1] 本地 Unix Socket / Named Pipe 传输 -> auth, socket-publisher, transport-common
-├── transport-ws/        # [Level 1] 本机 WebSocket、HTTP 附件和预览 -> auth, transport-common
-├── rpc-dispatcher/      # [Level 1] 协议路由、订阅分发与二进制帧转发 -> core
-├── bootstrap/           # [Level 2] 唯一组合根：注入 pty + agent-adapters + process-host + hub -> core + transports
+├── transport-ws/        # [Level 1] 本机 WebSocket、HTTP 附件和预览 -> auth, transport-common, core（附件类型和图片判断）
+├── rpc-dispatcher/      # [Level 1] 协议路由、订阅分发与二进制帧转发 -> core, auth, transport-common
+├── bootstrap/           # [Level 2] 守护进程组合根 -> auth, nodes, process-host, rpc-dispatcher, transport-unix, transport-ws, core, pty, agent-adapters（Hub 经 nodes 接入）
 ├── process-host.ts      # Detached Sidecar 独立可执行入口 (server/dist/process-host.js)
 └── index.ts
 ```
@@ -168,7 +168,7 @@ cli/
 ├── cmd-workspace/       # [Level 2] harbor ws create|ls|rm -> rpc-client
 ├── cmd-terminal/        # [Level 2] harbor term new|attach|ls|send -> rpc-client
 ├── cmd-agent/           # [Level 2] harbor session / harbor agent 插件与编排管理 -> rpc-client
-├── entry/               # [Level 3] 参数解析与子命令注册 -> cmd-*
+├── entry/               # [Level 3] 参数解析与子命令注册 -> cmd-daemon, cmd-workspace, cmd-terminal, cmd-agent, rpc-client
 └── index.ts
 ```
 
@@ -192,33 +192,27 @@ frontend/
 ├── feature-settings/    # [Level 2] 纯设置中心框架（导航、搜索、草稿守卫、多目标与多 Tab 承载）-> design-system, plugin-api
 ├── feature-terminal/    # [Level 2] xterm.js 终端视图与终端偏好设置 -> design-system, plugin-api, state-terminals
 ├── feature-agent-chat/  # [Level 3] 原生 Agent / Bot 聊天视图 -> design-system, plugin-api, state-agents, state-resources, state-settings, markdown-renderer, agent-ui
-├── feature-task/        # [Level 2] 独立可选任务看板（清单、三栏看板、层级、循环规则与只读对话镜像）-> design-system, state-tasks, markdown-renderer, plugin-api
+├── feature-task/        # [Level 2] 独立可选任务看板（任务树、标记顺序、循环规则与会话镜像）-> design-system, state-tasks, state-connection, markdown-renderer, plugin-api
 ├── feature-developer/   # [Level 2] 目标主机只读诊断和调用链视图，组合入口注入读取函数 -> design-system、state-connection（仅唤醒合并）
 ├── feature-agent/       # [Level 3] 各插件运行默认值、适配器管理与配额菜单 -> plugin-api, state-agents, state-workspaces, state-settings, agent-ui, design-system
-├── feature-bot/         # [Level 3] Bot 侧栏、资料、人设、记忆、默认设置与会话操作插件 -> plugin-api, state-bots, state-agents, state-settings, agent-ui, design-system
+├── feature-bot/         # [Level 3] Bot 侧栏、资料、人设、记忆、默认设置与会话操作插件 -> plugin-api, state-bots, state-agents, state-settings, agent-ui, design-system, markdown-renderer
 ├── feature-connection/  # [Level 3] 启动前门禁、连接状态挂件与三子页连接/多机/设备管理插件 -> plugin-api, state-connection, design-system
 ├── app-shell/           # [Level 4] 工作台导航、插件槽位承载、资源校验与会话展示上下文（严禁依赖任何业务 feature-*）-> workbench, feature-settings, agent-ui, design-system, plugin-api, protocol-client, state-agents, state-bots, state-connection, state-settings, state-terminals, state-workspaces
-├── main.tsx             # [Level 5] 内置插件清单与 React 组合入口
-└── index.ts
+└── main.tsx             # [Level 5] 内置插件清单与 React 组合入口
 ```
 
 #### 静态依赖核对
 
-以 `pnpm exec depcruise --config .dependency-cruiser.cjs -T json contracts core frontend` 的 `source` 和 `dependencies[].resolved` 为准，按包内一级目录去重，排除自身、包入口和第三方库。下表限定在本次核对的模块。各行实际导入减允许依赖均为空。所有 `feature-*` 之间保持隔离，任务页由 `main.tsx` 装配。
+运行 `pnpm check:arch` 检查依赖规则。需要逐项核对时，从仓库根目录导出当前工作树的依赖图。
 
-| 模块 | 实际导入 | 允许但当前未导入 |
-| --- | --- | --- |
-| contracts/wire | compat、events、primitives | 无 |
-| contracts/compat | 无 | 无 |
-| core/workspace | event-bus | storage |
-| core/worker | 无 | session、event-bus、storage、workspace |
-| frontend/feature-settings | design-system、plugin-api | 无 |
-| frontend/feature-connection | design-system、plugin-api、state-connection | 无 |
-| frontend/feature-agent | agent-ui、design-system、plugin-api、state-agents、state-settings、state-workspaces | 无 |
-| frontend/feature-agent-chat | agent-ui、design-system、markdown-renderer、plugin-api、state-agents、state-resources、state-settings | 无 |
-| frontend/feature-task | design-system、markdown-renderer、plugin-api、state-tasks | 无 |
-| frontend/feature-bot | agent-ui、design-system、plugin-api、state-agents、state-bots、state-settings | 无 |
-| frontend/app-shell | agent-ui、design-system、feature-settings、plugin-api、protocol-client、state-agents、state-bots、state-connection、state-settings、state-terminals、state-workspaces、workbench | 无 |
+```sh
+pnpm exec depcruise --config .dependency-cruiser.cjs -T json \
+  contracts pty agent-adapters hub core server cli frontend
+```
+
+1. 按 `source` 与 `dependencies[].resolved` 的顶层包去重，对照第 2 节的矩阵。类型导入也计入，运行时通信不计入。
+2. 在包内按一级模块目录去重，分别列出入口文件和静态资源。比如外壳使用的 `public/` 图标不属于业务模块。
+3. 将实际模块依赖与第 4 节的允许方向逐项比较。允许方向可以没有实际导入，例如 Worker 的运行时协作通过注入完成。新增导入须能说明职责和验证范围，不能据此自动放宽矩阵。
 
 Core 的层级表与独立扩展登记见[依赖门禁](../../.dependency-cruiser.cjs)。新增模块必须先登记。下图虚线表示运行时注入或回调，不能据此添加静态导入。
 
@@ -260,19 +254,22 @@ flowchart LR
 
 - 服务端的 [业务运行时](../../server/bootstrap/internal/business-runtime.ts) 按主机隔离内置 `task` 与 `bot` 模块的能力与后台作业，组合根提供唯一时钟，并通过 `config/business-v1.json` 持久化主机级启停开关。可信工作台与本机 CLI（`harbor daemon modules`）可管理目标主机启停，见[控制协议](../protocol/business-plugin-control.md)。
 - `frontend/main.tsx` 直接装配内置业务视图与共享状态；`AppShell` 根据目标主机 `daemon.plugins(status)` 与 WS 通知动态过滤激活的 `task` / `bot` 模块，停用后自动隐藏导航入口并停止轮询。
-- Agent 适配器的单文件打包（`.harbor-agent`）、零缓存落盘、按需安装与卸载与在线热更统一收敛在 `agent-adapters/` 与 `core/agent-supervisor`（详见 [ADR-0023](../adr/ADR-0023-agent-plugin-packaging-and-hot-update.md)）。上述边界均由 `pnpm check:arch` 检查。
+- Agent 适配器按需安装或链接。插件发现与加载归 `agent-adapters/`，存量会话交接归 `core/agent-supervisor`。见[插件指南](../guides/contributing/agent-plugin-system.md)。`pnpm check:arch` 检查静态导入。停用后停止轮询、热更新时保留在途会话等行为需单独验证。
 
 ### 业务插件的执行事实和启动顺序
 
-- [业务插件控制协议](../protocol/business-plugin-control.md)定义能力与后台作业。Task 管理账本和启动意图，宿主按目标能力协调会话启动。同步提交后才核实启动意图、依赖、关联和目标。主机默认最多同时运行 4 条任务对话。未知结果先核实。
+- [业务插件控制协议](../protocol/business-plugin-control.md)定义能力与后台作业。Task 管理账本和启动意图，宿主按目标能力协调会话启动。同步提交后才核实启动意图、依赖、关联和目标。默认派发并发预算为 4，计入正在启动的任务和关联本机运行会话的进行中任务。远端所有会话并不共用此上限。未知结果先核实。
 - 成功发布 Unix socket 并复核选择后才能接管 Worker 回报队列。编排停用时不执行恢复，重新启用先核对再接收新执行或发送回报。待接管实例不改变活跃发送。
 
 ### Task 漫游账本与本机合并回滚存储
 
 `core/task` 在本地 SQLite 中按“共享终态层 + 本机私有审计层”维护四类表（详见 [ADR-0018](../adr/ADR-0018-roaming-task-ledger-and-local-merge-reflog.md)）：
-1. **`tasks`（物化当前视图表）**：主键采用全局唯一紧凑 `TaskUid`（`<8位节点前缀>-<ULID>`，兼容保留存量整数 `legacy_local_id` 索引；循环生成实例采用确定性 `rec-<ruleUid>-<slotIndex>`），保存任务属性、跨机会话引用列表 `sessionIds[]`（含主机/标题只读离线快照）、四态生命周期（`todo | in_progress | done | cancelled`）与 `deleted_hlc` 删除墓碑（实时状态投影 `sessionMirrors` 仅在查询时只读组装，不落入任务表）。
+1. **`tasks`（物化当前视图表）**：主键采用不透明标识 `TaskUid`（带节点前缀，兼容保留存量整数 `legacy_local_id` 索引），保存任务属性、跨机会话引用列表 `sessionIds[]`（含主机/标题只读离线快照）、四态生命周期（`todo | in_progress | done | cancelled`）与 `deleted_hlc` 删除墓碑（实时状态投影 `sessionMirrors` 仅在查询时只读组装，不落入任务表）。
+   定时和循环触发沿用原任务。每期以 `runId` 区分，写入 `task_set_elements` 的 `runs` 集合。账本合并按期次去重，跨机投递另按[节点协议](../protocol/nodes.md#跨主机委派启动)核实。
 2. **`task_mutations`（跨账本节点同步的 HLC 增量日志表）**：按 `(origin_node_id, origin_seq)` 记录标量 LWW、集合元素增删（`added_hlc` / `removed_hlc`）、Delete-Wins 墓碑与备注追加；合并事务内对离线并发依赖成环执行确定性自动破环。
 3. **`task_sync_peers`（本机私有表）**：记录显式开启「共享个人任务账本」的对端节点及 `VersionVector` 同步水位。
 4. **`task_merge_batches` & `task_merge_undo_entries`（本机私有 `reflog` 表，绝不跨机同步）**：记录每次合入批次与合入前本机旧值 `Before-Image`，支撑公私误混库时一键断连物理抹除（Purge）回滚。删除或回滚任务卡片不会级联删除已产生的独立对话历史。
+
+[任务服务](../../core/task/internal/service.ts)创建任务、启动意图、手动期次和重派编号时，在时间字段之外使用随机起点的递增序号，降低服务重建或时钟回拨时复用旧编号的风险。计划期次仍按计划时间计算。恢复时使用原已保存的标识，客户端不从编号推断时间顺序。见[重开账本回归](../../tests/module/core/task/service.test.ts)。
 
 操作历史的离线清理步骤见[离线迁移](../guides/usage/compact-tasks.md)。

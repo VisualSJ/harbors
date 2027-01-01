@@ -615,9 +615,21 @@ experiment: try {
       assert.equal(page.frames()[1], child)
     }
     await expectPath(false)
-    const enable = async () => {
+    const enable = async ({ afterRtcCut = false } = {}) => {
       await a.call({ action: 'setDirect', enabled: true })
-      await until(() => page.evaluate(() => window.rtc?.readyState === 'open'))
+      const isOpen = () => window.rtc?.readyState === 'open'
+      if (afterRtcCut) {
+        // Match the private single-attempt TTL in contracts/wire/internal/direct.ts.
+        const negotiationMs = 15_000
+        try {
+          await page.waitForFunction(isOpen, undefined, { polling: 100, timeout: negotiationMs })
+        } catch (error) {
+          if (error.name !== 'TimeoutError') throw error
+          throw Error(`RTC reopen timed out after ${negotiationMs}ms waiting for DataChannel open (routeReply=${page.routeReplies > 0}, pageClosed=${page.isClosed()})`)
+        }
+      } else {
+        await until(() => page.evaluate(isOpen))
+      }
       await until(() => page.routeReplies > 0)
       await expectPath(true)
       await until(() => page.evaluate(() => window.rtc.sentPong && window.rtc.receivedPong))
@@ -711,7 +723,7 @@ experiment: try {
     console.log('New gateway route, RTC cut, WSS attachment and single task verified')
     await a.call({ action: 'setDirect', enabled: false })
     page.routeReplies = 0
-    await enable()
+    await enable({ afterRtcCut: true })
     const deviceId = (await a.call()).devices[0].deviceId
     await stop()
     await read()

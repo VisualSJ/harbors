@@ -6,11 +6,6 @@ import type { AgentToolCallModel } from '../../state-agents/index.js'
 import { ChevronIcon } from './chat-helpers.js'
 import { formatLiveWholeSeconds, useLiveElapsedMs } from './live-elapsed.js'
 
-export interface ToolActivityRunProps {
-  readonly tools: readonly AgentToolCallModel[]
-  readonly autoExpandFailed?: boolean
-}
-
 export interface ToolStepRowProps {
   readonly tool: AgentToolCallModel
   readonly inWorkBlock?: boolean
@@ -249,21 +244,6 @@ export function summarizeRunBreakdown(tools: readonly AgentToolCallModel[], t: T
     )
   }
   return parts.join(', ')
-}
-
-function computeTotalDurationMs(tools: readonly AgentToolCallModel[]): number | undefined {
-  let first = Infinity
-  let last = -Infinity
-  for (const tool of tools) {
-    if (tool.status === 'running') return undefined
-    first = Math.min(first, tool.startedAtMs)
-    const end =
-      tool.finishedAtMs ??
-      (tool.durationMs === undefined ? undefined : tool.startedAtMs + tool.durationMs)
-    if (end === undefined) return undefined
-    last = Math.max(last, end)
-  }
-  return Math.max(0, last - first)
 }
 
 function CategoryIcon({ category }: { readonly category: ToolCategory }) {
@@ -524,65 +504,6 @@ export function ToolStepRow({
               <pre className="hb-chat-tool__pre hb-chat-tool__pre--output">{tool.outputSummary}</pre>
             </div>
           ) : null}
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
-export function ToolActivityRun({ tools, autoExpandFailed = true }: ToolActivityRunProps) {
-  const t = useT()
-  const hasRunningTool = tools.some((tool) => tool.status === 'running')
-  const hasFailedTool = tools.some((tool) => tool.status === 'failed')
-  const hasInterruptedTool = tools.some((tool) => tool.status === 'interrupted')
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
-
-  if (tools.length === 0) return null
-
-  if (tools.length === 1) {
-    return (
-      <div className="hb-chat-activity">
-        <ToolStepRow tool={tools[0]!} />
-      </div>
-    )
-  }
-
-  const expanded = manualOpen ?? (hasRunningTool || (autoExpandFailed && hasFailedTool))
-  const totalDuration = formatDuration(computeTotalDurationMs(tools))
-  const breakdown = summarizeRunBreakdown(tools, t)
-
-  return (
-    <div className="hb-chat-activity hb-chat-activity--group">
-      <v-button
-        type="button"
-        className={`hb-chat-row hb-chat-activity__summary${expanded ? ' hb-chat-row--open' : ''}`}
-        aria-expanded={String(expanded)}
-        onClick={() => setManualOpen(!expanded)}
-      >
-        <ChevronIcon open={expanded} />
-        <span className="hb-chat-activity__lead hb-tabular">
-          {t('tool.stepsCount', { count: tools.length })}
-          {totalDuration ? ` · ${totalDuration}` : ''}
-        </span>
-        {breakdown ? <span className="hb-chat-activity__breakdown">{breakdown}</span> : null}
-        <span className="hb-chat-tool__meta">
-          {hasRunningTool ? (
-            <StatusGlyph status="running" />
-          ) : hasFailedTool ? (
-            <StatusGlyph status="failed" />
-          ) : hasInterruptedTool ? (
-            <StatusGlyph status="interrupted" />
-          ) : (
-            <StatusGlyph status="completed" />
-          )}
-        </span>
-      </v-button>
-
-      {expanded ? (
-        <div className="hb-chat-activity__list">
-          {tools.map((tool) => (
-            <ToolStepRow key={tool.toolCallId} tool={tool} />
-          ))}
         </div>
       ) : null}
     </div>

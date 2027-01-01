@@ -4,7 +4,7 @@ import type { SessionFeature } from '../../plugin-api/index.js'
 import { isBotOutboundOrChildWorker, resolveParentSessionId } from './app-shell-helpers.js'
 import { ProjectSessionRow } from './ProjectSessionRow.js'
 import { SessionGroupAction } from './SessionGroupAction.js'
-import { SessionPicker, groupPickerMembers, type PickerState } from './SessionPicker.js'
+import { SessionPicker, sessionsForPicker, type PickerState } from './SessionPicker.js'
 import type { useSidebarOrder } from './sidebar-order.js'
 import type { useSessionNavigation } from './session-navigation.js'
 
@@ -40,8 +40,7 @@ export function SessionBranch({
 }: BranchProps) {
   const t = useT()
   const bot = feature.delegation === 'nested'
-  const members = sessions.filter(row => !row.sideOfSessionId && feature.resourceId(row) === id)
-  const rows = groupPickerMembers(members, feature.delegation, localNodeId)
+  const rows = sessionsForPicker(sessions, feature, id, localNodeId)
   const focused = focusedId ? sessionsById.get(focusedId) : undefined
   const parent = focused && bot && isBotOutboundOrChildWorker(focused, id, localNodeId)
     ? resolveParentSessionId(focused, localNodeId) ?? orphanParents.get(focused.sessionId)

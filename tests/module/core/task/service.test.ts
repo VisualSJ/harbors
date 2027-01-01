@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { taskReservedSessionId } from '@harbor/contracts'
 import { expect, it } from 'vitest'
 import { createTaskService, formatTaskPrompt } from '../../../../core/task/index.js'
 
@@ -425,6 +429,12 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     })
     expect(created.executionGrant).toBeUndefined()
 
+    const actor = { kind: 'managed_session' as const, sessionId: 'sess_abc' }
+    expect(() => tasks.command({ action: 'comment', id: created.id, note: 'hidden' }, actor)).toThrow('任务不存在')
+    expect(() => tasks.command({ action: 'edit', id: created.id, fields: { title: 'hidden' } }, actor)).toThrow('任务不存在')
+    expect(tasks.list()[0]).toEqual(created)
+    tasks.command({ action: 'link', id: created.id, sessionId: actor.sessionId })
+
     // Managed session can append comment
     const commented = tasks.command(
       { action: 'comment', id: created.id, note: 'Session note summary' },
@@ -527,4 +537,85 @@ it('lets a parent Bot coordinate unfinished children but waits for them before c
   } finally {
     tasks.close()
   }
+})
+
+function withTaskRestarts(check: (restart: (time: number) => ReturnType<typeof createTaskService>) => void) {
+  const dir = mkdtempSync(join(tmpdir(), 'task-clock-'))
+  let tasks: ReturnType<typeof createTaskService> | undefined
+  try {
+    check(time => {
+      tasks?.close()
+      tasks = createTaskService(join(dir, 'tasks.db'), { now: () => time })
+      return tasks
+    })
+  } finally {
+    tasks?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+it('preserves all tasks after a same-millisecond restart and a clock rollback', () => {
+  withTaskRestarts(restart => {
+    const t = 1750000000000
+    const create = (at: number, title: string) =>
+      restart(at).command({ action: 'create', fields: { title } }).id
+    const ids = [create(t, 'first'), create(t, 'same'), create(t + 1000, 'future'), create(t, 'back')]
+    expect(new Set(ids).size).toBe(4)
+    const rows = restart(t).list()
+    expect(ids.map(id => rows.find(row => row.id === id)?.title)).toEqual(['first', 'same', 'future', 'back'])
+  })
+})
+
+it.each([false, true])('keeps new reservations distinct from stale failures after restart (recurring %s)', recurring => {
+  withTaskRestarts(restart => {
+    const t = 1750000000000
+    const { id } = restart(t).command({
+      action: 'create', fields: { title: 'dispatch', assigneeBotId: 'bot' },
+      ...(recurring ? { at: t + 60000, minutes: 60 } : {})
+    })
+    const first = restart(t)
+    const started = first.command({ action: recurring ? 'runNow' : 'start', id })
+    expect(started.activeLaunchId).toMatch(recurring ? /^manual-/ : /^launch-/)
+    first.launchFailed(id, 'initial', 'failed', started.activeLaunchId)
+    const second = restart(t)
+    const retry = second.command({ action: 'reopen', id })
+    expect(retry.activeLaunchId).toMatch(recurring ? /^manual-/ : /^retry-/)
+    const reserved = taskReservedSessionId(id, retry.activeLaunchId)
+    expect(reserved).toBe(`sess_task_${id}_${retry.activeLaunchId}`)
+    second.launchFailed(id, reserved, 'failed again', retry.activeLaunchId)
+    restart(t + 1000).command({ action: 'comment', id, note: 'reviewed' })
+    const third = restart(t)
+    const next = third.command({ action: 'reopen', id })
+    expect(next.activeLaunchId).toMatch(recurring ? /^manual-/ : /^retry-/)
+    expect(taskReservedSessionId(id, next.activeLaunchId)).not.toBe(reserved)
+    third.launchFailed(id, reserved, 'late receipt', retry.activeLaunchId)
+    const saved = restart(t).list()[0]!
+    expect(saved).toMatchObject({ status: 'in_progress', activeLaunchId: next.activeLaunchId })
+    if (recurring) {
+      expect(saved.activeCycleRunId).toBe(next.activeLaunchId)
+      expect(saved.runs).toHaveLength(3)
+      expect(saved.runs).toEqual(expect.arrayContaining([
+        expect.objectContaining({ runId: started.activeLaunchId, status: 'failed' }),
+        expect.objectContaining({ runId: retry.activeLaunchId, status: 'failed' }),
+        expect.objectContaining({ runId: next.activeLaunchId, status: 'running' })
+      ]))
+    }
+  })
+})
+
+it('rejects a stale launch failure when a task starts again at the same timestamp', () => {
+  withTaskRestarts(restart => {
+    const t = 1750000000000
+    const { id } = restart(t).command({ action: 'create', fields: { title: 'start', assigneeBotId: 'bot' } })
+    const first = restart(t)
+    const original = first.command({ action: 'start', id })
+    expect(original.activeLaunchId).toMatch(/^launch-/)
+    first.launchFailed(id, 'old', 'failed', original.activeLaunchId)
+    const second = restart(t)
+    const current = second.command({ action: 'start', id })
+    expect(current.activeLaunchId).toMatch(/^launch-/)
+    second.launchFailed(id, 'old', 'late', original.activeLaunchId)
+    expect(second.list()[0]).toMatchObject({ status: 'in_progress', activeLaunchId: current.activeLaunchId })
+    expect(current.activeLaunchId).not.toBe(original.activeLaunchId)
+  })
 })

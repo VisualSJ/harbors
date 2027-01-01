@@ -30,6 +30,7 @@ afterEach(async () => {
 
 interface ControlledTurn {
   readonly prompt: string
+  waitForInput(): void
   finish(reply: string): void
   fail(errorMessage: string): void
 }
@@ -157,6 +158,7 @@ function createControlledResumableAdapter(input: {
           }
           activeTurns.set(options.sessionId, {
             prompt: content,
+            waitForInput() { emit({ type: 'session.status', status: 'waiting_input' }) },
             finish(replyText: string) {
               activeTurns.delete(options.sessionId)
               const full = `${input.tag}:${replyText}`
@@ -200,7 +202,7 @@ function createControlledResumableAdapter(input: {
 }
 
 describe('ADR-0023 Graceful Drain: 3-state session handover, refcounted dispose() & snapshot preservation', () => {
-  it('immediately silent-hibernates online idle sessions on hot update while draining running sessions at turn boundary and refcounting prevAdapter.dispose()', async () => {
+  it.each(['running', 'waiting_input'] as const)('hibernates idle sessions and drains %s on the old adapter until turn completion', async status => {
     const workDir = await mkdtemp(path.join(tmpdir(), 'hb-drain-'))
     tempDirs.push(workDir)
 
@@ -276,6 +278,7 @@ describe('ADR-0023 Graceful Drain: 3-state session handover, refcounted dispose(
       const quotaBefore = await supervisor.queryQuotas!({ agentKind: 'drain-agent' })
       expect(quotaBefore[0]?.windows[0]?.remainingPercent).toBe(42)
 
+      if (status === 'waiting_input') v1.activeTurns.get(runningId)!.waitForInput()
       // 2. Hot-update `drain-agent` from v1 -> v2!
       agentRegistry.register(v2.adapter)
 
@@ -289,9 +292,9 @@ describe('ADR-0023 Graceful Drain: 3-state session handover, refcounted dispose(
         expect(sessionService.getSession(idleId)?.status).toBe('dormant')
       })
 
-      // sRunning MUST stay alive and running on v1, and v1.dispose() MUST NOT be called yet (refcount === 1)!
+      // The live turn retains v1 even while waiting for user input.
       expect(supervisor.hasLiveSession(runningId)).toBe(true)
-      expect(sessionService.getSession(runningId)?.status).toBe('running')
+      expect(sessionService.getSession(runningId)?.status).toBe(status)
       expect(v1Disposed).not.toHaveBeenCalled()
 
       // Sending a new turn on sIdle seamlessly wakes it up on v2!

@@ -4,6 +4,8 @@
 - **日期**: 2026-12-19
 - **相关文档**: [module-boundaries.md](../architecture/module-boundaries.md)、[nodes.md](../protocol/nodes.md)、[task.md](../design/features/task.md)、[ADR-0017](./ADR-0017-business-plugin-boundaries.md)
 
+> **现行规则**　任务卡与运行期次分开存储。下文的任务级预留号仅说明普通任务，定时和循环任务按[节点协议](../protocol/nodes.md#跨主机委派启动)区分期次。
+
 ## 1. 背景与问题 (Context)
 
 Harbors 的任务中心已作为架在核心层之上的可选个人事项与多会话活书签（`sessionIds[]`）扩展独立运行，但早期多机实现沿用了“每台主机各自维护独立整数主键 `tasks` 表 + 前端拉取拼表”模型：

@@ -19,7 +19,7 @@
    - `chromeWidgets` 以 `purpose` 区分全局部件与连接控制。当前[工作台外壳](../../frontend/app-shell/internal/AppShell.tsx)把全局部件放在功能轨底部，连接控件放在独立顶栏。建立连接后该顶栏折叠，用户从「设置 → 设备与连接」管理主机。
    - `overlays`（`ShellOverlay[]`）：全局模态弹窗浮层（如 `harbor.bot` 的创建/移除/新建会话弹窗与 `harbor.agent` 的外部 CLI 会话导入弹窗）；
    - `sessionDetails`（`ShellSessionDetailSection[]`）：会话详情弹窗扩展段（如 `harbor.bot` 的 Worker 派发历史与中断核实区）；另有会话级展示契约 `SessionPresentation` 及聊天区挂件钩子（`renderComposerPerch`、`renderBotEmptyState`）均在 `plugin-api` 中声明并经 `PluginBoundary` 隔离渲染。
-4. **设置中心贡献契约（`SettingSection`）**：所有业务设置均由所属插件通过 `SettingSection` 注册（ID 全局唯一），按需声明 `target: 'host' | 'bot'`、`navigation.tabs` 多子页、声明式 `aliases` 历史/快捷别名及插件自有搜索词 `keywords`（框架层绝不硬编码业务搜索词）。页面通过 `status(dirty, busy, dirtyTabs)` 汇报精确到子 Tab 的未保存草稿与提交态；提交草稿前保留原版本，冲突时保留用户输入，切换目标异步请求必须携带递增请求序号 `seqRef` 与目标一致性校验。`feature-agent` 在「Agent 适配器」页为各插件设置基础运行参数。项目主页与 `feature-bot` 分别维护项目和 Bot 的逐字段覆盖项。三者共用 `agent-ui` 的 `RunDefaultsForm` 与 Agent 选择和状态组件。禁止跨 feature 依赖内部样式。
+4. **设置中心贡献契约（`SettingSection`）**：所有业务设置均由所属插件通过 `SettingSection` 注册（ID 全局唯一），按需声明 `target: 'host' | 'bot'`、`navigation.tabs` 多子页、声明式 `aliases` 历史/快捷别名及插件自有搜索词 `keywords`（框架层绝不硬编码业务搜索词）。页面通过 `status(dirty, busy, dirtyTabs)` 汇报精确到子 Tab 的未保存草稿与提交态；提交草稿前保留原版本，冲突时保留用户输入，切换目标异步请求必须携带递增请求序号 `seqRef` 与目标一致性校验。`feature-agent` 在 [Agents](../guides/usage/agents.md) 详情页为各插件设置基础运行参数。项目主页与 `feature-bot` 分别维护项目和 Bot 的逐字段覆盖项。三者共用 `agent-ui` 的 `RunDefaultsForm` 与 Agent 选择和状态组件。禁止跨 feature 依赖内部样式。
 5. **本地消息契约与校验**：本地消息契约在 `frontend/plugin-api` 统一声明。声明请求输入、结果、事件来源与校验器，插件清单再声明请求、处理、允许调用者及发布订阅。已有工作区打开命令复用工作区校验器。新权限类型单独评审，禁止将 RPC 方法、通配符或调用方提供的权限校验器直接注册为路由。宿主负责实例归属、授权、连接生命周期、超时和取消。详见[消息与诊断](../guides/contributing/messages-and-diagnostics.md)。
 6. **边界验证**：验证插件缺席、注册冲突、停用、重新启用、切换会话、草稿保留及远程权限。修改消息时覆盖越权、畸形输入与迟到结果。跨模块只能导入公开 `index.ts` 入口。更新静态门禁并运行 `pnpm check`。
 
@@ -31,7 +31,7 @@
 
 ## 服务端及产物
 
-- 个人任务文档、依赖图与周期规则由 `core/task` 独立提供，不持有会话或执行器引用；Bot 协作与 Worker 异步回报由会话与编排服务独立协调。Server 组合根仅按业务插件槽位装配，不跨插件复制状态判定。
+- 个人任务文档、依赖图与周期规则由 `core/task` 独立提供，仅记录会话标识与快照，不持有执行器；Bot 协作与 Worker 异步回报由会话与编排服务独立协调。Server 组合根仅按业务插件槽位装配，不跨插件复制状态判定。
 - CLI 本机入口与局域网入口共用 `contracts/wire` 的前端目录候选及静态文件类型规则。文件访问、认证和缓存分别留在各自入口。不得把 Node 文件系统依赖引入浏览器契约。
 - 变更资源布局必须同时验证本机启动、局域网加载和独立前端构建。运行路径及覆盖规则见[运行时布局](../architecture/runtime-layout.md)。
 

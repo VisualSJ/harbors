@@ -3,7 +3,7 @@ import { taskRecord as makeTask } from './task-fixture.js'
 import {
   checklistCounts,
   duplicateTaskFields,
-  defaultRecurrenceForPreset,
+  scheduleRecurrence,
   formatScheduleCompactBadge,
   formatScheduleNextRun,
   formatTaskHistoryAuthor,
@@ -83,13 +83,19 @@ it('omits legacy permissions from copies and schedule changes', () => {
   expect(fields).not.toHaveProperty('activeCycleRunId')
   expect(fields).not.toHaveProperty('launchError')
 
-  for (const preset of ['daily', 'weekdays', 'weekly', 'monthly', 'after_7d']) {
-    const rule = defaultRecurrenceForPreset(preset, true)!
-    expect(rule.launchSafetyMode).toBeUndefined()
-    expect(rule.nativeLaunchMode).toBeUndefined()
-    const change = (previous: typeof rule) => defaultRecurrenceForPreset(preset, true, '10:00', '2026-12-21', previous)
-    expect(change({ ...rule, nativeLaunchMode })?.nativeLaunchMode).toBeUndefined()
-    expect(change({ ...rule, launchSafetyMode: 'plan' })?.launchSafetyMode).toBeUndefined()
+  for (const pattern of ['daily', 'weekdays', 'weekly', 'monthly', 'after_completion'] as const) {
+    const draft = {
+      pattern, interval: 2, afterDays: 7, daysOfWeek: [5, 1, 1], dayOfMonth: 21,
+      timeOfDay: '10:00', timeZone: 'UTC', missedPolicy: 'remind_only' as const
+    }
+    for (const legacy of [{ nativeLaunchMode }, { launchSafetyMode: 'plan' }]) {
+      const rule = scheduleRecurrence({ ...draft, ...legacy })
+      expect(rule.launchSafetyMode).toBeUndefined()
+      expect(rule.nativeLaunchMode).toBeUndefined()
+      expect(rule).toMatchObject({ timeOfDay: '10:00', timeZone: 'UTC', missedPolicy: 'remind_only' })
+      if (pattern === 'weekly') expect(rule.daysOfWeek).toEqual([1, 5])
+      if (pattern === 'after_completion') expect(rule.afterDays).toBe(7)
+    }
   }
 
   // Unified classification: waiting scheduled tasks -> upcoming; active personal recurring cycle -> todo

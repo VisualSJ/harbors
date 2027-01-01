@@ -1367,7 +1367,6 @@ export const EN_MESSAGES = {
   'tool.inputCommand': 'Command',
   'tool.inputLabel': 'Input',
   'tool.outputLabel': 'Output',
-  'tool.stepsCount': '{count} steps',
 
   // Terminal Pane
   'terminal.takeControl': 'Take control',
@@ -2755,7 +2754,6 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'tool.inputCommand': '命令',
   'tool.inputLabel': '输入',
   'tool.outputLabel': '输出',
-  'tool.stepsCount': '{count} 个步骤',
 
   // Terminal Pane
   'terminal.takeControl': '接管终端',

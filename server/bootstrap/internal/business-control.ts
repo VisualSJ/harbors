@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { openSync, closeSync, fsyncSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { PluginStatus } from '@harbor/contracts'
+import { pluginIds, type PluginStatus } from '@harbor/contracts'
 import type { createBusinessPlugins } from './business-plugins.js'
 import type { BusinessId } from './business-runtime.js'
 
@@ -26,7 +26,7 @@ export function validateBusinessSelection(config: string) {
   load(join(config, 'business-v1.json'))
 }
 
-export function createBusinessControl(config: string, releases: Request,
+export function createBusinessControl(config: string,
   boot: (enabled: BusinessId[]) => ReturnType<typeof createBusinessPlugins>,
   notify?: (id: BusinessId) => void) {
   const file = join(config, 'business-v1.json')
@@ -71,20 +71,21 @@ export function createBusinessControl(config: string, releases: Request,
     })
   }
   const request: Request = async params => {
-    if (params.action === 'assets') return releases(params)
+    if (params.action !== 'setEnabled' && params.action !== 'status') {
+      throw Error('Dynamic code patch plugins-v1 has been retired; only built-in task/bot status and setEnabled are supported')
+    }
+    // Preserve all V1 status rows for older clients. Only task and bot are switchable.
+    const rows: PluginStatus[] = pluginIds.map(id => ({ id, revision: 'builtin', rollback: false }))
+    if (params.action === 'status' && params.businessVersion === undefined) return rows
     if (changing) throw Error('Plugin change in progress')
     changing = true
     try {
-      if (params.action !== 'setEnabled' && params.action !== 'status') return await releases(params)
-      if (params.action === 'status' && params.businessVersion === undefined) return await releases(params)
       if (params.businessVersion !== 1) throw Error('Unsupported business version')
-      const rows = await releases({ action: 'status' }) as PluginStatus[]
       if (params.action === 'status') return project(rows)
       const { id, enabled, generation, revision } = params
       if (Object.keys(params).length !== 6 || (id !== 'task' && id !== 'bot') || typeof enabled !== 'boolean')
         throw Error('Invalid business selection')
-      const release = rows.find(r => r.id === id)
-      if (!release || revision !== release.revision || generation !== state.generation)
+      if (revision !== 'builtin' || generation !== state.generation)
         throw Error('Stale selection')
       if (uncertain && state[id] === enabled) throw Error('Selection durability uncertain')
       const previous = state

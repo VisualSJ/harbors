@@ -18,6 +18,7 @@ import {
 import { localDay } from './task-planning.js'
 import {
   browserTimeZone,
+  scheduleRecurrence,
   formatScheduleNextRun
 } from './task-view.js'
 
@@ -26,7 +27,7 @@ export type ScheduleDraftValue =
   | { readonly tier: 'once'; readonly at: number }
   | { readonly tier: 'recurring'; readonly recurrence: TaskRecurrence }
 
-type RecPattern = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'after_completion'
+type RecPattern = Parameters<typeof scheduleRecurrence>[0]['pattern']
 
 function localDateInputValue(ms: number): string {
   return localDay(new Date(ms))
@@ -166,57 +167,10 @@ export function TaskSchedulePopover({
       setOpen(false)
       return
     }
-    const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(timeOfDay) ? timeOfDay : '09:00'
-    const baseMissed = hasBot ? missedPolicy : 'catch_up_once'
-    let rec: TaskRecurrence
-    if (pattern === 'after_completion') {
-      rec = {
-        mode: 'after_completion',
-        afterDays: Math.max(1, Math.min(365, Math.floor(afterDays) || 1)),
-        timeOfDay: cleanTime,
-        timeZone,
-        missedPolicy: baseMissed,
-      }
-    } else if (pattern === 'weekdays') {
-      rec = {
-        mode: 'calendar',
-        frequency: 'weekdays',
-        timeOfDay: cleanTime,
-        timeZone,
-        missedPolicy: baseMissed,
-      }
-    } else if (pattern === 'weekly') {
-      const sortedDays = [...new Set(daysOfWeek)].filter((d) => d >= 1 && d <= 7).sort((a, b) => a - b)
-      rec = {
-        mode: 'calendar',
-        frequency: 'weekly',
-        daysOfWeek: sortedDays.length ? sortedDays : [1],
-        timeOfDay: cleanTime,
-        timeZone,
-        missedPolicy: baseMissed,
-      }
-    } else if (pattern === 'monthly') {
-      rec = {
-        mode: 'calendar',
-        frequency: 'monthly',
-        dayOfMonth:
-          dayOfMonth === 'last'
-            ? 'last'
-            : Math.max(1, Math.min(31, Math.floor(dayOfMonth) || 1)),
-        timeOfDay: cleanTime,
-        timeZone,
-        missedPolicy: baseMissed,
-      }
-    } else {
-      rec = {
-        mode: 'calendar',
-        frequency: 'daily',
-        interval: Math.max(1, Math.min(365, Math.floor(interval) || 1)),
-        timeOfDay: cleanTime,
-        timeZone,
-        missedPolicy: baseMissed,
-      }
-    }
+    const rec = scheduleRecurrence({
+      pattern, interval, afterDays, daysOfWeek, dayOfMonth, timeOfDay, timeZone,
+      missedPolicy: hasBot ? missedPolicy : 'catch_up_once'
+    })
     onChange({ tier: 'recurring', recurrence: rec })
     setOpen(false)
   }

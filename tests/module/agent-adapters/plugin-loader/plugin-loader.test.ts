@@ -166,6 +166,16 @@ it('loads model capabilities from external adapters and isolates broken catalogs
     .toEqual([{ value: 'native-special', name: 'Special', description: 'Native mode' }])
 })
 
+it('unregisters a replacement without reviving a previously injected adapter', async () => {
+  const adapter = createCodexAdapter()
+  const registry = createAgentRegistry({ extraAdapters: [adapter] })
+  registry.register({ ...adapter, manifest: { ...adapter.manifest, source: 'plugin' } })
+  expect((await registry.catalog())[0]?.source).toBe('plugin')
+  expect(registry.unregister(adapter.kind)).toBe(true)
+  expect(registry.getAdapter(adapter.kind)).toBeUndefined()
+  expect(registry.listKinds()).toEqual([])
+})
+
 it('bounds slow model catalogs and skips unrelated adapters on save', async () => {
   const registry = createAgentRegistry({ extraAdapters: [createCodexAdapter(), createClaudeAdapter()] })
   const listModels = vi.fn(() => new Promise<[]>(() => {}))

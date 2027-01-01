@@ -1,18 +1,16 @@
+import { projectLaunch } from '../../../../frontend/app-shell/internal/project-launch.js'
 import { pickDefaultCatalogEntry } from '../../../../frontend/agent-ui/index.js'
 import { botConversationStatus } from '../../../../frontend/feature-bot/index.js'
 import type { AgentCatalogEntry, SessionRecord } from '@harbor/contracts'
 import { describe, expect, it } from 'vitest'
 import {
-  canLaunchAgentSelection,
   computeReconnectBackoffMs,
   computeTotalAttentionCount,
   deriveBotRailStatus,
   formatRelativeTime,
   formatSessionSubtitle,
   groupSessions,
-  isInstallCommandHint,
-  isUnrecoverableConnectionError,
-  resolveDefaultAgentMode
+  isUnrecoverableConnectionError
 } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 
 const MOCK_CATALOG: readonly AgentCatalogEntry[] = [
@@ -62,32 +60,12 @@ describe('app-shell beginner UX helpers', () => {
     expect(pickDefaultCatalogEntry([], 'generic')).toBeNull()
   })
 
-  it('always resets mode to structured for structured-capable agents (fixes sticky pty bug)', () => {
-    const generic = MOCK_CATALOG[2]!
-    const codex = MOCK_CATALOG[1]!
-    const antigravity = MOCK_CATALOG[0]!
-
-    expect(resolveDefaultAgentMode(generic)).toBe('pty')
-    expect(resolveDefaultAgentMode(codex)).toBe('structured')
-    expect(resolveDefaultAgentMode(antigravity)).toBe('structured')
-  })
-
-  it('disables launching uninstalled agents unless a custom command override is set', () => {
-    const installed = MOCK_CATALOG[0]!
-    const uninstalled = MOCK_CATALOG[1]!
-
-    expect(canLaunchAgentSelection('ws-1', installed, '')).toBe(true)
-    expect(canLaunchAgentSelection('ws-1', uninstalled, '')).toBe(false)
-    expect(canLaunchAgentSelection('ws-1', uninstalled, '   ')).toBe(false)
-    expect(canLaunchAgentSelection('ws-1', uninstalled, '/opt/bin/codex')).toBe(true)
-    expect(canLaunchAgentSelection(null, installed, '')).toBe(false)
-  })
-
-  it('detects shell install commands vs prose hints', () => {
-    expect(isInstallCommandHint('npm install -g @openai/codex')).toBe(true)
-    expect(isInstallCommandHint('brew install ripgrep')).toBe(true)
-    expect(isInstallCommandHint('Provide an ACP-compatible CLI binary')).toBe(false)
-    expect(isInstallCommandHint(undefined)).toBe(false)
+  it('selects an installed structured Agent for projects, ignoring PTY-only and unavailable entries', () => {
+    const [active, missing, terminal] = MOCK_CATALOG
+    expect(projectLaunch('ws-1', [terminal!, missing!, active!], [])).toEqual({ agentKind: 'antigravity' })
+    expect(projectLaunch('ws-1', [terminal!, missing!], [])).toEqual({
+      agentKind: 'codex', useDefaultAgent: true
+    })
   })
 
   it('formats compact relative timestamps cleanly in en and zh', () => {
@@ -213,7 +191,7 @@ describe('Bot sidebar status', () => {
     ).toEqual({ pending: false, running: false, error: true })
   })
 
-  it('deduplicates parent execution.pendingApprovalCount against child Worker pendingApprovalCount (fixes LeftSidebarToggle double-count bug)', () => {
+  it('deduplicates parent execution.pendingApprovalCount against child Worker pendingApprovalCount', () => {
     const base: SessionRecord = {
       sessionId: 'parent-1',
       workspaceId: '__harbor_bots__',

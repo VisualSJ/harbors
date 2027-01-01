@@ -2,6 +2,8 @@ import { expect, it } from 'vitest'
 import { hostKey, type SessionRecord } from '@harbor/contracts'
 import { delegationOrigin } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 import { sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
+import { workbenchPlugin } from '../../../../frontend/app-shell/internal/workbench-plugin.js'
+import { botPlugin } from '../../../../frontend/feature-bot/index.js'
 
 const HOST_A = 'a'.repeat(64)
 const HOST_B = 'b'.repeat(64)
@@ -94,12 +96,12 @@ it('resolves same-host and cross-host delegation origins and exposes delegated B
   const allOnHostA = [parentChat, localDelegated, remoteDelegatedOnHostA]
 
   // Parent Bot Alpha keeps ONLY its clean main chat in `chats` (outbound child Workers are hidden from Bot SessionPicker and collected in the composer peeking Worker mascot)
-  const alphaView = sessionsForPicker(allOnHostA, { botId: 'bot_alpha' }, HOST_A)
+  const alphaView = sessionsForPicker(allOnHostA, botPlugin.feature, 'bot_alpha', HOST_A)
   expect(alphaView.chats.map((s) => s.sessionId)).toEqual(['sess_parent_a'])
   expect(alphaView.workers).toHaveLength(0)
 
   // Target Bot Beta (remote) preserves the incoming 1-hop delegated session as its own main session in `chats`
-  const betaRemoteView = sessionsForPicker(allOnHostA, { botId: hostKey(HOST_B, 'bot_beta_remote') }, HOST_A)
+  const betaRemoteView = sessionsForPicker(allOnHostA, botPlugin.feature, hostKey(HOST_B, 'bot_beta_remote'), HOST_A)
   expect(betaRemoteView.chats.map((s) => s.sessionId)).toEqual([hostKey(HOST_B, 'sess_child_remote')])
   expect(betaRemoteView.workers).toHaveLength(0)
 
@@ -118,7 +120,7 @@ it('resolves same-host and cross-host delegation origins and exposes delegated B
     botId: null,
     title: 'Project Main Chat'
   })
-  const projectView = sessionsForPicker([projectChat, projectWorker], { workspaceId: 'ws_harbors' }, HOST_A)
+  const projectView = sessionsForPicker([projectChat, projectWorker], workbenchPlugin.feature, 'ws_harbors', HOST_A)
   expect(projectView.chats.map((s) => s.sessionId)).toEqual(['sess_proj_main'])
   expect(projectView.workers.map((s) => s.sessionId)).toEqual(['sess_proj_worker'])
 })

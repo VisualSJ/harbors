@@ -16,6 +16,7 @@ import {
   parseUserPromptDisplay
 } from '../../../../frontend/feature-agent-chat/internal/quote-helpers.js'
 import { sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
+import { workbenchPlugin } from '../../../../frontend/app-shell/internal/workbench-plugin.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
 
@@ -262,14 +263,14 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
   }
 
   // Side chat is completely hidden from 2nd column SessionPicker
-  const pickedBefore = sessionsForPicker([mainSession, sideSession], { workspaceId: 'ws-1' })
+  const pickedBefore = sessionsForPicker([mainSession, sideSession], workbenchPlugin.feature, 'ws-1')
   expect(pickedBefore.chats.map((s) => s.sessionId)).toEqual(['sess-main'])
   expect(pickedBefore.workers).toHaveLength(0)
 
   // Once promoted (sideOfSessionId cleared), it appears normally in 2nd column
   const pickedAfter = sessionsForPicker(
     [mainSession, { ...sideSession, sideOfSessionId: null }],
-    { workspaceId: 'ws-1' }
+    workbenchPlugin.feature, 'ws-1'
   )
   expect(pickedAfter.chats.map((s) => s.sessionId)).toContain('sess-side-1')
 

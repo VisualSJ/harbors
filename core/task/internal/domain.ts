@@ -1,6 +1,8 @@
 import {
   buildTaskPromptContext,
   formatTaskPrompt,
+  formatTaskSessionAuthor,
+  hostKey,
   TaskFieldsSchema,
   type TaskFields,
   type TaskFieldsInput,
@@ -12,7 +14,25 @@ import { normalizeSessionIds } from './record.js'
 
 export { buildTaskPromptContext, formatTaskPrompt, type TaskPromptContext }
 
-export function resolveTaskRef(rows: readonly TaskRecord[], ref?: string | number | null): TaskRecord | undefined {
+export function taskHasSession(task: TaskRecord, sessionId: string, nodeId: string): boolean {
+  const qualified = nodeId ? hostKey(nodeId, sessionId) : undefined
+  const matches = (id: string) => id === sessionId || id === qualified
+  if (task.launchSessionId && matches(task.launchSessionId)) return true
+  return task.sessionIds?.length ? task.sessionIds.some(matches) : !!task.sessionId && matches(task.sessionId)
+}
+
+// A project child's inherited binding is read-only and is handled by the caller.
+export function isTaskVisibleToSession(task: TaskRecord, sessionId: string, nodeId: string): boolean {
+  return taskHasSession(task, sessionId, nodeId) ||
+    task.author === formatTaskSessionAuthor(sessionId) ||
+    (!!nodeId && task.author === formatTaskSessionAuthor(hostKey(nodeId, sessionId)))
+}
+
+export function resolveTaskRef(
+  rows: readonly TaskRecord[],
+  ref?: string | number | null,
+  ambiguous: 'throw' | 'unmatched' = 'throw'
+): TaskRecord | undefined {
   if (ref === undefined || ref === null) return undefined
   const raw = String(ref).trim()
   if (!raw) return undefined
@@ -25,7 +45,7 @@ export function resolveTaskRef(rows: readonly TaskRecord[], ref?: string | numbe
   }
   const matches = rows.filter((t) => t.id.startsWith(raw))
   if (matches.length === 1) return matches[0]
-  if (matches.length > 1) {
+  if (matches.length > 1 && ambiguous === 'throw') {
     throw Error(`任务编号前缀不唯一（匹配 ${matches.length} 条），请提供更长前缀`)
   }
   return undefined

@@ -6,6 +6,8 @@
 
 > **后续变更**　下文「新对话」保留当时的配置决策。自 [#136](https://github.com/itharbors/harbors/pull/136) 起，主机保存首选 Agent，各插件分别保存默认值，Bot 逐字段覆盖。普通项目还会复用浏览器记录的启动选择。现行范围见[设置中心](../design/features/settings.md)和[项目工作台](../design/features/project.md)。
 
+> **现行规则**　下文「任务」的单次权限覆盖仅记录原决定。新任务继承目标 Bot 权限，旧覆盖按[任务迁移规则](../design/features/task.md)处理。项目与 Bot 的配置来源见[会话配置表](../design/features/settings.md#会话配置的来源)。
+
 ## 1. 背景与问题
 
 同一个人在电脑发起工作，在手机继续，后台任务可能跨越多次换机。旧设计把接入设备、目标主机和 Agent 执行模式混在一起，导致同一个人在不同入口获得不同的操作结果。

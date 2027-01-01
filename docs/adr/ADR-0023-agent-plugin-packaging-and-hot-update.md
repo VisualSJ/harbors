@@ -7,6 +7,8 @@
 
 ---
 
+> **现行规则**　下文记录原有交接与发布方案。等待用户回答也属于在途轮次。升级与卸载后的行为见[插件生命周期](../guides/contributing/agent-plugin-system.md)，当前目录来源与检查时机见[安装指南](../guides/usage/agents.md)。
+
 ## 1. 背景与问题
 
 第三方 CLI Coding Agent（Codex、Claude Code、Antigravity 及兼容 ACP/JSONL 的外部工具）自身的流式协议字段、权限标志与配额接口演进极快，往往快于 Harbors 宿主自身的双包正式发版节奏。原有架构存在三项痛点：

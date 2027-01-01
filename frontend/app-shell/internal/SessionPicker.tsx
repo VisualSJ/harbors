@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { SessionFeature } from '../../plugin-api/index.js'
 import type { SessionRecord } from '@harbor/contracts'
 import { groupWorkers } from '../../agent-ui/index.js'
 import { Disclosure, useT } from '../../design-system/index.js'
@@ -10,21 +11,12 @@ import {
 
 export function sessionsForPicker(
   sessions: readonly SessionRecord[],
-  scope: { botId: string } | { workspaceId: string },
+  feature: Pick<SessionFeature, 'resourceId' | 'delegation'>,
+  id: string,
   localNodeId?: string
 ) {
-  const bot = 'botId' in scope
-  const members = sessions.filter(row => !row.sideOfSessionId && (bot
-    ? row.botId === scope.botId
-    : !row.botId && row.workspaceId === scope.workspaceId))
-  return groupPickerMembers(members, bot ? 'nested' : 'separate', localNodeId)
-}
-
-export function groupPickerMembers(
-  members: readonly SessionRecord[],
-  delegation?: 'nested' | 'separate',
-  localNodeId?: string
-) {
+  const members = sessions.filter(row => !row.sideOfSessionId && feature.resourceId(row) === id)
+  const { delegation } = feature
   if (delegation !== 'separate') {
     const chats: SessionRecord[] = []
     const archived: SessionRecord[] = []
