@@ -1114,9 +1114,8 @@ export const EN_MESSAGES = {
   // Agent Chat Pane
   'chat.title': 'Agent Chat',
   'chat.noSessionTitle': 'No agent session selected',
-  'chat.noSessionDesc': 'Start an AI agent or choose an existing session from the session list.',
-  'chat.startAgent': 'Start Agent',
-  'chat.startNewAgent': 'Start New Agent',
+  'chat.noSessionDesc': 'Start a new chat or choose an existing session from the session list.',
+  'chat.startAgent': 'New chat',
   'chat.terminalSessionTitle': 'This is a terminal session',
   'chat.terminalSessionDesc':
     'Switch to Terminal view to interact with the shell, or start an AI agent for chat and tool approvals.',
@@ -1139,7 +1138,6 @@ export const EN_MESSAGES = {
   'chat.jumpToLatestAria': 'Jump to latest message',
   'chat.jumpToLatestTitle': 'Jump to latest',
   'chat.sessionEndedBanner': 'This session has ended and can no longer receive messages.',
-  'chat.placeholderExited': 'Session ended — start a new agent to continue',
   'chat.placeholderDormant': 'Continue chatting… session will resume automatically on send',
   'chat.placeholderRunning': 'Enter to queue a message…',
   'chat.enqueue': 'Queue message',
@@ -2495,9 +2493,8 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   // Agent Chat Pane
   'chat.title': 'Agent 对话',
   'chat.noSessionTitle': '未选择 Agent 会话',
-  'chat.noSessionDesc': '启动一个 AI Agent，或从会话列表选择已有会话。',
-  'chat.startAgent': '启动 Agent',
-  'chat.startNewAgent': '新建 Agent',
+  'chat.noSessionDesc': '新建对话，或从会话列表选择已有会话。',
+  'chat.startAgent': '新建对话',
   'chat.terminalSessionTitle': '当前为终端会话',
   'chat.terminalSessionDesc':
     '切换到终端视图与 Shell 交互，或启动 AI Agent 进行对话和工具审批。',
@@ -2518,7 +2515,6 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'chat.jumpToLatestAria': '跳至最新消息',
   'chat.jumpToLatestTitle': '跳至最新',
   'chat.sessionEndedBanner': '当前会话已结束，无法继续发送消息。',
-  'chat.placeholderExited': '会话已结束，请新建 Agent 继续',
   'chat.placeholderDormant': '继续提问…发送时将自动唤醒并恢复上下文',
   'chat.placeholderRunning': '输入补充内容，回车排队发送…',
   'chat.enqueue': '排队发送',

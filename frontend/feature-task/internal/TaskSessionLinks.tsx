@@ -4,6 +4,7 @@ import {
   CheckIcon,
   CloseIcon,
   LinkIcon,
+  UnlinkIcon,
   ListItem,
   PlusIcon,
   ActionSurface,
@@ -267,7 +268,7 @@ export function TaskNewSessionPopover({
           )}
         </div>
         <p className="task-session-picker__hint">
-          {l('仅建会话不会发送任务', 'New chat links a Bot without sending the task')}
+          {l('仅建会话会关联当前任务，不发送任务详情', 'New chat links a Bot without sending the task')}
         </p>
       </div>
     </ActionSurface>
@@ -348,10 +349,10 @@ export function TaskLinkedSessionsList({
                   type="button"
                   className="task-session-list__add"
                   disabled={busy}
-                  aria-label={l('关联会话', 'Link session')}
+                  aria-label={l('关联已有会话', 'Link existing session')}
                 >
                   <LinkIcon size={12} aria-hidden />
-                  <span>{totalCount > 0 ? l('关联已有', 'Link existing') : l('关联已有会话', 'Link existing')}</span>
+                  <span>{l('关联已有会话', 'Link existing session')}</span>
                 </v-button>
               }
             />
@@ -411,7 +412,7 @@ export function TaskLinkedSessionsList({
                 actions={editable && (
                   <>
                     {onSendToSession && item.mirror.state === 'idle' && botSessions.some((s) => s.id === item.id) && !item.isRemoteOffline && !item.isClosed && (
-                      <Tooltip content={l('将当前任务标题与描述发送到该会话', 'Send task details to this session')}>
+                      <Tooltip content={l('将当前任务详情发送到该会话', 'Send task details to this session')}>
                         <v-button
                           type="button"
                           className="task-session-item__send"
@@ -420,7 +421,7 @@ export function TaskLinkedSessionsList({
                           onClick={() => onSendToSession(item.id)}
                         >
                           <ArrowUpIcon size={11} aria-hidden />
-                          <span>{l('发送任务', 'Send task')}</span>
+                          <span>{l('发送任务详情', 'Send task details')}</span>
                         </v-button>
                       </Tooltip>
                     )}
@@ -433,7 +434,7 @@ export function TaskLinkedSessionsList({
                           aria-label={l('解除关联 ', 'Unlink ') + displayHead}
                           onClick={() => onUnlink(item.id)}
                         >
-                          <CloseIcon size={12} />
+                          <UnlinkIcon size={14} />
                         </v-button>
                       </Tooltip>
                     )}

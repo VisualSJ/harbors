@@ -146,7 +146,7 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
   expect(db.list()[0]?.acceptance).toBe('- [x] Verify tokens')
 
   // Start working directly from the unified detail card & post an inline note via progressive "+ 备注" disclosure
-  await click(/手动推进|Start manually/)
+  await click(/标记为进行中|Mark in progress/)
   expect(db.list()[0]?.status).toBe('in_progress')
   expect(document.querySelector('.task-entry[aria-current=page] .hb-badge')?.textContent).toBe('1')
 
@@ -279,7 +279,7 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
 
   expect(document.querySelector('.task-inline-card--expanded section[aria-label="关联会话"]')).not.toBeNull()
   const linkTrigger = document.querySelector<HTMLButtonElement>(
-    '.task-inline-card--expanded :is(button, v-button)[aria-label="关联会话"]'
+    '.task-inline-card--expanded :is(button, v-button)[aria-label="关联已有会话"]'
   )!
   await act(async () => {
     linkTrigger.click()

@@ -120,7 +120,7 @@ function SessionChat({
   onPromoteSideChat,
   onDeleteSideChat,
   onArchiveSideChat,
-  workerAction, onLaunchAgent, onImportExternal, onContinueInterrupted
+  workerAction, onLaunchAgent, onContinueInterrupted
 }: AgentChatPaneProps) {
   const t = useT()
   const agentSession = useChatSession(sessionId)
@@ -284,7 +284,7 @@ function SessionChat({
     !!record?.agentKind && !resourceHost(sessionId) &&
     effectiveCatalog.length > 0 &&
     !effectiveCatalog.some((entry) => entry.kind === record.agentKind && entry.installed)
-  const canSend = !hostOffline && !unavailable && (capabilities?.includes('send') ?? (!isRunning && !isExited))
+  const canSend = !isExited && !hostOffline && !unavailable && (capabilities?.includes('send') ?? !isRunning)
   const canInterrupt = !hostOffline && (capabilities?.includes('interrupt') ?? isRunning)
   const canConfigure = !syncingConfig && !hostOffline && !unavailable && (capabilities?.includes('configure') ?? !isExited)
   const canApprove = !hostOffline && (capabilities?.includes('approve') ?? !isExited)
@@ -339,13 +339,6 @@ function SessionChat({
               icon=">_"
               title={t('chat.terminalSessionTitle')}
               description={t('chat.terminalSessionDesc')}
-              actions={
-                onLaunchAgent ? (
-                  <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={onLaunchAgent}>
-                    {t('chat.startAgent')}
-                  </v-button>
-                ) : undefined
-              }
             />
           </div>
         </div>
@@ -551,11 +544,9 @@ function SessionChat({
   const isDormant = status === 'dormant'
   const composerPlaceholder = hostOffline
     ? t('nodes.hostOfflineReadonly')
-    : isExited
-      ? t('chat.placeholderExited')
-      : isRunning
-        ? t('chat.placeholderRunning')
-        : t('chat.placeholderReady')
+    : isRunning
+      ? t('chat.placeholderRunning')
+      : t('chat.placeholderReady')
 
   const activeCatalogEntry = activeKind
     ? effectiveCatalog.find((entry) => entry.kind === activeKind)
@@ -830,11 +821,6 @@ function SessionChat({
                             {starterPromptKeys.map((key) => (
                               <span key={key} className="hb-chat__starter-example">{t(key)}</span>
                             ))}
-                            {onImportExternal ? (
-                              <v-button className="hb-btn hb-btn--ghost hb-btn--sm" size="sm" onClick={onImportExternal}>
-                                {t('sidebar.importExternal')}
-                              </v-button>
-                            ) : null}
                           </div>
                         ) : undefined
                       }
@@ -959,7 +945,7 @@ function SessionChat({
               visible={visible}
               focused={focused}
               modeKey={agentSession?.mode}
-              placeholder={isExited || isRunning ? composerPlaceholder : t('chat.prompt')}
+              placeholder={isRunning ? composerPlaceholder : t('chat.prompt')}
               hint={composerPlaceholder}
               busy={busy}
               canSend={canSend}
@@ -1013,10 +999,8 @@ function SessionChat({
                 void setConfigOption(sessionId, configId, value)
               }}
               onDismissError={() => clearSessionError(sessionId)}
-              newBotChat={!!record?.botId}
               autoFocus={firstTurn && turns.length === 0}
               inlineConfig={isStructured}
-              onLaunchAgent={onLaunchAgent}
               quotes={quotes}
               onRemoveQuote={removeMainQuote}
               focusSignal={focusSignal}

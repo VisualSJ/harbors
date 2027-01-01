@@ -781,6 +781,7 @@
 
 .task-session-list__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -788,6 +789,7 @@
 
 .task-session-list__actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
@@ -1680,16 +1682,10 @@
 .task-schedule-popover__footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
-}
-
-.task-schedule-popover__quick {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .task-schedule-strip {

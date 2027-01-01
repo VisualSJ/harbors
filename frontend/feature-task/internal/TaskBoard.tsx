@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { isRecurringSchedule, type TaskRecord, type TaskSessionMirror, type TaskStatus } from '@harbor/contracts'
 import {
   CalendarIcon,
+  CircleDotIcon,
   ClockIcon,
   DropdownMenu,
   MoreIcon,
@@ -370,7 +371,7 @@ export function TaskBoard({
                           content={
                             willLaunchBot
                               ? l('启动并发送完整任务信息给 Bot', 'Launch Bot with full task details')
-                              : l('手动推进', 'Start manually')
+                              : l('标记为进行中', 'Mark in progress')
                           }
                         >
                           <v-button
@@ -378,15 +379,15 @@ export function TaskBoard({
                             className={willLaunchBot ? 'task-row__start task-row__start--bot' : 'task-row__start'}
                             disabled={busy}
                             aria-label={
-                              (willLaunchBot ? l('开始执行', 'Run task') : l('手动推进', 'Start manually')) + ' ' + t.title
+                              (willLaunchBot ? l('启动执行', 'Run task') : l('标记为进行中', 'Mark in progress')) + ' ' + t.title
                             }
                             onClick={(e) => {
                               e.stopPropagation()
                               onStart(t)
                             }}
                           >
-                            <PlayIcon size={11} aria-hidden />
-                            {willLaunchBot && <span>{l('启动', 'Start')}</span>}
+                            {willLaunchBot ? <PlayIcon size={11} aria-hidden /> : <CircleDotIcon size={11} aria-hidden />}
+                            {willLaunchBot && <span>{l('启动执行', 'Run task')}</span>}
                           </v-button>
                         </Tooltip>
                       )}
@@ -406,7 +407,7 @@ export function TaskBoard({
                               onConfirmMissedRun(t)
                             }}
                           >
-                            {l('立即运行', 'Run now')}
+                            {l('立即补跑', 'Run missed task')}
                           </v-button>
                         </Tooltip>
                       )}
@@ -472,11 +473,6 @@ export function TaskBoard({
                           )}
                           {onDuplicate && (canPlan?.(t) ?? true) && (
                             <DropdownMenu items={[
-                              ...(canQuickStart && onStart ? [{
-                                id: 'start',
-                                label: willLaunchBot ? l('开始执行', 'Run task') : l('手动推进', 'Start manually'),
-                                onSelect: () => onStart(t)
-                              }] : []),
                               ...(writable && t.status === 'in_progress' && onBacklog ? [{
                                 id: 'backlog',
                                 label: l('退回待开始', 'Return to to-do'),

@@ -18,6 +18,8 @@ import {
   BotIcon,
   CalendarIcon,
   CheckIcon,
+  ArrowUpIcon,
+  CircleDotIcon,
   ClockIcon,
   CloseIcon,
   FileTextIcon,
@@ -932,7 +934,7 @@ export function TaskInlineEditCard({
               }
             >
               <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={busy || startBlocked} onClick={() => void commandWithFlush('confirmMissedRun')}>
-                {l('立即运行', 'Run now')}
+                {l('立即补跑', 'Run missed task')}
               </v-button>
             </Tooltip>
           )}
@@ -1029,7 +1031,6 @@ export function TaskInlineEditCard({
               isRemoteBot={isRemoteAssignee}
               disabled={!editable}
               busy={busy}
-              blocked={startBlocked}
               autostartState={autostartState}
               onOpenSettings={onOpenSettings}
               tooltip={l('定时触发（不定时 / 单次 / 循环）', 'Schedule trigger (None / One-time / Recurring)')}
@@ -1065,12 +1066,6 @@ export function TaskInlineEditCard({
                   void commandWithFlush('schedule', { recurrence: next.recurrence })
                 }
               }}
-              onRunNow={task.schedule && canRunNow ? () => void commandWithFlush('runNow') : undefined}
-              onTogglePause={
-                task.schedule
-                  ? (paused) => void commandWithFlush(paused ? 'pause' : 'resume')
-                  : undefined
-              }
             />
           )}
 
@@ -1212,8 +1207,10 @@ export function TaskInlineEditCard({
                   disabled={busy || startBlocked}
                   onClick={() => singleChat ? void sendToSessionWithFlush(singleChat.id) : void commandWithFlush('start')}
                 >
-                  <PlayIcon size={11} aria-hidden />
-                  {willLaunchBot || singleChat ? l('开始执行', 'Run task') : l('手动推进', 'Start manually')}
+                  {singleChat ? <ArrowUpIcon size={11} aria-hidden /> : willLaunchBot
+                    ? <PlayIcon size={11} aria-hidden />
+                    : <CircleDotIcon size={11} aria-hidden />}
+                  {singleChat ? l('发送任务详情', 'Send task details') : willLaunchBot ? l('启动执行', 'Run task') : l('标记为进行中', 'Mark in progress')}
                 </v-button>
               </Tooltip>
             </div>
@@ -1245,7 +1242,7 @@ export function TaskInlineEditCard({
                   onClick={() => void commandWithFlush('runNow')}
                 >
                   <PlayIcon size={11} aria-hidden />
-                  {l('立即运行一次', 'Run now')}
+                  {l('立即执行一次', 'Run once now')}
                 </v-button>
                 <v-button className="hb-btn hb-btn--ghost hb-btn--sm"
                   size="sm"

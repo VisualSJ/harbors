@@ -192,7 +192,7 @@ describe('Task rows, inline cards and linked sessions', () => {
       </>
     )
     expect(expandedHtml).toMatch(/<section[^>]+aria-label="Linked sessions"/)
-    expect(expandedHtml).toMatch(/aria-label="Link session"/)
+    expect(expandedHtml).toMatch(/aria-label="Link existing session"/)
     expect(expandedHtml).not.toMatch(/aria-label="(指派 Bot|Assign Bot)"/)
     expect(expandedHtml.indexOf('Steward · Release check')).toBeLessThan(
       expandedHtml.indexOf('harbors-api · Auth refactor')
@@ -223,7 +223,7 @@ describe('Task rows, inline cards and linked sessions', () => {
       </>
     )
     expect(boardHtml).toContain('task-row__start--bot')
-    expect(boardHtml).toMatch(/开始执行|Run task/)
+    expect(boardHtml).toMatch(/启动执行|Run task/)
 
     const expandedHtml = renderToStaticMarkup(
       <>

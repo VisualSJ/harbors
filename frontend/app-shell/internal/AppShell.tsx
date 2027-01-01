@@ -2014,10 +2014,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         loadLocalImageUrl: host || hubRemote ? undefined : loadLocalImageUrl,
         onContinueInterrupted: session?.createdByBotId ? () => setDetailsId(sessionId) : undefined,
         onLaunchAgent: ws && canMutateHost(ws.workspaceId) ? () => { void handleNewProjectChat(ws.workspaceId) } : undefined,
-        onImportExternal:
-          ws && canMutateHost(ws.workspaceId) && !session?.createdByBotId && !session?.delegatedFrom
-            ? () => handleOpenImportExternal(ws.workspaceId)
-            : undefined
       }
     }
     return {

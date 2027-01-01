@@ -67,6 +67,12 @@ function makeProps(overrides: Partial<ComposerDockProps> = {}): ComposerDockProp
   }
 }
 
+it('keeps ended sessions read-only even with stale send capabilities', () => {
+  const html = renderToStaticMarkup(<ComposerDock {...makeProps({ isExited: true, canSend: true })} />)
+  expect(html).toMatch(/当前会话已结束|This session has ended/)
+  expect(html).not.toMatch(/hb-chat__composer-wrap|<textarea|<v-button/)
+})
+
 describe('session permission sources', () => {
   const mode: AgentConfigOption = {
     id: 'mode', type: 'select', name: 'Mode', currentValue: 'plan',

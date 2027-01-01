@@ -1315,15 +1315,6 @@
   box-shadow: var(--chat-composer-shadow);
 }
 
-.hb-chat__composer-card--disabled {
-  opacity: 0.68;
-  background: var(--bg-subtle);
-}
-
-.hb-chat__composer-card--disabled .hb-chat__textarea:disabled {
-  cursor: not-allowed;
-}
-
 .hb-chat__textarea {
   flex: 1 1 auto;
   width: 100%;
