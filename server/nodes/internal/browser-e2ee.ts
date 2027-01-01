@@ -6,7 +6,7 @@ import {
   encodeRelayRpc,
   unpackAttachment,
   encodeHistoryResponse,
-  CONTINUITY, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, type DirectFactory,
+  CONTINUITY, DIRECT_PUBLIC, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, type DirectFactory,
   BINARY_RELAY,
   canonicalizeE2eeCapabilities,
   checkCompatChainRange,
@@ -146,6 +146,7 @@ export interface E2eeChannelNegotiation {
 export interface BrowserE2eeManagerDeps {
   readonly workbenchEnabled?: () => boolean
   readonly directFactory?: DirectFactory
+  readonly allowPublicStun?: () => boolean
   readonly allowDirect?: (hubId: string) => boolean
   readonly identity: NodeIdentity
   readonly devices: HubDeviceStorePort
@@ -246,7 +247,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const localVersion = deps.protocolVersion ?? COMPAT_PROTOCOL_VERSION
   let assets: ReturnType<typeof loadWorkbench> | undefined
   const supported = deps.capabilities ??
-    (deps.directFactory ? [...SERVER_CAPABILITIES, CONTINUITY, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] : SERVER_CAPABILITIES)
+    (deps.directFactory ? [...SERVER_CAPABILITIES, CONTINUITY, DIRECT, DIRECT_ROAM, DIRECT_PUBLIC, DIRECT_FULL, DIRECT_MDNS] : SERVER_CAPABILITIES)
   const localMaxFrameBytes = Math.min(deps.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
   const compatSteps = deps.compatSteps ?? COMPAT_STEPS
 
@@ -442,6 +443,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     }
 
     if (binary && negotiation.effectiveCapabilities.includes(DIRECT) && deps.directFactory) {
+      const publicStun = () => hubId === 'official' && negotiation.effectiveCapabilities.includes(DIRECT_PUBLIC) &&
+        conn.capabilities.includes(DIRECT_PUBLIC) && deps.allowPublicStun?.() === true
       session.direct = createDirectPath({
         onPathChange() {
           // Only invalidate this browser's snapshot, after frame replay has finished.
@@ -455,7 +458,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         lost: () => {},
         end: code => session.destroy(false, code),
         safeNetwork: singleIceNetwork,
-        fullIce: () => negotiation.effectiveCapabilities.includes(DIRECT_FULL) && conn.capabilities.includes(DIRECT_FULL),
+        publicStun,
+        fullIce: () => negotiation.effectiveCapabilities.includes(DIRECT_PUBLIC) ? publicStun() :
+          negotiation.effectiveCapabilities.includes(DIRECT_FULL) && conn.capabilities.includes(DIRECT_FULL),
         roam: () => negotiation.effectiveCapabilities.includes(DIRECT_ROAM) && conn.capabilities.includes(DIRECT_ROAM),
         mdns: () => negotiation.effectiveCapabilities.includes(DIRECT_MDNS) && conn.capabilities.includes(DIRECT_MDNS),
         host: true, channel: e2ee, factory: deps.directFactory, maxBytes: negotiation.maxFrameBytes,
@@ -881,7 +886,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
 
         const relayNeg = deps.getRelayNegotiation?.(hubId)
-        const localCapabilities = [...supported, ...(hubId === 'official' && deps.workbenchEnabled?.() && !deps.capabilities ? ['host-workbench-v1'] : [])].filter(cap => cap !== DIRECT_FULL ||
+        const localCapabilities = [...supported, ...(hubId === 'official' && deps.workbenchEnabled?.() && !deps.capabilities ? ['host-workbench-v1'] : [])].filter(cap =>
+          cap === DIRECT_PUBLIC ? hubId === 'official' : cap !== DIRECT_FULL ||
           (hubId === 'official' && relayNeg?.effectiveCapabilities?.includes(DIRECT_FULL)))
         const neg = negotiateProtocol({
           layer: 'e2ee',

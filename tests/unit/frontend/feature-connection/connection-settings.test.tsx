@@ -5,6 +5,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   INVITE_TTL_MS,
+  officialBrowserOrigin,
   createHarborError,
   err,
   ok,
@@ -875,6 +876,114 @@ it('requires local consent to enable direct access, allows turning it off and sc
     await act(async () => { resolve(false) })
     expect(card().textContent).not.toMatch(failure)
     expect(runManage).toHaveBeenCalledTimes(3)
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('keeps third-party STUN opt-in local and scopes browser consent to the official host origin', async () => {
+  const { container, root } = mountContainer()
+  const runManage = vi.fn().mockResolvedValue(true)
+  const origin = officialBrowserOrigin('a'.repeat(64))
+  const reload = vi.fn()
+  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {})
+  const read = vi.spyOn(connection, 'browserStunConsent')
+  const save = vi.spyOn(connection, 'setBrowserStunConsent')
+  const local = { directEnabled: true, canEnableDirect: true, publicStunEnabled: false }
+  const hub = { ...local, canEnableDirect: false, publicStunEnabled: true, connectionPath: 'official' as const }
+  const render = (status: Partial<HubStatus>, remote = false, host = '') => act(() => {
+    root.render(<AccessSettingsTab remote={remote} host={host}
+      conn={{ state: 'connected', wsUrl: 'wss://relay.itharbors.com/ws', error: null, serverInfo: null }}
+      controller={{ status: makeHubStatus(Date.now(), status), busy: false, error: '', runManage,
+        refreshInvite: async () => undefined, clearActiveInvite() {} }} />)
+  })
+  const button = () => Array.from(container.querySelectorAll<HTMLElement>('v-button')).find(
+    item => item.textContent?.includes('STUN')
+  )
+  try {
+    render({ ...local, publicStunEnabled: undefined })
+    act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
+    expect(button()).toBeUndefined()
+    render(local, false, 'other')
+    expect(button()).toBeUndefined()
+    render(local, true)
+    expect(button()).toBeUndefined()
+    render(local)
+    expect(container.textContent).toMatch(/Cloudflare.*Twilio.*Google/)
+    expect(runManage).not.toHaveBeenCalled()
+    await act(async () => { button()!.click() })
+    expect(runManage).toHaveBeenCalledWith({ action: 'setDirect', enabled: true, publicStun: true })
+    render({ ...local, publicStunEnabled: true })
+    expect(button()).toBeUndefined()
+    const off = Array.from(container.querySelectorAll<HTMLElement>('v-button')).find(b => b.textContent?.includes('P2P'))
+    await act(async () => { off!.click() })
+    expect(runManage).toHaveBeenLastCalledWith({ action: 'setDirect', enabled: false })
+
+    render(hub, true)
+    expect(button()).toBeUndefined()
+    const visit = (url: string) => vi.stubGlobal('location', { origin: url, hostname: new URL(url).hostname, reload })
+    visit('https://relay.itharbors.com')
+    render(hub, true)
+    expect(button()).toBeUndefined()
+    visit(origin)
+    render(hub)
+    expect(button()).toBeUndefined()
+    render(hub, true, 'other')
+    expect(button()).toBeUndefined()
+    render({ ...hub, nodeId: 'b'.repeat(64) }, true)
+    expect(button()).toBeUndefined()
+    render({ ...hub, connectionPath: 'custom' }, true)
+    expect(button()).toBeUndefined()
+    expect(read).not.toHaveBeenCalled()
+    render({ ...hub, publicStunEnabled: false }, true)
+    expect(button()).toBeUndefined()
+    render({ ...hub, connectionPath: 'p2p' }, true)
+    expect(save).not.toHaveBeenCalled()
+    save.mockReturnValueOnce(false)
+    act(() => button()!.click())
+    expect(container.textContent).toMatch(/存储权限|storage permissions/)
+    expect(reload).not.toHaveBeenCalled()
+    act(() => button()!.click())
+    expect(save).toHaveBeenLastCalledWith(true)
+    expect(alert).toHaveBeenCalledWith(expect.stringMatching(/重新连接|reconnect/))
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(connection.browserStunConsent()).toBe(true)
+    const otherNode = 'b'.repeat(64)
+    visit(officialBrowserOrigin(otherNode))
+    render({ ...hub, nodeId: otherNode }, true)
+    expect(connection.browserStunConsent()).toBe(false)
+    expect(button()?.textContent).toMatch(/允许此标签页|Allow third-party/)
+    visit(origin)
+    render({ ...hub, directEnabled: false, publicStunEnabled: false }, true)
+    act(() => button()!.click())
+    expect(save).toHaveBeenLastCalledWith(false)
+    expect(reload).toHaveBeenCalledTimes(2)
+    expect(connection.browserStunConsent()).toBe(false)
+    expect(runManage).toHaveBeenCalledTimes(2)
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('shows only friendly STUN provider names and categorized direct failures for the current host', () => {
+  const { container, root } = mountContainer()
+  const render = (host: string, browserProvider: string) => act(() => {
+    root.render(<AccessSettingsTab host={host}
+      conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }}
+      controller={{ status: makeHubStatus(Date.now(), { directEnabled: true, directDiagnostics: {
+        attempts: 7, lastFailure: 'timeout', hostProvider: 'Twilio', browserProvider,
+        fullIce: true, ipv4: true, ipv6: false, mdns: false, mdnsQuery: false, srflx: true
+      } }), busy: false, error: '', runManage: vi.fn(), refreshInvite: async () => undefined, clearActiveInvite() {} }} />)
+  })
+  const details = () => container.querySelector('[data-testid="direct-diagnostics"]')?.textContent
+  try {
+    render('', 'Google')
+    act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
+    expect(details()).toMatch(/7.*Twilio.*Google.*(超时|timeout)/)
+    render('', 'stun:192.0.2.1:3478')
+    expect(details()).not.toContain('192.0.2.1')
+    render('other', 'Google')
+    expect(details()).toBeUndefined()
   } finally {
     act(() => root.unmount())
   }

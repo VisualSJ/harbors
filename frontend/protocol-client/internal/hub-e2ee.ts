@@ -3,7 +3,7 @@ import { DIAL_DEFERRED, foreground, onWake } from './retry.js'
 import { forgetDrafts } from './boot-drafts.js'
 import { browserDirect, supportsLocalIce, watchNetwork } from './direct-browser.js'
 import {
-  CONTINUITY, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, officialBrowserOrigin,
+  CONTINUITY, DIRECT_PUBLIC, DIRECT_FULL, DIRECT_ROAM, DIRECT_MDNS, DIRECT, createDirectPath, officialBrowserOrigin,
   BINARY_RELAY,
   OFFICIAL_HUB_NAME,
   relayHostNodeId,
@@ -321,6 +321,33 @@ function safeOriginKey(): string {
     return typeof location !== 'undefined' && location.origin ? location.origin : 'default'
   } catch {
     return 'default'
+  }
+}
+
+// Scope consent to this tab and the exact production host origin. Storage failures fail closed.
+function stunConsentKey() {
+  const node = relayHostNodeId(location.hostname, OFFICIAL_HUB_NAME)
+  return node && safeOriginKey() === officialBrowserOrigin(node) ? 'harbor.public-stun.v1:' + node : undefined
+}
+
+export function browserStunConsent(): boolean {
+  try {
+    const key = stunConsentKey()
+    return !!key && sessionStorage.getItem(key) === 'yes'
+  } catch {
+    return false
+  }
+}
+
+export function setBrowserStunConsent(enabled: boolean): boolean {
+  try {
+    const key = stunConsentKey()
+    if (!key) return false
+    if (enabled) sessionStorage.setItem(key, 'yes')
+    else sessionStorage.removeItem(key)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -1177,7 +1204,7 @@ export async function hubBrowserAccess(
     // Workbench delivery also works over Relay when WebRTC is disabled by policy.
     const outerVersion = officialTarget ? GATEWAY_WIRE_VERSION : localVersion
     const directCapabilities = officialTarget && typeof RTCPeerConnection === 'function'
-      ? [DIRECT, CONTINUITY, DIRECT_FULL, DIRECT_ROAM, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
+      ? [DIRECT, CONTINUITY, DIRECT_FULL, DIRECT_ROAM, ...(browserStunConsent() ? [DIRECT_PUBLIC] : []), ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
       : []
     const localCapabilities = compatOptions.capabilities ??
       (officialTarget ? [...CLIENT_CAPABILITIES, 'host-workbench-v1', ...directCapabilities] : CLIENT_CAPABILITIES)
@@ -1775,7 +1802,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
           maintain: () => session.effectiveCapabilities.includes(CONTINUITY),
           end: finish,
           lost: () => { if (!detach()) finish(1006) },
-          fullIce: () => session.effectiveCapabilities.includes(DIRECT_FULL),
+          publicStun: () => session.effectiveCapabilities.includes(DIRECT_PUBLIC) && browserStunConsent(),
+          fullIce: () => session.effectiveCapabilities.includes(DIRECT_PUBLIC) ? browserStunConsent() :
+            session.effectiveCapabilities.includes(DIRECT_FULL),
           roam: () => session.effectiveCapabilities.includes(DIRECT_ROAM),
           autoRetry: () => typeof document !== 'undefined' && !document.hidden && navigator.onLine !== false &&
             ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_HUB_FRAME_BYTES,

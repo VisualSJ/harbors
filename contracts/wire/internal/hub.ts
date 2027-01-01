@@ -290,6 +290,8 @@ export interface HubInviteResult {
 
 export interface DirectDiagnostics {
   attempts: number
+  hostProvider?: string
+  browserProvider?: string
   lastFailure?: 'timeout' | 'negotiation' | 'disconnected' | 'delivery'
   fullIce: boolean
   ipv4: boolean
@@ -327,6 +329,7 @@ export interface HubStatus {
   readonly lanInviteExpiresAtMs?: number
   readonly allowOfficial: boolean
   readonly directEnabled?: boolean
+  readonly publicStunEnabled?: boolean
   readonly canEnableDirect?: boolean
   readonly officialUrl: string
   readonly officialCanonicalHubKey?: string
@@ -379,7 +382,7 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       host: z.string().trim().min(1).max(256).optional()
     })
     .strict(),
-  z.object({ action: z.literal('setDirect'), enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('setDirect'), enabled: z.boolean(), publicStun: z.boolean().optional() }).strict(),
   z
     .object({
       action: z.literal('setOfficial'),

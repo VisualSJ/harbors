@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import { get } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import {
   officialBrowserOrigin, OFFICIAL_HUB_URL, parsePairUrl, relayHostLabel, relayHostNodeId, signHubChallenge
 } from '@harbor/contracts'
 import { createNodes } from '../../../../server/nodes/index.js'
+import * as browser from '../../../../server/nodes/internal/browser-e2ee.js'
 import * as secrets from '../../../../server/nodes/internal/secrets.js'
 import * as connector from '../../../../server/nodes/internal/hub-connector.js'
 import { createHubServer, runHubCli, type HubServerHandle } from '../../../../hub/index.js'
@@ -96,7 +97,7 @@ it('pins HTTP, WS roles and signed client targets to the requested origin on a t
   }
 })
 
-it('rotates official browser invitations on a stable address and keeps peer invitations on the public socket', async () => {
+async function officialFixture() {
   const dataDir = await mkdtemp(join(tmpdir(), 'hb-official-address-'))
   vi.stubEnv('HARBOR_OFFICIAL_HUB_URL', '')
   const mock = vi.spyOn(connector, 'createHubConnector').mockImplementation(options => ({
@@ -105,10 +106,23 @@ it('rotates official browser invitations on a stable address and keeps peer invi
     getNegotiation: () => undefined, syncPolicy() {}, queryDirectory() {}, sendRelay: () => false,
     measureRttNow() {}, close() {}
   }))
-  const makeNodes = () => createNodes({
+  const makeNodes = (overrides: Partial<Parameters<typeof createNodes>[0]> = {}) => createNodes({
+    ...overrides,
     dataDir, loopbackOnly: true, pairWebBaseUrl: 'https://shared.example.test', changed() {}, execute: async () => ({}),
     openWorkbench: () => ({ call: async () => ({}), close() {} })
   })
+  return {
+    dataDir, makeNodes, mock,
+    async cleanup() {
+      mock.mockRestore()
+      vi.unstubAllEnvs()
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  }
+}
+
+it('rotates official browser invitations on a stable address and keeps peer invitations on the public socket', async () => {
+  const { makeNodes, cleanup, mock } = await officialFixture()
   let nodes = makeNodes()
   try {
     await nodes.restore()
@@ -164,9 +178,134 @@ it('rotates official browser invitations on a stable address and keeps peer invi
     expect(nodes.hubStatus().directEnabled).toBe(false)
   } finally {
     await nodes.close()
-    mock.mockRestore()
-    vi.unstubAllEnvs()
-    await rm(dataDir, { recursive: true, force: true })
+    await cleanup()
+  }
+})
+
+it('requires explicit public STUN consent on the official host and revokes it with direct or device access', async () => {
+  const { makeNodes, cleanup } = await officialFixture()
+  let nodes = makeNodes()
+  const grant = { action: 'setDirect', enabled: true, publicStun: true }
+  const restart = async () => {
+    await nodes.close()
+    nodes = makeNodes()
+    await nodes.restore()
+  }
+  try {
+    await nodes.restore()
+    expect((await nodes.manageHub(grant)).ok).toBe(false)
+    await nodes.manageHub({ action: 'setOfficial', enabled: true })
+    expect((await nodes.manageHub(grant, () => false)).ok).toBe(false)
+    expect((await nodes.manageHub({ ...grant, publicStun: 'true' })).ok).toBe(false)
+    expect((await nodes.manageHub(grant)).ok).toBe(true)
+    await restart()
+    expect(nodes.hubStatus()).toMatchObject({ directEnabled: true, publicStunEnabled: true })
+    await nodes.manageHub({ action: 'setDirect', enabled: true })
+    expect(nodes.hubStatus()).toMatchObject({ directEnabled: true, publicStunEnabled: false })
+    await nodes.manageHub({ ...grant, enabled: false })
+    expect(nodes.hubStatus()).toMatchObject({ directEnabled: false, publicStunEnabled: false })
+    expect((await nodes.manageHub(grant)).ok).toBe(true)
+    expect(nodes.hubStatus().publicStunEnabled).toBe(true)
+    await nodes.manageHub({ action: 'setAccess', kind: 'device', enabled: false, preserveLan: true })
+    expect(nodes.hubStatus().publicStunEnabled).toBe(false)
+    expect((await nodes.manageHub(grant)).ok).toBe(false)
+    await nodes.manageHub({ action: 'setAccess', kind: 'device', enabled: true, preserveLan: true })
+    expect(nodes.hubStatus().publicStunEnabled).toBe(false)
+    const pending = nodes.manageHub(grant)
+    await nodes.manageHub({ action: 'setOfficial', enabled: false })
+    expect((await pending).ok).toBe(false)
+    await restart()
+    await nodes.manageHub({ action: 'setOfficial', enabled: true })
+    expect(nodes.hubStatus()).toMatchObject({ directEnabled: false, publicStunEnabled: false })
+  } finally {
+    await nodes.close()
+    await cleanup()
+  }
+})
+
+it('stops the old direct path synchronously before reauthorizing without public STUN', async () => {
+  const { makeNodes, cleanup } = await officialFixture()
+  const manager = vi.spyOn(browser, 'createBrowserE2eeManager')
+  type Options = Parameters<typeof createNodes>[0]
+  const nodes = makeNodes({
+    devices: { listHubDevices: () => [], allowedDeviceIds: () => [] } as unknown as Options['devices'],
+    authz: {} as Options['authz'],
+    getBrowserBridge: () => ({} as browser.BrowserE2eeManagerDeps['bridge'])
+  })
+  try {
+    await nodes.restore()
+    await nodes.manageHub({ action: 'setOfficial', enabled: true })
+    nodes.disconnectDevice('test')
+    const { allowPublicStun } = manager.mock.calls[0]![0]
+    const created = manager.mock.results[0]!
+    if (created.type !== 'return') throw Error('Browser manager unavailable')
+    const update = vi.spyOn(created.value, 'updateDirect')
+    expect(allowPublicStun?.()).toBe(false)
+    expect((await nodes.manageHub({ action: 'setDirect', enabled: true, publicStun: true })).ok).toBe(true)
+    expect(allowPublicStun?.()).toBe(true)
+    const switching = nodes.manageHub({ action: 'setDirect', enabled: true, publicStun: false })
+    expect(allowPublicStun?.()).toBe(false)
+    expect(update).toHaveBeenLastCalledWith(false)
+    expect((await switching).ok).toBe(true)
+    expect(update).toHaveBeenLastCalledWith(true)
+    expect(allowPublicStun?.()).toBe(false)
+  } finally {
+    await nodes.close()
+    manager.mockRestore()
+    await cleanup()
+  }
+})
+
+it('never upgrades legacy direct consent from state alone or accepts a mismatched or exposed nonce', async () => {
+  const { dataDir, makeNodes, cleanup } = await officialFixture()
+  const path = join(dataDir, 'nodes', 'direct-consent.json')
+  let nodes = makeNodes()
+  try {
+    await nodes.restore()
+    await nodes.manageHub({ action: 'setOfficial', enabled: true })
+    for (const variant of ['legacy', 'mismatch', 'exposed']) {
+      if (variant === 'exposed' && process.platform === 'win32') continue
+      expect((await nodes.manageHub({ action: 'setDirect', enabled: true, publicStun: true })).ok).toBe(true)
+      await nodes.close()
+      const { nonce } = secrets.readPrivateJsonFile<{ nonce: string }>(path)
+      if (variant === 'legacy') secrets.writePrivateJsonAtomic(path, { nonce })
+      if (variant === 'mismatch') secrets.writePrivateJsonAtomic(path, { nonce: '0'.repeat(32), publicStun: true })
+      if (variant === 'exposed') await chmod(path, 0o644)
+      nodes = makeNodes()
+      await nodes.restore()
+      expect(nodes.hubStatus()).toMatchObject({ directEnabled: variant === 'legacy', publicStunEnabled: false })
+    }
+  } finally {
+    await nodes.close()
+    await cleanup()
+  }
+})
+
+it.each(['direct-consent.json', 'state.json'])('fails closed across restart when %s cannot be saved', async file => {
+  const { makeNodes, cleanup } = await officialFixture()
+  let nodes = makeNodes()
+  const grant = { action: 'setDirect', enabled: true, publicStun: true }
+  try {
+    await nodes.restore()
+    await nodes.manageHub({ action: 'setOfficial', enabled: true })
+    expect((await nodes.manageHub(grant)).ok).toBe(true)
+    const write = secrets.writePrivateJsonAtomic
+    const fail = vi.spyOn(secrets, 'writePrivateJsonAtomic').mockImplementation((path, data, mode) => {
+      if (path.endsWith(file)) throw Error('disk full')
+      write(path, data, mode)
+    })
+    try {
+      expect((await nodes.manageHub({ ...grant, publicStun: false })).ok).toBe(false)
+      expect((await nodes.manageHub(grant)).ok).toBe(false)
+      expect(nodes.hubStatus()).toMatchObject({ directEnabled: false, publicStunEnabled: false })
+    } finally { fail.mockRestore() }
+    await nodes.close()
+    nodes = makeNodes()
+    await nodes.restore()
+    expect(nodes.hubStatus()).toMatchObject({ directEnabled: false, publicStunEnabled: false })
+  } finally {
+    await nodes.close()
+    await cleanup()
   }
 })
 

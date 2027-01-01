@@ -4,6 +4,14 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { fitsRelayFrame, type DirectDiagnostics } from './hub.js'
 import { randomHex, type E2eeChannel } from './e2ee.js'
 
+// This capability is negotiated end to end. A gateway flag never grants third-party consent.
+export const DIRECT_PUBLIC = 'direct-public-stun-v1'
+export const PUBLIC_STUN = Object.freeze([
+  'stun:stun.cloudflare.com:3478',
+  'stun:global.stun.twilio.com:3478',
+  'stun:stun.l.google.com:19302'
+])
+const providers = ['Cloudflare', 'Twilio', 'Google']
 export const DIRECT_FULL = 'direct-full-v1'
 export const DIRECT_ROAM = 'direct-roam-v1'
 export const DIRECT_STUN = 'stun:relay.itharbors.com:3478'
@@ -34,6 +42,8 @@ export interface DirectEvents {
   open(pipe: DirectPipe): void
   message(bytes: Uint8Array): void
   readonly fullIce?: boolean
+  readonly publicStun?: boolean
+  provider?(index: number): void
   readonly localName?: string
   current(): boolean
   failed(): void
@@ -96,7 +106,7 @@ export function directDescription(sdp: string, offer: boolean, token?: string, f
   const setup = field('a=setup:', offer ? /^actpass$/ : /^(active|passive)$/)
   const local = offer && token ? directLocalName(token) : undefined
   let localAddress: string | undefined
-  const addresses: string[] = []
+  const endpoints = new Map<string, { address: string; kind: string; reflected: boolean }>()
   if (offer || fullIce)
     for (const line of lines) {
       const match = /^a=candidate:\S+ 1 udp \d+ (\S+) (\d{1,5}) typ (host|srflx)(?: |$)/i.exec(line)
@@ -107,11 +117,23 @@ export function directDescription(sdp: string, offer: boolean, token?: string, f
         localAddress = 'a=candidate:5 1 udp 2130706431 ' + local + ' ' + match[2] + ' typ host'
         continue
       }
-      if (!routable(match[1]!) || addresses.length >= 4) continue
-      addresses.push(
-        'a=candidate:' + (addresses.length + 1) + ' 1 udp 2130706431 ' + match[1] + ' ' + match[2] + (reflected ? ' typ srflx' : ' typ host')
-      )
+      if (!routable(match[1]!)) continue
+      const address = match[1] + ' ' + Number(match[2])
+      const kind = (match[1]!.includes(':') ? '6' : '4') + (reflected ? 'mapped' : 'host')
+      if (!endpoints.has(address)) endpoints.set(address, { address, kind, reflected })
     }
+  // Preserve the first endpoint of every family/type before filling spare slots.
+  // Retain wire order when no truncation is needed (including for older senders).
+  const entries = [...endpoints.values()]
+  const first = new Set<string>()
+  const selected = entries.filter(({ kind }) => {
+    if (first.has(kind)) return false
+    first.add(kind)
+    return true
+  })
+  const kept = new Set([...selected, ...entries.filter(e => !selected.includes(e))].slice(0, 4))
+  const addresses = entries.filter(e => kept.has(e)).map(({ address, reflected }, i) =>
+    'a=candidate:' + (i + 1) + ' 1 udp 2130706431 ' + address + (reflected ? ' typ srflx' : ' typ host'))
   if (localAddress) addresses.unshift(localAddress)
   if (offer && !addresses.length) throw Error('No eligible candidate')
   return [
@@ -153,6 +175,7 @@ export function createDirectPath(options: {
   end?: (code: number) => void
   safeNetwork?: () => boolean
   fullIce?: () => boolean
+  publicStun?: () => boolean
   roam?: () => boolean
   autoRetry?: () => boolean
   mdns?: () => boolean
@@ -176,6 +199,11 @@ export function createDirectPath(options: {
   let token = ''
   let expires = 0
   let attemptFull = false
+  let attemptPublic = false
+  let providerIndex: number | undefined
+  let remoteIndex: number | undefined
+  let publicAttempts = 0
+  let coolUntil = 0
   let ready = false
   let lastRetry = -Infinity
   let answered = false
@@ -202,7 +230,7 @@ export function createDirectPath(options: {
         signal({ retry: lastRetry })
       }
       scheduleRecovery()
-    }, delay)
+    }, attemptPublic ? Math.round(delay * (0.9 + Math.random() * 0.1)) : delay)
   }
 
   function stop(replay = true) {
@@ -298,12 +326,25 @@ export function createDirectPath(options: {
     if (!fitsSignal(raw.length)) return stop()
     if (!options.relay(channel.sealBytes(raw))) options.fatal()
   }
+  function safeNetwork() {
+    try { return options.safeNetwork?.() ?? true } catch { return false }
+  }
   async function begin(id: string, until: number, offer?: string) {
     if (token || !options.allowed()) return
     let fullIce = !!options.fullIce?.() && !offer?.includes('a=ice-lite')
-    if (host && fullIce) {
-      try { fullIce = options.safeNetwork?.() ?? true } catch { fullIce = false }
+    if (host && fullIce) fullIce = safeNetwork()
+    // Bound disclosures even if an authenticated peer sends extra retries.
+    const usePublic = fullIce && !!options.publicStun?.()
+    if (usePublic && Date.now() < coolUntil) {
+      if (!host) return scheduleRecovery()
+      fullIce = false
     }
+    attemptPublic = fullIce && usePublic
+    if (attemptPublic && ++publicAttempts >= 3) {
+      coolUntil = Date.now() + 300000
+      publicAttempts = 0
+    }
+    providerIndex = remoteIndex = undefined
     attemptFull = fullIce
     const local = options.mdns?.() ? id : undefined
     clearTimeout(recovery)
@@ -328,6 +369,11 @@ export function createDirectPath(options: {
     try {
       const created = await options.factory({
         fullIce,
+        publicStun: attemptPublic,
+        provider(index) {
+          if (token === id && attemptPublic && Number.isInteger(index) && index >= 0 && index < providers.length)
+            providerIndex = index
+        },
         localName: local && directLocalName(local),
         open(p) {
           if (token !== id || !options.allowed() || !answered || Date.now() >= localDeadline) return fail()
@@ -351,7 +397,9 @@ export function createDirectPath(options: {
               fail()
             }
         },
-        current: () => token === id && options.allowed() && Date.now() < localDeadline,
+        // Gathering expires, but an established channel outlives the negotiation timer.
+        current: () => token === id && options.allowed() && (!!pipe || (Date.now() < localDeadline &&
+          (!attemptPublic || (!!options.publicStun?.() && (!host || safeNetwork()))))),
         failed: fail
       })
       if (token !== id || !options.allowed() || Date.now() >= localDeadline) {
@@ -373,7 +421,7 @@ export function createDirectPath(options: {
       }
       negotiating = false
       answered = !host
-      signal({ token, expires, sdp: directDescription(description, host, local, fullIce) })
+      signal({ token, expires, ...(attemptPublic ? { providerIndex } : {}), sdp: directDescription(description, host, local, fullIce) })
     } catch {
       fail()
     }
@@ -382,6 +430,8 @@ export function createDirectPath(options: {
     diagnostics(): DirectDiagnostics | undefined {
       if (!host || !attempts) return
       return {
+        ...(providerIndex !== undefined ? { hostProvider: providers[providerIndex] } : {}),
+        ...(remoteIndex !== undefined ? { browserProvider: providers[remoteIndex] } : {}),
         attempts, lastFailure, fullIce: attemptFull, ...candidates,
         mdnsQuery: mdnsQuery || !!peer?.sawLocalQuery?.(), network: pipe?.network?.()
       }
@@ -474,6 +524,9 @@ export function createDirectPath(options: {
           void begin(msg.token, msg.expires, msg.sdp)
         }
         else if (peer && msg.token === token && msg.expires === expires && !answered && !negotiating) {
+          // Peer metadata is advisory only. Never use it to choose a destination.
+          if (attemptPublic && Number.isInteger(msg.providerIndex) && msg.providerIndex >= 0 &&
+              msg.providerIndex < providers.length) remoteIndex = msg.providerIndex
           answered = true
           void peer.accept(msg.sdp).catch(() => {
             if (token === msg.token) { lastFailure = 'negotiation'; stop() }
@@ -526,6 +579,107 @@ export function createDirectPath(options: {
         stop()
       }
       return true
+    }
+  }
+}
+
+// Each provider gets a separate ICE generation. Only the selected peer may
+// deliver data or terminate the enclosing direct session.
+export function createPublicStunPeer(
+  events: DirectEvents,
+  host: boolean,
+  createPeer: (events: DirectEvents, url: string) => DirectPeer & {
+    gather?(remote?: string): Promise<void>
+    local(): string | undefined
+    finalize?(sdp: string): string
+    shutdown?(): Promise<void>
+  }
+): DirectPeer {
+  let active: ReturnType<typeof createPeer> | undefined
+  let closed = false
+  let started = false
+  let cancel: (() => void) | undefined
+  return {
+    sawLocalQuery: () => !!active?.sawLocalQuery?.(),
+    async describe(remote) {
+      if (started) throw Error('Direct gathering already started')
+      started = true
+      const deadline = Date.now() + 4500
+      for (const [index, url] of PUBLIC_STUN.entries()) {
+        if (closed || !events.current() || Date.now() >= deadline) break
+        const last = index === PUBLIC_STUN.length - 1
+        let selected = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let fail!: () => void
+        const failure = new Promise<never>((_, reject) => {
+          fail = () => reject(Error('Direct gathering interrupted'))
+        })
+        // Gathering has a deadline. Once selected, forward only this peer’s events.
+        let peer: ReturnType<typeof createPeer> | undefined
+        const live = () => !closed && !!peer && active === peer
+        const current = () => live() && events.current()
+        try {
+          events.provider?.(index)
+          if (closed || !events.current()) throw Error('Direct attempt cancelled')
+          peer = createPeer({
+            ...events,
+            current,
+            failed: () => {
+              if (!live()) return
+              if (selected) events.failed()
+              else fail()
+            },
+            open: pipe => { if (selected && live()) events.open(pipe) },
+            message: bytes => { if (selected && live()) events.message(bytes) }
+          }, url)
+          active = peer
+          cancel = fail
+          const timeout = new Promise<undefined>(resolve => {
+            timer = setTimeout(() => resolve(undefined), Math.min(1500, deadline - Date.now()))
+          })
+          const result = await Promise.race([
+            peer.gather ? peer.gather(remote) : peer.describe(remote), failure, timeout
+          ])
+          const sdp = result ?? peer.local()
+          if (!current() || !sdp) throw Error('Direct gathering interrupted')
+          if (last || directDescription(sdp, host, undefined, true).includes(' typ srflx')) {
+            const description = peer.finalize?.(sdp) ?? sdp
+            selected = true
+            return description
+          }
+        } catch (error) {
+          if (last) throw error
+        } finally {
+          clearTimeout(timer)
+          cancel = undefined
+          if (!selected && peer && active === peer) {
+            active = undefined
+            // The browser closes synchronously. Wait for werift to release its sockets.
+            if (!peer.shutdown) peer.close()
+            else try {
+              const limit = new Promise<never>((_, reject) => {
+                cancel = () => reject(Error('ICE shutdown interrupted'))
+                timer = setTimeout(cancel, deadline - Date.now())
+              })
+              await Promise.race([peer.shutdown(), limit])
+            } finally {
+              cancel = undefined
+              clearTimeout(timer)
+            }
+          }
+        }
+      }
+      throw Error('Direct gathering cancelled or timed out')
+    },
+    async accept(answer) {
+      if (!active) throw Error('No active direct peer')
+      await active.accept(answer)
+    },
+    close() {
+      closed = true
+      cancel?.()
+      active?.close()
+      active = undefined
     }
   }
 }

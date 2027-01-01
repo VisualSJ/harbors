@@ -35,7 +35,8 @@ const nodeId = nodeIdFromPublicKey(key.publicKey)
 const origin = officialBrowserOrigin(nodeId)
 const drop = process.argv.includes('--stun-drop')
 const mapped = process.argv.includes('--synthetic-srflx')
-const fullIce = process.argv.includes('--stun') || drop || mapped
+const publicStun = process.argv.includes('--public-stun-loopback')
+const fullIce = publicStun || process.argv.includes('--stun') || drop || mapped
 const { methods, classes, Message, parseMessage } = createRequire(new URL('../server/package.json', import.meta.url))('werift')
 async function bindingServer() {
   if (!fullIce) return
@@ -91,7 +92,7 @@ const manager = createBrowserE2eeManager({
   identity: { ...key, nodeId },
   authz: { authorize: () => ({ allowed: true, code: 'ALLOWED', reason: 'fixture' }) },
   getCanonicalHubKey: () => deriveCanonicalHubKey({ url: OFFICIAL_HUB_URL }),
-  getRelayNegotiation: () => ({ effectiveCapabilities: fullIce ? [...caps.capabilities, DIRECT_FULL] : caps.capabilities, maxFrameBytes: caps.maxFrameBytes }),
+  getRelayNegotiation: () => ({ effectiveCapabilities: fullIce && !publicStun ? [...caps.capabilities, DIRECT_FULL] : caps.capabilities, maxFrameBytes: caps.maxFrameBytes }),
   devices: {
     authorizePublicKey: (publicKey) =>
       nodeIdFromPublicKey(publicKey) === clientId
@@ -129,9 +130,12 @@ const manager = createBrowserE2eeManager({
     return true
   },
   allowDirect: () => enabled,
+  allowPublicStun: () => publicStun,
   directFactory: async (events) => {
     assert.equal(events.fullIce, fullIce)
+    assert.equal(!!events.publicStun, publicStun)
     rtc = await createHostPeer({
+      publicStun, provider: events.provider,
       fullIce,
       localName: withAlias ? events.localName : undefined,
       current: events.current,
@@ -148,6 +152,12 @@ const manager = createBrowserE2eeManager({
         if (interrupt && b.length > 1024) {
           interrupt = false
           rtc.close()
+          // The public provider wrapper suppresses callbacks from a deliberately retired
+          // peer. Inject the transport failure separately from disposing its resources.
+          if (publicStun) {
+            active = false
+            events.failed()
+          }
           return
         }
         events.message(b)
@@ -156,7 +166,7 @@ const manager = createBrowserE2eeManager({
     if (mapped) {
       // Exercise Chrome's parser with ONLY srflx candidates on the offer.
       // Simulated identity mapping, no assertion of actual NAT traversal.
-      const describe = rtc.describe
+      const describe = rtc.describe.bind(rtc)
       rtc.describe = async () => (await describe()).replace(/ typ host/g, ' typ srflx raddr 10.0.0.1 rport 9999')
       const accept = rtc.accept
       rtc.accept = async sdp => {
@@ -165,7 +175,7 @@ const manager = createBrowserE2eeManager({
       }
     }
     if (withAlias) {
-      const original = rtc.describe
+      const original = rtc.describe.bind(rtc)
       rtc.describe = async () => {
         const raw = await original()
         const name = events.localName
@@ -212,7 +222,7 @@ try {
     })
     ws.send(JSON.stringify({ ...caps, type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() }))
   })
-  await page.addInitScript(({ port, mapped }) => {
+  await page.addInitScript(({ port, mapped, publicStun }) => {
     const Native = window.RTCPeerConnection
     window.RTCPeerConnection = class extends Native {
       async setRemoteDescription(description) {
@@ -222,14 +232,18 @@ try {
         return super.setRemoteDescription(description)
       }
       constructor(config) {
-        const expected = port ? [{ urls: 'stun:relay.itharbors.com:3478' }] : []
+        const urls = publicStun ? config.iceServers[0]?.urls : 'stun:relay.itharbors.com:3478'
+        if (publicStun && !['stun:stun.cloudflare.com:3478', 'stun:global.stun.twilio.com:3478', 'stun:stun.l.google.com:19302'].includes(urls))
+          throw Error('Unexpected public provider')
+        const expected = port ? [{ urls }] : []
         if (JSON.stringify(config.iceServers) !== JSON.stringify(expected)) throw Error('Unexpected ICE service')
         super({ ...config, iceServers: port ? [{ urls: 'stun:127.0.0.1:' + port }] : [] })
       }
     }
-  }, { port: browserStun?.port, mapped })
+  }, { port: browserStun?.port, mapped, publicStun })
   await page.goto(origin)
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  if (publicStun) assert.ok(await page.evaluate(() => api.setBrowserStunConsent(true)))
   const result = await page.evaluate(async (nodeId) => {
     const wsUrl = 'wss://' + location.host + '/ws'
     api.saveStoredHubTarget({ nodeId, hubWsUrl: wsUrl, pairedAtMs: Date.now() })
@@ -258,6 +272,10 @@ try {
       assert.deepEqual(actual.stats?.network, { family: 6, scope: 'lan' })
     } else assert.equal(actual.path, expected)
     if (actual.stats?.network) console.log('selected', actual.stats.network)
+    if (publicStun && changes === 1) {
+      assert.equal(actual.stats.hostProvider, 'Google')
+      assert.equal(actual.stats.browserProvider, 'Google')
+    }
     if (changes === 3) assert.equal(actual.stats?.attempts, 2)
   }
   async function round(id) {
