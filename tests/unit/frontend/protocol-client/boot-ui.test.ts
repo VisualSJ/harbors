@@ -171,6 +171,34 @@ function wire(kind: Parameters<typeof encodeFrame>[0], bytes: Uint8Array) {
   if (!r.ok) throw Error()
   return r.value
 }
+it('mirrors only workbench titles and opaque routes over a connected port', async () => {
+  const x = await launch()
+  const replaceState = vi.fn()
+  vi.stubGlobal('history', { state: null, replaceState })
+  const route = '#/bot/%40' + 'a'.repeat(64) + '%2Fbot_1/session/sess_42'
+  location.hash = route
+  x.iframe.onload()
+  expect(x.post.mock.calls[0]![0].route).toBe(route)
+  const sync = (title: unknown, hash: unknown) => x.ports[1]!.onmessage({ data: { type: 'tab', title, route: hash } })
+  await sync('Early · Harbors', '#/project/ws_1')
+  expect(document.title).toBe('Harbors')
+  await x.rpc('hello')
+  await sync('(2 待处理) Mac mini · Harbors', route)
+  expect(document.title).toBe('(2 待处理) Mac mini · Harbors')
+  await sync('Spoof', '#pair=secret')
+  await sync('x'.repeat(201), undefined)
+  await sync(null, '#/project/%2Fhome%2Fuser')
+  await sync('x\u202e · Harbors', '#/plugin/tasks?token=x')
+  expect(document.title).toBe('(2 待处理) Mac mini · Harbors')
+  location.hash = '#pair=new'
+  await sync('Harbors', route)
+  expect(replaceState).not.toHaveBeenCalled()
+  location.hash = ''
+  await sync('(1 pending) Mac · Harbors', '#/plugin/harbor.tasks/view/abc-12')
+  expect(replaceState).toHaveBeenCalledWith(null, '', '#/plugin/harbor.tasks/view/abc-12')
+  x.close(4003)
+  expect(document.title).toBe('Harbors')
+})
 it('bounds port frames, denies stale confirmations and passes single authorized writes', async () => {
   const x = await launch('memory')
   x.iframe.onload()
@@ -548,6 +576,7 @@ it.each(['manual', 'automatic'])('retains the sandbox across %s transport recove
   await x.rpc('workspace.list')
   expect(x.socket.send).not.toHaveBeenCalled()
   await x.hello(2)
+  expect(x.ports[3]!.postMessage).toHaveBeenCalledWith('syncTab')
   expect(document.body.dataset.state).toBe('ready')
   expect(document.body.dataset.retained).toBeUndefined()
   expect(x.iframe.inert).toBe(false)

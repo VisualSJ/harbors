@@ -796,6 +796,18 @@ experiment: try {
   const expand = botRow.locator('.hb-resource__head [aria-expanded]').first()
   if ((await expand.getAttribute('aria-expanded')) === 'false') await expand.click()
   await botRow.locator('.hb-session-picker__list .hb-sidebar__item').first().click()
+  async function verifyTab() {
+    const frame = page.frames()[1]
+    await until(async () => {
+      const title = await frame.title()
+      const hash = await frame.evaluate(() => location.hash)
+      return title.endsWith(' · Harbors') && await page.title() === title &&
+        hash.includes('/session/') && new URL(page.url()).hash === hash
+    })
+  }
+  await verifyTab()
+  const sessionHash = new URL(page.url()).hash
+  console.log('verified top-level host title and session route')
   await ui.locator('.hb-copy-btn:visible').first().click()
   assert.ok(
     await ui
@@ -893,7 +905,9 @@ experiment: try {
     assert.equal(await editor.inputValue(), draft)
     const box = await editor.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= 390)
-    console.log('narrow composer restored')
+    await verifyTab()
+    assert.equal(new URL(page.url()).hash, sessionHash)
+    console.log('narrow composer, host title and session route restored')
   }
   const savedDraft = () => page.evaluate(() => sessionStorage.getItem('harbor.boot.resume.v1'))
   const originalDraft = await savedDraft()

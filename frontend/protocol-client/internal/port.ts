@@ -5,6 +5,7 @@ declare global {
     __harborSession?: {
       readonly nodeId?: string
       port: MessagePort
+      syncTab?: () => void
       save: (blob: Blob, name: string) => void
       negotiated: SocketLike['negotiated']
       onTransport?: (online: boolean) => void

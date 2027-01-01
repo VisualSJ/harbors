@@ -53,7 +53,9 @@ function loader() {
         }
         document.addEventListener('click', follow, true)
         document.addEventListener('auxclick', follow, true)
+        if (event.data.route) history.replaceState(null, '', 'about:srcdoc' + event.data.route)
         const session = {
+          syncTab: () => storage.postMessage({ type: 'tab', title: document.title, route: location.hash }),
           nodeId,
           port,
           save: (blob: Blob, name: string) => storage.postMessage({ blob, name }),
@@ -64,6 +66,7 @@ function loader() {
         function bind(control: MessagePort) {
           control.onmessage = ({ data, ports }) => {
             if (control !== storage) return
+            if (data === 'syncTab') return session.syncTab()
             if (data === 'offline') return session.onTransport?.(false)
             if (data?.type !== 'resume' || ports.length !== 2) return
             control.close()

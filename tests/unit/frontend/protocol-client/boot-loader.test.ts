@@ -20,11 +20,20 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
   await receive({ source: null })
   await receive({ source: parent, ports: [p] })
   expect(p.postMessage).not.toHaveBeenCalled()
+  const replaceState = vi.fn()
+  vi.stubGlobal('history', { replaceState })
+  vi.stubGlobal('window', {})
+  await receive({ source: parent, ports: [p, storage], data: { initial: [], files: [] } })
+  vi.stubGlobal('window', child)
+  listen.mockClear()
+  revoke.mockClear()
+  expect(replaceState).not.toHaveBeenCalled()
+  p.postMessage.mockClear()
   await receive({
     source: parent,
     ports: [p, storage],
     data: {
-      nodeId: 'host',
+      nodeId: 'host', route: '#/bot/b',
       linkKey: 'first',
       initial: [
         ['harbor.layout.x', 'layout'],
@@ -38,6 +47,7 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
   })
   expect(p.postMessage).toHaveBeenCalledWith('failed')
   expect(revoke).toHaveBeenCalledOnce()
+  expect(replaceState).toHaveBeenCalledWith(null, '', 'about:srcdoc#/bot/b')
   const local = child.localStorage
   expect(local.getItem('secret')).toBeNull()
   expect(local.length).toBe(2)
@@ -81,6 +91,9 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
   const rpc = { postMessage: vi.fn() }
   storage.onmessage({ data: { type: 'resume', linkKey: 'next', negotiated: { wireVersion: 1 } }, ports: [rpc, next] })
   expect(storage.close).toHaveBeenCalledOnce()
+  expect(next.postMessage).not.toHaveBeenCalled()
+  next.onmessage({ data: 'syncTab' })
+  expect(next.postMessage).toHaveBeenCalledWith({ type: 'tab', title: document.title, route: location.hash })
   expect(session.port).toBe(rpc)
   expect(session.negotiated?.wireVersion).toBe(1)
   expect(session.onTransport).toHaveBeenLastCalledWith(true)

@@ -1,6 +1,6 @@
 import { useRef, useLayoutEffect, useState } from 'react'
 import type { QueuedMessage } from '@harbor/contracts'
-import { Banner, DropdownMenu, MoreIcon, useI18n, type DropdownMenuItemSpec } from '../../design-system/index.js'
+import { Banner, ConfirmDialog, DropdownMenu, MoreIcon, useI18n, type DropdownMenuItemSpec } from '../../design-system/index.js'
 import type { OptimisticSubmission, useSessionQueue } from '../../state-agents/index.js'
 
 export type QueueControl = ReturnType<typeof useSessionQueue>
@@ -29,6 +29,7 @@ export function QueueStrip({
   const { queue, update, busy, error, dismiss } = control
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  const [resumeTarget, setResumeTarget] = useState<QueueControl['queue']>()
   const [expanded, expand] = useState(false)
   const [edit, setEdit] = useState<{
     id: string
@@ -93,6 +94,16 @@ export function QueueStrip({
 
   return (
     <>
+      {resumeTarget && resumeTarget === queue && paused === 'unknown' && !locked && (
+        <ConfirmDialog
+          title={l('继续队列', 'Resume queue')}
+          confirmLabel={l('已核对，继续', 'Checked, resume')}
+          onClose={() => setResumeTarget(undefined)}
+          onConfirm={() => { void update('resume') }}
+        >
+          {l('请先核对原会话，继续可能重复发送。', 'Check the original conversation first. Resuming may send twice.')}
+        </ConfirmDialog>
+      )}
       {error && (
         <Banner
           variant="warning"
@@ -117,15 +128,8 @@ export function QueueStrip({
                 size="sm"
                 disabled={locked}
                 onClick={() => {
-                  if (
-                    paused === 'unknown' &&
-                    !window.confirm(
-                      l(
-                        '确认已核对原会话，继续可能重复发送。',
-                        'Checked the original conversation? Resuming may send twice.'
-                      )
-                    )
-                  ) {
+                  if (paused === 'unknown') {
+                    setResumeTarget(queue)
                     return
                   }
                   void update(paused ? 'resume' : 'pause')

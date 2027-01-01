@@ -575,6 +575,20 @@ describe('Instant 0ms optimistic send, flicker-free reconciliation, failure reco
     })
     expect(textarea().value).toBe('Draft in progress\n\nPushed from another client')
     expect(document.querySelectorAll('.hb-queue-text').length).toBe(1)
+
+    queueActions.length = 0
+    serverQueue = { ...serverQueue, version: serverQueue.version + 1, paused: 'unknown' }
+    await act(async () => {
+      emitServerEvent({ kind: 'queue', payload: { type: 'queue.updated', sessionId: sid, queue: serverQueue } })
+    })
+    const resume = () => document.querySelector<HTMLElement>('.hb-turn-queue .hb-queue-line v-button')!.click()
+    await act(async () => resume())
+    expect(document.body.textContent).toMatch(/may send twice|重复发送/)
+    await act(async () => document.querySelector<HTMLElement>('[role="dialog"] .hb-btn--secondary')!.click())
+    expect(queueActions).toEqual([])
+    await act(async () => resume())
+    await act(async () => document.querySelector<HTMLElement>('[role="dialog"] .hb-btn--primary')!.click())
+    expect(queueActions).toEqual(['resume'])
   })
 
 })

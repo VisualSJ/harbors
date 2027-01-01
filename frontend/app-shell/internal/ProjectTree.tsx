@@ -6,6 +6,7 @@ import {
   HostLabel,
   PinIcon,
   CopyIcon,
+  showManualCopy,
   ChatIcon,
   Badge,
   Tooltip,
@@ -134,7 +135,10 @@ export function projectMenu(
       id: 'copy-path',
       label: t('sidebar.copyPath'),
       icon: <CopyIcon size={14} aria-hidden />,
-      onSelect: () => { void navigator.clipboard?.writeText(workspacePath).catch(() => {}) }
+      onSelect: () => {
+        if (window.__harborSession || !navigator.clipboard) return showManualCopy(workspacePath)
+        void navigator.clipboard.writeText(workspacePath).catch(() => showManualCopy(workspacePath))
+      }
     })
   }
   return items

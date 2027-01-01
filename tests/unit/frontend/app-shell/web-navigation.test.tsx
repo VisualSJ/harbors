@@ -18,6 +18,8 @@ import {
   formatRouteHash,
   parseRouteHash
 } from '../../../../frontend/app-shell/internal/hash-route.js'
+import { projectMenu } from '../../../../frontend/app-shell/internal/ProjectTree.js'
+import { t } from '../../../../frontend/design-system/index.js'
 import { settingsPlugin } from '../../../../frontend/feature-settings/index.js'
 import { readInitialConnectionConfig } from '../../../../frontend/protocol-client/internal/client.js'
 
@@ -64,6 +66,17 @@ it('encodes and decodes credential-free URL hash routes across plugins, Bots, pr
   expect(formatRouteHash(null)).toBe('')
 })
 
+it('offers selectable project paths when the Hub sandbox prevents clipboard writes', () => {
+  vi.stubGlobal('__harborSession', {})
+  const menu = projectMenu('ws', {
+    onAgent: vi.fn(), onTerminal: vi.fn(), canCreateAgent: true, canCreateTerminal: true
+  }, t, '/repo/example')
+  menu.find(item => item.id === 'copy-path')!.onSelect()
+  const field = document.querySelector<HTMLTextAreaElement>('dialog textarea')!
+  expect(field.value).toBe('/repo/example')
+  expect(field.selectionEnd).toBe(field.value.length)
+  document.querySelector<HTMLButtonElement>('dialog button')!.click()
+})
 it('formats connection host names with pending approval badge in Chinese and English', () => {
   expect(buildDocumentTitle({ pendingCount: 0, hostName: ' Mac mini ', locale: 'zh' })).toBe('Mac mini · Harbors')
   expect(buildDocumentTitle({ pendingCount: 2, hostName: ' Mac mini ', locale: 'zh' })).toBe('(2 待处理) Mac mini · Harbors')

@@ -15,6 +15,14 @@ import {
 import { authenticate, frame, session } from './boot-channel.js'
 import { download } from './boot-cache.js'
 
+// Only mirror opaque workbench IDs. Never forward invitation hashes or paths.
+const idPattern = '(?:%40[a-f0-9]{64}%2F)?[a-zA-Z0-9_.:-]{1,190}'
+const routePattern = new RegExp('^#/(?:(?:bot|project)/' + idPattern + '(?:/session/' + idPattern +
+  ')?|plugin/[a-zA-Z0-9_.-]{1,128}(?:/view/[a-zA-Z0-9_-]{1,128})?)$')
+function tabRoute(value: unknown) {
+  return typeof value === 'string' && routePattern.test(value) ? value : ''
+}
+
 const status = document.querySelector('output')!
 const retry = document.querySelector('button')!
 const zh = navigator.language.startsWith('zh')
@@ -25,6 +33,7 @@ let noticeTimer: ReturnType<typeof setTimeout> | undefined
 
 function show(state: 'loading' | 'pair' | 'error' | 'ready', message: string) {
   clearTimeout(noticeTimer)
+  if (state !== 'ready') document.title = 'Harbors'
   document.body.dataset.state = state
   retry.hidden = state !== 'error'
   if (status.textContent !== message) status.textContent = message
@@ -223,6 +232,19 @@ async function start() {
     drafts = tabDrafts(id, hello.deviceId, approvedAtMs, hello.bootId, deadline)
     storage.port1.onmessage = ({ data }) => {
       if (!active() || !connected) return
+      if (data?.type === 'tab') {
+        const { title } = data
+        if (typeof title === 'string' && title.length <= 200 &&
+          /^(?:\(\d{1,9} (?:pending|待处理)\) )?(?:[^\p{Cc}\p{Cf}]+ · )?Harbors$/u.test(title)) {
+          document.title = title
+        }
+        const route = tabRoute(data.route)
+        // The frame owns the history stack, including overlays. Avoid duplicate back steps.
+        if (route && route !== location.hash && !location.hash.includes('pair=')) {
+          history.replaceState(history.state, '', route)
+        }
+        return
+      }
       if (Array.isArray(data)) drafts?.update(data[0], data[1])
       else
         try {
@@ -268,7 +290,7 @@ async function start() {
       if (loaded || !active()) return channel.close()
       loaded = true
       iframe.contentWindow!.postMessage(
-        { nodeId: id, linkKey, files: assets.files, negotiated: socket.negotiated, initial: drafts?.initial() },
+        { nodeId: id, linkKey, route: tabRoute(location.hash), files: assets.files, negotiated: socket.negotiated, initial: drafts?.initial() },
         '*',
         [port2, storage.port2]
       )
@@ -307,6 +329,8 @@ async function start() {
             iframe.inert = false
             delete document.body.dataset.retained
             show('ready', '')
+            // A retained frame can have an unchanged title. Request it after HELLO opens the port.
+            if (previous) storage.port1.postMessage('syncTab')
             if (!assets.saved) notify(l('缓存不可用，本次仅在内存中运行。', 'Cache unavailable. Running in memory only.'))
             stable = setTimeout(resetRecovery, 3000)
             status.dataset.bytes = String(assets.transferred)

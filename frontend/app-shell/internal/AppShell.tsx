@@ -1124,6 +1124,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     } else if (!hasActiveOverlays()) {
       window.history.replaceState({ hbRoute: nextHash }, '', nextUrl)
     }
+    window.__harborSession?.syncTab?.()
   }, [connectionKey, restored, currentRoute])
 
   const overlaySessionsRef = useRef(overlaySessions)
@@ -1180,6 +1181,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       explorer.align()
       navModeRef.current = 'pop'
       lastSyncedHashRef.current = window.location.hash
+      window.__harborSession?.syncTab?.()
       if (target.kind === 'plugin') {
         const page = pages.find(p => p.id === target.pluginId)
         if (page) {
@@ -1239,6 +1241,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       hostName,
       locale
     })
+    window.__harborSession?.syncTab?.()
   }, [pendingTotal, hostName, locale])
 
   useLayoutEffect(() => {

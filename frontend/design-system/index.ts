@@ -111,6 +111,7 @@ export {
 export { EmptyState, type EmptyStateProps } from './internal/EmptyState.js'
 export {
   CopyButton,
+  showManualCopy,
   resolveCopyButtonLabel,
   type CopyButtonProps
 } from './internal/CopyButton.js'
