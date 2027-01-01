@@ -19,7 +19,8 @@
 | 目标 | 阅读路径 |
 | --- | --- |
 | 确认范围、准备工作树和提交流程 | [仓库规则](../../AGENTS.md) → [标准开发流程](contributing/development-workflow.md) |
-| 增加模块或接入 Agent | [架构边界](../architecture/README.md) → [新增模块与适配器](contributing/adding-a-module.md) → [动态 Agent 插件系统](contributing/agent-plugin-system.md) |
+| 变更用户可见行为 | [功能地图](../design/information-architecture.md) → [设计索引](../design/README.md) → [产品验收](../design/checklist.md) |
+| 新增代码模块或接入 Agent | [架构边界](../architecture/README.md) → [新增模块与适配器](contributing/adding-a-module.md) → [动态 Agent 插件系统](contributing/agent-plugin-system.md) |
 | 接入工作台消息和诊断 | [消息与开发者工具](contributing/messages-and-diagnostics.md) → [通信契约](../protocol/README.md) |
 | 设计回归与选择验证命令 | [模块可测试性](contributing/testability.md) → [测试策略与迭代复查](contributing/testing-strategy.md) |
 | 提需求、写文档或归档方案 | [编写与归档规范](contributing/documentation-rules.md) → [路线图与需求池](../roadmap/README.md)或[决策索引](../adr/README.md) |

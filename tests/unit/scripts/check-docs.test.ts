@@ -13,15 +13,34 @@ const status = '- **状态**: Accepted\n- **日期**: 2026-12-20'
 const row = '| [ADR-0001](ADR-0001-example.md) | Example | Accepted | 2026-12-20 |'
 const current = '[规则](../architecture/rule.md)'
 
+const design = 'docs/design/'
+const feature = design + 'features/task.md'
+const names = ['task', 'bot', 'project', 'agents', 'settings', 'workbench', 'agent-chat', 'terminal', 'multi-host', 'worker']
+const headings = ['功能定位', '功能清单', '页面与操作入口', '核心业务流程', '数据归属与状态变化', '与其他模块的关系', '异常与权限边界', '验收标准']
+const pathFor = (name: string) => (name === 'workbench' ? '' : 'features/') + name + '.md'
+const rowFor = (name: string) => '| [' + name + '](' + pathFor(name) + ') |'
+const designIndex = ['[地图](information-architecture.md)', '## 一级功能模块', ...names.slice(0, 5).map(rowFor),
+  '## 跨模块核心能力', ...names.slice(5, 9).map(rowFor), '## 专题', rowFor('worker')].join('\n')
+function productPage(name: string, group: string) {
+  return ['# ' + name, '[产品设计](' + (name === 'workbench' ? '' : '../') + 'README.md) / ' + group + ' / ' + name,
+    ...headings.map(h => '## ' + h + '\n内容')].join('\n')
+}
+
 function run(changes: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), 'check-docs-'))
   const fixture = {
+    ...Object.fromEntries(sections.map(s => [`docs/${s}/README.md`, ''])),
+    ...Object.fromEntries(['agent', 'agent-chat', 'bot', 'connection', 'developer', 'settings', 'task', 'terminal']
+      .map(n => ['frontend/feature-' + n + '/index.ts', ''])),
+    [design + 'README.md']: designIndex,
+    [design + 'information-architecture.md']: '## 功能地图\n' + names.slice(0, 5).map(rowFor).join('\n') + '\n## 关联\n' + names.slice(5).map(rowFor).join('\n'),
+    ...Object.fromEntries(names.map((n, i) => [design + pathFor(n),
+      productPage(n, i < 5 ? '一级功能模块' : i < 9 ? '跨模块核心能力' : 'Bots 的子功能')])),
     'README.md': '[Docs](docs/README.md)',
     'README.zh-CN.md': '[文档](./docs/)',
     'AGENTS.md': '',
     'RELEASING.md': '',
     'docs/README.md': sections.map(s => `[${s}](${s}/README.md)`).join('\n'),
-    ...Object.fromEntries(sections.map(s => [`docs/${s}/README.md`, ''])),
     'docs/architecture/README.md': '[规则](rule.md)',
     'docs/architecture/rule.md': '# 1. `API`（入口）\n## 查询\n## 查询',
     'docs/adr/README.md': '[模板](TEMPLATE.md)\n' + row,
@@ -78,7 +97,7 @@ it('reports each root file with the source line and rejects broken, escaping and
 it('separates direct index coverage from reachability and flags unused images', () => {
   const result = run({
     'docs/architecture/README.md': '',
-    'docs/design/README.md': current,
+    'docs/design/README.md': designIndex + '\n' + current,
     'docs/security/a.md': '[B](b.md)', 'docs/security/b.md': '[A](a.md)',
     'docs/unused.png': ''
   })
@@ -152,4 +171,38 @@ it('checks local image links with titles and parentheses and skips inline exampl
   expect(result.stderr.trim().split('\n')).toHaveLength(2)
   expect(result.stderr).toContain('bad(2).md')
   expect(result.stderr).toContain('找不到 Markdown 锚点 #假的标题')
+})
+
+it('requires ordered sections and actual acceptance text outside comments and code samples', () => {
+  const page = productPage('task', '一级功能模块')
+  const result = run({
+    [feature]: page.replace('## 功能定位', '## 功能清单')
+      .replace('## 验收标准\n内容', '## 验收标准\n<!-- 内容 -->\n```md\n例子\n```\n[返回](../README.md)')
+  })
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain('二级标题须依次')
+  expect(result.stderr).toContain('验收标准 缺少正文')
+})
+
+it('checks feature ownership, index rows and map links independently', () => {
+  const result = run({
+    'frontend/feature-extra/index.ts': '',
+    [design + 'features/extra.md']: '# 新功能',
+    [design + 'README.md']: designIndex.replace(rowFor('task'), rowFor('bot')),
+    [design + 'information-architecture.md']: names.slice(1).map(rowFor).join('\n')
+  })
+  expect(result.status).toBe(1)
+  for (const error of ['新增功能目录', '功能页未在', '重复登记', '分组、名称或入口不匹配', '功能地图未收录']) {
+    expect(result.stderr).toContain(error)
+  }
+})
+
+it('rejects a missing module row even if a link elsewhere in the map still works', () => {
+  const result = run({
+    [design + 'information-architecture.md']: ['## 功能地图', ...names.slice(1, 5).map(rowFor),
+      rowFor('bot'), '## 关联', ...names.map(rowFor)].join('\n')
+  })
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain('一级模块名称或入口不匹配 ' + feature)
+  expect(result.stderr).toContain('重复登记 docs/design/features/bot.md')
 })

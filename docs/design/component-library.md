@@ -1,6 +1,8 @@
-# Harbors UI 组件库规范 (Component Library)
+# Harbors UI 组件库规范
 
-本文是 **Harbors（港口）** Level 0 可复用 UI 组件库 [`frontend/design-system/`](../../frontend/design-system/) 的选型与使用规范，配合 [design-system.md](./design-system.md)（Token 与双主题规范）及 [agent-chat-ux.md](./agent-chat-ux.md)（对话流专项交互规范）共同生效。
+[产品设计](README.md#通用设计规范) / 通用设计规范
+
+为五个模块和共用视图选择控件时，先查 [Harbors UI](../../frontend/design-system/) 的现有组件。主题与状态色见[设计系统](design-system.md)，消息场景见[对话视觉](agent-chat-ux.md)。
 
 > **注册、类型和主题**
 > - 仅 `frontend/design-system/` 可导入 `@itharbors/ui-core`、`@itharbors/ui-primitives` 及其公开行为和 `lucide-react`。依赖与锁定的[验证快照](../../frontend/vendor/README.md)归前端。
@@ -94,3 +96,5 @@
 - 资源与任务行保留插件插槽、滚动位置、跨主机标识和独立命令。展开、进入会话、任务完成和行内菜单各自只触发一次。当前没有单一选择模型的纯树或节点图工作面。
 - 关闭许可由持有对象的页面决定。拒关时维持交互、焦点与草稿。接受后立即结束命令、焦点及历史栈处理，退场完成只负责清理显示层，重开时取消旧退场。常驻抽屉通过状态切换并立即 inert。条件卸载、跨目标切换或权限变化时，业务内容与表单立即释放，原生对话框只保留不可聚焦、不可点击、无内容的表面和遮罩完成退场。禁止复制输入、授权内容或业务回调。减少动态效果时立即移除。
 - 验证时覆盖 React 严格模式、程序回填、组字回车、禁用、弹层还焦、深浅主题和窄屏返回。真实浏览器单独核对表单关联、Shadow DOM 焦点、触控和离线资源加载。
+
+[通用交互验收](checklist.md#可访问性与交付核验) · [功能地图](information-architecture.md)

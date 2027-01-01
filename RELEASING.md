@@ -65,6 +65,8 @@ node -e "
    pnpm check
    pnpm release:all
    ```
+   对照[功能地图](./docs/design/information-architecture.md)与[产品验收清单](./docs/design/checklist.md)核对本版受影响的入口、跨模块路径和未覆盖项。双包冒烟检查验证安装包，浏览器旅程另按[测试策略](./docs/guides/contributing/testing-strategy.md#三层自动化测试)验证。
+
    `pnpm release:all` 会在干净临时目录解压 `dist-release/*.tar.gz`，验证 `harbor-hub` `/healthz`（含 `buildId` 与 `compatTag`）、首页 SRI、以及 `harbors` 完整包 `harbor --version` 与隔离 `daemon start/status/stop`。
 
 3. **提交 PR 并合入 `upstream/main`**
@@ -77,7 +79,7 @@ node -e "
 
 4. **在 `upstream` 打标并发布**
    在 `itharbors/harbors` 上对合入提交创建统一 tag `vX.Y.Z`（预发布用 `vX.Y.Z-rc.1`）：
-   - `.github/workflows/release.yml` 自动跑 `pnpm check` 与 `pnpm test:main`；
+   - [发布工作流](./.github/workflows/release.yml)的 `verify` 作业先运行 `pnpm check`（已含 `pnpm test:main`），再用 Chrome 单独运行 `pnpm test:product`。
    - 通过后在受保护 `release` Environment 中构建、签名、冒烟验证 A 和 B；
    - 自动创建 **GitHub Draft Release** 并挂齐压缩包、`*.manifest.json`、`.sig` 与 `SHA256SUMS`；
    - Maintainer 核对资产列表、版本号和 Release Notes 无误后点击 **Publish release**。

@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { posix as path } from 'node:path'
+import { checkProductDocs } from './product-docs.mjs'
 import { parseMarkdown } from './docs-markdown.mjs'
 
 const rootPages = ['README.md', 'README.zh-CN.md', 'AGENTS.md', 'RELEASING.md']
@@ -116,6 +117,11 @@ for (const file of docs) {
   const owner = `${parent}/README.md`
   if (!targets(owner).has(file)) report(owner, `目录索引未收录 ${file}`)
 }
+
+const features = readdirSync('frontend', { withFileTypes: true })
+  .filter(entry => entry.isDirectory() && entry.name.startsWith('feature-'))
+  .map(entry => 'frontend/' + entry.name)
+checkProductDocs(pages, features, report)
 
 // Only inspect the ledger itself. Archived plans quote old IDs and states.
 const backlog = 'docs/roadmap/backlog.md'

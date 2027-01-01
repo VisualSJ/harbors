@@ -1,6 +1,8 @@
 # 对话视觉与控件
 
-本页定义消息区的层次、阅读和操作反馈。发送、排队、审批和异常流程见[对话与审批](features/agent-chat.md)，主题和状态色见[设计系统](design-system.md)。
+[产品设计](README.md#通用设计规范) / 通用设计规范
+
+项目、Bot 和任务内嵌对话共用下列呈现规则。用户先看当前轮次状态，再展开步骤核查依据。发送、排队、审批和异常处理见[Agent 对话](features/agent-chat.md)，主题和状态色见[设计系统](design-system.md)。
 
 ## 消息区
 
@@ -31,3 +33,5 @@
 选择、粘贴和拖入共用同一组能力和大小限制，详见[附件契约](../../contracts/primitives/internal/chat-attachments.ts)。混合粘贴保留文字。上传项逐个显示准备、失败和重试，名称、移除与重试在窄屏仍应可达。需要文件读取权限时给出提示。
 
 历史图片按需加载，放大后可用 Esc 或关闭按钮返回。文件内容不可用时保留名称，避免把失败附件静默隐去。验收参考[附件测试](../../tests/unit/frontend/feature-agent-chat/attachments.test.tsx)和[输入区测试](../../tests/unit/frontend/feature-agent-chat/composer-dock.test.tsx)。
+
+[通用交互验收](checklist.md#可访问性与交付核验) · [功能地图](information-architecture.md)

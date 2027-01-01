@@ -6,6 +6,8 @@
 
 ## 1. 新增任意逻辑模块的标准 Checklist
 
+先区分产品入口和代码模块。增加适配器可以沿用 [Agents](../../design/features/agents.md)，增加设置项可以沿用[设置](../../design/features/settings.md)。涉及新增或调整用户入口时，先按[功能地图](../../design/information-architecture.md)确定归属，再按[维护细则](documentation-rules.md#4-设计文档维护细则)同步设计和验收。
+
 1. **确定归属层级**
    - 先按[模块职责与粒度](../../architecture/module-responsibilities.md)说明谁决定变更、谁保存状态、谁验证结果。已有模块能承担时优先在其内部实现。
    - 对照 [module-boundaries.md](../../architecture/module-boundaries.md) 确认该模块属于哪一个顶层隔离目录（`contracts` / `pty` / `agent-adapters` / `hub` / `core` / `server` / `cli` / `frontend`）。

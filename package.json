@@ -63,6 +63,7 @@
     "test:integration": "node scripts/run-test-gate.mjs --project integration --project pty",
     "test:e2e": "node scripts/run-test-gate.mjs --project e2e",
     "test:sample": "node scripts/run-test-gate.mjs --sample",
+    "review:docs": "node scripts/review-docs.mjs",
     "review:tests": "node scripts/review-tests.mjs",
     "test:security": "node scripts/run-security-tests.mjs",
     "test:zero-egress": "node scripts/run-security-tests.mjs --mode=zero-egress",
