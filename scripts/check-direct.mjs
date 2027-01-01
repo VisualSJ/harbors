@@ -88,7 +88,8 @@ let socket,
   attachment
 const requests = []
 const manager = createBrowserE2eeManager({
-  capabilities: legacy ? [...SERVER_CAPABILITIES, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] : undefined,
+  capabilities: legacy ? [...SERVER_CAPABILITIES, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] :
+    fullIce && !publicStun ? [...SERVER_CAPABILITIES, CONTINUITY, DIRECT, DIRECT_ROAM, DIRECT_FULL, DIRECT_MDNS] : undefined,
   identity: { ...key, nodeId },
   authz: { authorize: () => ({ allowed: true, code: 'ALLOWED', reason: 'fixture' }) },
   getCanonicalHubKey: () => deriveCanonicalHubKey({ url: OFFICIAL_HUB_URL }),
@@ -243,7 +244,6 @@ try {
   }, { port: browserStun?.port, mapped, publicStun })
   await page.goto(origin)
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
-  if (publicStun) assert.ok(await page.evaluate(() => api.setBrowserStunConsent(true)))
   const result = await page.evaluate(async (nodeId) => {
     const wsUrl = 'wss://' + location.host + '/ws'
     api.saveStoredHubTarget({ nodeId, hubWsUrl: wsUrl, pairedAtMs: Date.now() })

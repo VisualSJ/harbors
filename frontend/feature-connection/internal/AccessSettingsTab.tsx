@@ -1,8 +1,6 @@
 import { CurrentConnection, Networks } from './ConnectionOverview.js'
 import {
   HUB_SECRET_MIN_LENGTH,
-  OFFICIAL_HUB_URL,
-  officialBrowserOrigin,
   type HubStatus,
   type DaemonAutostartResult,
   type HubUpstreamStatus,
@@ -20,8 +18,6 @@ import {
   useT
 } from '../../design-system/index.js'
 import {
-  browserStunConsent,
-  setBrowserStunConsent,
   connectionService,
   type ConnectionSnapshot,
   type HubStatusController
@@ -240,30 +236,6 @@ export function DaemonAutostartSection({
   )
 }
 
-function BrowserStun({ enabled, busy }: { enabled: boolean; busy: boolean }) {
-  const t = useT()
-  const [failed, setFailed] = useState(false)
-  const allowed = browserStunConsent()
-  if (!enabled && !allowed) return null
-  return (
-    <>
-      <p className="hb-pref-card__desc">{t('hub.stunSession')}</p>
-      <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy}
-        onClick={() => {
-          if (!setBrowserStunConsent(!allowed)) {
-            setFailed(true)
-            return
-          }
-          window.alert(t('hub.stunReload'))
-          window.location.reload()
-        }}>
-        {t(allowed ? 'hub.stunRevoke' : 'hub.stunAllow')}
-      </v-button>
-      {failed && <Banner variant="danger">{t('hub.stunFailed')}</Banner>}
-    </>
-  )
-}
-
 function DirectDetails({ diagnostics }: { diagnostics: NonNullable<HubStatus['directDiagnostics']> }) {
   const t = useT()
   const { attempts, hostProvider, browserProvider, lastFailure } = diagnostics
@@ -283,7 +255,6 @@ function DirectDetails({ diagnostics }: { diagnostics: NonNullable<HubStatus['di
 }
 
 export function AccessSettingsTab({
-  conn,
   children,
   unified = false,
   showAccess = true,
@@ -469,18 +440,32 @@ export function AccessSettingsTab({
 
   )
   const localAdmin = !host && !remote && status?.canEnableDirect === true
-  const officialBrowser = !host && remote && !conn.endpointKind && status?.officialUrl === OFFICIAL_HUB_URL &&
-    (status.connectionPath === 'official' || status.connectionPath === 'p2p' || status.connectionPath === 'p2p-lan') &&
-    /^[a-f0-9]{64}$/.test(status.nodeId) && window.location.origin === officialBrowserOrigin(status.nodeId)
-  function changeDirect(enabled: boolean, publicStun = false) {
-    if (busy || (publicStun && !localAdmin)) return
+  function changeDirect(enabled: boolean) {
+    if (busy || (enabled && !localAdmin)) return
     const target = host
     const seq = ++directSeq.current
     setDirectFailure(false)
-    void runManage({ action: 'setDirect', enabled, ...(publicStun && { publicStun: true }) }).then(ok => {
+    void runManage({ action: 'setDirect', enabled }).then(ok => {
       if (mountedRef.current && directSeq.current === seq && hostRef.current === target) setDirectFailure(!ok)
     })
   }
+
+  const direct = browserEnabled && status?.allowOfficial && status.directEnabled !== undefined && (
+    <article className="hb-pref-card" data-testid="hub-direct-card">
+      <div className="hb-pref-card__header">
+        <span className="hb-pref-card__title">{t('hub.directTitle')}</span>
+        <v-switch
+          aria-label={t('hub.directTitle')}
+          checked={status.directEnabled}
+          disabled={busy || (!status.directEnabled && !localAdmin)}
+          onchange={e => changeDirect(e.detail.checked)}
+        />
+      </div>
+      {!host && status.directEnabled && status.directDiagnostics && <DirectDetails diagnostics={status.directDiagnostics} />}
+      {directFailure && <Banner variant="danger">{t('hub.directFailed')}</Banner>}
+      <p className="hb-pref-card__desc">{t('hub.directHint')}</p>
+    </article>
+  )
 
   const official = (
       <article className="hb-pref-card" data-testid="hub-official-card">
@@ -517,29 +502,6 @@ export function AccessSettingsTab({
         <p className="hb-pref-card__desc">{t('hub.officialDesc')}</p>
         <div className="hb-pref-card__meta">{status?.officialUrl ?? 'wss://relay.itharbors.com/ws'}</div>
 
-        {browserEnabled && status?.allowOfficial && status.directEnabled !== undefined && (
-          <div className="hb-pref-card__meta">
-            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy || (!status.directEnabled && status.canEnableDirect !== true)}
-              onClick={() => changeDirect(!status.directEnabled)}>
-              {t(status.directEnabled ? 'hub.directOff' : 'hub.directOn')}
-            </v-button>
-            <p className="hb-pref-card__desc">{t('hub.directHint')}</p>
-            {typeof status.publicStunEnabled === 'boolean' && (localAdmin || officialBrowser) && (
-              <>
-                <p className="hb-pref-card__desc">{t('hub.stunPrivacy')}</p>
-                {localAdmin && (status.publicStunEnabled
-                  ? <p className="hb-pref-card__desc">{t('hub.stunEnabled')}</p>
-                  : <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy}
-                      onClick={() => changeDirect(true, true)}>
-                      {t(status.directEnabled ? 'hub.stunEnable' : 'hub.stunEnableBoth')}
-                    </v-button>)}
-                {officialBrowser && <BrowserStun key={status.nodeId} enabled={status.directEnabled && status.publicStunEnabled} busy={busy} />}
-              </>
-            )}
-            {!host && status.directDiagnostics && <DirectDetails diagnostics={status.directDiagnostics} />}
-            {directFailure && <Banner variant="danger">{t('hub.directFailed')}</Banner>}
-          </div>
-        )}
         {browserEnabled && status?.allowOfficial && status.officialWebUrl && (
           <div className="hb-pref-card__meta">
             {t('hub.browserAddress')} <span style={{ overflowWrap: 'anywhere' }}>{status.officialWebUrl}</span>
@@ -876,6 +838,7 @@ export function AccessSettingsTab({
             <div className="hb-pref-form">{lanCard}{website}{official}{custom}</div>
           </Disclosure>
         </>}
+      {direct}
     </div>
   )
 }

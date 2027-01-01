@@ -5,7 +5,6 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   INVITE_TTL_MS,
-  officialBrowserOrigin,
   createHarborError,
   err,
   ok,
@@ -822,7 +821,7 @@ it('changes only the browser IP and regenerates its open QR without changing the
 it('requires local consent to enable direct access, allows turning it off and scopes failed changes to the active host', async () => {
   const { container, root } = mountContainer()
   const runManage = vi.fn().mockResolvedValue(true)
-  const render = (status: Partial<HubStatus>, host = 'first', busy = false) => act(() => {
+  const render = (status: Partial<HubStatus>, host = '', busy = false) => act(() => {
     root.render(
       <AccessSettingsTab
         conn={{ state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null, serverInfo: null }}
@@ -834,132 +833,48 @@ it('requires local consent to enable direct access, allows turning it off and sc
       />
     )
   })
-  const card = () => container.querySelector<HTMLElement>('[data-testid="hub-official-card"]')!
-  const button = () => Array.from(card().querySelectorAll<HTMLButtonElement>('v-button')).find(
-    item => item.textContent?.includes('P2P')
-  )
+  const card = () => container.querySelector<HTMLElement>('[data-testid="hub-direct-card"]')!
+  const toggle = () => card()?.querySelector<HTMLButtonElement>('v-switch')
+  const change = (checked: boolean) => toggle()!.dispatchEvent(new CustomEvent('change', { detail: { checked } }))
   const failure = /未能确认更改|Could not confirm the change/
   const local = { directEnabled: false, canEnableDirect: true }
   try {
     render({})
-    act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
     for (const options of [
       {}, { ...local, allowOfficial: false }, { ...local, accessEnabled: { node: true, device: false } }
     ]) {
       render(options)
-      expect(button()).toBeUndefined()
+      expect(card()).toBeNull()
     }
     render({ directEnabled: false, canEnableDirect: false })
-    expect(button()!.disabled).toBe(true)
-    render(local, 'first', true)
-    expect(button()!.disabled).toBe(true)
+    expect(toggle()!.disabled).toBe(true)
+    render(local, '', true)
+    expect(toggle()!.disabled).toBe(true)
     render(local)
-    expect(button()!.disabled).toBe(false)
-    expect(card().textContent).toMatch(/STUN/)
+    expect(toggle()!.disabled).toBe(false)
+    expect(card().closest('[hidden]')).toBeNull()
+    expect(card().textContent).toMatch(/Cloudflare.*Twilio.*Google.*STUN/)
+    expect(card().querySelectorAll('v-switch')).toHaveLength(1)
     expect(card().textContent).toMatch(/mDNS/)
     expect(runManage).not.toHaveBeenCalled()
     runManage.mockResolvedValueOnce(false)
-    await act(async () => { button()!.click() })
+    await act(async () => { change(true) })
     expect(runManage).toHaveBeenCalledWith({ action: 'setDirect', enabled: true })
     expect(card().textContent).toMatch(failure)
 
     render({ directEnabled: true, canEnableDirect: false })
-    expect(button()!.disabled).toBe(false)
-    await act(async () => { button()!.click() })
+    expect(toggle()!.disabled).toBe(false)
+    await act(async () => { change(false) })
     expect(runManage).toHaveBeenLastCalledWith({ action: 'setDirect', enabled: false })
     expect(card().textContent).not.toMatch(failure)
 
     let resolve!: (ok: boolean) => void
     runManage.mockReturnValueOnce(new Promise<boolean>(done => { resolve = done }))
-    act(() => { button()!.click() })
+    act(() => { change(false) })
     render(local, 'second')
     await act(async () => { resolve(false) })
     expect(card().textContent).not.toMatch(failure)
     expect(runManage).toHaveBeenCalledTimes(3)
-  } finally {
-    act(() => root.unmount())
-  }
-})
-
-it('keeps third-party STUN opt-in local and scopes browser consent to the official host origin', async () => {
-  const { container, root } = mountContainer()
-  const runManage = vi.fn().mockResolvedValue(true)
-  const origin = officialBrowserOrigin('a'.repeat(64))
-  const reload = vi.fn()
-  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {})
-  const read = vi.spyOn(connection, 'browserStunConsent')
-  const save = vi.spyOn(connection, 'setBrowserStunConsent')
-  const local = { directEnabled: true, canEnableDirect: true, publicStunEnabled: false }
-  const hub = { ...local, canEnableDirect: false, publicStunEnabled: true, connectionPath: 'official' as const }
-  const render = (status: Partial<HubStatus>, remote = false, host = '') => act(() => {
-    root.render(<AccessSettingsTab remote={remote} host={host}
-      conn={{ state: 'connected', wsUrl: 'wss://relay.itharbors.com/ws', error: null, serverInfo: null }}
-      controller={{ status: makeHubStatus(Date.now(), status), busy: false, error: '', runManage,
-        refreshInvite: async () => undefined, clearActiveInvite() {} }} />)
-  })
-  const button = () => Array.from(container.querySelectorAll<HTMLElement>('v-button')).find(
-    item => item.textContent?.includes('STUN')
-  )
-  try {
-    render({ ...local, publicStunEnabled: undefined })
-    act(() => container.querySelector<HTMLElement>('.hb-disclosure__trigger')!.click())
-    expect(button()).toBeUndefined()
-    render(local, false, 'other')
-    expect(button()).toBeUndefined()
-    render(local, true)
-    expect(button()).toBeUndefined()
-    render(local)
-    expect(container.textContent).toMatch(/Cloudflare.*Twilio.*Google/)
-    expect(runManage).not.toHaveBeenCalled()
-    await act(async () => { button()!.click() })
-    expect(runManage).toHaveBeenCalledWith({ action: 'setDirect', enabled: true, publicStun: true })
-    render({ ...local, publicStunEnabled: true })
-    expect(button()).toBeUndefined()
-    const off = Array.from(container.querySelectorAll<HTMLElement>('v-button')).find(b => b.textContent?.includes('P2P'))
-    await act(async () => { off!.click() })
-    expect(runManage).toHaveBeenLastCalledWith({ action: 'setDirect', enabled: false })
-
-    render(hub, true)
-    expect(button()).toBeUndefined()
-    const visit = (url: string) => vi.stubGlobal('location', { origin: url, hostname: new URL(url).hostname, reload })
-    visit('https://relay.itharbors.com')
-    render(hub, true)
-    expect(button()).toBeUndefined()
-    visit(origin)
-    render(hub)
-    expect(button()).toBeUndefined()
-    render(hub, true, 'other')
-    expect(button()).toBeUndefined()
-    render({ ...hub, nodeId: 'b'.repeat(64) }, true)
-    expect(button()).toBeUndefined()
-    render({ ...hub, connectionPath: 'custom' }, true)
-    expect(button()).toBeUndefined()
-    expect(read).not.toHaveBeenCalled()
-    render({ ...hub, publicStunEnabled: false }, true)
-    expect(button()).toBeUndefined()
-    render({ ...hub, connectionPath: 'p2p' }, true)
-    expect(save).not.toHaveBeenCalled()
-    save.mockReturnValueOnce(false)
-    act(() => button()!.click())
-    expect(container.textContent).toMatch(/存储权限|storage permissions/)
-    expect(reload).not.toHaveBeenCalled()
-    act(() => button()!.click())
-    expect(save).toHaveBeenLastCalledWith(true)
-    expect(alert).toHaveBeenCalledWith(expect.stringMatching(/重新连接|reconnect/))
-    expect(reload).toHaveBeenCalledTimes(1)
-    expect(connection.browserStunConsent()).toBe(true)
-    const otherNode = 'b'.repeat(64)
-    visit(officialBrowserOrigin(otherNode))
-    render({ ...hub, nodeId: otherNode }, true)
-    expect(connection.browserStunConsent()).toBe(false)
-    expect(button()?.textContent).toMatch(/允许此标签页|Allow third-party/)
-    visit(origin)
-    render({ ...hub, directEnabled: false, publicStunEnabled: false }, true)
-    act(() => button()!.click())
-    expect(save).toHaveBeenLastCalledWith(false)
-    expect(reload).toHaveBeenCalledTimes(2)
-    expect(connection.browserStunConsent()).toBe(false)
-    expect(runManage).toHaveBeenCalledTimes(2)
   } finally {
     act(() => root.unmount())
   }
@@ -1051,6 +966,10 @@ it('shows this browser’s current transport separately from the switches and th
   }
   try {
     expect(render('official')).toContain(t('hub.official'))
+    const direct = container.querySelector('[data-testid="hub-direct-card"]')!
+    expect(direct.closest('[hidden]')).toBeNull()
+    expect(direct.querySelectorAll('v-switch')).toHaveLength(1)
+    expect(direct.querySelector('v-button')).toBeNull()
     const toggle = container.querySelectorAll<HTMLElement>('.hb-network-row > v-button')[1]!
     act(() => toggle.click())
     expect(render('p2p')).toContain(t('hub.pathP2p'))

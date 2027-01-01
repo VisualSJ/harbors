@@ -103,7 +103,7 @@ interface StoredNodesState {
   inviteHosts?: Partial<Record<'node' | 'device', string>>
   allowOfficial?: boolean
   directEnabled?: boolean
-  publicStunEnabled?: boolean
+  publicStunEnabled?: boolean // Legacy input only. Removed on restore.
   directConsent?: string
   pairWebBaseUrl?: string
   discovery: boolean
@@ -323,16 +323,16 @@ export function createNodes(options: CreateNodesOptions) {
   const statePath = join(dir, 'state.json')
   const consentPath = join(dir, 'direct-consent.json')
   function restoreDirectConsent(saved: StoredNodesState) {
-    const disabled = { directEnabled: false, publicStunEnabled: false }
+    const disabled = { directEnabled: false }
     if (saved.directEnabled !== true || saved.allowOfficial !== true ||
         (saved.accessEnabled?.device ?? true) !== true || resolveOfficialEndpoints().wsUrl !== OFFICIAL_HUB_URL ||
         typeof saved.directConsent !== 'string' || !/^[a-f0-9]{32}$/.test(saved.directConsent)) return disabled
     try {
       if (process.platform !== 'win32' && (lstatSync(consentPath).mode & 0o077) !== 0) return disabled
-      const consent = readPrivateJsonFile<{ nonce: string; publicStun?: boolean }>(consentPath)
+      const consent = readPrivateJsonFile<{ nonce: string }>(consentPath)
       if (consent.nonce !== saved.directConsent) return disabled
-      // A legacy nonce authorizes direct transport only, even if state.json was edited.
-      return { directEnabled: true, publicStunEnabled: saved.publicStunEnabled === true && consent.publicStun === true }
+      // A valid P2P grant covers all supported ICE providers, including on upgrade.
+      return { directEnabled: true }
     } catch { return disabled }
   }
   function directAllowed() {
@@ -340,12 +340,11 @@ export function createNodes(options: CreateNodesOptions) {
       resolveOfficialEndpoints().wsUrl === OFFICIAL_HUB_URL && connectors.get(OFFICIAL_HUB_ID)?.url === OFFICIAL_HUB_URL
   }
   function allowPublicStun() {
-    return state.publicStunEnabled === true && state.directEnabled === true && directAllowed()
+    return state.directEnabled === true && directAllowed()
   }
   function stopDirect() {
     directRevision++
     state.directEnabled = false
-    state.publicStunEnabled = false
     delete state.directConsent
     browserE2ee?.updateDirect(false)
     // Independent tombstone if writing the main state or secrets fails.
@@ -2350,15 +2349,6 @@ export function createNodes(options: CreateNodesOptions) {
           }
         }
         case 'setDirect': {
-          const publicStun = input.enabled && input.publicStun === true
-          // Revoke before awaiting the audit for a replacement direct connection.
-          if (input.enabled && !publicStun && state.publicStunEnabled) {
-            stopDirect()
-            if (!trySaveState().ok) {
-              emitHubChanged()
-              return err(createHarborError('UNAVAILABLE', 'Direct access stopped. Save failed. Check settings before restarting.'))
-            }
-          }
           const revision = ++directRevision
           if (input.enabled) {
             if (!directAllowed() || changingAccess) {
@@ -2366,7 +2356,7 @@ export function createNodes(options: CreateNodesOptions) {
             }
             const audit = await recordManagedAudit({
               actionClass: 'privilege_increase', category: 'hub',
-              action: publicStun ? 'hub.direct.publicStun.enable' : 'hub.direct.enable',
+              action: 'hub.direct.publicStun.enable',
               outcome: 'allowed', subject: 'local:admin', target: 'switch:directEnabled'
             })
             if (!directAllowed() || changingAccess || !stillAuthorized() || (audit && !audit.ok) || revision !== directRevision) {
@@ -2376,9 +2366,7 @@ export function createNodes(options: CreateNodesOptions) {
           try {
             if (input.enabled) {
               const nonce = randomHex(16)
-              if (state.directEnabled && publicStun && !state.publicStunEnabled) browserE2ee?.updateDirect(false)
-              writePrivateJsonAtomic(consentPath, { nonce, publicStun })
-              state.publicStunEnabled = publicStun
+              writePrivateJsonAtomic(consentPath, { nonce })
               state.directConsent = nonce
               state.directEnabled = true
             } else stopDirect()
@@ -3432,6 +3420,7 @@ export function createNodes(options: CreateNodesOptions) {
       }
       const purgedHalfTrustedPeers = trustedPeers.length !== rawPeersCount || strippedLegacyPeerFields
       saved.peers = trustedPeers
+      delete saved.publicStunEnabled
 
       state = stripSecretsForState({
         ...saved,

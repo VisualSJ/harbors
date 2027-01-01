@@ -165,6 +165,12 @@ experiment: try {
     if (corrupt) writeFileSync(join(full, 'frontend/dist/workbench/app.js'), 'throw Error("unverified")')
     // This experiment exercises continuity of an existing channel only.
     // Do not publish mDNS records or contact a STUN service on the test network.
+    if (direct) {
+      const nodes = join(full, 'server/dist/nodes/internal/nodes.js')
+      const code = readFileSync(nodes, 'utf8')
+      assert.ok(code.includes('allowPublicStun,'))
+      writeFileSync(nodes, code.replace('allowPublicStun,', 'allowPublicStun: () => false,'))
+    }
     if (continuity) {
       const hostPeer = join(full, 'server/dist/nodes/internal/direct-host.js')
       const source = readFileSync(hostPeer, 'utf8')

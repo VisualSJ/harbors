@@ -324,33 +324,6 @@ function safeOriginKey(): string {
   }
 }
 
-// Scope consent to this tab and the exact production host origin. Storage failures fail closed.
-function stunConsentKey() {
-  const node = relayHostNodeId(location.hostname, OFFICIAL_HUB_NAME)
-  return node && safeOriginKey() === officialBrowserOrigin(node) ? 'harbor.public-stun.v1:' + node : undefined
-}
-
-export function browserStunConsent(): boolean {
-  try {
-    const key = stunConsentKey()
-    return !!key && sessionStorage.getItem(key) === 'yes'
-  } catch {
-    return false
-  }
-}
-
-export function setBrowserStunConsent(enabled: boolean): boolean {
-  try {
-    const key = stunConsentKey()
-    if (!key) return false
-    if (enabled) sessionStorage.setItem(key, 'yes')
-    else sessionStorage.removeItem(key)
-    return true
-  } catch {
-    return false
-  }
-}
-
 function defaultHubWsUrl(): string {
   if (typeof location === 'undefined' || !location.host) return 'ws://127.0.0.1:8787/ws'
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -1204,7 +1177,7 @@ export async function hubBrowserAccess(
     // Workbench delivery also works over Relay when WebRTC is disabled by policy.
     const outerVersion = officialTarget ? GATEWAY_WIRE_VERSION : localVersion
     const directCapabilities = officialTarget && typeof RTCPeerConnection === 'function'
-      ? [DIRECT, CONTINUITY, DIRECT_FULL, DIRECT_ROAM, ...(browserStunConsent() ? [DIRECT_PUBLIC] : []), ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
+      ? [DIRECT, CONTINUITY, DIRECT_FULL, DIRECT_ROAM, DIRECT_PUBLIC, ...(supportsLocalIce() ? [DIRECT_MDNS] : [])]
       : []
     const localCapabilities = compatOptions.capabilities ??
       (officialTarget ? [...CLIENT_CAPABILITIES, 'host-workbench-v1', ...directCapabilities] : CLIENT_CAPABILITIES)
@@ -1802,8 +1775,8 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
           maintain: () => session.effectiveCapabilities.includes(CONTINUITY),
           end: finish,
           lost: () => { if (!detach()) finish(1006) },
-          publicStun: () => session.effectiveCapabilities.includes(DIRECT_PUBLIC) && browserStunConsent(),
-          fullIce: () => session.effectiveCapabilities.includes(DIRECT_PUBLIC) ? browserStunConsent() :
+          publicStun: () => session.effectiveCapabilities.includes(DIRECT_PUBLIC),
+          fullIce: () => session.effectiveCapabilities.includes(DIRECT_PUBLIC) ||
             session.effectiveCapabilities.includes(DIRECT_FULL),
           roam: () => session.effectiveCapabilities.includes(DIRECT_ROAM),
           autoRetry: () => typeof document !== 'undefined' && !document.hidden && navigator.onLine !== false &&
