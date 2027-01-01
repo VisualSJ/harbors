@@ -2325,3 +2325,15 @@
   display: grid;
   gap: 8px;
 }
+
+.hb-chat__task-approvals {
+  max-height: min(36dvh, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  font-size: var(--chat-text-sm);
+  color: var(--chat-fg);
+}
+
+.hb-chat__task-approvals .hb-chat__approval-header { flex-wrap: wrap; }
+.hb-chat__task-approvals summary { cursor: pointer; }

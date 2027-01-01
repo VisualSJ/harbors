@@ -311,6 +311,7 @@ const RPC_AUTHZ_RULES: Readonly<Record<RpcMethod, AuthzActionRule>> = Object.fre
     compositeId: RPC_METHOD.TASK_CHANGE,
     subActions: COMPOSITE_SUB_ACTION_RULES[RPC_METHOD.TASK_CHANGE]
   }),
+  [RPC_METHOD.TASK_APPROVAL]: Object.freeze({ access: 'personal', isWrite: true, resourceKind: 'task' }),
   [RPC_METHOD.TASK_SYNC_LOG]: Object.freeze({ access: 'personal', isWrite: false, resourceKind: 'task' }),
   [RPC_METHOD.TASK_UNMERGE_PREVIEW]: Object.freeze({ access: 'personal', isWrite: false, resourceKind: 'task' }),
   [RPC_METHOD.TASK_UNMERGE]: Object.freeze({ access: 'personal', isWrite: true, resourceKind: 'task' }),

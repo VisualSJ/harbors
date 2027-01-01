@@ -409,3 +409,9 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 - `relation=child` 在本机按当前父会话筛选项目会话，不触发远程查询。停止时指定单个子会话 ID。
 - `relation=dispatch` 用于向既有 Bot 通信会话续发消息。接收方保留自己的配置。首次通信沿用 `worker.start` 的 `targetBotId` 和一跳限制。
 - 不带 `relation` 保留旧行为。跨版本操作以服务端支持的范围为准。模板要求用户明确提出跨 Bot 通信，服务端独立校验来源和会话关系。
+
+### 任务变更申请
+
+`task.approval` 为可选的业务请求。旧服务拒绝时不得回退为直接写入。受管 Unix 会话以 `request` 提交 UUID 和完整 TaskCommand，使用 `get` 查询原申请。工作台用 `list` 按会话读取，`decide` 只提交申请 ID 与 allow 或 deny。受管身份不可代批。重复决定返回已有回执。
+
+服务端保存本机申请，核对发起会话、可见任务、版本、有效期和动作策略。pending 状态在 15 分钟内可转为 applied、denied 或 failed，超时转为 expired。任务与 applied 回执在同一 SQLite 事务内提交，回执记录任务 ID、版本和适用时的下次时间。回执在有效期结束一天后清理，不参与跨主机任务账本复制。

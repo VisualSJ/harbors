@@ -130,7 +130,8 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
       }
 
       const next = argv[i + 1]
-      if (next !== undefined && !next.startsWith('-')) {
+      // A quoted Markdown checklist starts with a dash but is one argument.
+      if (next !== undefined && (!next.startsWith('-') || (body === 'acceptance' && /^-\s/.test(next)))) {
         flags[body] = next
         i += 1
       } else {

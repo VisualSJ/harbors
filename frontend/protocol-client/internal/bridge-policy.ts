@@ -120,6 +120,10 @@ export function bridgePolicy(method: unknown, params: unknown): 'allow' | 'confi
     const p = params as Record<string, unknown>
     return p?.action === 'setDirect' && p.enabled === false && Object.keys(p).length === 2 ? 'allow' : 'deny'
   }
+  if (method === 'task.approval') {
+    const action = (params as { action?: unknown } | null)?.action
+    return action === 'list' ? decision : action === 'decide' ? 'confirm' : 'deny'
+  }
   if (method === 'agent.setConfig') return decision === 'allow' && routineSessionChoice(params) ? 'allow' : 'confirm'
   if (['agent.approve', 'settings.save', 'bot.update'].includes(method)) return 'confirm'
   if (method === 'attachment.upload' || method === 'attachment.read' || local.has(method)) return decision

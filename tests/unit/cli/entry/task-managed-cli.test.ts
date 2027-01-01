@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHOD, type TaskRecord } from '@harbor/contracts'
+import { runCli } from '../../../../cli/entry/internal/run-cli.js'
 import { isManagedTaskEnv, runTask } from '../../../../cli/entry/internal/task.js'
 
 const call = vi.hoisted(() => vi.fn())
@@ -194,7 +195,7 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     expect('error' in unbound ? unbound.error?.code : undefined).toBe('NOT_FOUND')
   })
 
-  it('supports controlled draft task creation while rejecting schedules and safety overrides in project sessions', async () => {
+  it('supports controlled draft task creation while rejecting malformed schedules and safety overrides in project sessions', async () => {
     expect(isManagedTaskEnv({ HARBOR_MANAGED_AGENT: '1' })).toBe(true)
     expect(isManagedTaskEnv({ HARBOR_SESSION_ID: 'sess_1' })).toBe(true)
     expect(isManagedTaskEnv({})).toBe(false)
@@ -252,11 +253,11 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
       (await runTask({ subcommand: 'create', positionals: ['unexpected'], flags: { title: 'x' } })).exitCode
     ).toBe(2)
 
-    // Schedule, recurrence, safety, native-mode, session, and source flags are strictly rejected on managed create
+    // Malformed schedules, legacy intervals, safety, native-mode, session, and source flags are strictly rejected on managed create
     for (const badFlags of [
-      { title: 'x', at: '2026-12-26T10:00:00Z' },
+      { title: 'x', at: 'invalid' },
       { title: 'x', minutes: '60' },
-      { title: 'x', every: 'daily' },
+      { title: 'x', every: '' },
       { title: 'x', time: '09:00' },
       { title: 'x', timezone: 'Asia/Shanghai' },
       { title: 'x', tz: 'Asia/Shanghai' },
@@ -296,7 +297,93 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     expect(call).toHaveBeenCalledTimes(1)
   })
 
-  it('rejects forbidden subcommands and non-title edit flags in managed sessions before opening RPC', async () => {
+  const requestId = 'bcedd12e-403f-4788-aefe-f8df7d7459d0'
+  const at = '2030-01-01T12:00:00.000Z'
+  const receipt = {
+    requestId, sessionId: 'sess_1', command: { action: 'schedule', id: 't1', at: Date.parse(at) },
+    status: 'pending', createdAt: 1700000000000, expiresAt: 1700000300000
+  }
+
+  it.each<{ subcommand: string; flags: Record<string, string>; command: object }>([
+    { subcommand: 'create', flags: { title: 'Report', at },
+      command: { action: 'create', fields: { title: 'Report' }, at: Date.parse(at) } },
+    { subcommand: 'create', flags: { title: 'Report', every: 'daily', time: '09:00', tz: 'Asia/Shanghai' },
+      command: { action: 'create', fields: { title: 'Report' },
+        recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: 'Asia/Shanghai' } } },
+    { subcommand: 'edit', flags: { title: 'Report', description: 'Review', acceptance: '- [ ] Verify', 'task-version': '2' },
+      command: { action: 'edit', id: 't1', version: 2,
+        fields: { title: 'Report', description: 'Review', acceptance: '- [ ] Verify' } } },
+    { subcommand: 'edit', flags: { acceptance: 'A\nB', every: 'daily', time: '06:00' },
+      command: { action: 'edit', id: 't1', fields: { acceptance: 'A\nB' },
+        recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '06:00' } } },
+    { subcommand: 'schedule', flags: { at }, command: receipt.command },
+    { subcommand: 'schedule', flags: { every: 'weekdays' },
+      command: { action: 'schedule', id: 't1', recurrence: { mode: 'calendar', frequency: 'weekdays' } } }
+  ])('requests confirmation for $subcommand $flags', async ({ subcommand, flags, command }) => {
+    call.mockImplementationOnce(async (_, { requestId, command }) => ({ ok: true, value: { ...receipt, requestId, command } }))
+    const result = await runTask({ subcommand, positionals: subcommand === 'create' ? [] : ['t1'], flags })
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(call).toHaveBeenCalledWith('task.approval', {
+      action: 'request', command, requestId: expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
+    })
+    expect(result).toMatchObject({ exitCode: 0, data: { status: 'pending' },
+      text: expect.stringContaining('Awaiting user confirmation') })
+    expect('text' in result && result.text).toContain(`harbor task approval ${call.mock.calls[0]![1].requestId}`)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('resolves an implicit checklist edit and never falls back to direct changes on rejection', async () => {
+    const error = { code: 'FORBIDDEN', message: 'Denied' }
+    call.mockResolvedValueOnce({ ok: true, value: [makeTask('t1')] }).mockResolvedValueOnce({ ok: false, error })
+    const result = await runTask({ subcommand: 'edit', positionals: [], flags: { acceptance: '' } })
+    expect(call).toHaveBeenNthCalledWith(1, RPC_METHOD.TASK_LIST, { boundOnly: true })
+    expect(call).toHaveBeenNthCalledWith(2, RPC_METHOD.TASK_APPROVAL, {
+      action: 'request', requestId: expect.any(String), command: { action: 'edit', id: 't1', fields: { acceptance: '' } }
+    })
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(result).toEqual({ exitCode: 1, error })
+  })
+
+  it('keeps title-only edits and unmanaged scheduling direct', async () => {
+    call.mockResolvedValue({ ok: true, value: makeTask('t1') })
+    await runTask({ subcommand: 'edit', positionals: ['t1'], flags: { title: 'New' } })
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, { action: 'edit', id: 't1', fields: { title: 'New' } })
+    vi.stubEnv('HARBOR_MANAGED_AGENT', '')
+    vi.stubEnv('HARBOR_SESSION_ID', '')
+    await runTask({ subcommand: 'schedule', positionals: ['t1'], flags: { at } })
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, receipt.command)
+  })
+
+  it.each(['applied', 'denied', 'failed', 'expired'])('reads %s receipts without deciding', async status => {
+    const value = { ...receipt, status,
+      ...(status === 'applied' ? { taskId: 't1', version: 3, nextRunAt: Date.parse(at) } : {}),
+      ...(status === 'failed' ? { error: 'Version mismatch' } : {}) }
+    call.mockResolvedValue({ ok: true, value })
+    const stdout = vi.fn()
+    const args = ['task', 'approval', requestId]
+    expect(await runCli(args, { stdout })).toBe(0)
+    expect(call).toHaveBeenCalledWith(RPC_METHOD.TASK_APPROVAL, { action: 'get', requestId })
+    expect(stdout).toHaveBeenCalledWith(expect.stringContaining(status))
+    if (status === 'applied') expect(stdout).toHaveBeenCalledWith(expect.stringContaining(`#t1\nVersion: 3\nNext run: ${at}`))
+    if (status === 'failed') expect(stdout).toHaveBeenCalledWith(expect.stringContaining('Version mismatch'))
+    expect(await runCli([...args, '--json'], { stdout })).toBe(0)
+    expect(JSON.parse(stdout.mock.lastCall![0])).toEqual({ ok: true, data: value })
+  })
+
+  it('rejects self-approval, unsupported field combinations and incomplete schedules without sending RPC', async () => {
+    for (const args of [
+      ['approval'], ['approval', 'invalid'], ['approval', requestId, '--allow'], ['approval', requestId, 'deny'],
+      ['edit', 't1', '--at', at], ['edit', 't1', '--acceptance', 'x', '--safety', 'auto'],
+      ['create', '--title', 'x', '--at'], ['create', '--title', 'x', '--every', 'daily', '--parent', 't1'],
+      ['schedule', 't1'], ['schedule', '--at', at], ['schedule', 't1', '--at', at, '--minutes', '10'],
+      ['schedule', 't1', '--every', 'daily', '--native-mode', 'bypass']
+    ]) {
+      expect(await runCli(['task', ...args], { stderr: vi.fn() }), args.join(' ')).toBe(2)
+    }
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('rejects forbidden subcommands and unsafe edit flags in managed sessions before opening RPC', async () => {
     for (const subcommand of [
       'complete',
       'cancel',
@@ -307,7 +394,7 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
       'reopen',
       'archive',
       'restore',
-      'schedule',
+      'decide',
       'pause',
       'resume',
       'link',
@@ -322,7 +409,7 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     const editDesc = await runTask({
       subcommand: 'edit',
       positionals: ['t1'],
-      flags: { title: 'x', description: 'not allowed' }
+      flags: { acceptance: 'x', session: 'not allowed' }
     })
     expect(editDesc.exitCode).toBe(2)
 

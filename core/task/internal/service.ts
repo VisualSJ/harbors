@@ -1,7 +1,9 @@
+import { createTaskApprovals } from './approval.js'
 import { assertLocalTargets } from './local-target.js'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  managedTaskDecision,
   advanceHlcWithRemote,
   formatTaskSessionAuthor,
   hostKey,
@@ -82,22 +84,10 @@ export interface TaskServiceOptions {
 
 const MAX_STORED_RUNS = 200
 
-const MANAGED_CREATE_ALLOWED_FIELDS: ReadonlySet<string> = new Set([
-  'title',
-  'description',
-  'acceptance',
-  'priority',
-  'planned',
-  'due',
-  'tags',
-  'parent',
-  'depends',
-  'assigneeBotId'
-])
-
 function isTaskVisibleToSession(task: TaskRecord, sessionId: string, nodeId: string): boolean {
   const ids = normalizeSessionIds(task.sessionIds, task.sessionId)
   const qualified = nodeId ? hostKey(nodeId, sessionId) : undefined
+  if (task.launchSessionId === sessionId || (qualified && task.launchSessionId === qualified)) return true
   if (ids.some((sid) => sid === sessionId || (qualified !== undefined && sid === qualified))) {
     return true
   }
@@ -434,7 +424,8 @@ export function createTaskService(
 
   function commitLocal(
     mutated: readonly { prev?: TaskRecord; next: TaskRecord }[],
-    deleted?: TaskRecord | readonly TaskRecord[]
+    deleted?: TaskRecord | readonly TaskRecord[],
+    beforeCommit?: () => void
   ) {
     const deletedList: readonly TaskRecord[] = !deleted
       ? []
@@ -454,6 +445,7 @@ export function createTaskService(
         const tombstoned = { ...item, deletedHlc: hlc }
         repo.save(tombstoned, { deletedHlc: hlc, restoreHlc: existingRow?.restoreHlc ?? null })
       }
+      beforeCommit?.()
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -654,6 +646,11 @@ export function createTaskService(
   }
 
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
+    return applyCommand(input, rawActor)
+  }
+
+  function applyCommand(input: TaskCommand, rawActor?: TaskCommandActor,
+    approval?: { session: string; finish: (task: TaskRecord) => void }): TaskRecord {
     const actor: TaskCommandActor = rawActor ?? { kind: 'user' }
     function commit(changes: { prev?: TaskRecord; next: TaskRecord }[], deleted: TaskRecord[] = []) {
       if (actor.kind === 'user' && actor.localOnly) {
@@ -661,57 +658,14 @@ export function createTaskService(
           ...changes.flatMap(({ prev, next }) => prev ? [prev, next] : [next]), ...deleted
         ])
       }
-      commitLocal(changes, deleted)
+      commitLocal(changes, deleted, approval ? () => approval.finish(changes[0]!.next) : undefined)
     }
-    const historyAuthor =
+    const historyAuthor = approval ? formatTaskSessionAuthor(approval.session) :
       actor.kind === 'managed_session' ? formatTaskSessionAuthor(actor.sessionId) : 'user'
-    if (actor.kind === 'managed_session') {
-      if (input.action === 'comment') {
-        // Allowed for managed sessions (further validated below)
-      } else if (input.action === 'create') {
-        const rawFields = (input.fields ?? {}) as Record<string, unknown>
-        const presentKeys = Object.keys(rawFields).filter((k) => rawFields[k] !== undefined)
-        const hasDisallowedField = presentKeys.some((k) => !MANAGED_CREATE_ALLOWED_FIELDS.has(k))
-        const hasExtraParams =
-          input.id !== undefined ||
-          input.version !== undefined ||
-          input.at !== undefined ||
-          input.minutes !== undefined ||
-          input.recurrence !== undefined ||
-          input.keepCurrentInstance !== undefined ||
-          input.endRecurrence !== undefined ||
-          input.runNowSafetyMode !== undefined ||
-          input.runNowNativeLaunchMode !== undefined ||
-          input.sessionId !== undefined ||
-          input.sessionSnapshot !== undefined
-        if (
-          hasDisallowedField ||
-          hasExtraParams ||
-          typeof input.fields?.title !== 'string' ||
-          !input.fields.title.trim()
-        ) {
-          throw Error('受管会话仅允许创建无定时、无权限覆盖的待办草稿任务')
-        }
-      } else if (input.action === 'edit') {
-        const fieldKeys = Object.keys(input.fields ?? {}).filter(
-          (k) => (input.fields as Record<string, unknown>)[k] !== undefined
-        )
-        const titleOnly =
-          fieldKeys.length === 1 &&
-          fieldKeys[0] === 'title' &&
-          typeof input.fields?.title === 'string' &&
-          input.fields.title.trim().length > 0
-        const hasExtraSchedule =
-          input.at !== undefined ||
-          input.minutes !== undefined ||
-          input.recurrence !== undefined ||
-          input.keepCurrentInstance !== undefined
-        if (!titleOnly || hasExtraSchedule) {
-          throw Error('受管会话仅允许修改任务标题')
-        }
-      } else {
-        throw Error('受管会话仅允许受控创建待办草稿、修改任务标题或添加备注')
-      }
+    if (actor.kind === 'managed_session' && managedTaskDecision(input) !== 'allow') {
+      if (input.action === 'create') throw Error('受管会话仅允许创建无定时、无权限覆盖的待办草稿任务')
+      if (input.action === 'edit') throw Error('受管会话仅允许修改任务标题')
+      throw Error('受管会话仅允许受控创建待办草稿、修改任务标题或添加备注')
     }
     // Older clients can clear persisted overrides, but cannot set new ones.
     if (
@@ -2306,6 +2260,22 @@ export function createTaskService(
   }
 
   return {
+    approvals: createTaskApprovals(db, now, () => localNodeId, (session, input) => {
+      const target = input.action === 'create' ? undefined :
+        requireTask(rows.filter(t => isTaskVisibleToSession(t, session, localNodeId)), input.id)
+      if (target) {
+        assertUnarchived(target)
+        checkVersion(target, input.version)
+      }
+      if (input.recurrence || input.at !== undefined || input.minutes !== undefined) {
+        const bot = input.fields?.assigneeBotId === undefined ? target?.assigneeBotId : input.fields.assigneeBotId
+        buildSchedule(input, Boolean(bot), now(), target?.schedule)
+      }
+      return target
+    }, (item, finish) => {
+      applyCommand({ ...item.command, id: item.taskId, version: item.version },
+        { kind: 'user', localOnly: true }, { session: item.sessionId, finish })
+    }),
     setPeerChecks(checks: {
       readonly isLedgerPeer?: (hostId: string) => boolean
       readonly isPeerOnline?: (hostId: string) => boolean

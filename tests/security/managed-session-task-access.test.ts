@@ -319,6 +319,71 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     }
   }
 
+  it('keeps scheduling pending until human approval and binds the receipt to the initiating session', async () => {
+    const { dir, tasks, sessionService, dispatcher } = setupHarness()
+    const sessionId = 'sess_proposal'
+    sessionService.createAgentSessionRecord({
+      sessionId, workspaceId: 'ws_1', cwd: dir, title: 'Propose', agentMode: 'structured',
+      agentKind: 'codex', status: 'idle', botId: null
+    })
+    const agent = makeUnixConn('applicant', { managedAgent: true, managedSessionId: sessionId })
+    const human = makeUnixConn('workbench', { clientKind: 'frontend' })
+    const requestId = '11e0b112-f18a-401b-8c79-a807b2a0cbe5'
+    const call = (conn: DispatcherConnection, params: Record<string, unknown>) =>
+      dispatcher.handler.onRpcRequest(conn, { id: 'req', method: RPC_METHOD.TASK_APPROVAL, params })
+    const acceptance = Array.from({ length: 8 }, (_, i) => '- [ ] item ' + i).join('\n')
+    const recurrence = { mode: 'calendar', frequency: 'daily', timeOfDay: '06:00', timeZone: 'Asia/Shanghai' }
+    const command = { action: 'create', fields: { title: 'Daily', acceptance, assigneeBotId: 'bot_1' }, recurrence }
+    const request = { action: 'request', requestId, command }
+    const decide = { action: 'decide', requestId, decision: 'allow' }
+    expect(await call(agent, request)).toMatchObject({ result: { status: 'pending' } })
+    expect((await call(agent, decide)).error?.code).toBe('UNAUTHORIZED')
+    expect((await call({ ...human, trusted: false }, decide)).error?.code).toBe('UNAUTHORIZED')
+    expect((await call(agent, { ...request, command: { ...command, recurrence: { ...recurrence, launchSafetyMode: 'bypass' } } })).error).toBeDefined()
+    expect(tasks.list()).toHaveLength(0)
+    expect((await call(human, { action: 'list', sessionId })).result).toMatchObject([{ requestId }])
+    const [one, two] = await Promise.all([call(human, decide), call(human, decide)])
+    expect(one.result).toMatchObject({ status: 'applied' })
+    expect(two.result).toEqual(one.result)
+    expect(tasks.list()).toHaveLength(1)
+    const task = tasks.list()[0]!
+    expect(task).toMatchObject({ acceptance, schedule: { recurrence } })
+    expect((await call(agent, { action: 'get', requestId })).result).toMatchObject({ taskId: task.id, nextRunAt: task.schedule?.at })
+    expect(() => tasks.approvals.get(requestId, 'other')).toThrow()
+    expect((await call(agent, request)).result).toEqual(one.result)
+    expect((await call(agent, { ...request, command: { ...command, at: 5000 } })).error).toBeDefined()
+  })
+
+  it('persists receipts atomically across restart, denies stale edits and expires abandoned requests', () => {
+    let time = Date.now()
+    const path = join(makeTempDir('hb-approval-'), 'test.db')
+    const options = { now: () => time, nodeId: HOST_A }
+    let service = createTaskService(path, options)
+    const actor = { kind: 'managed_session' as const, sessionId: 'a' }
+    const task = service.command({ action: 'create', fields: { title: 'draft' } }, actor)
+    const edit = { action: 'edit' as const, id: task.id, fields: { acceptance: 'one\ntwo' }, at: time + 3600000 }
+    service.approvals.request('a', 'stale', edit)
+    service.command({ action: 'edit', id: task.id, fields: { title: 'new' } })
+    expect(service.approvals.decide('stale', true, 'human').status).toBe('failed')
+    service.approvals.request('a', 'deny', edit)
+    expect(service.approvals.decide('deny', false, 'human').status).toBe('denied')
+    expect(service.approvals.decide('deny', true, 'human').status).toBe('denied')
+    service.approvals.request('a', 'expired', edit)
+    time += 16 * 60000
+    expect(service.approvals.decide('expired', true, 'human').status).toBe('expired')
+    expect(service.list()[0]?.schedule).toBeUndefined()
+    service.approvals.request('a', 'ok', edit)
+    service.close()
+    service = createTaskService(path, options)
+    const applied = service.approvals.decide('ok', true, 'human')
+    expect(applied.status).toBe('applied')
+    service.close()
+    service = createTaskService(path, options)
+    expect(service.approvals.decide('ok', true, 'human')).toEqual(applied)
+    expect(service.list()[0]).toMatchObject({ title: 'new', acceptance: 'one\ntwo', schedule: { at: edit.at }, version: applied.version })
+    service.close()
+  })
+
   it('scopes task.list strictly to bound sessions, returns full history, and enforces title-only edit + note with session author', async () => {
     const { dir, tasks, sessionService, dispatcher, setTaskPluginEnabled, getNotifications } = setupHarness()
 

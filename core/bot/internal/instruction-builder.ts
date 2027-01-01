@@ -241,9 +241,14 @@ function buildPlatformProtocolSection(
       'harbor task list --json',
       'harbor task get ID --json',
       'harbor task create --title "TITLE" [--parent ID] [--depends ID,ID] --json',
+      'harbor task create --title "TITLE" --bot BOT_ID --every daily --time HH:mm --timezone IANA --json',
+      'harbor task edit ID --acceptance "CHECKLIST" [--every daily --time HH:mm --timezone IANA] --json',
+      'harbor task schedule ID --every daily --time HH:mm --timezone IANA --json',
+      'harbor task approval REQUEST_ID --json',
       'harbor task rename [ID] --title "TITLE" --json',
       'harbor task note [ID] --note "SUMMARY" --json',
-      '```'
+      '```',
+      'For requested schedules or field changes use one request with one checklist item per line. Pending means unchanged. Direct the user to the confirmation card in this chat. Check the receipt by request ID before reporting success or retrying. Applied confirms a saved change, not a completed run.'
     )
   }
   return { id: 'platform-protocol', content: lines.join('\n') }

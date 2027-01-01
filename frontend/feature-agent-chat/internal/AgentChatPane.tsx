@@ -49,6 +49,7 @@ import {
   resolveFallbackStatusErrorReason,
   SparkIcon
 } from './chat-helpers.js'
+import { TaskApprovalDock } from './TaskApprovalDock.js'
 import { ComposerDock, type ComposerDockProps } from './ComposerDock.js'
 import { sessionPermissions } from './session-permissions.js'
 import { isModeOption, isImeComposing } from './composer-ux.js'
@@ -974,6 +975,9 @@ function SessionChat({
               onReloadModels={launchCatalog.reload}
               agentModeLabel={agentModeLabel}
               workspaceName={workspaceName}
+              taskApprovals={record?.sessionId === sessionId && !record.sideOfSessionId && record.management !== 'archived' && (
+                <TaskApprovalDock sessionId={sessionId} active={visible && !hostOffline && !isExited} />
+              )}
               pendingApprovals={pendingApprovals}
               historySyncError={
                 history?.error && !history.olderFailed
