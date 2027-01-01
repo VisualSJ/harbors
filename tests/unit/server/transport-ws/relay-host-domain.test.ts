@@ -182,10 +182,10 @@ it('rotates official browser invitations on a stable address and keeps peer invi
   }
 })
 
-it('requires explicit public STUN consent on the official host and revokes it with direct or device access', async () => {
+it('includes public STUN with official P2P and revokes it with direct or device access', async () => {
   const { makeNodes, cleanup } = await officialFixture()
   let nodes = makeNodes()
-  const grant = { action: 'setDirect', enabled: true, publicStun: true }
+  const grant = { action: 'setDirect', enabled: true }
   const restart = async () => {
     await nodes.close()
     nodes = makeNodes()
@@ -201,7 +201,7 @@ it('requires explicit public STUN consent on the official host and revokes it wi
     await restart()
     expect(nodes.hubStatus()).toMatchObject({ directEnabled: true, publicStunEnabled: true })
     await nodes.manageHub({ action: 'setDirect', enabled: true })
-    expect(nodes.hubStatus()).toMatchObject({ directEnabled: true, publicStunEnabled: false })
+    expect(nodes.hubStatus()).toMatchObject({ directEnabled: true, publicStunEnabled: true })
     await nodes.manageHub({ ...grant, enabled: false })
     expect(nodes.hubStatus()).toMatchObject({ directEnabled: false, publicStunEnabled: false })
     expect((await nodes.manageHub(grant)).ok).toBe(true)
@@ -223,7 +223,7 @@ it('requires explicit public STUN consent on the official host and revokes it wi
   }
 })
 
-it('stops the old direct path synchronously before reauthorizing without public STUN', async () => {
+it('ignores the legacy public STUN flag and stops both paths synchronously on disable', async () => {
   const { makeNodes, cleanup } = await officialFixture()
   const manager = vi.spyOn(browser, 'createBrowserE2eeManager')
   type Options = Parameters<typeof createNodes>[0]
@@ -243,11 +243,13 @@ it('stops the old direct path synchronously before reauthorizing without public 
     expect(allowPublicStun?.()).toBe(false)
     expect((await nodes.manageHub({ action: 'setDirect', enabled: true, publicStun: true })).ok).toBe(true)
     expect(allowPublicStun?.()).toBe(true)
-    const switching = nodes.manageHub({ action: 'setDirect', enabled: true, publicStun: false })
+    await nodes.manageHub({ action: 'setDirect', enabled: true, publicStun: false })
+    expect(allowPublicStun?.()).toBe(true)
+    const switching = nodes.manageHub({ action: 'setDirect', enabled: false })
     expect(allowPublicStun?.()).toBe(false)
     expect(update).toHaveBeenLastCalledWith(false)
     expect((await switching).ok).toBe(true)
-    expect(update).toHaveBeenLastCalledWith(true)
+    expect(update).toHaveBeenLastCalledWith(false)
     expect(allowPublicStun?.()).toBe(false)
   } finally {
     await nodes.close()
@@ -256,7 +258,7 @@ it('stops the old direct path synchronously before reauthorizing without public 
   }
 })
 
-it('never upgrades legacy direct consent from state alone or accepts a mismatched or exposed nonce', async () => {
+it('upgrades valid legacy direct grants and rejects mismatched or exposed nonces', async () => {
   const { dataDir, makeNodes, cleanup } = await officialFixture()
   const path = join(dataDir, 'nodes', 'direct-consent.json')
   let nodes = makeNodes()
@@ -273,7 +275,7 @@ it('never upgrades legacy direct consent from state alone or accepts a mismatche
       if (variant === 'exposed') await chmod(path, 0o644)
       nodes = makeNodes()
       await nodes.restore()
-      expect(nodes.hubStatus()).toMatchObject({ directEnabled: variant === 'legacy', publicStunEnabled: false })
+      expect(nodes.hubStatus()).toMatchObject({ directEnabled: variant === 'legacy', publicStunEnabled: variant === 'legacy' })
     }
   } finally {
     await nodes.close()
@@ -284,7 +286,7 @@ it('never upgrades legacy direct consent from state alone or accepts a mismatche
 it.each(['direct-consent.json', 'state.json'])('fails closed across restart when %s cannot be saved', async file => {
   const { makeNodes, cleanup } = await officialFixture()
   let nodes = makeNodes()
-  const grant = { action: 'setDirect', enabled: true, publicStun: true }
+  const grant = { action: 'setDirect', enabled: true }
   try {
     await nodes.restore()
     await nodes.manageHub({ action: 'setOfficial', enabled: true })
