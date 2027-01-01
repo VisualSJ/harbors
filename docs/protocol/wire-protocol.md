@@ -412,6 +412,6 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 ### 任务变更申请
 
-`task.approval` 为可选的业务请求。旧服务拒绝时不得回退为直接写入。受管 Unix 会话以 `request` 提交 UUID 和完整 TaskCommand，使用 `get` 查询原申请。工作台用 `list` 按会话读取，`decide` 只提交申请 ID 与 allow 或 deny。受管身份不可代批。重复决定返回已有回执。
+`task.approval` 为可选的业务请求。旧服务拒绝时不得回退为直接写入。受管 Unix 会话以 `request` 提交 UUID 和完整 TaskCommand，使用 `get` 查询原申请。工作台用 `list` 按会话读取，`decide` 提交申请 ID 与 allow 或 deny。允许时可以通过 changes 调整原有的 title、description、acceptance、timeOfDay，禁止增加字段或替换目标。回执返回最终确认的命令。受管身份不可代批。重复决定返回已有回执。
 
 服务端保存本机申请，核对发起会话、可见任务、版本、有效期和动作策略。pending 状态在 15 分钟内可转为 applied、denied 或 failed，超时转为 expired。任务与 applied 回执在同一 SQLite 事务内提交，回执记录任务 ID、版本和适用时的下次时间。回执在有效期结束一天后清理，不参与跨主机任务账本复制。

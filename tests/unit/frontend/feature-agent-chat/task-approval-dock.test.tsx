@@ -149,3 +149,92 @@ it('refreshes pending requests on the shorter interval and presents remote decis
   expect(deny()).toBeNull()
   expect(content()).toContain(item.requestId)
 })
+
+const edit = () => document.querySelector<HTMLElement>('.hb-chat__approval-edit')
+const field = (name: string) =>
+  document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`.hb-chat__approval-fields [name="${name}"]`)
+function change(name: string, value: string) {
+  const control = field(name)!
+  const prototype = control instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  act(() => {
+    Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(control, value)
+    control.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+it('previews only original editable fields and sends the changed values after polling and reconnect', async () => {
+  const item = row(remote)
+  item.command = {
+    action: 'create', fields: { title: 'Before', description: 'Text', acceptance: '', priority: 2 },
+    recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: 'Asia/Shanghai' }
+  }
+  const rpc = vi.spyOn(client, 'callHost').mockResolvedValue(ok([item]))
+  await mount(remote)
+  act(() => edit()!.click())
+  expect(document.querySelectorAll('.hb-chat__approval-fields label')).toHaveLength(4)
+  expect(field('priority')).toBeNull()
+  expect(field('timeZone')).toBeNull()
+  change('title', 'After')
+  change('description', '')
+  change('acceptance', 'A\nB')
+  change('timeOfDay', '18:45')
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(field('title')!.value).toBe('After')
+  await act(async () => { connect('connecting') })
+  await act(async () => { connect('connected') })
+  expect(field('acceptance')!.value).toBe('A\nB')
+  expect(JSON.parse(document.querySelector('pre')!.textContent!)).toEqual({
+    ...item.command, fields: { title: 'After', description: '', acceptance: 'A\nB', priority: 2 },
+    recurrence: { ...item.command.recurrence, timeOfDay: '18:45' }
+  })
+  expect(rpc.mock.calls.every(c => (c[2] as { action: string }).action === 'list')).toBe(true)
+  rpc.mockResolvedValueOnce(ok({ ...item, status: 'applied' }))
+  await act(async () => { allow()!.click() })
+  expect(rpc).toHaveBeenLastCalledWith(host, 'task.approval', {
+    action: 'decide', requestId: item.requestId, decision: 'allow',
+    changes: { title: 'After', description: '', acceptance: 'A\nB', timeOfDay: '18:45' }
+  })
+})
+
+it('cancels locally, omits unchanged fields and never exposes fields absent from the request', async () => {
+  const item = row()
+  const rpc = vi.spyOn(client, 'callHost').mockResolvedValueOnce(ok([item]))
+    .mockResolvedValueOnce(ok({ ...item, status: 'applied' }))
+  await mount()
+  act(() => edit()!.click())
+  expect(document.querySelectorAll('.hb-chat__approval-fields label')).toHaveLength(1)
+  change('acceptance', 'discard')
+  act(() => document.querySelector<HTMLElement>('.hb-chat__approval-cancel')!.click())
+  expect(rpc).toHaveBeenCalledTimes(1)
+  expect(content()).not.toContain('discard')
+  act(() => edit()!.click())
+  expect(field('acceptance')!.value).toBe(item.command.fields!.acceptance)
+  change('acceptance', 'temporary')
+  change('acceptance', item.command.fields!.acceptance!)
+  await act(async () => { allow()!.click() })
+  expect(rpc).toHaveBeenLastCalledWith('', 'task.approval', {
+    action: 'decide', requestId: item.requestId, decision: 'allow'
+  })
+})
+
+it('blocks invalid or stale edits and hides editing on commands without editable fields', async () => {
+  const item = row()
+  item.command = { action: 'create', at: Date.now() + 60000, fields: { title: 'original' } }
+  const rpc = vi.spyOn(client, 'callHost').mockResolvedValueOnce(ok([item]))
+    .mockResolvedValueOnce(ok([{ ...item, command: { ...item.command, fields: { title: 'changed' } } }]))
+    .mockResolvedValueOnce(ok([{ ...item, command: { action: 'schedule', id: 'task-1', at: item.command.at } }]))
+  await mount()
+  act(() => edit()!.click())
+  change('title', '   ')
+  act(() => allow()!.click())
+  change('title', 'draft')
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(field('title')!.value).toBe('draft')
+  expect(document.querySelector('[role="alert"]')).toBeTruthy()
+  act(() => allow()!.click())
+  expect(rpc).toHaveBeenCalledTimes(2)
+  act(() => document.querySelector<HTMLElement>('.hb-chat__approval-cancel')!.click())
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(edit()).toBeNull()
+  expect(allow()).toBeTruthy()
+})

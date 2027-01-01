@@ -5,6 +5,7 @@ import { runCli } from '../../../../cli/dist/entry/index.js'
 import { test } from '../../fixtures/harbor.js'
 
 test('在原会话批准循环任务，确认前没有草稿，刷新后只有一条排期', async ({ page, listTasks }) => {
+  test.setTimeout(60000)
   const harborHome = process.env.HARBOR_HOME!
   const connection = await connectRpcClient({ harborHome, autoStart: false })
   if (!connection.ok) throw Error(connection.error.message)
@@ -43,6 +44,22 @@ test('在原会话批准循环任务，确认前没有草稿，刷新后只有�
     expect(receiptCode, output).toBe(0)
     const saved = (await listTasks())[0]!
     expect(JSON.parse(output).data).toMatchObject({ status: 'applied', taskId: saved.id, nextRunAt: saved.schedule!.at })
+    // A second tool call waits for the user's edited decision in the same turn.
+    const waiting = runCli(['task', 'edit', saved.id, '--acceptance', acceptance,
+      '--every', 'daily', '--time', '07:00', '--timezone', 'Asia/Shanghai', '--wait', '45',
+      '--json', '--home', harborHome], { stdout: s => { output = s }, stderr: s => { output = s } })
+    const edit = page.getByRole('button', { name: '修改', exact: true })
+    await expect(edit).toBeVisible({ timeout: 22000 })
+    await edit.click()
+    await page.getByLabel('执行时间', { exact: true }).fill('08:30')
+    await expect(page.getByText('修改后预览')).toBeVisible()
+    expect((await listTasks())[0]?.schedule?.recurrence?.timeOfDay).toBe('06:00')
+    await page.getByRole('button', { name: '确认并执行', exact: true }).click()
+    expect(await waiting, output).toBe(0)
+    expect(JSON.parse(output).data).toMatchObject({
+      status: 'applied', taskId: saved.id, command: { recurrence: { timeOfDay: '08:30' } }
+    })
+    expect((await listTasks())[0]?.schedule?.recurrence?.timeOfDay).toBe('08:30')
     await page.reload()
     await expect(page.getByRole('button', { name: 'Bots', exact: true })).toBeVisible()
     await expect(confirm).toHaveCount(0)

@@ -63,34 +63,65 @@ const CHANGE_FLAGS = [...OUTPUT_FLAGS, 'note', 'task-version']
 const EDIT_FIELDS = ['title', 'description', 'acceptance', 'priority', 'planned', 'due', 'tags', 'bot']
 const SCHEDULE_FLAGS = ['at', 'every', 'time', 'timezone', 'tz', 'days', 'day-of-month', 'on-miss']
 const MANAGED_FLAGS: Record<string, readonly string[]> = {
-  create: [...OUTPUT_FLAGS, 'note', ...EDIT_FIELDS, 'parent', 'depends', ...SCHEDULE_FLAGS],
-  edit: [...CHANGE_FLAGS, ...EDIT_FIELDS, ...SCHEDULE_FLAGS],
+  create: [...OUTPUT_FLAGS, 'note', ...EDIT_FIELDS, 'parent', 'depends', ...SCHEDULE_FLAGS, 'wait'],
+  edit: [...CHANGE_FLAGS, ...EDIT_FIELDS, ...SCHEDULE_FLAGS, 'wait'],
   rename: [...CHANGE_FLAGS, 'title'],
-  schedule: [...CHANGE_FLAGS, ...SCHEDULE_FLAGS],
+  schedule: [...CHANGE_FLAGS, ...SCHEDULE_FLAGS, 'wait'],
   note: CHANGE_FLAGS,
   comment: CHANGE_FLAGS
 }
 
 async function taskApproval(
   client: HarborRpcClient,
-  params: { action: 'request'; command: TaskCommand; requestId: string } | { action: 'get'; requestId: string }
+  params: { action: 'request'; command: TaskCommand; requestId: string } | { action: 'get'; requestId: string },
+  waitMs = 0
 ) {
-  const result = await client.call<TaskApproval>(RPC_METHOD.TASK_APPROVAL, params)
-  if (!result.ok) return { exitCode: 1, error: result.error }
-  const receipt = result.value
+  const { requestId } = params
+  const checkCommand = `harbor task approval ${requestId}`
+  const deadline = Date.now() + waitMs
+  // The write may have succeeded even when its reply was lost. Only poll by ID.
+  const first = waitMs
+    ? await client.call<TaskApproval>(RPC_METHOD.TASK_APPROVAL, params, Math.min(waitMs, 15_000))
+    : await client.call<TaskApproval>(RPC_METHOD.TASK_APPROVAL, params)
+  const transient = (code: string) => ['OUTCOME_UNKNOWN', 'TIMEOUT', 'UNAVAILABLE'].includes(code)
+  if (!first.ok && !transient(first.error.code)) return { exitCode: 1, error: first.error }
+  let receipt = first.ok ? first.value : undefined
+  while (waitMs && (!receipt || receipt.status === 'pending')) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    await new Promise(resolve => setTimeout(resolve, Math.min(500, remaining)))
+    const budget = deadline - Date.now()
+    if (budget <= 0) break
+    const poll = await client.call<TaskApproval>(
+      RPC_METHOD.TASK_APPROVAL, { action: 'get', requestId }, Math.min(2_000, budget)
+    )
+    if (poll.ok) receipt = poll.value
+    else if (!transient(poll.error.code)) {
+      return { exitCode: 1, error: createHarborError(poll.error.code,
+        `${poll.error.message} Do not resubmit. Check: ${checkCommand}`, { requestId, checkCommand }) }
+    }
+  }
+  if (!receipt) {
+    return { exitCode: 1, error: createHarborError('OUTCOME_UNKNOWN',
+      `Approval result unknown. Do not resubmit. Check: ${checkCommand}`, { requestId, checkCommand }) }
+  }
+  const timedOut = waitMs > 0 && receipt.status === 'pending'
   const lines = [`Task approval ${receipt.requestId}: ${receipt.status}`]
   if (receipt.targetTitle) lines.push(receipt.targetTitle)
   if (receipt.status === 'pending') {
     lines.push(
-      `Awaiting user confirmation. No changes applied. Expires at ${new Date(receipt.expiresAt).toISOString()}`,
-      `Check: harbor task approval ${receipt.requestId}`
+      timedOut
+        ? 'Wait timed out. Last known status: pending. Do not resubmit.'
+        : `Awaiting user confirmation. No changes applied. Expires at ${new Date(receipt.expiresAt).toISOString()}`,
+      `Check: ${checkCommand}`
     )
   }
   if (receipt.taskId) lines.push(`Task: #${receipt.taskId}`)
   if (receipt.version !== undefined) lines.push(`Version: ${receipt.version}`)
   if (receipt.nextRunAt !== undefined) lines.push(`Next run: ${new Date(receipt.nextRunAt).toISOString()}`)
   if (receipt.error) lines.push(receipt.error)
-  return { exitCode: 0, data: receipt, text: lines.join('\n') }
+  const data = timedOut ? { ...receipt, timedOut, checkCommand } : receipt
+  return { exitCode: 0, data, text: lines.join('\n') }
 }
 
 export function isManagedTaskEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -304,6 +335,14 @@ export async function runTask(
   })
   if ('project' in input.flags) return invalid('Tasks do not take --project.')
   const managed = isManagedTaskEnv()
+  let waitMs = 0
+  if ('wait' in input.flags) {
+    const seconds = flag('wait') ?? ''
+    if (!managed || !['create', 'edit', 'schedule'].includes(sub) || !/^[1-9]\d?$/.test(seconds) || Number(seconds) > 90) {
+      return invalid('Use --wait <seconds> (1..90) with managed task create, edit or schedule')
+    }
+    waitMs = Number(seconds) * 1000
+  }
   if (managed && !MANAGED_ALLOWED_SUBCOMMANDS.has(sub)) {
     return invalid(
       'Managed sessions can inspect visible tasks, create drafts, rename tasks, add notes, request edits or schedules, and check approvals.'
@@ -634,7 +673,7 @@ export async function runTask(
     const decision = managed ? managedTaskDecision(parsed.data) : 'allow'
     if (decision === 'deny') return invalid('Unsupported task change in a managed session')
     if (decision === 'confirm') {
-      return await taskApproval(client.value, { action: 'request', command: parsed.data, requestId: randomUUID() })
+      return await taskApproval(client.value, { action: 'request', command: parsed.data, requestId: randomUUID() }, waitMs)
     }
     const res = await client.value.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, parsed.data)
     return res.ok ? { exitCode: 0, data: res.value } : { exitCode: 1, error: res.error }

@@ -1,4 +1,4 @@
-import { RPC_METHOD, resourceHost, type TaskApproval } from '@harbor/contracts'
+import { RPC_METHOD, resourceHost, type TaskApproval, type TaskApprovalChanges } from '@harbor/contracts'
 import { useEffect, useRef, useState } from 'react'
 import { foreground, onWake, sharedProtocolClient as client } from '../../protocol-client/index.js'
 
@@ -16,7 +16,7 @@ type Feed = {
 // the atomic claim and the task mutation; the UI never issues task.change.
 export function useTaskApprovals(sessionId: string, active: boolean) {
   const [feed, setFeed] = useState<Feed>()
-  const decideRef = useRef<(row: TaskApproval, decision: Decision) => void>(undefined)
+  const decideRef = useRef<(row: TaskApproval, decision: Decision, changes?: TaskApprovalChanges) => void>(undefined)
   const seqRef = useRef(0)
   const mountedRef = useRef(false)
   const targetRef = useRef(sessionId)
@@ -69,7 +69,7 @@ export function useTaskApprovals(sessionId: string, active: boolean) {
       })
     }
 
-    decideRef.current = (row, decision) => {
+    decideRef.current = (row, decision, changes) => {
       if (!online() || !ready || writing || !rows.includes(row) ||
           row.status !== 'pending' || row.expiresAt <= Date.now()) return
       writing = true
@@ -78,7 +78,11 @@ export function useTaskApprovals(sessionId: string, active: boolean) {
       const seq = ++seqRef.current
       const requestId = row.requestId
       setFeed({ sessionId, rows, ready, lastDecision, busy: requestId })
-      void client.callHost<TaskApproval>(host, method, { action: 'decide', requestId, decision }).then(result => {
+      const params = {
+        action: 'decide', requestId, decision,
+        ...(decision === 'allow' && changes && Object.keys(changes).length ? { changes } : {})
+      }
+      void client.callHost<TaskApproval>(host, method, params).then(result => {
         if (!current(seq)) return
         writing = false
         if (result.ok && result.value.sessionId === sessionId && result.value.requestId === requestId &&
@@ -120,6 +124,6 @@ export function useTaskApprovals(sessionId: string, active: boolean) {
 
   return {
     feed: active && feed?.sessionId === sessionId ? feed : undefined,
-    decide: (row: TaskApproval, decision: Decision) => decideRef.current?.(row, decision)
+    decide: (row: TaskApproval, decision: Decision, changes?: TaskApprovalChanges) => decideRef.current?.(row, decision, changes)
   }
 }

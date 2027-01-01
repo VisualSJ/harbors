@@ -44,6 +44,7 @@ const HELP_TEXT = [
   '  task rename [id] --title <title> | note [id] --note <text>  Rename a task or append a note (sessions: visible tasks; Bot and project sessions may create todo drafts)',
   '  task create --title <title> | edit [id] [--title ... --description ... --acceptance ... --bot BOT_ID --session SESSION_ID --priority 0..3 --planned YYYY-MM-DD --due ISO --tags a,b --parent ID --depends 1,2]',
   '  Managed sessions require user confirmation for create with --at or --every, edits beyond title, and schedule <id>.',
+  '  Add --wait <seconds> (1..90) to managed create, edit or schedule to wait for a decision. Default: return immediately.',
   '  task approval <requestId>                                    Check a task approval receipt',
   '  task link | unlink <id> --session SESSION_ID                Link or unlink an existing session bookmark',
   '  task start | take <id> [--note ...]                         Start working on a task (and launch assigned Bot if any)',

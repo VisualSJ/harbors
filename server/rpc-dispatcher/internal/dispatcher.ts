@@ -532,6 +532,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         })
         if (check()) return deny()
         if (input.action === 'list') return rpcOk(id, tasks.approvals.list(input.sessionId))
+        if (input.decision === 'deny' && input.changes) return deny()
         return rpcTry(id, 'CONFLICT', '确认失败', async () => {
           const item = tasks.approvals.get(input.requestId)
           if (item.status !== 'pending') return item
@@ -545,7 +546,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           if (check() || !session || session.management !== 'active' || session.sideOfSessionId) {
             throw Error('会话或设备权限已变化')
           }
-          const receipt = tasks.approvals.decide(input.requestId, input.decision === 'allow', reviewer)
+          const receipt = tasks.approvals.decide(input.requestId, input.decision === 'allow', reviewer, input.changes)
           if (receipt.status === 'applied') deps.onTasksChanged?.()
           return receipt
         })

@@ -883,12 +883,20 @@ export function formatTaskPrompt(
   return truncateUtf16Safe(prompt, maxLength)
 }
 
+export const TaskApprovalChangesSchema = z.object({
+  title: title.optional(),
+  description: body.optional(),
+  acceptance: body.optional(),
+  timeOfDay: TaskRecurrenceSchema.shape.timeOfDay
+}).strict()
+export type TaskApprovalChanges = z.infer<typeof TaskApprovalChangesSchema>
+
 const approvalId = z.string().uuid()
 export const TaskApprovalParamsSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('request'), requestId: approvalId, command: TaskCommandSchema }).strict(),
   z.object({ action: z.literal('get'), requestId: approvalId }).strict(),
   z.object({ action: z.literal('list'), sessionId: z.string().min(1).max(256) }).strict(),
-  z.object({ action: z.literal('decide'), requestId: approvalId, decision: z.enum(['allow', 'deny']) }).strict()
+  z.object({ action: z.literal('decide'), requestId: approvalId, decision: z.enum(['allow', 'deny']), changes: TaskApprovalChangesSchema.optional() }).strict()
 ])
 
 export interface TaskApproval {

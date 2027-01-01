@@ -2337,3 +2337,21 @@
 
 .hb-chat__task-approvals .hb-chat__approval-header { flex-wrap: wrap; }
 .hb-chat__task-approvals summary { cursor: pointer; }
+
+.hb-chat__task-approvals .hb-chat__approval-actions { flex-wrap: wrap; }
+.hb-chat__approval-fields,
+.hb-chat__approval-fields label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.hb-chat__approval-fields :is(input, textarea) {
+  min-width: 0;
+  font: inherit;
+  padding: 6px 8px;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+}

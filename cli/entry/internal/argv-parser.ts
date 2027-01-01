@@ -124,7 +124,8 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
         continue
       }
 
-      if (BOOLEAN_FLAGS.has(body)) {
+      // Other commands use --wait as a switch. Task approvals take a duration.
+      if (BOOLEAN_FLAGS.has(body) && !(body === 'wait' && positionalTokens[0] === 'task')) {
         flags[body] = true
         continue
       }

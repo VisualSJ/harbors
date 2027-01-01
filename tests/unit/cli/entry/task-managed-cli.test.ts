@@ -61,6 +61,7 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllEnvs()
   })
 
@@ -330,6 +331,84 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
       text: expect.stringContaining('Awaiting user confirmation') })
     expect('text' in result && result.text).toContain(`harbor task approval ${call.mock.calls[0]![1].requestId}`)
     expect(close).toHaveBeenCalledOnce()
+  })
+
+  const pendingReply = async (_method: string, params: { requestId: string }) => ({
+    ok: true, value: { ...receipt, requestId: params.requestId }
+  })
+
+  it.each(['applied', 'denied', 'failed', 'expired'])('returns %s in the waiting call after a lost poll', async status => {
+    vi.useFakeTimers()
+    call.mockImplementationOnce(pendingReply)
+      .mockResolvedValueOnce({ ok: false, error: { code: 'OUTCOME_UNKNOWN' } })
+      .mockImplementationOnce(async (_, { requestId }) => ({
+        ok: true, value: { ...receipt, requestId, status, taskId: 't1' }
+      }))
+    const result = runTask({ subcommand: 'edit', positionals: ['t1'], flags: { acceptance: 'done', wait: '90' } })
+    await vi.advanceTimersByTimeAsync(1000)
+    const id = call.mock.calls[0]![1].requestId
+    expect(await result).toMatchObject({ exitCode: 0, data: { status, requestId: id, taskId: 't1' } })
+    expect(call.mock.calls.map(([method, params]) => [method, params.action, params.requestId])).toEqual([
+      ['task.approval', 'request', id], ['task.approval', 'get', id], ['task.approval', 'get', id]
+    ])
+    expect(close).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('returns pending with a lookup command at the deadline and bounds the poll timeout', async () => {
+    vi.useFakeTimers()
+    call.mockImplementation(pendingReply)
+    const result = runTask({ subcommand: 'schedule', positionals: ['t1'], flags: { at, wait: '1' } })
+    await vi.advanceTimersByTimeAsync(1000)
+    const id = call.mock.calls[0]![1].requestId
+    const checkCommand = `harbor task approval ${id}`
+    expect(await result).toMatchObject({
+      exitCode: 0, data: { status: 'pending', requestId: id, timedOut: true, checkCommand },
+      text: expect.stringContaining(checkCommand)
+    })
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(call).toHaveBeenLastCalledWith('task.approval', { action: 'get', requestId: id }, 500)
+  })
+
+  it('recovers a lost write reply using only get', async () => {
+    vi.useFakeTimers()
+    call.mockResolvedValueOnce({ ok: false, error: { code: 'OUTCOME_UNKNOWN' } })
+      .mockImplementationOnce(async (_, { requestId }) => ({
+        ok: true, value: { ...receipt, requestId, status: 'applied' }
+      }))
+    const result = runTask({ subcommand: 'create', positionals: [], flags: { title: 'x', at, wait: '2' } })
+    await vi.advanceTimersByTimeAsync(500)
+    const id = call.mock.calls[0]![1].requestId
+    expect(await result).toMatchObject({ data: { requestId: id, status: 'applied' } })
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(call.mock.calls[1]![1]).toEqual({ action: 'get', requestId: id })
+  })
+
+  it('preserves the original request ID on a lost reply without inventing a pending receipt', async () => {
+    call.mockResolvedValueOnce({ ok: false, error: { code: 'OUTCOME_UNKNOWN' } })
+    const stderr = vi.fn()
+    expect(await runCli(['task', 'schedule', 't1', '--at', at, '--json'], { stderr })).toBe(1)
+    const id = call.mock.calls[0]![1].requestId
+    expect(JSON.parse(stderr.mock.lastCall![0]).error).toMatchObject({
+      code: 'OUTCOME_UNKNOWN', details: { requestId: id, checkCommand: `harbor task approval ${id}` }
+    })
+    expect(call).toHaveBeenCalledOnce()
+  })
+
+  it('parses --wait before the task ID and rejects missing or invalid durations before RPC', async () => {
+    for (const value of ['', '0', '-1', '1.5', '91', 'abc']) {
+      const args = ['task', 'schedule', 't1', '--at', at, '--wait']
+      if (value) args.push(value)
+      expect(await runCli(args, { stderr: vi.fn() })).toBe(2)
+    }
+    expect(call).not.toHaveBeenCalled()
+    call.mockResolvedValueOnce({ ok: true, value: { ...receipt, status: 'denied' } })
+    const stdout = vi.fn()
+    expect(await runCli(['task', 'schedule', '--wait', '3', 't1', '--at', at], { stdout })).toBe(0)
+    expect(call.mock.calls[0]![1].command.id).toBe('t1')
+    expect(call.mock.calls[0]![2]).toBe(3000)
+    expect(stdout).toHaveBeenCalledWith(expect.stringContaining('denied'))
+    expect(call).toHaveBeenCalledOnce()
   })
 
   it('resolves an implicit checklist edit and never falls back to direct changes on rejection', async () => {
