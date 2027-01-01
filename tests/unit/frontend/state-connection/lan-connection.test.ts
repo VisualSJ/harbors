@@ -9,8 +9,8 @@ function fixture(saved = false) {
     state: 'disconnected', serverInfo: null, error: null, wsUrl: 'wss://host/ws'
   }
   let notify: ((next: ConnectionSnapshot) => void) | undefined
-  const setConnection = (state: ConnectionSnapshot['state'], revoked = false, lanStopped = false) => {
-    snapshot = { ...snapshot, state, revoked, lanStopped }
+  const setConnection = (state: ConnectionSnapshot['state'], revoked = false, lanStopped = false, relayQuota = false) => {
+    snapshot = { ...snapshot, state, revoked, lanStopped, relayQuota }
     notify?.(snapshot)
   }
   const client = {
@@ -37,6 +37,37 @@ function fixture(saved = false) {
 afterEach(() => vi.useRealTimers())
 
 describe('LAN pairing and reconnect', () => {
+  it('cancels pending retries when an authorized relay closes on its traffic limit', async () => {
+    const { access, session, clear, update, setConnection, client } = fixture()
+    access.mockResolvedValue({ state: 'authorized' })
+    await vi.advanceTimersByTimeAsync(0)
+    setConnection('disconnected')
+    setConnection('disconnected', false, false, true)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(access).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ paused: true, relayQuota: true }))
+    expect(clear).not.toHaveBeenCalled()
+    session.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.connect).toHaveBeenCalledTimes(2)
+    session.dispose()
+  })
+
+  it('pauses only for relay traffic exhaustion and keeps the saved target for manual retry', async () => {
+    const { access, session, clear, update } = fixture(true)
+    access.mockRejectedValueOnce(new Error('Hub connection closed (1008): Traffic rate quota exceeded'))
+    access.mockRejectedValueOnce(new Error('Hub connection closed (1008): Relay traffic quota exceeded'))
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(access).toHaveBeenCalledTimes(2)
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ paused: true, relayQuota: true }))
+    expect(clear).not.toHaveBeenCalled()
+    access.mockResolvedValueOnce({ state: 'authorized' })
+    session.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(access).toHaveBeenCalledTimes(3)
+    session.dispose()
+  })
+
   it.each(['denied', 'expired'] as const)('waits for approval, then allows a new request after %s', async state => {
     const { access, client, session, update } = fixture()
     await vi.advanceTimersByTimeAsync(0)

@@ -111,6 +111,7 @@ interface FetchOptions {
 export type LocalImageFetchOptions = FetchOptions
 
 export interface ConnectionSnapshot {
+  readonly relayQuota?: boolean
   /** Direct WebSocket entries only. Hub paths are reported per authenticated browser. */
   readonly endpointKind?: 'loopback' | 'lan' | 'ws'
   readonly needsLaunch?: boolean
@@ -840,6 +841,7 @@ export class HarborProtocolClient {
             needsLaunch: event.code === WS_CLOSE_CODES.UNAUTHORIZED && !!workbenchMeta(),
             revoked: isRevoked,
             lanStopped: isLanStopped,
+            ...(event.code === 1008 && event.reason === 'Relay traffic quota exceeded' ? { relayQuota: true } : {}),
             hostOffline: isHostOffline,
             authFailed: isAuthFailed,
             compatError: null,

@@ -36,7 +36,7 @@ function unwrap<T>(result: Result<T>): T {
   return result.value
 }
 
-it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real protocol-client and links locally with cross-host redaction', async () => {
+it.each([false, true])('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real protocol-client and links locally with cross-host redaction (unmount before receipt: %s)', async unmount => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
   sessionStorage.clear()
@@ -85,6 +85,7 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
 
   const remoteCreatedTitles: string[] = []
   let rejectNextTurn = true
+  let deliver!: () => void
   const remoteAgentTurns: { sessionId: string; content: string }[] = []
   const wireLog: { method: string; params: unknown }[] = []
 
@@ -207,7 +208,8 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
             sessionId: String(p.input.params?.sessionId ?? ''),
             content: String(p.input.params?.content ?? '')
           })
-          this.respond(req, { result: { id: 'r-send', result: { sent: true } } })
+          deliver = () => this.respond(req, { result: { id: 'r-send', result: { sent: true } } })
+          if (!unmount) deliver()
           return
         }
       }
@@ -384,6 +386,10 @@ it('dispatches a 152-char Chinese+Emoji subtask to a remote Peer Bot via real pr
     sendBtn.click()
   })
   await vi.waitFor(() => expect(remoteAgentTurns).toHaveLength(1))
+  if (unmount) {
+    act(() => root.render(null))
+    deliver()
+  }
   await vi.waitFor(() => expect(localTasks.list().find((t) => t.id === subtask.id)?.status).toBe('in_progress'))
   expect(remoteAgentTurns[0]!.content).toContain(`# ${longSubtaskTitle}`)
   expect(remoteAgentTurns[0]!.content).toContain('- 所属父任务：1.0 版本发布')

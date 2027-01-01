@@ -56,7 +56,11 @@ export function conversationHistory(
     }
     events.reverse()
   }
-  for (let pageIndex = 0; !detail && pageIndex < 4 && throughSeq >= from; pageIndex++) {
+  // Reserve one physical page for the older half of a split search hit.
+  // The continuation still scans that page normally if the fragment didn't match.
+  const pages = search.length > 1 ? 3 : 4
+  let overlap: number | undefined
+  for (let pageIndex = 0; !detail && pageIndex < pages && throughSeq >= from; pageIndex++) {
     const page = read({ throughSeq, limit: 500, maxBytes: 2 * 1024 * 1024 })
     incomplete ||= page.gaps.length > 0
     for (let i = page.events.length - 1; i >= 0; i--) {
@@ -72,6 +76,26 @@ export function conversationHistory(
     }
     nextBefore = page.fromSeq
     throughSeq = page.fromSeq - 1
+  }
+
+  const first = events.at(-1)
+  if (!detail && pages === 3 && nextBefore && turns < recent && first?.seq === nextBefore &&
+      first.event.type === 'message.delta' && first.event.role === 'assistant') {
+    const older = read({ throughSeq: first.seq - 1, limit: 500, maxBytes: 2 * 1024 * 1024 })
+    let cursor = first.seq
+    for (let i = older.events.length - 1; i >= 0; i--) {
+      const item = older.events[i]!
+      const event = item.event
+      if (item.seq < from || item.seq !== cursor - 1 || event.type !== 'message.delta' ||
+          event.role !== 'assistant' || event.messageId !== first.event.messageId ||
+          event.turnId !== first.event.turnId) break
+      events.push(item)
+      overlap = cursor = item.seq
+    }
+    if (overlap === older.fromSeq && older.hasOlder && older.partialStart && older.fromSeq > from) {
+      // The same message still continues beyond the bounded lookbehind.
+      incomplete = true
+    }
   }
 
   const rows: { seq: number; endSeq: number; role: string; text: string }[] = []
@@ -99,6 +123,9 @@ export function conversationHistory(
   }
   const needle = search.toLowerCase()
   const matches = rows.filter(row => !needle || row.text.toLowerCase().includes(needle))
+  if (overlap !== undefined && matches[0]?.seq === overlap) {
+    nextBefore = overlap > from ? overlap : undefined
+  }
   const selected = matches.slice(-limit)
   if (matches.length > limit) nextBefore = selected[0]!.seq
   const items = selected.map(row => {

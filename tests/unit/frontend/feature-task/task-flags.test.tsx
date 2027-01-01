@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
-import { flaggedRoots } from '../../../../frontend/feature-task/internal/task-flags.js'
+import { flaggedRoots, useTaskFlags } from '../../../../frontend/feature-task/internal/task-flags.js'
 import type { HostedTask } from '../../../../frontend/state-tasks/index.js'
 
 function task(id: string, parent?: string, host = ''): HostedTask {
@@ -72,4 +72,50 @@ it('flags, merges, reorders and restores task trees without changing the service
   expect(el.querySelector('[data-group="flagged"]')).toBeNull()
   expect(localStorage.getItem(key + '.flagged')).toBe('[]')
   expect(calls.mock.calls.every(([, method]) => method === 'task.list')).toBe(true)
+})
+
+it('preserves independent flags from two views sharing the same key', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const views: ReturnType<typeof useTaskFlags>[] = []
+  function View({ id }: { id: number }) {
+    views[id] = useTaskFlags('audit', [])
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  onTestFinished(() => {
+    act(() => root.unmount())
+    localStorage.removeItem('audit.flagged')
+    vi.unstubAllGlobals()
+  })
+  act(() => root.render(<><View id={0} /><View id={1} /></>))
+  act(() => views[0]!.toggle(':1'))
+  act(() => views[1]!.toggle(':2'))
+  expect(JSON.parse(localStorage.getItem('audit.flagged')!)).toEqual([':1', ':2'])
+  expect(views[0]!.order).toEqual([':1', ':2'])
+  localStorage.setItem('audit.flagged', '[":3"]')
+  act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'audit.flagged' })) })
+  expect(views[1]!.order).toEqual([':3'])
+})
+
+it('migrates this boot’s flags and retains order across boots only for the same node', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  localStorage.setItem('boot1.flagged', '[":2",":1"]')
+  let flags!: ReturnType<typeof useTaskFlags>
+  function View({ boot, node }: { boot: string; node: string }) {
+    flags = useTaskFlags(boot, [], node)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  onTestFinished(() => {
+    act(() => root.unmount())
+    localStorage.removeItem('boot1.flagged')
+    localStorage.removeItem('harbor.taskFlags.node1')
+    vi.unstubAllGlobals()
+  })
+  act(() => root.render(<View key="one" boot="boot1" node="node1" />))
+  expect(flags.order).toEqual([':2', ':1'])
+  act(() => root.render(<View key="two" boot="boot2" node="node1" />))
+  expect(flags.order).toEqual([':2', ':1'])
+  act(() => root.render(<View key="three" boot="boot3" node="node2" />))
+  expect(flags.order).toEqual([])
 })

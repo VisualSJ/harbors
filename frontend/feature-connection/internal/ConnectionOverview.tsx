@@ -95,6 +95,7 @@ export function CurrentConnection({ path, diagnostics }: {
   const state = connectionTone(conn.state, t)
   const paused = conn.state !== 'connected' && (remotePaused || reconnectPaused)
   function label() {
+    if (paused && remotePaused === 'quota') return t('conn.relayQuotaShort')
     if (paused) return t('conn.pausedShort')
     if (conn.state !== 'connected') return state.label
     const network = diagnostics?.network

@@ -1,52 +1,95 @@
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { HostedTask } from '../../state-tasks/index.js'
 import { taskKey } from './task-planning.js'
 
-function readFlags(key?: string): string[] {
+function readFlags(key?: string): string[] | undefined {
   if (!key) return []
   try {
     const value: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
     return Array.isArray(value) ? [...new Set(value.filter((k): k is string => typeof k === 'string'))] : []
   } catch {
-    return []
+    return undefined
   }
 }
 
 // Keep unavailable hosts' flags. Only a known terminal task retires its flag.
-export function useTaskFlags(storageKey: string | undefined, rows: readonly HostedTask[]) {
-  const key = storageKey && storageKey + '.flagged'
-  const [state, setState] = useState(() => ({ key, order: readFlags(key) }))
-  const order = state.key === key ? state.order : readFlags(key)
-  function save(next: string[]) {
-    setState({ key, order: next })
+export function useTaskFlags(storageKey: string | undefined, rows: readonly HostedTask[], nodeId?: string) {
+  // Layout selection follows a daemon boot, flags follow the paired node.
+  const legacy = storageKey && storageKey + '.flagged'
+  const key = nodeId && nodeId !== 'local' ? 'harbor.taskFlags.' + nodeId : legacy
+  const fallback = useRef<{ key?: string; order: string[] } | null>(null)
+  const [state, setState] = useState(() => ({ key, order: readFlags(key) ?? [] }))
+  const order = state.key === key ? state.order : readFlags(key) ?? []
+  useLayoutEffect(() => {
     if (!key) return
-    try {
-      localStorage.setItem(key, JSON.stringify(next))
-    } catch {
-      // Restricted storage still permits in-memory flagging.
+    function sync(e: Event) {
+      const changed = e instanceof StorageEvent ? e.key : (e as CustomEvent<string>).detail
+      if (changed !== key && changed !== null) return
+      const latest = readFlags(key)
+      if (latest) {
+        fallback.current = null
+        setState({ key, order: latest })
+      }
     }
+    window.addEventListener('storage', sync)
+    window.addEventListener('harbor-task-flags', sync)
+    return () => {
+      window.removeEventListener('storage', sync)
+      window.removeEventListener('harbor-task-flags', sync)
+    }
+  }, [key])
+  function update(edit: (current: string[]) => string[], migrated?: string) {
+    function write() {
+      const memory = fallback.current
+      const current = memory && memory.key === key ? memory.order : key ? readFlags(key) ?? order : order
+      const next = edit(current)
+      if (next === current) return
+      setState({ key, order: next })
+      if (!key) return
+      try {
+        localStorage.setItem(key, JSON.stringify(next))
+        fallback.current = null
+        if (migrated) localStorage.removeItem(migrated)
+        window.dispatchEvent(new CustomEvent('harbor-task-flags', { detail: key }))
+      } catch {
+        fallback.current = { key, order: next }
+      }
+    }
+    if (key && navigator.locks?.request) void navigator.locks.request(key, write).catch(write)
+    else write()
   }
   useLayoutEffect(() => {
-    if (order.length === 0 && state.key === key) return
+    if (!legacy || !key || legacy === key) return
+    if (!readFlags(legacy)?.length) return
+    update(current => {
+      const prior = readFlags(legacy)
+      return prior?.length ? [...new Set([...current, ...prior])] : current
+    }, legacy)
+  }, [key, legacy])
+  useLayoutEffect(() => {
+    if (state.key !== key) setState({ key, order })
+    if (!order.length) return
     const terminal = new Set(rows.filter(t => t.archived || t.status === 'done' || t.status === 'cancelled')
       .map(t => taskKey(t)))
-    const next = order.filter(k => !terminal.has(k))
-    if (next.length !== order.length) save(next)
-    else if (state.key !== key) setState({ key, order })
+    if (order.some(id => terminal.has(id))) update(current =>
+      current.some(id => terminal.has(id)) ? current.filter(id => !terminal.has(id)) : current)
   }, [key, state, rows])
   return {
     order,
     toggle(id: string) {
-      save(order.includes(id) ? order.filter(k => k !== id) : [...order, id])
+      const remove = order.includes(id)
+      update(current => remove ? current.filter(k => k !== id) : current.includes(id) ? current : [...current, id])
     },
     move(from: string, to: string) {
-      const start = order.indexOf(from)
-      const end = order.indexOf(to)
-      if (start < 0 || end < 0 || start === end) return
-      const next = order.slice()
-      next.splice(start, 1)
-      next.splice(end, 0, from)
-      save(next)
+      update(current => {
+        const start = current.indexOf(from)
+        const end = current.indexOf(to)
+        if (start < 0 || end < 0 || start === end) return current
+        const next = current.slice()
+        next.splice(start, 1)
+        next.splice(end, 0, from)
+        return next
+      })
     }
   }
 }

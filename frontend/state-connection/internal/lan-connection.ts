@@ -5,7 +5,7 @@ import {
   isProtocolVersionMismatchError, type HarborProtocolClient, lanAccess
 } from '../../protocol-client/index.js'
 
-export const RemotePausedContext = createContext(false)
+export const RemotePausedContext = createContext<boolean | 'quota'>(false)
 export const RemoteReconnectContext = createContext<(() => void) | null>(null)
 
 type Client = Pick<HarborProtocolClient, 'call' | 'connect' | 'disconnect' | 'getConnectionSnapshot' | 'onConnectionState'> & {
@@ -20,6 +20,7 @@ export interface PairingState {
   readonly versionMismatch?: boolean
   readonly ended?: boolean
   readonly paused?: boolean
+  readonly relayQuota?: boolean
   readonly stopped?: boolean
 }
 
@@ -54,9 +55,11 @@ export function watchLanAccess(
     }, delay)
   }
 
-  function pause() {
+  function pause(quota = false) {
+    clearTimeout(timer)
+    clearTimeout(stable)
     paused = true
-    update({ access: current, failed: true, paused: true })
+    update({ access: current, failed: true, paused: true, ...(quota ? { relayQuota: true } : {}) })
   }
 
   let recovering = false
@@ -169,6 +172,7 @@ export function watchLanAccess(
         hints.reset()
         return
       }
+      if (error === 'Hub connection closed (1008): Relay traffic quota exceeded') return pause(true)
       const versionMismatch = isProtocolVersionMismatchError(error) ||
         (cause instanceof Error && cause.name === 'HubCompatFailureError') ||
         error?.startsWith('Hub connection closed (4002)')
@@ -214,6 +218,10 @@ export function watchLanAccess(
       checking = false
       clearTimeout(timer)
       update({ access: current, failed: true, versionMismatch: true })
+    } else if (snapshot.relayQuota) {
+      revision++
+      checking = false
+      pause(true)
     } else if (snapshot.state === 'connected') {
       markHealthy()
     } else if (snapshot.state === 'disconnected' || snapshot.state === 'error') {

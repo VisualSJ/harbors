@@ -52,7 +52,7 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
-import { type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
+import { deliverTask, taskReceipt, type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
 import {
   canPermanentlyDeleteTask,
   collectHostSubtree,
@@ -619,7 +619,7 @@ export function TaskCenter({
 
   // Build unified three-section open roots (In progress -> Scheduled -> To do)
   const openCandidates = views.anytime
-  const flags = useTaskFlags(storageKey, allRows)
+  const flags = useTaskFlags(storageKey, allRows, localNodeId)
   const promoted = flaggedRoots(openCandidates, flags.order)
   const openKeys = new Set(openCandidates.map((t) => taskKey(t)))
   const openRootsRaw = openCandidates.filter((t) => !t.parent || !openKeys.has(taskKey(t, t.parent)))
@@ -1099,29 +1099,42 @@ export function TaskCenter({
       return
     }
     const prompt = computeTaskSendPrompt(latest, sessionId)
+    await submitDelivery(latest, { session: sessionId, content: prompt })
+  }
+
+  const receiptScope = localNodeId || storageKey || 'local'
+  const [, refreshReceipts] = useState(0)
+  useEffect(() => {
+    const update = () => refreshReceipts(n => n + 1)
+    window.addEventListener('storage', update)
+    window.addEventListener('harbor-task-receipt', update)
+    return () => {
+      window.removeEventListener('storage', update)
+      window.removeEventListener('harbor-task-receipt', update)
+    }
+  }, [])
+
+  async function submitDelivery(latest: HostedTask, action: Parameters<typeof deliverTask>[2]) {
+    const taskId = latest.id
+    const lock = taskKey(latest)
+    if (inFlight.current.has(lock)) return
     setError('', taskId)
     inFlight.current.add(lock)
     setPendingKeys(new Set(inFlight.current))
     try {
-      const res = await taskApi.sendToSession(sessionId, prompt)
-      if (!res.ok) {
-        if (mounted.current) setError(res.error.message, taskId)
+      const result = await deliverTask(receiptScope, latest, action)
+      if (!mounted.current) return
+      if (result.updated) applyTask(latest.host ?? '', result.updated)
+      if (result.verify || result.error) {
+        setError(result.error || l('请核对上次发送结果，勿重复发送。', 'Verify the previous delivery before sending again.'), taskId)
+        void refresh()
         return
       }
     } finally {
       inFlight.current.delete(lock)
       if (mounted.current) setPendingKeys(new Set(inFlight.current))
     }
-    if (!mounted.current) return
-    if (latest.status === 'todo') {
-      const current = allRowsRef.current.find((r) => String(r.id) === taskId)
-      if (current?.status !== 'in_progress' && (current?.version !== latest.version ||
-          !await mutateTask(latest.host ?? '', { action: 'start', id: latest.id, version: latest.version }))) {
-        if (mounted.current) setError(l('任务已发送，状态未同步。请刷新核对，勿重复发送。', 'Sent. Refresh to check status before sending again.'), taskId)
-        return
-      }
-    }
-    if (!mounted.current) return
+    if (!mounted.current || 'checked' in action) return
     if (sendTimerRef.current) window.clearTimeout(sendTimerRef.current)
     setSendToast(l('已将任务内容发送到会话', 'Sent task details to session'))
     sendTimerRef.current = window.setTimeout(() => setSendToast(null), 3500)
@@ -1628,6 +1641,7 @@ export function TaskCenter({
     const editable = !stale(host) && canEditTask(row)
     const isRule = isRecurringSchedule(row.schedule)
     const busy = pendingKeys.has(taskKey(row))
+    const receipt = taskReceipt(receiptScope, row)
     const sortedRuns = [...(row.runs ?? [])].sort((a, b) => b.triggeredAtMs - a.triggeredAtMs)
     const showAllRuns = runsExpandedIds.has(taskKey(row))
     const visibleRuns = showAllRuns ? sortedRuns : sortedRuns.slice(0, 5)
@@ -1680,6 +1694,23 @@ export function TaskCenter({
 
     return (
       <div className="task-editor" ref={detail} tabIndex={-1}>
+        {receipt && !busy && (
+          <Banner variant="warning">
+            {receipt.accepted ? l('任务已发送，请核对进度。', 'Task sent. Check its status.')
+              : l('上次发送结果未知，请先核对会话。', 'Delivery unknown. Check the chat first.')}
+            {taskSessionIds(row).includes(receipt.session) && (
+              <v-button size="sm" onClick={() => openTask(row, receipt.session)}>{l('查看会话', 'Check chat')}</v-button>
+            )}
+            {editable && row.status === 'todo' && !row.schedule && !row.launchError && taskSessionIds(row).includes(receipt.session) && (
+              <v-button size="sm" onClick={() => void submitDelivery(row, { checked: receipt.id, advance: true })}>
+                {l('已送达，仅推进状态', 'Delivered, update status only')}
+              </v-button>
+            )}
+            {editable && <v-button size="sm" onClick={() => void submitDelivery(row, { checked: receipt.id, advance: false })}>
+              {l('已核对，清除提示', 'Checked, dismiss')}
+            </v-button>}
+          </Banner>
+        )}
         <TaskInlineEditCard
           key={taskKey(row)}
           task={row}

@@ -126,7 +126,7 @@ export function Banner({
   )
 }
 
-export function RetryNotice({ retry }: { retry: () => void }) {
+export function RetryNotice({ retry, quota }: { retry: () => void; quota?: boolean }) {
   const [compact, setCompact] = useState(false)
   const t = useT()
   return (
@@ -140,7 +140,7 @@ export function RetryNotice({ retry }: { retry: () => void }) {
         </v-button>}
       </>
     }>
-      {t(compact ? 'conn.pausedShort' : 'conn.paused')}
+      {quota ? t(compact ? 'conn.relayQuotaShort' : 'conn.relayQuota') : t(compact ? 'conn.pausedShort' : 'conn.paused')}
     </Banner>
   )
 }

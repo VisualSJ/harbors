@@ -1,3 +1,4 @@
+import { createSqliteStorage } from '../../../../core/storage/index.js'
 import { expect, it } from 'vitest'
 import type { AgentEventEnvelope, AgentHistoryQuery } from '@harbor/contracts'
 import { conversationHistory } from '../../../../server/rpc-dispatcher/internal/session-history.js'
@@ -32,4 +33,39 @@ it('reads long replies through bounded physical pages and UTF-16 offsets without
   }
   expect(detail).toBeGreaterThan(1)
   expect(text).toBe('a'.repeat(32767) + '😀' + 'x'.repeat(2099))
+})
+
+it.each([true, false])('searches split keywords only within a message (same message: %s)', same => {
+  const storage = createSqliteStorage(':memory:')
+  try {
+    storage.upsertSession({
+      sessionId: 'test', workspaceId: 'ws', cwd: '/unused', title: 'test', status: 'running',
+      agentMode: 'structured', agentKind: 'generic', cols: 80, rows: 24, createdAtMs: 1, updatedAtMs: 1
+    })
+    for (let seq = 1; seq <= 2001; seq++) {
+      storage.appendAgentEvent({ sessionId: 'test', workspaceId: 'ws', timestampMs: 1234, seq,
+        event: { type: 'message.delta', turnId: 't', role: 'assistant',
+          messageId: !same && seq === 1 ? 'other' : 'm', delta: seq === 1 ? 'alpha' : seq === 2 ? 'beta' : 'x' } })
+    }
+    let calls = 0
+    const read = (q: AgentHistoryQuery) => {
+      calls++
+      return storage.readAgentHistory('test', q)
+    }
+    const rows = []
+    let before: number | undefined
+    for (let page = 0; page < 10; page++) {
+      calls = 0
+      const result = conversationHistory({ search: 'alphabeta', before }, read)
+      expect(calls).toBeLessThanOrEqual(4)
+      if (!result.ok) throw Error(result.error.message)
+      rows.push(...result.value.items)
+      before = result.value.nextBefore
+      if (!before) break
+    }
+    expect(rows).toHaveLength(same ? 1 : 0)
+    expect(before).toBeUndefined()
+  } finally {
+    storage.close()
+  }
 })

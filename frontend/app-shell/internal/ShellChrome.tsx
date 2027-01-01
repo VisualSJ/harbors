@@ -163,7 +163,7 @@ export function ShellBanners({
           {t('conn.buildMismatch')}
         </Banner>
       )}
-      {paused || remotePaused ? <RetryNotice retry={triggerReconnect} /> : !hasSession && conn.compatError ? (
+      {paused || remotePaused ? <RetryNotice quota={remotePaused === 'quota'} retry={triggerReconnect} /> : !hasSession && conn.compatError ? (
         <Banner
           layout="strip"
           variant="danger"

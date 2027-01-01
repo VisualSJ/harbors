@@ -3352,6 +3352,20 @@
   font-size: 11px;
 }
 
+.task-tree__move { display: none; }
+
+@media (pointer: coarse), (max-width: 960px) {
+  .task-tree__move {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 100%;
+    color: var(--text-muted);
+  }
+}
+
 .task-tree__flag {
   display: inline-flex;
   align-items: center;

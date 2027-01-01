@@ -3,6 +3,8 @@ import { TaskCompletionButton } from './TaskCompletionButton.js'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { isRecurringSchedule, resourceHost, type TaskSessionMirror } from '@harbor/contracts'
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
   BoardIcon,
   CalendarIcon,
   TreeDisclosure,
@@ -589,6 +591,17 @@ export function TaskTree({
               <FlagIcon size={13} fill={flagged ? 'currentColor' : 'none'} aria-hidden />
             </v-button>
           )}
+          {reorderable && ([-1, 1] as const).map(step => {
+            const target = rootKeys[rootKeys.indexOf(key) + step]
+            if (!target) return null
+            return (
+              <v-button key={step} className="task-tree__move"
+                aria-label={(step < 0 ? l('上移', 'Move up') : l('下移', 'Move down')) + ' ' + row.title}
+                onClick={() => flags.move(key, target)}>
+                {step < 0 ? <ArrowUpIcon size={14} /> : <ArrowDownIcon size={14} />}
+              </v-button>
+            )
+          })}
         </div>
 
         {hasBranch && (

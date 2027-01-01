@@ -222,7 +222,7 @@ function DevicePairing({
   const storageInfo = hubMode ? getBrowserIdentityStorageInfo() : null
   const isInsecureLan = hubMode && storageInfo?.storage === 'insecure-lan'
 
-  const [{ access, requesting, failed, paused, error: pairingError, versionMismatch, ended, stopped }, setPairing] =
+  const [{ access, requesting, failed, paused, relayQuota, error: pairingError, versionMismatch, ended, stopped }, setPairing] =
     useState<PairingState>({})
   const [name, setName] = useState(
     () => navigator.userAgent.match(/iPhone|iPad|Android|Windows|Macintosh|Linux/i)?.[0] ?? 'Browser'
@@ -297,7 +297,7 @@ function DevicePairing({
   if (cryptoAvailable && Boolean(activeTargetKey) && !relayBlocked && !versionMismatch && access?.state === 'authorized') {
     return (
       <RemoteReconnectContext.Provider value={() => connection.current?.resume()}>
-        <RemotePausedContext.Provider value={!!paused}>{children}</RemotePausedContext.Provider>
+        <RemotePausedContext.Provider value={relayQuota ? 'quota' : !!paused}>{children}</RemotePausedContext.Provider>
       </RemoteReconnectContext.Provider>
     )
   }
@@ -527,7 +527,7 @@ function DevicePairing({
                 {t('hub.forgetHost')}
               </v-button>
             )}
-            {paused && <RetryNotice retry={() => connection.current?.resume()} />}
+            {paused && <RetryNotice quota={relayQuota} retry={() => connection.current?.resume()} />}
             {failed && !paused && (
               <Banner
                 variant={versionMismatch ? 'danger' : 'warning'}
