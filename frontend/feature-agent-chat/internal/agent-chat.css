@@ -1423,7 +1423,7 @@
   resize: none;
   overflow-y: hidden;
   overscroll-behavior-y: contain;
-  padding: 4px 6px;
+  padding: 5px 6px;
   border: 0;
   background: transparent;
   color: var(--chat-fg-strong);
@@ -1814,7 +1814,6 @@
   .hb-chat__approval-actions { max-width: 100%; }
   .hb-chat__composer-card {
     padding: 6px 8px;
-    gap: 6px;
     border-radius: 20px;
   }
   .hb-chat__config-btn {
@@ -1828,8 +1827,8 @@
     min-height: 28px;
     max-height: min(22dvh, 120px);
   }
-  .hb-chat__ghost-layer {
-    padding: 4px 4px;
+  .hb-chat__textarea-wrap .hb-chat__ghost-layer {
+    padding: 4px;
   }
   .hb-chat__primary-btn {
     min-width: 28px;

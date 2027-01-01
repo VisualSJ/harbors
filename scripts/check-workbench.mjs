@@ -830,7 +830,10 @@ experiment: try {
   const action = page.locator('dialog a')
   assert.equal(await action.getAttribute('rel'), 'noopener noreferrer')
   assert.equal(await action.getAttribute('href'), 'https://external.invalid/preview')
-  await page.locator('dialog button').click()
+  const linkDialog = page.getByRole('dialog')
+  await linkDialog.getByRole('button', { name: /^(复制链接|Copy link)$/ }).waitFor()
+  await linkDialog.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
+  await linkDialog.waitFor({ state: 'hidden' })
   await ui
     .locator('.hb-chat__input-row input[type=file]')
     .first()

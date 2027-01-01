@@ -30,7 +30,8 @@ async function launch(mode = '') {
   }
   vi.stubGlobal('navigator', { language: mode === 'zh' ? 'zh-CN' : 'en' })
   const status = { textContent: '', dataset: {} }
-  const dialog = { append: vi.fn(), showModal: vi.fn() }
+  const anchor = {}
+  const dialog = { append: vi.fn(), showModal: vi.fn(), setAttribute: vi.fn() }
   const retry = { onclick: vi.fn(), after: vi.fn(), hidden: true }
   const post = vi.fn()
   const iframe = {
@@ -63,7 +64,13 @@ async function launch(mode = '') {
   vi.stubGlobal('document', {
     hidden: mode === "hidden", addEventListener: listen, removeEventListener: vi.fn(),
     querySelector: (s: string) => (s === 'output' ? status : s === 'button' ? retry : null),
-    createElement: (tag: string) => tag === 'dialog' ? dialog : tag === 'a' ? {} : iframe,
+    createElement: (tag: string) => {
+      if (tag === 'dialog') return dialog
+      if (tag === 'a') return anchor
+      if (tag === 'iframe') return iframe
+      if (tag === 'button') return { setAttribute: vi.fn(), remove: vi.fn() }
+      return { append: vi.fn() }
+    },
     documentElement: {}, body: { dataset: {}, append: vi.fn() }
   })
   vi.stubGlobal(
@@ -123,7 +130,7 @@ async function launch(mode = '') {
   const send = (bytes: Uint8Array) => ports[0]!.onmessage({ data: { seq: ++seq, bytes } })
   const rpc = (method: string, id = 'id') =>
     send(frame(K.CTRL_RPC_REQ, { id, method, params: { capabilities: ['a'] } }))
-  return { grant, ports, events, retry, post, dialog, iframe, reload, status, socket, attach, close, send, rpc }
+  return { grant, ports, events, retry, post, anchor, dialog, iframe, reload, status, socket, attach, close, send, rpc }
 }
 it('tears down on navigation and expires the live shell', async () => {
   const x = await launch('finite')
@@ -166,13 +173,17 @@ function wire(kind: Parameters<typeof encodeFrame>[0], bytes: Uint8Array) {
 }
 it('bounds port frames, denies stale confirmations and passes single authorized writes', async () => {
   const x = await launch('memory')
+  x.iframe.onload()
   await x.ports[1]!.onmessage({ data: [] })
   await x.rpc('hello')
   expect(x.status.textContent).toContain('Cache unavailable')
   await x.ports[1]!.onmessage({ data: ['foo', 'bar'] })
-  await x.ports[1]!.onmessage({ data: 'https://example.invalid' })
+  const { linkKey } = x.post.mock.calls[0]![0]
+  await x.ports[1]!.onmessage({ data: { linkKey: 'stale', href: 'https://example.invalid' } })
+  expect(x.dialog.showModal).not.toHaveBeenCalled()
+  await x.ports[1]!.onmessage({ data: { linkKey, href: 'https://example.invalid' } })
   expect(x.dialog.showModal).toHaveBeenCalledOnce()
-  expect(x.dialog.append.mock.calls[0]![0]).toMatchObject({ href: 'https://example.invalid/', rel: 'noopener noreferrer' })
+  expect(x.anchor).toMatchObject({ href: 'https://example.invalid/', rel: 'noopener noreferrer' })
   expect(x.status.textContent).toContain('Cache unavailable')
   await x.ports[1]!.onmessage({ data: 'http://example.invalid' })
   expect(x.dialog.showModal).toHaveBeenCalledOnce()
@@ -278,7 +289,7 @@ it('keeps a paused shell inert on resume and merges repeated manual actions', as
   const x = await launch()
   x.close(1006)
   expect(x.status.textContent).toContain('Automatic reconnect paused')
-  x.iframe.onclick()
+  x.retry.after.mock.calls.at(-1)![0].onclick()
   expect(x.status.textContent).toContain('Reconnect paused')
   x.events.freeze!()
   x.events.resume!()

@@ -504,7 +504,7 @@ function renderInlines(
         }
 
         return (
-          <a key={key} className="hb-md__link" href={node.href} target="_blank" rel="noopener noreferrer">
+          <a key={key} className="hb-md__link" href={node.href} title={node.href} target="_blank" rel="noopener noreferrer">
             {renderInlines(node.label, key, resolveLocalImageUrl)}
           </a>
         )
@@ -817,6 +817,7 @@ export function MessageText({
           target="_blank"
           rel="noopener noreferrer"
           href={url}
+          title={url}
         >
           {url}
         </a>
@@ -846,6 +847,7 @@ export function MessageText({
                 target="_blank"
                 rel="noopener noreferrer"
                 href={seg.href}
+                title={seg.href}
               >
                 {seg.label}
               </a>
@@ -901,7 +903,7 @@ export function ResourceLink({
 
   if (web && !resources?.forward && !(typeof window !== 'undefined' && window.__harborSession)) {
     return (
-      <a href={cleanPath} target="_blank" rel="noopener noreferrer" className="hb-md__link">
+      <a href={cleanPath} title={cleanPath} target="_blank" rel="noopener noreferrer" className="hb-md__link">
         {children}
       </a>
     )

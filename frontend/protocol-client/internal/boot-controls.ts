@@ -168,22 +168,98 @@ export function recover(code: number | undefined, pause: () => void = () => {}, 
   return cancel
 }
 
-export function offer(data: unknown, active: () => boolean) {
+function offerLink(raw: string, active: () => boolean, origins?: Set<string>) {
+  if (!/^https?:\/\//i.test(raw) || raw.length > 2048) return 'blocked-link'
+  const url = new URL(raw)
+  const secure = url.protocol === 'https:'
+  if (url.username || url.password || (!secure && !origins)) return 'blocked-link'
+  if (secure && origins?.has(url.origin) && navigator.userActivation?.isActive) {
+    try {
+      window.open(url.href, '_blank', 'noopener,noreferrer')
+      // WebKit can retain activation after success. Do not prompt a second time.
+      return
+    } catch {
+      // A restricted browser may only allow the explicit link below.
+    }
+  }
+  const zh = navigator.language.startsWith('zh')
+  const dialog = document.createElement('dialog')
+  dialog.className = 'link-review'
+  dialog.setAttribute('aria-labelledby', 'link-title')
+  const title = document.createElement('h2')
+  title.id = 'link-title'
+  title.textContent = secure ? (zh ? '打开外部网站？' : 'Open external site?')
+    : (zh ? '此入口仅支持打开 HTTPS 链接' : 'Only HTTPS links can be opened here')
+  const domain = document.createElement('strong')
+  domain.textContent = url.host
+  domain.dir = 'ltr'
+  const address = document.createElement('div')
+  address.className = 'link-address'
+  address.dir = 'ltr'
+  address.tabIndex = 0
+  address.textContent = url.href
+  dialog.append(title, domain, address)
+
+  const remember = document.createElement('input')
+  if (secure && origins) {
+    const label = document.createElement('label')
+    remember.type = 'checkbox'
+    label.append(remember, zh ? '本次连接内，直接打开此网站的链接' :
+      'Open links to this site directly until disconnected')
+    dialog.append(label)
+  }
+  const actions = document.createElement('div')
+  actions.className = 'link-actions'
+  const cancel = document.createElement('button')
+  cancel.textContent = zh ? '取消' : 'Cancel'
+  cancel.onclick = () => dialog.close()
+  const copy = document.createElement('button')
+  copy.textContent = zh ? '复制链接' : 'Copy link'
+  copy.setAttribute('aria-live', 'polite')
+  copy.onclick = async () => {
+    if (!active()) return
+    try {
+      await navigator.clipboard.writeText(url.href)
+      copy.textContent = zh ? '已复制' : 'Copied'
+    } catch {
+      if (!active() || !dialog.open) return
+      address.focus()
+      window.getSelection()?.selectAllChildren(address)
+      copy.textContent = zh ? '请手动复制' : 'Copy manually'
+    }
+  }
+  actions.append(cancel, copy)
+  if (secure) {
+    const open = document.createElement('a')
+    open.href = url.href
+    open.target = '_blank'
+    open.rel = 'noopener noreferrer'
+    open.textContent = zh ? '打开网站' : 'Open site'
+    open.onclick = e => {
+      if (!active()) e.preventDefault()
+      else if (remember.checked) origins?.add(url.origin)
+      dialog.close()
+    }
+    actions.append(open)
+  }
+  dialog.append(actions)
+  dialog.onclose = () => dialog.remove()
+  document.body.append(dialog)
+  dialog.showModal()
+}
+
+export function offer(data: unknown, active: () => boolean, origins?: Set<string>) {
   if (document.querySelector('dialog')) return
+  if (typeof data === 'string') {
+    if (!active()) return
+    return offerLink(data, active, origins)
+  }
   const dialog = document.createElement('dialog')
   const action = document.createElement('a')
   const cancel = document.createElement('button')
-  cancel.textContent = '关闭 / Close'
+  cancel.textContent = navigator.language.startsWith('zh') ? '关闭' : 'Close'
   cancel.onclick = () => dialog.close()
-  if (typeof data === 'string') {
-    if (!/^https:\/\//i.test(data) || data.length > 2048) return 'blocked-link'
-    const url = new URL(data)
-    if (url.username || url.password) return 'blocked-link'
-    action.href = url.href
-    action.rel = 'noopener noreferrer'
-    action.target = '_blank'
-    action.textContent = '打开外部链接 / Open external link: ' + url.href
-  } else if (
+  if (
     data &&
     typeof data === 'object' &&
     'blob' in data &&
@@ -202,7 +278,7 @@ export function offer(data: unknown, active: () => boolean) {
     dialog.close()
   }
   dialog.onclose = () => {
-    if (action.download) setTimeout(() => URL.revokeObjectURL(action.href), 1000)
+    setTimeout(() => URL.revokeObjectURL(action.href), 1000)
     dialog.remove()
   }
   dialog.append(action, cancel)

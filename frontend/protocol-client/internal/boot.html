@@ -30,6 +30,20 @@ button:hover{filter:brightness(1.1)}
 dialog{width:min(90vw,410px);padding:24px;background:var(--panel);border:0;border-radius:16px;overflow-wrap:anywhere}
 dialog::backdrop{background:#04132688}
 dialog a{display:block;color:var(--sea)}
+dialog{color:var(--ink);max-height:90dvh;overscroll-behavior:contain;box-shadow:0 12px 48px #04132644}
+.link-review{width:min(92vw,448px);padding:clamp(16px,5vw,24px)}
+.link-review h2{margin:0 0 14px;font-size:18px;line-height:1.4}
+.link-review strong{display:block;font-size:16px}
+.link-address{margin:6px 0 16px;padding:10px 12px;max-height:min(26dvh,144px);overflow:auto;background:var(--sky);border-radius:8px;color:var(--sub);font:13px/1.55 ui-monospace,monospace;user-select:all}
+.link-review label{display:flex;gap:9px;align-items:flex-start;min-height:32px;font-size:14px;cursor:pointer}
+.link-review input{flex:none;width:17px;height:17px;margin:3px 0;accent-color:var(--sea)}
+.link-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:16px}
+.link-actions button,.link-actions a{margin:0;display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 12px;font:inherit;font-weight:600;border-radius:10px;text-decoration:none}
+.link-actions button:first-child{margin-right:auto;background:transparent;color:var(--sub)}
+.link-actions a{background:var(--sea);color:var(--sky)}
+.link-actions a:hover{filter:brightness(1.08)}
+.link-review :focus-visible{outline:2px solid var(--sea);outline-offset:3px}
+@media(max-width:380px){.link-actions a{flex-basis:100%}}
 iframe{position:fixed;inset:0;width:100%;height:100%;border:0;visibility:hidden}
 [data-state=ready] iframe,body[data-retained] iframe{visibility:visible}
 body[data-retained] iframe{pointer-events:none}

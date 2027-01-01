@@ -197,3 +197,94 @@ it('bounds manual cooldown to the next reload and tolerates unusable storage and
   vi.stubGlobal('sessionStorage', { getItem() { throw Error('blocked') }, setItem() { throw Error('quota') } })
   expect(manualRetryGate()()).toBe(true)
 })
+
+it('limits direct opening to explicitly remembered origins, live clicks and this connection', () => {
+  const origins = new Set<string>()
+  const activation = { isActive: true }
+  vi.stubGlobal('navigator', { language: 'zh-CN', userActivation: activation })
+  const open = vi.spyOn(window, 'open').mockImplementation(() => { activation.isActive = false; return null })
+  const url = 'https://docs.example.invalid/first?x=1'
+  offer(url, () => true, origins)
+  const remember = document.querySelector('input')!
+  expect(remember.checked).toBe(false)
+  remember.checked = true
+  document.querySelector('a')!.onclick!(new MouseEvent('click') as PointerEvent)
+  expect([...origins]).toEqual(['https://docs.example.invalid'])
+  offer(url + '#next', () => true, origins)
+  expect(open).toHaveBeenCalledWith(url + '#next', '_blank', 'noopener,noreferrer')
+  expect(document.querySelector('dialog')).toBeNull()
+  for (const [href, grants, gesture] of [
+    [url, origins, false], [url, new Set<string>(), true],
+    ['https://docs.example.invalid:8443/', origins, true],
+    ['https://sub.docs.example.invalid/', origins, true], [url, undefined, true]
+  ] as const) {
+    activation.isActive = gesture
+    offer(href, () => true, grants)
+    expect(document.querySelector('dialog')).toBeTruthy()
+    document.querySelector('dialog')!.close()
+  }
+  offer(url, () => false, origins)
+  expect(document.querySelector('dialog')).toBeNull()
+  expect(open).toHaveBeenCalledOnce()
+})
+
+it('keeps HTTP copy-only, and never remembers a cancelled or expired link', async () => {
+  const origins = new Set<string>()
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { language: 'en', clipboard: { writeText } })
+  offer('http://example.invalid/', () => true, origins)
+  expect(document.querySelector('a, input')).toBeNull()
+  document.querySelectorAll('button')[1]!.click()
+  await Promise.resolve()
+  expect(writeText).toHaveBeenCalledWith('http://example.invalid/')
+  document.querySelector('dialog')!.close()
+  let live = true
+  offer('https://example.invalid/', () => live, origins)
+  document.querySelector('input')!.checked = true
+  live = false
+  const click = new MouseEvent('click', { cancelable: true })
+  document.querySelector('a')!.onclick!(click as PointerEvent)
+  expect(click.defaultPrevented).toBe(true)
+  expect(origins.size).toBe(0)
+})
+
+it.each(['zh-CN', 'en'])('falls back to selectable text on denied clipboard access (%s)', async language => {
+  let live = true
+  const writeText = vi.fn().mockRejectedValue(Error('clipboard denied'))
+  vi.stubGlobal('navigator', { language, clipboard: { writeText } })
+  const url = 'http://example.invalid/path'
+  offer(url, () => live, new Set())
+  const copy = document.querySelectorAll('button')[1]!
+  const click = () => copy.onclick!(new MouseEvent('click') as PointerEvent)
+  await click()
+  expect(document.activeElement?.textContent).toBe(url)
+  expect(copy.textContent).toBe(language === 'en' ? 'Copy manually' : '请手动复制')
+  writeText.mockResolvedValueOnce(undefined)
+  await click()
+  expect(copy.textContent).toBe(language === 'en' ? 'Copied' : '已复制')
+  const pending = click()
+  document.querySelector('dialog')!.close()
+  await pending
+  live = false
+  await click()
+  expect(writeText).toHaveBeenCalledTimes(3)
+})
+
+it('shows the native link on popup exceptions but never prompts twice if activation is retained', () => {
+  vi.stubGlobal('navigator', { language: 'zh', userActivation: { isActive: true } })
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const url = 'https://docs.example.invalid'
+  const grants = new Set([url])
+  offer(url, () => true, grants)
+  expect(open).toHaveBeenCalledOnce()
+  expect(document.querySelector('dialog')).toBeNull()
+  open.mockImplementationOnce(() => { throw Error('restricted') })
+  offer(url, () => true, grants)
+  expect(document.querySelector('a')?.href).toBe(url + '/')
+  document.querySelector('dialog')!.close()
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:file')
+  offer({ name: 'data.txt', blob: new Blob(['ok']) }, () => true)
+  const click = new MouseEvent('click', { cancelable: true })
+  document.querySelector('a')!.onclick!(click as PointerEvent)
+  expect(click.defaultPrevented).toBe(false)
+})

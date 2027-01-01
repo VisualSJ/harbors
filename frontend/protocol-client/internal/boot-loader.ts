@@ -37,18 +37,21 @@ function loader() {
             }
           })
         }
-        document.addEventListener(
-          'click',
-          (e) => {
-            if (!(e.target instanceof Element)) return
-            const link = e.target.closest('a[href]')
-            if (link instanceof HTMLAnchorElement && link.target === '_blank') {
-              e.preventDefault()
-              storage.postMessage(link.href)
-            }
-          },
-          true
-        )
+        // Capture the native sender before starting the workbench. Never expose the
+        // per-connection click key through the workbench's session or storage API.
+        const send = storage.postMessage
+        const apply = Reflect.apply
+        let linkKey = event.data.linkKey
+        function follow(e: MouseEvent) {
+          if (!(e.target instanceof Element) || (e.type === 'auxclick' && e.button !== 1)) return
+          const link = e.target.closest('a[href]')
+          if (!(link instanceof HTMLAnchorElement) || link.target !== '_blank') return
+          e.preventDefault()
+          if (!e.isTrusted) return
+          apply(send, storage, [{ href: link.href, linkKey }])
+        }
+        document.addEventListener('click', follow, true)
+        document.addEventListener('auxclick', follow, true)
         const session = {
           port,
           save: (blob: Blob, name: string) => storage.postMessage({ blob, name }),
@@ -65,6 +68,7 @@ function loader() {
             session.port = ports[0]!
             session.negotiated = data.negotiated
             storage = ports[1]!
+            linkKey = data.linkKey
             bind(storage)
             session.onTransport?.(true)
           }

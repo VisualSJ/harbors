@@ -132,6 +132,9 @@ async function start() {
   let suspended = false
   let timeout: ReturnType<typeof setTimeout> | undefined
   const storage = new MessageChannel()
+  // A transport handoff reuses the iframe but never the previous connection's grants.
+  const linkKey = crypto.randomUUID()
+  const origins = new Set<string>()
   let drafts: ReturnType<typeof tabDrafts> | undefined
   let deadline = Infinity
   let stable: ReturnType<typeof setTimeout> | undefined
@@ -223,7 +226,8 @@ async function start() {
       if (Array.isArray(data)) drafts?.update(data[0], data[1])
       else
         try {
-          if (offer(data, active) === 'blocked-link') {
+          const clicked = data?.linkKey === linkKey && typeof data.href === 'string'
+          if (offer(clicked ? data.href : data, active, clicked ? origins : undefined) === 'blocked-link') {
             notify(l('仅支持不含账号密码且不超过 2048 字符的 HTTPS 地址。', 'Only HTTPS links without credentials, up to 2048 characters, are supported.'))
           }
         } catch {
@@ -264,7 +268,7 @@ async function start() {
       if (loaded || !active()) return channel.close()
       loaded = true
       iframe.contentWindow!.postMessage(
-        { files: assets.files, negotiated: socket.negotiated, initial: drafts?.initial() },
+        { linkKey, files: assets.files, negotiated: socket.negotiated, initial: drafts?.initial() },
         '*',
         [port2, storage.port2]
       )
@@ -344,7 +348,7 @@ async function start() {
     if (previous) {
       clearTimeout(previous.expiry)
       retained = undefined
-      previous.control.postMessage({ type: 'resume', negotiated: socket.negotiated }, [port2, storage.port2])
+      previous.control.postMessage({ type: 'resume', linkKey, negotiated: socket.negotiated }, [port2, storage.port2])
       previous.control.close()
     } else {
       document.body.append(iframe)

@@ -24,6 +24,7 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
     source: parent,
     ports: [p, storage],
     data: {
+      linkKey: 'first',
       initial: [
         ['harbor.layout.x', 'layout'],
         ['harbor.draft.x', 'draft'],
@@ -51,7 +52,13 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
   a.href = 'https://example.invalid'
   a.target = '_blank'
   click({ target: a, preventDefault: vi.fn() })
-  expect(storage.postMessage).toHaveBeenCalledWith(a.href)
+  const aux = listen.mock.calls.find(c => c[0] === 'auxclick')![1] as (e: unknown) => void
+  aux({ type: 'auxclick', button: 2, target: a, isTrusted: true })
+  expect(storage.postMessage).toHaveBeenCalledTimes(3)
+  aux({ type: 'auxclick', button: 1, target: a, isTrusted: true, preventDefault: vi.fn() })
+  expect(storage.postMessage).toHaveBeenCalledTimes(4)
+  click({ target: a, preventDefault: vi.fn(), isTrusted: true })
+  expect(storage.postMessage).toHaveBeenLastCalledWith({ href: a.href, linkKey: 'first' })
   child.__harborSession!.save(new Blob(), 'x')
   expect(storage.postMessage).toHaveBeenCalledWith(expect.objectContaining({ name: 'x' }))
   const session = child.__harborSession!
@@ -62,7 +69,7 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
   expect(session.onTransport).toHaveBeenCalledWith(false)
   const next = { postMessage: vi.fn(), onmessage: vi.fn() }
   const rpc = { postMessage: vi.fn() }
-  storage.onmessage({ data: { type: 'resume', negotiated: { wireVersion: 1 } }, ports: [rpc, next] })
+  storage.onmessage({ data: { type: 'resume', linkKey: 'next', negotiated: { wireVersion: 1 } }, ports: [rpc, next] })
   expect(storage.close).toHaveBeenCalledOnce()
   expect(session.port).toBe(rpc)
   expect(session.negotiated?.wireVersion).toBe(1)
@@ -71,6 +78,9 @@ it('accepts only the parent, isolates storage, routes links and cleans up failed
   expect(session.onTransport).toHaveBeenCalledTimes(2)
   local.setItem('harbor.draft.x', 'new')
   expect(next.postMessage).toHaveBeenCalledWith(['harbor.draft.x', 'new'])
+  click({ target: a, preventDefault: vi.fn(), isTrusted: true })
+  expect(storage.postMessage.mock.contexts.at(-1)).toBe(next)
+  expect(storage.postMessage).toHaveBeenLastCalledWith({ href: a.href, linkKey: 'next' })
   next.onmessage({ data: 'offline' })
   expect(session.onTransport).toHaveBeenLastCalledWith(false)
 })
