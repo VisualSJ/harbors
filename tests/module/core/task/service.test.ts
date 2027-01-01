@@ -619,3 +619,27 @@ it('rejects a stale launch failure when a task starts again at the same timestam
     expect(current.activeLaunchId).not.toBe(original.activeLaunchId)
   })
 })
+
+it('checks the live workbench permission again for stored and indirect task targets', () => {
+  const host = 'b'.repeat(64)
+  let online = true
+  const tasks = createTaskService(':memory:', {
+    nodeId: 'a'.repeat(64), isPeerOnline: id => online && id === host
+  })
+  const actor = { kind: 'user', pairedWorkbench: true } as const
+  try {
+    const dep = tasks.command({ action: 'create', fields: { title: 'dependency' } })
+    const assigned = tasks.command({ action: 'create', fields: {
+      title: 'assigned', depends: [dep.id], assigneeBotId: '@' + host + '/bot'
+    } }, actor)
+    const edit = { action: 'edit', id: assigned.id, version: assigned.version, fields: { title: 'updated' } } as const
+    expect(() => tasks.command(edit, { kind: 'user', localOnly: true })).toThrow('Remote task')
+    online = false
+    expect(() => tasks.command(edit, actor)).toThrow('Remote task')
+    expect(() => tasks.command({ action: 'complete', id: dep.id, version: dep.version }, actor)).toThrow('Remote task')
+    online = true
+    expect(tasks.command(edit, actor).title).toBe('updated')
+  } finally {
+    tasks.close()
+  }
+})

@@ -1,7 +1,7 @@
 import { validWorkbenchBootId } from './host.js'
 import { foreground, onWake } from './retry.js'
 import { manualRetryGate, review, reloadDeadline, recover, resetRecovery, retryableClose, offer } from './boot-controls.js'
-import { bridgePolicy } from './bridge-policy.js'
+import { bridgePolicy, peerRequest } from './bridge-policy.js'
 import { forgetDrafts, quarantineDrafts, tabDrafts } from './boot-drafts.js'
 import {
   FRAME_KIND as K,
@@ -337,11 +337,13 @@ async function start() {
             return
           }
           const method = req.method
-          const decision = bridgePolicy(method, req.params)
+          const decision = bridgePolicy(method, req.params, id)
+          const peer = method === 'node.call' ? peerRequest(req.params, id) : undefined
           if (
             !connected ||
             decision === 'deny' ||
-            (decision === 'confirm' && !(await review(method, req.params, channel.approvals, active)))
+            (decision === 'confirm' && !(await review(peer?.method ?? method, peer?.params ?? req.params,
+              sessionId => channel.approvals(sessionId, peer?.nodeId), active, peer?.nodeId)))
           ) {
             if (decision === 'confirm') notify(l('操作未发送', 'Not sent'))
             port1.postMessage(

@@ -98,7 +98,7 @@ export function session(socket: SocketLike, destroyed: (code?: number) => void) 
   }
   function request(method: string, params: unknown) {
     return new Promise<unknown>((resolve, reject) => {
-      if (pending || closed || (receive && method !== 'agent.subscribe')) return reject(Error('session'))
+      if (pending || closed || (receive && method !== 'agent.subscribe' && method !== 'node.call')) return reject(Error('session'))
       const id = 'boot-' + ++serial
       const timer = setTimeout(() => pending?.finish(), 15000)
       pending = {
@@ -158,7 +158,15 @@ export function session(socket: SocketLike, destroyed: (code?: number) => void) 
         throw Error('access')
       return result
     },
-    approvals: (sessionId: string) => request('agent.subscribe', { sessionId, paged: true, limit: 1 }),
+    async approvals(sessionId: string, nodeId?: string) {
+      const params = { sessionId, paged: true, limit: 1 }
+      if (!nodeId) return request('agent.subscribe', params)
+      const reply = await request('node.call', {
+        nodeId, input: { op: 'workbench', method: 'agent.subscribe', params }
+      }) as { result?: unknown; error?: unknown }
+      if (reply.error || !reply.result) throw Error('approval')
+      return reply.result
+    },
     resource: (params: unknown) => request('workbench.resource', params),
     attach(handler: (bytes: Uint8Array) => void) {
       if (closed || receive || pending) throw Error('session')

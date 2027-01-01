@@ -184,3 +184,19 @@ it.each(['', null, 'x'.repeat(129)])('separates malformed boot ID %# from other 
     else expect((await hello).bootId).toBe(bootId)
   }
 })
+
+it('fetches the approval snapshot from the selected peer and fails closed on a nested error', async () => {
+  const { s, ch } = setup()
+  ch.attach(vi.fn())
+  const nodeId = 'c'.repeat(64)
+  const pending = ch.approvals('s', nodeId)
+  expect(s.send).toHaveBeenCalledWith(frame(K.CTRL_RPC_REQ, {
+    id: 'boot-1', method: 'node.call',
+    params: { nodeId, input: { op: 'workbench', method: 'agent.subscribe', params: { sessionId: 's', paged: true, limit: 1 } } }
+  }))
+  s.onmessage!({ data: frame(K.CTRL_RPC_RES, { id: 'boot-1', result: { result: { sessionId: 's' } } }) })
+  expect(await pending).toEqual({ sessionId: 's' })
+  const denied = ch.approvals('s', nodeId)
+  s.onmessage!({ data: frame(K.CTRL_RPC_RES, { id: 'boot-2', result: { error: {} } }) })
+  await expect(denied).rejects.toThrow('approval')
+})

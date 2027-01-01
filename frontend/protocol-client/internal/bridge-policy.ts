@@ -1,4 +1,4 @@
-import { matchesSelection, WorkbenchModuleStatus, WorkbenchAdapterList, resourceHost, type RpcMethod } from '@harbor/contracts'
+import { TaskCommandSchema, type NodeOperation, matchesSelection, WorkbenchModuleStatus, WorkbenchAdapterList, resourceHost, type RpcMethod } from '@harbor/contracts'
 
 // Deliberately independent of registration. New methods need a bridge review.
 const local = new Set<string>([
@@ -110,7 +110,72 @@ function routineSessionChoice(params: unknown): boolean {
   return matchesSelection('', configId, value, selection)
 }
 
-export function bridgePolicy(method: unknown, params: unknown): 'allow' | 'confirm' | 'deny' {
+// Only the outer envelope may select a peer. Never accept a caller-supplied
+// channel, management operation, or another route inside the operation.
+const peerMethods = new Set<string>([
+  'workspace.list', 'workspace.files', 'workspace.directories', 'workspace.register',
+  'workspace.create', 'workspace.update', 'workspace.remove',
+  'bot.list', 'bot.create', 'bot.createSession', 'bot.update', 'bot.remove', 'bot.getMemory', 'bot.setMemory',
+  'memory.manage', 'evolution.status', 'evolution.dismiss', 'evolution.run',
+  'session.list', 'session.get', 'session.rename', 'session.archive', 'session.restore',
+  'session.stop', 'session.delete', 'session.promoteSideChat',
+  'agent.catalog', 'agent.plugins', 'agent.quota', 'agent.usage', 'agent.commands',
+  'agent.create', 'agent.sendTurn', 'agent.queue', 'agent.approve', 'agent.setConfig',
+  'agent.subscribe', 'agent.unsubscribe', 'agent.history', 'agent.hibernate', 'agent.readSummary',
+  'agent.listExternal', 'agent.importExternal', 'attachment.read', 'attachment.upload',
+  'task.list', 'task.change', 'task.approval', 'task.syncLog', 'settings.read', 'resource.read',
+  'worker.list', 'worker.get', 'worker.stop', 'worker.read', 'worker.wait', 'worker.dispatches', 'worker.setKeepAlive',
+  'terminal.create', 'terminal.attach', 'terminal.detach', 'terminal.control', 'terminal.resize'
+] satisfies Extract<NodeOperation, { op: 'workbench' }>['method'][])
+
+// A task stays on the current ledger. Only typed Bot/session references may
+// carry a host, and a session snapshot must describe that same host.
+function taskPolicy(value: unknown) {
+  const parsed = TaskCommandSchema.safeParse(value)
+  if (!parsed.success) return 'deny'
+  const { sessionId, sessionSnapshot, fields, ...rest } = parsed.data
+  const { assigneeBotId, sessionIds, sessionRefs, ...other } = fields ?? {}
+  const valid = (id?: string | null, snapshot?: { hostId?: string }) => {
+    const host = resourceHost(id)
+    if (host && (id!.length <= 66 || resourceHost(id!.slice(66)))) return false
+    if (!snapshot) return true
+    const { hostId, ...metadata } = snapshot
+    return (!hostId || hostId === host) && inspectParams(metadata) === 'allow'
+  }
+  if (!valid(sessionId, sessionSnapshot) || !valid(assigneeBotId) ||
+      sessionIds?.some(id => !valid(id)) ||
+      Object.entries(sessionRefs ?? {}).some(([id, snap]) => !sessionIds?.includes(id) || !valid(id, snap)))
+    return 'deny'
+  return inspectParams({ ...rest, fields: other })
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Uint8Array)
+}
+
+export function peerRequest(value: unknown, self: string) {
+  if (!record(value) || Object.keys(value).length !== 2) return
+  const { nodeId, input } = value
+  if (typeof nodeId !== 'string' || !/^[a-f0-9]{64}$/.test(nodeId) || nodeId === self ||
+      !record(input) || input.op !== 'workbench' || Object.keys(input).length !== 3 ||
+      typeof input.method !== 'string' || !record(input.params)) return
+  return { nodeId, method: input.method, params: input.params }
+}
+
+export function bridgePolicy(method: unknown, params: unknown, self = ''): 'allow' | 'confirm' | 'deny' {
+  if (method === 'node.call') {
+    const peer = peerRequest(params, self)
+    if (!peer) return 'deny'
+    if (['pty.write', 'pty.flow', 'pty.fencedWrite'].includes(peer.method))
+      return inspectParams(peer.params) === 'allow' ? 'allow' : 'deny'
+    if (!peerMethods.has(peer.method)) return 'deny'
+    return localPolicy(peer.method, peer.params)
+  }
+  if (method === 'task.change') return taskPolicy(params)
+  return localPolicy(method, params)
+}
+
+function localPolicy(method: unknown, params: unknown): 'allow' | 'confirm' | 'deny' {
   if (typeof method !== 'string') return 'deny'
   const decision = inspectParams(params)
   if (decision === 'deny') return 'deny'
