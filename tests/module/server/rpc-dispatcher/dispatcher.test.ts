@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -13,7 +13,7 @@ import type {
   SessionId,
   SessionRecord
 } from '@harbor/contracts'
-import { createTaskService, createSqliteStorage, createAgentSupervisor, createBotService, createEventBus, createSessionService, type IAgentSupervisor } from '@harbor/core'
+import { createWorkspaceService, createTaskService, createSqliteStorage, createAgentSupervisor, createBotService, createEventBus, createSessionService, type IAgentSupervisor } from '@harbor/core'
 import { createRpcDispatcher, type DispatcherConnection } from '../../../../server/rpc-dispatcher/index.js'
 
 function createMemoryStorage() {
@@ -871,4 +871,78 @@ it('checks the live Bot before handoff and rejects a project chat as the new own
   expect((await reserve()).error?.message).toContain('空闲')
   project = false
   expect((await reserve()).result).toMatchObject({ pendingDelivery: { sessionId: 'next' } })
+})
+
+it('isolates temporary directory grants and promotes only the confirmed session without rekeying history', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-scope-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const cwd = realpathSync(dir)
+  const storage = createMemoryStorage()
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+  sessionService.registerRuntime({
+    kind: 'structured', isLive: () => false, supportsInterrupt: () => true, stop: async () => ok(undefined)
+  })
+  const workspaceService = createWorkspaceService({ storage, eventBus, worktreesRoot: dir, removalsDir: dir })
+  const agentSupervisor = createAgentSupervisor({
+    storage, sessionService, ptyRuntime, eventBus,
+    agentRegistry: { getAdapter: () => ({ supportsStructured: true, manifest: {} }) } as unknown as IAgentRegistry
+  })
+  const dispatcher = createRpcDispatcher({
+    sessionService, workspaceService, agentSupervisor, ptyRuntime, eventBus,
+    getMetadata: () => { throw Error('Unexpected metadata request') }, onShutdown: () => {}
+  })
+  const client = createConnection('temporary')
+  dispatcher.handler.onConnect(client)
+  const create = (extra = {}, peer = client) => dispatcher.handler.onRpcRequest(peer, {
+    id: 'create', method: RPC_METHOD.AGENT_CREATE,
+    params: { temporaryDirectory: dir, agentKind: 'codex', lazy: true, ...extra }
+  })
+  const promote = (sessionId: string, extra = {}) => dispatcher.handler.onRpcRequest(client, {
+    id: 'register', method: RPC_METHOD.WORKSPACE_REGISTER, params: { sessionId, ...extra }
+  })
+  try {
+    for (const extra of [{ temporaryDirectory: '.' }, { temporaryDirectory: join(dir, 'missing') },
+      { workspaceId: 'existing' }, { cwd: '/' }, { createdBySessionId: 'bot' }, { sideOfSessionId: 'other' },
+      { commandOverride: 'sh' }, { mode: 'pty' }, { lazy: false }]) {
+      expect((await create(extra)).error).toBeDefined()
+    }
+    expect((await create({}, { ...client, managedAgent: true, managedSessionId: 'leaf' })).error).toBeDefined()
+    expect((await create({}, { ...client, recheckAuthorization: () => createHarborError('UNAUTHORIZED', 'revoked') })).error).toBeDefined()
+    expect(sessionService.listSessions()).toEqual([])
+    const changed = join(dir, 'changed')
+    mkdirSync(changed)
+    const initial = (await create({ temporaryDirectory: changed })).result as SessionRecord
+    rmSync(changed, { recursive: true })
+    symlinkSync(cwd, changed, 'junction')
+    expect(await agentSupervisor.sendTurn(initial.sessionId, 'do not launch')).toMatchObject({
+      ok: false, error: { code: 'UNAUTHORIZED' }
+    })
+    expect((await promote(initial.sessionId, { confirmRegistration: true })).error?.code).toBe('UNAUTHORIZED')
+    rmSync(changed)
+    const result = await create()
+    expect(result.error).toBeUndefined()
+    const { sessionId, workspaceId } = result.result as SessionRecord
+    expect(sessionService.getSession(sessionId)).toMatchObject({ cwd, status: 'dormant', workspaceId })
+    const other = (await create()).result as SessionRecord
+    expect(other.workspaceId).not.toBe(workspaceId)
+    expect((await dispatcher.handler.onRpcRequest(client, {
+      id: 'reuse', method: RPC_METHOD.AGENT_CREATE, params: { workspaceId, agentKind: 'codex', lazy: true }
+    })).error?.code).toBe('NOT_FOUND')
+    expect((await promote(sessionId)).error).toBeDefined()
+    expect((await promote(sessionId, { confirmRegistration: true, repoPath: '/' })).error).toBeDefined()
+    expect(workspaceService.list()).toEqual([])
+    storage.appendAgentEvent({ sessionId, workspaceId, seq: 1, timestampMs: 1,
+      event: { type: 'turn.started', turnId: 'turn', userPrompt: 'context' } })
+    expect((await promote(sessionId, { confirmRegistration: true })).result).toMatchObject({ workspaceId, path: cwd })
+    expect((await promote(other.sessionId, { confirmRegistration: true })).error?.code).toBe('CONFLICT')
+    expect(workspaceService.list()).toHaveLength(1)
+    expect(sessionService.getSession(sessionId)).toMatchObject({ workspaceId, cwd })
+    expect(storage.listAgentEvents(sessionId)).toMatchObject([{ workspaceId, event: { userPrompt: 'context' } }])
+  } finally {
+    dispatcher.dispose()
+    await agentSupervisor.dispose()
+    sessionService.dispose()
+  }
 })

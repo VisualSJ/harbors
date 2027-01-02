@@ -1,5 +1,7 @@
 import {
+  isTemporaryScopeId,
   resourceHost,
+  temporaryScope,
   RPC_METHOD,
   type Result,
   type RequestResults,
@@ -34,7 +36,7 @@ export interface WorkspacesState {
 
   setActiveWorkspace: (workspaceId: WorkspaceId | null) => void
   loadWorkspaces: () => Promise<boolean>
-  registerWorkspace: (input: RegisterWorkspaceParams) => Promise<WorkspaceInfo | null>
+  registerWorkspace: (input: RegisterWorkspaceParams | { host: string; sessionId: string; confirmRegistration: true }) => Promise<WorkspaceInfo | null>
   createWorkspace: (input: CreateWorkspaceParams) => Promise<WorkspaceInfo | null>
   updateWorkspace: (workspaceId: WorkspaceId, icon: string | null) => Promise<WorkspaceInfo | null>
   removeWorkspace: (
@@ -132,7 +134,7 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
     const currentActive = get().activeWorkspaceId
     const activeStillExists =
       currentActive !== null &&
-      (Boolean(resourceHost(currentActive)) || list.some((w) => w.workspaceId === currentActive))
+      (isTemporaryScopeId(currentActive) || Boolean(resourceHost(currentActive)) || list.some((w) => w.workspaceId === currentActive))
     set({
       workspaces: list,
       activeWorkspaceId: activeStillExists ? currentActive : (list[0]?.workspaceId ?? null),
@@ -144,7 +146,8 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
   registerWorkspace: async (input) => {
     const connection = sharedProtocolClient.getConnectionSnapshot()
     set({ error: null })
-    const res = await sharedProtocolClient.callHost<unknown>(input.host??"",RPC_METHOD.WORKSPACE_REGISTER, {
+    const res = await sharedProtocolClient.callHost<unknown>(input.host??"",RPC_METHOD.WORKSPACE_REGISTER,
+      'sessionId' in input ? { sessionId: input.sessionId, confirmRegistration: input.confirmRegistration } : {
       repoPath: input.repoPath,
       name: input.name,
       ...(input.icon !== undefined ? { icon: input.icon } : {})
@@ -155,8 +158,10 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
       return null
     }
     const created = extractWorkspaceInfo(res.value)
+    const promoting = 'sessionId' in input
+    if (promoting && created?.workspaceId !== temporaryScope(input.sessionId)) return null
     if (created && input.host) {
-      set({ activeWorkspaceId: created.workspaceId })
+      if (!promoting) set({ activeWorkspaceId: created.workspaceId })
       for (const listener of remoteWorkspaceListeners) listener(created)
       return created
     }
@@ -164,7 +169,7 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
       pendingList?.set(created.workspaceId, created)
       set((state) => ({
         workspaces: upsertWorkspace(state.workspaces, created),
-        activeWorkspaceId: created.workspaceId
+        activeWorkspaceId: promoting ? state.activeWorkspaceId : created.workspaceId
       }))
     }
     return created

@@ -22,7 +22,7 @@ async function clientFor(harborHome: string) {
   }
 }
 
-test('Mini can browse Mac projects and create a Bot on the paired Mac after reload', async ({ page, listTasks }) => {
+test('Mini can browse Mac projects and create a Bot and temporary conversation on the paired Mac after reload', async ({ page, listTasks }) => {
   await listTasks()
   const home = process.env.HARBOR_HOME!
   const harborHome = join(home, 'peer')
@@ -88,6 +88,28 @@ test('Mini can browse Mac projects and create a Bot on the paired Mac after relo
       const created = (await mac.call<{ name: string; agentKind: string }[]>('bot.list')).filter(named)
       expect(created).toEqual([expect.objectContaining({ agentKind: 'delegation-fixture' })])
       expect((await mini.call<{ name: string }[]>('bot.list')).filter(named)).toHaveLength(0)
+
+      const directory = join(harborHome, 'Peer Temporary')
+      await mkdir(directory)
+      await page.getByRole('button', { name: '项目', exact: true }).first().click()
+      await page.getByRole('button', { name: '添加项目' }).first().click()
+      await page.getByRole('dialog').getByRole('combobox').click()
+      await page.getByRole('option', { name: 'Mac · ' + nodeId.slice(0, 12), exact: true }).click()
+      await page.getByRole('radio', { name: '临时对话' }).click()
+      await page.locator('#hb-ws-repo-path input').fill(directory)
+      await page.getByRole('button', { name: '仅本次使用' }).click()
+      const row = page.locator('.hb-sidebar__row').filter({ hasText: 'Peer Temporary' })
+      await expect(row).toBeVisible()
+      const matching = async (client: typeof mac) =>
+        (await client.call<{ path: string }[]>('workspace.list')).filter(ws => ws.path.endsWith('Peer Temporary'))
+      expect(await matching(mac)).toEqual([])
+      await row.hover()
+      await row.getByRole('button', { name: /更多操作/ }).click()
+      await page.getByText('注册为项目', { exact: true }).first().click()
+      await page.getByRole('button', { name: '注册为项目' }).click()
+      await expect.poll(() => matching(mac)).toHaveLength(1)
+      expect(await matching(mini)).toEqual([])
+      await expect(page.getByText('Peer Temporary', { exact: true }).first()).toBeVisible()
     } finally {
       await Promise.all([mini.close(), mac.close()])
     }

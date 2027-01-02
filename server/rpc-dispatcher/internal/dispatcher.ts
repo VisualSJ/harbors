@@ -1,3 +1,4 @@
+import { projectWork } from './worker-task.js'
 import { adapterMetadata } from './workbench-reads.js'
 import { readRunConfig } from '@harbor/contracts'
 import { realpathSync } from 'node:fs'
@@ -1049,6 +1050,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           ) {
             return deny('Bot 会话无权操控用户手动创建的会话或其他 Bot 的会话')
           }
+          const reason = projectWork(deps, callerSession!.sessionId).conflict(deps.workers?.latest(targetSession.sessionId))
+          if (reason) return deny(reason)
           if (targetSession.createdBySessionId !== callerSessionId) {
             const canCrossConversationManage =
               method === RPC_METHOD.AGENT_HIBERNATE || method === RPC_METHOD.SESSION_ARCHIVE

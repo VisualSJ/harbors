@@ -1,4 +1,5 @@
-import { createHarborError, isScopeIconKey, RPC_METHOD } from '@harbor/contracts'
+import { canAuthorizeDirectory, recheckAuthorization } from './requests.js'
+import { isTemporaryOrigin, createHarborError, isScopeIconKey, RPC_METHOD } from '@harbor/contracts'
 import { listDirectories, searchWorkspaceFiles, workerDirectory } from '@harbor/core'
 import {
   asNonEmptyString,
@@ -69,7 +70,22 @@ export function createWorkspaceHandlers(ctx: DispatcherContext): RpcMethodTable 
       return rpcOk(id, ws && branch !== undefined ? [{ ...ws, branch }] : [])
     },
 
-    [RPC_METHOD.WORKSPACE_REGISTER]: async ({ id, params }) => {
+    [RPC_METHOD.WORKSPACE_REGISTER]: async ({ id, params, conn }) => {
+      if (params.sessionId !== undefined || params.confirmRegistration !== undefined) {
+        if (!canAuthorizeDirectory(conn) || params.confirmRegistration !== true ||
+            Object.keys(params).some(key => key !== 'sessionId' && key !== 'confirmRegistration')) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Confirm registration from the workbench'))
+        }
+        const sessionId = asNonEmptyString(params.sessionId)
+        const session = sessionId && sessionService.getSession(sessionId)
+        if (!session || !isTemporaryOrigin(session)) {
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Expected a temporary session'))
+        }
+        return fromResult(id, await workspaceService.registerExisting(session.cwd, undefined, null, {
+          sessionId: session.sessionId,
+          authorized: () => !recheckAuthorization(conn, RPC_METHOD.WORKSPACE_REGISTER, params, ctx.deps)
+        }))
+      }
       const repoPath = asNonEmptyString(params.repoPath)
       if (!repoPath) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'repoPath is required'))

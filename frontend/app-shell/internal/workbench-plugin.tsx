@@ -22,6 +22,7 @@ export function AppearancePage() {
 
 export const ProjectExplorerAdapter = createContext<{
   readonly workspaces: readonly WorkspaceInfo[]
+  readonly temporaryGroups?: readonly string[]
   readonly projectSessions: readonly SessionRecord[]
   readonly onAddProject: () => void
   readonly onSelectProject: (id: string) => void
@@ -41,6 +42,7 @@ function ProjectExplorer({ ctx, select }: { ctx: SessionExplorerContext; select:
     workspaces={project.workspaces}
     hostLabel={ctx.hostLabel}
     hostBadge={ctx.hostBadge}
+    temporaryGroups={project.temporaryGroups}
     sessions={project.projectSessions}
     selectedId={ctx.activeId ?? null}
     canCreateTerminal={ctx.supportsPty}
