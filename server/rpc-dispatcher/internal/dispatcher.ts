@@ -557,7 +557,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
                 !(cmd.action === 'complete' && tasks.progress.authorized(target, verifiedSessionId)) &&
                 (target.status !== 'pending_review' || !managedTasks.some(t => t.id === target.parent))) {
               return rpcErr(id, createHarborError('UNAUTHORIZED',
-                '只能验收负责范围内已提交的子任务。先用 harbor task submit-review ID --note "交付与证据"，主任务由用户验收或单次授权'))
+                '当前会话无权验收该任务。只能验收负责范围内已提交的子任务。先用 harbor task submit-review ID --note "交付与证据"，主任务由用户验收或单次授权'))
             }
           }
           return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {

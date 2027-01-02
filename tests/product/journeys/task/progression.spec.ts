@@ -211,7 +211,7 @@ for (const width of [1440, 390]) {
         repoPath, name: '发布文档'
       })
       const sender = { parentSessionId, fromBotSession: parentSessionId }
-      const implement = async (taskId: string, initialPrompt: string) => {
+      const implement = async (taskId: string, initialPrompt: string, expectedPrompt = initialPrompt) => {
         // No reuseSessionId hint: the scheduler must select the previous project session.
         const worker = await call<{ sessionId: string; dispatchId: string }>(parent, RPC_METHOD.WORKER_START, {
           ...sender, workspaceId, taskId, initialPrompt, requestId: initialPrompt
@@ -223,7 +223,7 @@ for (const width of [1440, 390]) {
         })
         expect(reply).toMatchObject({
           dispatch: { dispatchId: worker.dispatchId, taskId, parentSessionId, status: 'completed' },
-          summary: { assistantReply: 'Echo[' + initialPrompt + ']' }
+          summary: { assistantReply: 'Echo[' + expectedPrompt + ']' }
         })
         await checkOwner()
         return worker
@@ -236,7 +236,9 @@ for (const width of [1440, 390]) {
       expect((await act(first.id, 'complete')).status).toBe('done')
       expect((await record(next.id)).status).toBe('todo')
       expect((await start(next.id)).status).toBe('in_progress')
-      const example = await implement(next.id, 'write-example')
+      const handoff = `Current dispatch task "${next.id}". Supersedes the previous task and any cached HARBOR_TASK_ID. ` +
+        'Reuse verified context only. Report changes, tests and blockers.\n'
+      const example = await implement(next.id, 'write-example', handoff + 'write-example')
       expect(example.sessionId).toBe(table.sessionId)
       expect((await act(next.id, 'submitReview', '示例初稿已验证')).status).toBe('pending_review')
       expect((await act(next.id, 'returnReview', '补充空参数示例')).status).toBe('in_progress')
