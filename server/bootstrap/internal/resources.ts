@@ -15,6 +15,7 @@ import {
   isSensitiveResourcePath,
   matchInlineCodeResource,
   parseResourceRef,
+  temporaryScope,
   tokenizePromptResources,
   type AgentEventEnvelope,
   type RequestParams,
@@ -29,6 +30,13 @@ import { lstat, open, realpath, stat, mkdir, writeFile, link, unlink, rm } from 
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { previewPage } from './preview-page.js'
+
+// Session-bound reads already include the referencing session's cwd. A
+// temporary grant must never expand the host-wide automatic preview roots.
+export function sharedSessionRoots(sessions: readonly SessionRecord[]) {
+  return sessions.filter(s => s.management !== 'archived' && s.cwd &&
+    s.workspaceId !== temporaryScope(s.sessionId)).map(s => s.cwd)
+}
 
 type Query = RequestParams<'resource.read'>
 type Chunk = RequestResults['resource.read']

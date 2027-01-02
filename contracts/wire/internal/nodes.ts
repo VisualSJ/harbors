@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { HubLinkState, PeerLinkState } from '../../events/index.js'
+import type { HubLinkState, PeerLinkState, SessionRecord } from '../../events/index.js'
 import {
   TaskCommandSchema,
   TaskMutationSchema,
@@ -334,4 +334,25 @@ export function onHostId(host: string, id: string) {
   if (!id) return id
   if (resourceHost(id) !== host) throw Error('资源不属于目标主机')
   return host ? id.slice(66) : id
+}
+
+const temporaryPrefix = 'ws_temp_'
+
+export function isTemporaryScopeId(id: string) {
+  return onHostId(resourceHost(id), id).startsWith(temporaryPrefix)
+}
+
+// An opaque scope for one conversation. Registration keeps this id so live
+// event streams, history cursors and workbench tabs never need re-keying.
+export function temporaryScope(sessionId: string) {
+  const host = resourceHost(sessionId)
+  return hostKey(host, temporaryPrefix + onHostId(host, sessionId))
+}
+
+// This identifies the original session even after registration. Check the
+// workspace catalog separately before treating the scope as unregistered.
+export function isTemporaryOrigin(session: SessionRecord) {
+  return session.workspaceId === temporaryScope(session.sessionId) &&
+    session.agentMode === 'structured' && !session.botId && !session.createdBySessionId &&
+    !session.createdByBotId && !session.sideOfSessionId && !session.delegatedFrom && !session.launch?.delegatedFrom
 }

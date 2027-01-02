@@ -5,7 +5,7 @@ export {
   isDangerousWorktreeRemovalPath
 } from './internal/removal-safety.js'
 export { recoverWorkspaceRemovals } from './internal/destroy.js'
-export { workerDirectory } from './internal/worker-directory.js'
+export { accessibleDirectory, workerDirectory } from './internal/worker-directory.js'
 export {
   searchWorkspaceFiles,
   clearWorkspaceFileSearchCache

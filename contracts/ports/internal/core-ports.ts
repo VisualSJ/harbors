@@ -75,7 +75,8 @@ export interface IWorkspaceService {
   currentBranch?(workspaceId: WorkspaceId): Promise<string | undefined>
   list(): readonly WorkspaceInfo[]
   get(workspaceId: WorkspaceId): WorkspaceInfo | undefined
-  registerExisting(repoPath: string, name?: string, icon?: string | null): Promise<Result<WorkspaceInfo>>
+  registerExisting(repoPath: string, name?: string, icon?: string | null,
+    promotion?: { sessionId: SessionId; authorized: () => boolean }): Promise<Result<WorkspaceInfo>>
   create(input: WorktreeCreateInput): Promise<Result<WorkspaceInfo>>
   update(input: UpdateWorkspaceInput): Promise<Result<WorkspaceInfo>>
   remove(input: WorktreeRemoveInput): Promise<Result<void>>

@@ -1,6 +1,6 @@
 import { adapterMetadata } from './workbench-reads.js'
 import { conversationHistory } from './session-history.js'
-import { workerDirectory } from '@harbor/core'
+import { accessibleDirectory, workerDirectory } from '@harbor/core'
 import { randomUUID } from 'node:crypto'
 import type { WorkerDispatch } from '@harbor/contracts'
 import {
@@ -9,7 +9,7 @@ import {
   AgentPluginsParamsSchema,
   CHAT_ATTACHMENT_LIMITS,
   HARBOR_VERSION,
-  hostKey,
+  hostKey, temporaryScope,
   isPermissionTier,
   normalizePermissionTier, matchesSelection, readRunConfig, transferModelSettings,
   pickProjectAgent,
@@ -21,7 +21,7 @@ import {
   type ManagedWorkerWorktree,
   type PermissionTier
 } from '@harbor/contracts'
-import { endpoint, recheckAuthorization } from './requests.js'
+import { canAuthorizeDirectory, endpoint, recheckAuthorization } from './requests.js'
 import {
   asNonEmptyString,
   asOptionalBoolean,
@@ -403,6 +403,10 @@ export function createAgentHandlers(
         session && session.workspaceId !== '__harbor_bots__'
           ? session.cwd
           : ws?.path ?? session?.cwd
+      if (session && session.workspaceId === temporaryScope(session.sessionId) &&
+          await accessibleDirectory(session.cwd) !== session.cwd) {
+        return rpcErr(id, createHarborError('UNAUTHORIZED', 'Session directory unavailable or changed'))
+      }
       const agentKind = requestedKind ?? session?.agentKind ?? undefined
       const commands = agentSupervisor.discoverCommands
         ? await agentSupervisor.discoverCommands({
@@ -415,7 +419,19 @@ export function createAgentHandlers(
     },
 
     [RPC_METHOD.AGENT_CREATE]: async ({ id, params, conn }) => {
-      const workspaceId = asNonEmptyString(params.workspaceId)
+      const temporary = params.temporaryDirectory !== undefined
+      if (temporary) {
+        if (!canAuthorizeDirectory(conn)) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Only the workbench can authorize a directory'))
+        }
+        const allowed = new Set(['temporaryDirectory', 'agentKind', 'useDefaultAgent', 'mode', 'lazy', 'title'])
+        if (Object.keys(params).some(key => !allowed.has(key)) || params.mode === 'pty' ||
+            params.lazy !== true || !asNonEmptyString(params.temporaryDirectory)) {
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Expected a temporary structured conversation'))
+        }
+      }
+      const temporaryId = temporary ? 'sess_' + randomUUID() : undefined
+      const workspaceId = temporaryId ? temporaryScope(temporaryId) : asNonEmptyString(params.workspaceId)
       const explicitKind = (asNonEmptyString(params.agentKind) ??
         asNonEmptyString(params.agent) ??
         asNonEmptyString(params.kind)) as AgentKind | undefined
@@ -443,16 +459,22 @@ export function createAgentHandlers(
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'mode must be "structured" or "pty"'))
       }
 
-      const project = workspaceService.get(workspaceId)
-      if (!project) return rpcErr(id, createHarborError('NOT_FOUND', 'Workspace not found: ' + workspaceId))
-      let cwd = project.path
-      if (params.cwd !== undefined && params.cwd !== cwd) {
-        const requested = asNonEmptyString(params.cwd)
-        if (!requested) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Expected a working directory'))
-        try { cwd = await workerDirectory(project.path, requested) }
-        catch { return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid project working directory')) }
+      let cwd: string
+      if (temporary) {
+        const directory = await accessibleDirectory(String(params.temporaryDirectory))
+        if (!directory) return rpcErr(id, createHarborError('UNAUTHORIZED', 'Cannot access the selected directory'))
+        cwd = directory
+      } else {
+        const project = workspaceService.get(workspaceId)
+        if (!project) return rpcErr(id, createHarborError('NOT_FOUND', 'Workspace not found: ' + workspaceId))
+        cwd = project.path
+        if (params.cwd !== undefined && params.cwd !== cwd) {
+          const requested = asNonEmptyString(params.cwd)
+          if (!requested) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Expected a working directory'))
+          try { cwd = await workerDirectory(project.path, requested) }
+          catch { return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid project working directory')) }
+        }
       }
-
       const title = asOptionalString(params.title)
       const model = asNonEmptyString(params.model)
       const effort = asNonEmptyString(params.effort)
@@ -773,9 +795,13 @@ export function createAgentHandlers(
         !Array.isArray(params.managedWorktree)
           ? (params.managedWorktree as ManagedWorkerWorktree)
           : undefined
+      if (temporary) {
+        const denied = recheckAuthorization(conn, RPC_METHOD.AGENT_CREATE, params, ctx.deps)
+        if (denied) return rpcErr(id, denied)
+      }
       const res = await track(dispatch, () =>
         agentSupervisor.createStructuredAgent({
-          reservedSessionId: dispatch?.workerSessionId,
+          reservedSessionId: temporaryId ?? dispatch?.workerSessionId,
           workspaceId,
           cwd,
           kind: resolvedKind,

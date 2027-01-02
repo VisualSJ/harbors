@@ -29,6 +29,7 @@ interface BranchProps {
   memory: PickerState
   busy: boolean
   run: (ids: readonly string[], action: 'archive' | 'delete') => void
+  register?: (session: SessionRecord) => void
   inspect: (id: string) => void
   requestOpenSession: ReturnType<typeof useSessionNavigation>['requestOpenSession']
 }
@@ -36,7 +37,7 @@ interface BranchProps {
 export function SessionBranch({
   feature, id, name, sessions, sessionsById, botsById, workspacesById, workers, orphanParents,
   localNodeId, reveal, focusedId, nowMs, hostLabel, canMutate, supports, order, memory,
-  busy, run, inspect, requestOpenSession
+  busy, run, register, inspect, requestOpenSession
 }: BranchProps) {
   const t = useT()
   const bot = feature.delegation === 'nested'
@@ -56,6 +57,8 @@ export function SessionBranch({
     render={session => {
       const kind = session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty')
       return <ProjectSessionRow
+        temporary={Boolean(register)}
+        onRegister={register && canMutate(session.sessionId) ? () => register(session) : undefined}
         session={session} localNodeId={localNodeId} hostLabel={hostLabel}
         active={session.sessionId === activeId}
         workspaceName={workspacesById.get(session.workspaceId)?.name ?? t('tools.unavailableProject')}
