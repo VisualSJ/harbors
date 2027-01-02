@@ -47,7 +47,7 @@ const HELP_TEXT = [
   '  Add --wait <seconds> (1..90) to managed create, edit or schedule to wait for a decision. Default: return immediately.',
   '  task approval <requestId>                                    Check a task approval receipt',
   '  task link | unlink <id> --session SESSION_ID                Link or unlink an existing session bookmark',
-  '  task start <id> [--inline-parent] | take <id> [--note ...]                         Start working on a task (and launch assigned Bot if any)',
+  '  task start <id> [--inline-parent | --session ID] | take <id> [--note ...]  Start or reuse an idle matching Bot chat. With bookmarks, take only marks progress',
   '  task pause-task | resume-task | submit-review | return-review <id> [--note ...]',
   '  task backlog | reopen | complete [--end-recurrence] | comment | cancel | archive | restore | delete --confirm <id> [--note ...]',
   '  task schedule <id> --every <daily|weekdays|weekly|monthly|after:Nd> [--time HH:mm --timezone <IANA> --days 1,3,5 --day-of-month 1..31|last --on-miss catch-up|remind|skip]',

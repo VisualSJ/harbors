@@ -413,6 +413,23 @@ it('formats structured Markdown task prompts with metadata, comments and DAG con
   expect(p2Prompt).toContain('- 标签：ops')
 })
 
+it('hands off bounded accepted sibling evidence without chat previews or earlier iterations', () => {
+  const rows: TaskRecord[] = []
+  const parent = add(rows, 'root', { title: 'release' }, 'user')
+  const prev = add(rows, 'first', { title: 'build', parent: parent.id, sessionIds: ['ref'] }, 'user')
+  prev.status = 'done'
+  log(prev, 'complete', 'stale', 'user')
+  log(prev, 'reopen', '', 'user')
+  log(prev, 'submitReview', 'verified ' + 'x'.repeat(4000), 'user')
+  log(prev, 'complete', '', 'user')
+  const next = add(rows, 'next', { title: 'check', parent: parent.id, depends: [prev.id] }, 'user')
+  const ctx = buildTaskPromptContext(rows, next, () => { throw Error('unexpected chat read') })
+  const prompt = formatTaskPrompt(next, ctx)
+  expect(prompt).toContain('verified')
+  expect(prompt).not.toContain('stale')
+  expect(prompt.length).toBeLessThan(2000)
+})
+
 it('rejects permission overrides on insert but reads legacy native modes', () => {
   const rows: TaskRecord[] = []
   const nativeLaunchMode = { agent: 'claude', value: 'native-special' }

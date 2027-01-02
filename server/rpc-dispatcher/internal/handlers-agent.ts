@@ -844,9 +844,15 @@ export function createAgentHandlers(
             return rpcErr(id, createHarborError('CONFLICT', error instanceof Error ? error.message : '无法复用项目会话'))
           }
           if (target) {
+            const previous = workers.latest(target.sessionId)
+            // A live worker may still have the first task ID in its process environment.
+            const handoff = work.taskId && previous?.taskId && previous.taskId !== work.taskId
+              ? 'Current dispatch task ' + JSON.stringify(work.taskId) +
+                '. Supersedes the previous task and any cached HARBOR_TASK_ID. Reuse verified context only. Report changes, tests and blockers.\n'
+              : ''
             const sent = await send(id, {
               sessionId: target.sessionId, fromBotSession: createdBySessionId,
-              taskId: work.taskId, requestId: params.requestId, content: initialPrompt
+              taskId: work.taskId, requestId: params.requestId, content: handoff + initialPrompt
             }, conn, undefined, true, key)
             if (sent.error) return sent
             return rpcOk(id, { ...withApprovals(sessionService.getSession(target.sessionId) ?? target),

@@ -64,6 +64,36 @@ it('merges requests while busy, checks versions at send, and does not poll or re
   expect(h.send).not.toHaveBeenCalled()
 })
 
+it('sends one compact next-step notice after acceptance and never advances from chat alone', async () => {
+  const f = fixture(['task', 'bot'])
+  const { tasks, send } = f
+  storeSession(f)
+  const root = assign(tasks)
+  const first = tasks.command({ action: 'create', fields: { title: 'first', parent: root.id } }, actor)
+  const next = tasks.command({ action: 'create', fields: {
+    title: 'second', parent: root.id, depends: [first.id], assigneeBotId: 'b'
+  } }, actor)
+  tasks.command({ action: 'start', id: first.id, inlineParent: true }, actor)
+  tasks.command({ action: 'comment', id: first.id, note: 'done' }, actor)
+  await Promise.resolve()
+  expect(send).not.toHaveBeenCalled()
+  expect(tasks.list().find(t => t.id === first.id)?.status).toBe('in_progress')
+  send.mockImplementation(async (_, __, opts) => {
+    expect(opts?.beforeSend?.()).toBe(true)
+    return ok(undefined)
+  })
+  tasks.command({ action: 'submitReview', id: first.id, note: 'private evidence' }, actor)
+  tasks.command({ action: 'complete', id: first.id }, actor)
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+  const prompt = send.mock.calls[0]![1]
+  expect(prompt).toContain('Check next candidates individually: ' + next.id)
+  expect(prompt).not.toContain('private evidence')
+  expect(tasks.progress.batches()).toEqual([])
+  expect(tasks.readyForBot()).toEqual([])
+  tasks.command({ action: 'start', id: next.id }, actor)
+  expect(tasks.readyForBot().map(t => t.id)).toEqual([next.id])
+})
+
 it('routes child review and dependency changes without starting ready work or permitting self authorization', () => {
   const { tasks } = fixture(['task'])
   const { id } = assign(tasks)
@@ -258,7 +288,10 @@ it('inherits only explicit active chains, re-routes on handoff and retains separ
   expect(effectiveTaskOwner([{ ...first, parent: child.id }, child], child)).toBeUndefined()
   expect(effectiveTaskOwner([child, first], child)).toBeUndefined()
   expect(effectiveTaskOwner([{ ...root, status: 'paused' }, first, child], child)).toBeUndefined()
+  expect(tasks.progress.batches()).toEqual([])
+  tasks.command({ action: 'comment', id: child.id, attention: 'request', note: 'check' })
   const old = tasks.progress.batches()[0]!
+  expect(old.notices).toHaveLength(1)
   const link = tasks.command({ action: 'link', id: root.id, sessionId: 'next' })
   const start = { action: 'start', id: root.id, sessionId: 'next' } as const
   const reservation = tasks.command({ ...start, version: link.version,

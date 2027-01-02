@@ -423,7 +423,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     mutated: readonly { prev?: TaskRecord; next: TaskRecord }[],
     deleted?: TaskRecord | readonly TaskRecord[],
     beforeCommit?: () => void,
-    cmd?: TaskCommand
+    cmd?: TaskCommand,
+    initiator?: string
   ) {
     let stops: string[]
     const deletedList: readonly TaskRecord[] = !deleted
@@ -445,7 +446,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         repo.save(tombstoned, { deletedHlc: hlc, restoreHlc: existingRow?.restoreHlc ?? null })
       }
       beforeCommit?.()
-      stops = progress.record(rows, repo.list(), cmd)
+      stops = progress.record(rows, repo.list(), cmd, initiator)
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -702,7 +703,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         ], actor.localOnly ? undefined : isPeerOnlineFn)
       }
       commitLocal(changes, deleted, approval ? () => approval.finish(changes[0]!.next) : undefined,
-        { ...input, id: changes[0]?.next.id })
+        { ...input, id: changes[0]?.next.id }, actor.kind === 'managed_session' ? actor.sessionId : undefined)
     }
     const historyAuthor = approval ? formatTaskSessionAuthor(approval.session) :
       actor.kind === 'managed_session' ? formatTaskSessionAuthor(actor.sessionId) : 'user'
@@ -1074,6 +1075,9 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           }
           log(task, 'start', note, historyAuthor, undefined, now())
           break
+        }
+        if (input.action === 'start' && !input.newSession && !task.schedule && task.assigneeBotId && linked.length) {
+          throw Error('已有会话关联，请在任务详情选择空闲会话发送或新开执行；上级负责会话可用 --inline-parent 直接推进子任务')
         }
         delete task.inlineParent
         if (input.newSession && linked.length >= 32) {

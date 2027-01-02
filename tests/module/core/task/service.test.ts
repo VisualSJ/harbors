@@ -375,7 +375,10 @@ it('manages one-way multi-session bookmarks, preserves them on reopen undo, and 
     tasks.command({ action: 'complete', id: dep.id })
     expect(tasks.readyForBot().map((t) => t.id)).not.toContain(guarded.id)
 
-    tasks.command({ action: 'start', id: guarded.id })
+    expect(() => tasks.command({ action: 'start', id: guarded.id })).toThrow('选择空闲会话')
+    const manual = tasks.command({ action: 'take', id: guarded.id })
+    expect(manual.status).toBe('in_progress')
+    expect(manual.launchSessionId).toBeUndefined()
     tasks.command({ action: 'unlink', id: guarded.id, sessionId: 'existing-chat' })
     expect(tasks.readyForBot().map((t) => t.id)).not.toContain(guarded.id)
 

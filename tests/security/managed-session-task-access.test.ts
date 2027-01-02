@@ -458,6 +458,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     expect(foundBound.history.some((h) => h.note === 'Initial human note')).toBe(true)
     expect(foundBound.sessionMirrors).toBeUndefined()
     expect(foundBound.sessionRefs).toBeUndefined()
+    expect(foundBound.sessionRelation).toBe('linked')
     const result = await dispatcher.handler.onRpcRequest(managedConn, {
       id: 'search', method: RPC_METHOD.TASK_LIST, params: { query: 'ARCHIVED proof' }
     })
@@ -469,6 +470,15 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
       expect((await change({ action: 'comment', id, note: 'bookmark' })).error?.code).toBe('UNAUTHORIZED')
     }
     assign(tasks, boundTask.id, 'sess_bound')
+
+    const current = await dispatcher.handler.onRpcRequest(managedConn, {
+      id: 'relations', method: RPC_METHOD.TASK_LIST, params: { boundOnly: true }
+    })
+    expect(current.result).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: boundTask.id, sessionRelation: 'execution' }),
+      expect.objectContaining({ id: qualifiedBound.id, sessionRelation: 'linked' })
+    ]))
+    expect(tasks.list().every(t => !t.sessionRelation)).toBe(true)
 
     // 2. Adding a note stamps author as session:<managedSessionId>
     const noteRes = await dispatcher.handler.onRpcRequest(managedConn, {

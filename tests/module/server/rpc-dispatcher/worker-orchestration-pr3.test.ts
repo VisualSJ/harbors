@@ -363,7 +363,7 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     expect((await start('sibling-again', sibling.id)).result).toMatchObject({ sessionId, reused: true })
   })
 
-  it('serially reuses acknowledged dependencies with a fresh dispatch and rejects stale control', async () => {
+  it.each(['dependencies', 'independent siblings'])('serially reuses acknowledged %s with a fresh dispatch and rejects stale control', async relation => {
     const f = setupFixture()
     const ws = await f.workspaceService.registerExisting(f.repoDir, 'main')
     const bot = await f.botService.create({ name: 'Owner', agentKind: 'codex' })
@@ -378,8 +378,10 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     }
     const a = await makeParent('upstream')
     const b = await makeParent('downstream')
+    const parent = relation === 'independent siblings'
+      ? f.tasks.command({ action: 'create', fields: { title: 'shared parent' } }).id : null
     const bind = (conn: DispatcherConnection, depends: string[]) => {
-      const { id } = f.tasks.command({ action: 'create', fields: { title: conn.id, depends, assigneeBotId: bot.value.botId } })
+      const { id } = f.tasks.command({ action: 'create', fields: { title: conn.id, parent, depends, assigneeBotId: bot.value.botId } })
       const started = f.tasks.command({ action: 'start', id })
       f.tasks.linkSession(id, started.version, conn.managedSessionId!)
       return id
@@ -392,7 +394,7 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     expect(created.error).toBeUndefined()
     const { sessionId, dispatchId } = created.result as SessionRecord & { dispatchId: string }
     f.tasks.command({ action: 'complete', id: first })
-    const second = bind(b, [first])
+    const second = bind(b, parent ? [] : [first])
     expect((await start(b, 'fake', first, { newSession: true })).error).toBeDefined()
     expect((await start(b, 'unread', second, { reuseSessionId: sessionId })).error).toBeDefined()
     await f.dispatcher.handler.onRpcRequest(a, { id: 'read', method: RPC_METHOD.WORKER_READ, params: { dispatchId } })
@@ -406,6 +408,10 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     f.setAutoComplete(false)
     const next = await start(b, 'continue', second)
     expect(next.result).toMatchObject({ sessionId, reused: true })
+    const handoff = f.supervisor.listAgentEvents(sessionId, 0).map(e => e.event)
+      .findLast(e => e.type === 'turn.started')
+    expect(handoff).toMatchObject({ userPrompt: expect.stringContaining('Current dispatch task ' + JSON.stringify(second)) })
+    expect(handoff).toMatchObject({ userPrompt: expect.stringContaining('continue') })
     const current = f.workers.open(sessionId)!
     expect(current).toMatchObject({ taskId: second, parentSessionId: b.managedSessionId, previousDispatchId: dispatchId })
     expect(current.dispatchId).not.toBe(dispatchId)
