@@ -22,6 +22,7 @@ import {
 } from '@harbor/contracts'
 import {
   latestTurn,
+  effectiveTaskOwner,
   buildTaskPromptContext,
   formatScheduledRunLabel,
   formatTaskPrompt,
@@ -253,7 +254,13 @@ export function createBusinessPlugins(
       const release = runtime.acquire('task.manage', 1)
       void (async () => {
         try {
-          if (request.delegate && sid) {
+          if (t.inlineParent && !request.session) {
+            if (!localStopped.has(request.id)) {
+              workers.interruptTask(t.id)
+              localStopped.add(request.id)
+            }
+            if (workers.openRemote().some(d => d.taskId === t.id)) return
+          } else if (request.delegate && sid) {
             await taskLauncher!.stopRemote!(request.host, sid)
           } else if (sid) {
             if (!localStopped.has(request.id)) {
@@ -594,10 +601,11 @@ export function createBusinessPlugins(
           acceptDispatch: d => {
             if (!d.taskId) return true
             if (!runtime.available('task') || !tasks || !idle(d.parentSessionId)) return false
-            const t = tasks.list().find(t => t.id === d.taskId)
+            const ledger = tasks.list()
+            const t = ledger.find(t => t.id === d.taskId)
             if (!t || t.manualHold || t.stopPending || t.wakeUncertain || t.archived || t.pendingDelivery || t.status !== 'in_progress' || tasks.heldAbove(t) ||
                 (d.cycleRunId ?? undefined) !== t.activeCycleRunId) return false
-            const owner = taskExecutionSessionId(t)
+            const owner = effectiveTaskOwner(ledger, t)
             return owner === d.parentSessionId || owner === hostKey(tasks.getNodeId(), d.parentSessionId)
           },
           workers,

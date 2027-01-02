@@ -6,6 +6,7 @@ import {
   isRecurringSchedule,
   resourceHost,
   taskOperation,
+  effectiveTaskOwner,
   taskExecutionSessionId,
   truncateUtf16Safe,
   type DaemonAutostartResult,
@@ -1769,6 +1770,8 @@ export function TaskCenter({
         <TaskInlineEditCard
           key={taskKey(row)}
           task={row}
+          canInline={!!row.parent && row.status === 'todo' && !!effectiveTaskOwner(rowRows,
+            { ...row, status: 'in_progress', inlineParent: true })}
           today={today}
           assignees={displayAssignees}
           sessions={displaySessions}

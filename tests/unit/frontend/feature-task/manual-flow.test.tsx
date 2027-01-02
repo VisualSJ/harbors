@@ -361,6 +361,16 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   await reviewAction('退回进行中')
   expect(db.list()[0]?.history.at(-1)?.note).toBe('one more test')
   expect(db.list()[0]?.launchSessionId).toBe('sess_bot_1')
+  const child = db.command({ action: 'create', fields: { title: 'Small', parent: created.id, assigneeBotId: 'bot_1' } })
+  await act(async () => {
+    root.render(<Suspense><View key="child" active assignees={assignees} sessions={both} request={{ id: child.id }} /></Suspense>)
+  })
+  await reviewAction('由上级 Bot 直接推进')
+  const started = db.list().find(t => t.id === child.id)!
+  expect(started.inlineParent).toBe(true)
+  expect(started.launchSessionId).toBeUndefined()
+  expect(db.readyForBot()).toEqual([])
+  expect(sendTurnSpy).toHaveBeenCalledTimes(2)
 })
 
 it('starts a new Bot session from Task Detail without prefilling the task prompt, links without starting, and renders clickable URL chips', async () => {

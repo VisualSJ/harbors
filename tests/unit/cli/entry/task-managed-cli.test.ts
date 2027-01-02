@@ -468,6 +468,9 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     const search = await runTask({ subcommand: 'search', positionals: ['proof'], flags: {} })
     expect(search).toMatchObject({ data: [task] })
     expect(call).toHaveBeenCalledWith(RPC_METHOD.TASK_LIST, { query: 'proof' })
+    call.mockResolvedValueOnce({ ok: true, value: task })
+    await runTask({ subcommand: 'start', positionals: ['t1'], flags: { 'inline-parent': true } })
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, { action: 'start', id: 't1', inlineParent: true })
     for (const [subcommand, action] of [['submit-review', 'submitReview'], ['return-review', 'returnReview'],
       ['pause-task', 'pauseTask'], ['resume-task', 'resumeTask'], ['complete', 'complete']] as const) {
       call.mockResolvedValueOnce({ ok: true, value: task })

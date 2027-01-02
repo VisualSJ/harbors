@@ -1,3 +1,4 @@
+import { effectiveTaskOwner } from '@harbor/core'
 import { expect, it, vi } from 'vitest'
 import { ok, type WorkerDispatch } from '@harbor/contracts'
 import { projectWork } from '../../../../server/rpc-dispatcher/internal/worker-task.js'
@@ -238,4 +239,89 @@ it('stops an uncertain remote launch by its reservation before probing or retryi
   expect(stopRemote).toHaveBeenCalledWith(peer, 'session')
   expect(probeRemoteConversation).not.toHaveBeenCalled()
   expect(tasks.linkSession(id, started.version, 'late')).toBeUndefined()
+})
+
+it('inherits only explicit active chains, re-routes on handoff and retains separate delivery history', () => {
+  const f = fixture(['task'])
+  const { tasks } = f
+  const root = assign(tasks)
+  function inline(parent: string) {
+    const { id } = tasks.command({ action: 'create', fields: { title: 'small', parent, assigneeBotId: 'b' } }, actor)
+    return tasks.command({ action: 'start', id, inlineParent: true }, actor)
+  }
+  const first = inline(root.id)
+  const child = inline(first.id)
+  expect(child.launchSessionId).toBeUndefined()
+  expect(child.sessionIds).toEqual([])
+  expect(tasks.readyForBot()).toEqual([])
+  expect(effectiveTaskOwner(tasks.list(), child)).toBe('p')
+  expect(effectiveTaskOwner([{ ...first, parent: child.id }, child], child)).toBeUndefined()
+  expect(effectiveTaskOwner([child, first], child)).toBeUndefined()
+  expect(effectiveTaskOwner([{ ...root, status: 'paused' }, first, child], child)).toBeUndefined()
+  const old = tasks.progress.batches()[0]!
+  const link = tasks.command({ action: 'link', id: root.id, sessionId: 'next' })
+  const start = { action: 'start', id: root.id, sessionId: 'next' } as const
+  const reservation = tasks.command({ ...start, version: link.version,
+    delivery: { phase: 'reserve', id: 'move', handoffFrom: 'p' } })
+  expect(effectiveTaskOwner(tasks.list(), child)).toBeUndefined()
+  tasks.command({ ...start, version: reservation.version, delivery: { phase: 'confirm', id: 'move' } })
+  expect(tasks.progress.claim(old)).toBe(false)
+  expect(effectiveTaskOwner(tasks.list(), child)).toBe('next')
+  expect(tasks.progress.batches().map(b => b.owner)).toEqual(['next'])
+  const next = { ...actor, sessionId: 'next' }
+  const submit = { action: 'submitReview', id: child.id, note: 'proof' } as const
+  expect(() => tasks.command(submit, actor)).toThrow()
+  tasks.command(submit, next)
+  tasks.command({ action: 'returnReview', id: child.id, note: 'revise' }, next)
+  expect(tasks.progress.batches()[0]?.notices).toContainEqual(expect.objectContaining({ kind: 'return', source: child.id }))
+  tasks.command(submit, next)
+  tasks.command({ action: 'complete', id: child.id }, next)
+  expect(tasks.list().find(t => t.id === first.id)?.status).toBe('in_progress')
+  f.shutdown()
+  const restarted = fixture(['task'], undefined, f.dir).tasks
+  const done = restarted.list().find(t => t.id === child.id)!
+  expect(done.inlineParent).toBe(true)
+  expect(done.history.filter(h => h.action === 'submitReview')).toHaveLength(2)
+  expect(restarted.readyForBot()).toEqual([])
+})
+
+it.each(['pauseTask', 'cancel'] as const)('isolates %s to the inline task worker', action => {
+  const stopExecution = vi.fn(async () => {})
+  const { tasks, workers, host, send } = fixture(['task', 'bot'], {
+    stopExecution, hasBot: () => true, isSessionRunning: () => false, startConversation: async () => null
+  })
+  send.mockResolvedValue(ok(undefined))
+  const root = assign(tasks)
+  const ids = ['one', 'two'].map(title => {
+    const { id } = tasks.command({ action: 'create', fields: { title, parent: root.id } })
+    tasks.command({ action: 'start', id, inlineParent: true })
+    workers.start({ parentSessionId: 'p', botId: 'b', workerSessionId: title, title, source: 'bot',
+      beforeSeq: 0, requestId: title, taskId: id })
+    return id
+  })
+  tasks.command({ action, id: ids[0] })
+  host.tick()
+  expect(stopExecution).not.toHaveBeenCalled()
+  expect(workers.latest('one')?.status).toBe('interrupted')
+  expect(workers.latest('two')?.finishedAtMs).toBeNull()
+  expect(tasks.list().find(t => t.id === ids[1])?.status).toBe('in_progress')
+  expect(tasks.list().find(t => t.id === root.id)?.status).toBe('in_progress')
+})
+
+it('requires valid owner, matching Bot and completed dependencies without changing independent starts', () => {
+  const { tasks } = fixture(['task'])
+  const root = assign(tasks)
+  const create = (bot: string, depends: string[] = []) => tasks.command({ action: 'create',
+    fields: { title: 'child', parent: root.id, assigneeBotId: bot, depends } })
+  const dep = create('b')
+  const other = create('other')
+  const gated = create('b', [dep.id])
+  const direct = (id: string) => tasks.command({ action: 'start', id, inlineParent: true }, actor)
+  expect(() => direct(root.id)).toThrow()
+  expect(() => direct(other.id)).toThrow()
+  expect(() => direct(gated.id)).toThrow('依赖')
+  tasks.command({ action: 'complete', id: dep.id })
+  direct(gated.id)
+  tasks.command({ action: 'start', id: other.id })
+  expect(tasks.readyForBot().map(t => t.id)).toEqual([other.id])
 })

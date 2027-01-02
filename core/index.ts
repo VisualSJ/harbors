@@ -1,5 +1,6 @@
 export {
   buildTaskPromptContext,
+  effectiveTaskOwner,
   managedTaskScope,
   taskHasSession,
   resolveTaskRef,

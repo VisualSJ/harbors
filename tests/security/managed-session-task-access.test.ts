@@ -850,9 +850,11 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     const startSub1 = await dispatcher.handler.onRpcRequest(botConn, {
       id: 'req-start-sub1',
       method: RPC_METHOD.TASK_CHANGE,
-      params: { action: 'start', id: sub1.id }
+      params: { action: 'start', id: sub1.id, inlineParent: true }
     })
     expect(startSub1.error).toBeUndefined()
+    expect(startSub1.result).toMatchObject({ inlineParent: true, status: 'in_progress' })
+    expect((startSub1.result as TaskRecord).launchSessionId).toBeUndefined()
     const change = (params: Record<string, unknown>) => dispatcher.handler.onRpcRequest(botConn, {
       id: 'subtree', method: RPC_METHOD.TASK_CHANGE, params: { id: sub1.id, ...params }
     })
