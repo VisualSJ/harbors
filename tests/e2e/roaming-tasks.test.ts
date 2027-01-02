@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdir, readFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { withTestHosts, type BootHost } from '../harnesses/daemon-harness.js'
@@ -94,6 +94,57 @@ it('shares fresh ledgers by default, withdraws live permissions and remembers op
     expect(await b.status()).toMatchObject({ taskSyncMode: 'trusted', peers: [{ syncTasks: false }] })
   })
 }, 30_000)
+
+it('reopens upgraded holds from a cold copy without dispatch and preserves the pre-upgrade ledger', async () => {
+  await withTestHosts('hb-upgrade-', async (root, boot) => {
+    const home = join(root, 'original')
+    const dbPath = (dir: string) => join(dir, 'data', 'state.db')
+    await mkdir(join(home, 'data'), { recursive: true })
+    const db = new DatabaseSync(dbPath(home))
+    try {
+      db.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)')
+      for (const title of ['Pause', 'Review']) {
+        db.prepare('INSERT INTO tasks(data) VALUES(?)').run(JSON.stringify({
+          title, created: Date.now(), tags: [], history: [], version: 1, status: 'todo', sessionIds: ['reference']
+        }))
+      }
+    } finally {
+      db.close()
+    }
+    const before = join(root, 'before.db')
+    await copyFile(dbPath(home), before)
+    const original = await boot(home)
+    const rows = await original.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row.launchSessionId).toBeUndefined()
+      expect(row.sessionIds).toContain('reference')
+      await original.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id: row.id })
+      await original.call(RPC_METHOD.TASK_CHANGE, {
+        action: row.title === 'Pause' ? 'pauseTask' : 'submitReview', id: row.id, note: 'evidence'
+      })
+    }
+    await original.close()
+    const recovery = join(root, 'recovery')
+    await mkdir(join(recovery, 'data'), { recursive: true })
+    await copyFile(dbPath(home), dbPath(recovery))
+    const restored = await boot(recovery)
+    const current = await restored.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+    for (const row of rows) {
+      expect(current.find(t => t.id === row.id)).toMatchObject({
+        status: row.title === 'Pause' ? 'paused' : 'pending_review', sessionIds: ['reference']
+      })
+    }
+    expect(await restored.call(RPC_METHOD.SESSION_LIST)).toEqual([])
+    const snapshot = new DatabaseSync(before, { readOnly: true })
+    try {
+      expect(snapshot.prepare('SELECT data FROM tasks ORDER BY id').all().map(r => JSON.parse(String(r.data)).status))
+        .toEqual(['todo', 'todo'])
+    } finally {
+      snapshot.close()
+    }
+  })
+})
 
 it('relays roaming task ledger across A <-> B <-> C, purges mixed data without tombstones, and deduplicates pure-compute Bot dispatch', async () => {
   await withTestHosts('hb-roam-', async (root, boot) => {

@@ -72,8 +72,8 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
   }
 })
 
-it('seals peer hello as seq 1 before onRouteEstablished callbacks can emit stream frames', async () => {
-  const { generateEd25519KeyPair, nodeIdFromPublicKey } = await import('../../../../contracts/index.js')
+it.each([false, true])('sends hello before streams and fences legacy ledger operations (legacy=%s)', async legacy => {
+  const { generateEd25519KeyPair, nodeIdFromPublicKey, NODE_CAPABILITIES } = await import('../../../../contracts/index.js')
   const kpA = generateEd25519KeyPair()
   const kpB = generateEd25519KeyPair()
   const idA = { nodeId: nodeIdFromPublicKey(kpA.publicKey), publicKey: kpA.publicKey, secretKey: kpA.secretKey }
@@ -106,6 +106,7 @@ it('seals peer hello as seq 1 before onRouteEstablished callbacks can emit strea
   let routeOnB: peer.PeerRouteLink | undefined
   mgrB = peer.createPeerHandshakeManager({
     identity: idB,
+    capabilities: NODE_CAPABILITIES.filter(cap => !legacy || cap !== 'task-progression-v1'),
     sendRelay: (hubId, _toId, channelId, payload) => {
       mgrA.handleRelay(hubId, idB.nodeId, channelId, payload)
       return true
@@ -139,6 +140,21 @@ it('seals peer hello as seq 1 before onRouteEstablished callbacks can emit strea
     expect(routeOnB?.isReady()).toBe(true)
     expect(routeOnB?.workbench).toBe(true)
     expect(streamReceivedByB).toHaveLength(1)
+    for (const route of [establishedA, routeOnB!]) {
+      expect(route.syncTasks).toBe(!legacy)
+      route.sendPermissions('changed', { name: 'Updated', workbench: true, syncTasks: true })
+      if (legacy) {
+        await expect(route.call({ op: 'workbench', method: 'task.list' })).rejects.toThrow('未协商')
+        await expect(route.call({
+          op: 'delegate', action: 'start', origin: { botId: 'harbor-task', sessionId: 'old' }
+        })).rejects.toThrow('未协商')
+        await expect(route.call({ op: 'delegate', action: 'status', sessionId: 'previous' })).resolves.toEqual({})
+        await expect(route.call({ op: 'taskSync', versionVector: {} })).rejects.toThrow('未协商')
+        await expect(route.call({ op: 'task', command: { action: 'complete', id: 'old' } })).rejects.toThrow('未协商')
+      }
+    }
+    expect(establishedA.syncTasks).toBe(!legacy)
+    expect(routeOnB!.syncTasks).toBe(!legacy)
   } finally {
     mgrA.closeAll()
     mgrB.closeAll()

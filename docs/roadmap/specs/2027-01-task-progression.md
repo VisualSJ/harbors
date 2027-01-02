@@ -103,3 +103,27 @@ P0 提交交付内容、测试结果和已知风险后进入待验收。父任�
 - 对照[模块边界](../../architecture/module-boundaries.md)，由契约层定义兼容字段，任务服务处理状态、授权与持久化，服务端连接会话与回执，CLI 和工作台展示相同的可用操作及拒绝原因。同步更新[协议](../../protocol/wire-protocol.md)及变更记录。
 - 按[协议兼容规则](../../adr/ADR-0020-two-package-protocol-compatibility.md)验证新旧双向通信。旧端无法表达的状态不得错误写回。升级前保留可恢复副本，回退先停止新派发、核对在途记录，保留新状态和用户数据，禁止静默降级为待办或完成。
 - 按[开发流程](../../guides/contributing/development-workflow.md)逐批执行定向测试，集成后跑完整门禁。分别记录模拟验证、真实多机验证和未覆盖路径。
+
+## 09 本地集成验收记录（2027-01-02）
+
+集成点 `2b1fde02`，包含 `3cc3bccd` 与 `e39d4e33`。macOS arm64、Node 24.14.0、pnpm 11.11.0、Chrome 159.0.8154.113。隔离临时 HOME，使用临时 SQLite、回环 daemon 和离线回声适配器。下表中的 Bot 决策由测试以受管会话身份调用 RPC，Worker 回声用于核对投递与回执，不证明代码实际实现或模型判断质量。
+
+| 工作 | 验证路径与证据 |
+| --- | --- |
+| 01 | [状态与持久化](../../../tests/unit/core/task/roaming-sync.test.ts)核对暂停重启、待验收阻塞和恢复。[循环任务](../../../tests/unit/core/task/recurrence.test.ts)覆盖期次。 |
+| 02 | [会话书签](../../../tests/e2e/tasks.test.ts)核对关联不派发。[负责会话](../../../tests/unit/server/bootstrap/task-progression.test.ts)核对移交后旧授权失效及暂停、待验收时项目会话仍独占。 |
+| 03 | [受管权限](../../../tests/security/managed-session-task-access.test.ts)核对跨树读、来源、旁路和越权拒绝。[排期申请](../../../tests/product/journeys/task/approval.spec.ts)核对创建者不能仅凭申请回执改排期。 |
+| 04 | [临时项目](../../../tests/product/journeys/project/temporary.spec.ts)验证无效路径、临时对话、刷新、窄屏取消及确认注册、原会话与草稿。[目录隔离](../../../tests/unit/server/bootstrap/resources.test.ts)检查临时授权范围。 |
+| 05 | [项目调度](../../../tests/module/server/rpc-dispatcher/worker-orchestration-pr3.test.ts)核对跨任务占用、指定会话与路径检查。[委派](../../../tests/e2e/bot-delegation.test.ts)覆盖叶子限制。 |
+| 06 | [三节点回环](../../../tests/e2e/roaming-tasks.test.ts)用旧整数表升级，A 未确认、C 拒绝时无任务流入，列表为空、工作台查询拒绝，确认后收敛。另用[发送端计数](../../../tests/unit/server/bootstrap/task-sync.test.ts)核对无许可时零同步调用。 |
+| 07 | [事件与回执](../../../tests/unit/server/bootstrap/task-progression.test.ts)核对普通备注静默、去重、重启后仅匹配原唤醒标识、主任务授权与撤销。[Chrome 用户排队](../../../tests/product/journeys/task/progression.spec.ts)核对用户消息先于任务通知，停用后原会话仍可收发。 |
+| 08 | [断线恢复](../../../tests/e2e/roaming-tasks.test.ts)断开两端后取消，迟到交付不能覆盖取消，重连核对停止编号，两端一致，适配器只启动一次。并行委派只停止指定项。 |
+| 09 | [发布新版](../../../tests/product/journeys/task/progression.spec.ts)在 1440×844 和 390×844 打开任务、启动父任务、用户最终验收。P0 收到修改请求，两次委派复用原项目会话、编号不同，退回唤醒原负责会话。P1 验收前阻塞、解除后显式启动，P2 独立推进。 |
+
+本地 `pnpm check` 通过。回归 1732 项、零外发 5 项、安全 145 项、主流程 510 项通过。抽样 47 项通过，另两次按名称筛选各通过 1 项、跳过 17 项。不同套件有重叠。指定系统 Chrome 执行 `pnpm test:product`，13 项全部通过。
+
+### 发布前仍须验证
+
+- [混版测试](../../../tests/unit/server/nodes/route-replacement.test.ts)使用缺少新能力的握手配置，覆盖双向任务拒绝与普通工作台保留。未运行历史发行包。旧机仍可能操作离线旧副本，滚动升级前应暂停新派发，核对所有执行端。
+- [冷备恢复](../../../tests/e2e/roaming-tasks.test.ts)核对迁移前副本可读，新版重开升级后的数据库副本保留暂停、待验收及书签。未演练完整安装包降级、真实设备断电、跨公网分区或多机同时恢复。按[升级与回退](../../guides/usage/tasks.md#升级与回退)操作，避免旧库覆盖新交付。
+- 窄屏使用 Chrome 视口，未覆盖真机软键盘、系统目录权限弹窗和全部焦点、滚动位置组合。未访问真实设备、用户账本或付费模型。仅本地集成，未发布。
