@@ -64,10 +64,18 @@ export type TaskFieldsInput = z.input<typeof TaskFieldsSchema>
 export const TaskStatusSchema = z.enum([
   'todo',
   'in_progress',
+  'paused',
+  'pending_review',
   'done',
   'cancelled'
 ])
 export type TaskStatus = z.infer<typeof TaskStatusSchema>
+
+// Archiving work awaiting a decision must not implicitly approve it.
+export function blocksTaskProgress(task: Pick<TaskRecord, 'status' | 'archived'>): boolean {
+  return task.status === 'pending_review' || task.status === 'paused' ||
+    (!task.archived && task.status !== 'done')
+}
 
 export const TaskRecurrenceModeSchema = z.enum(['calendar', 'after_completion'])
 
@@ -212,6 +220,10 @@ export const TaskCommandSchema = z
       'start',
       'take',
       'backlog',
+      'pauseTask',
+      'resumeTask',
+      'submitReview',
+      'returnReview',
       'reopen',
       'complete',
       'cancel',
@@ -276,6 +288,8 @@ export interface TaskRecord extends TaskFields {
   dispatchRequestedAtMs?: number
   activeCycleRunId?: string
   activeLaunchId?: string
+  pausedLaunchId?: string
+  pausedDispatchAtMs?: number
   pendingLaunchOverride?: TaskPendingLaunchOverride
   lastCompletedCycle?: TaskCycleUndoSnapshot
   runs?: TaskRunRecord[]
@@ -486,6 +500,10 @@ const operations = new Set([
   'take',
   'start',
   'backlog',
+  'pauseTask',
+  'resumeTask',
+  'submitReview',
+  'returnReview',
   'reopen',
   'complete',
   'cancel',
@@ -582,6 +600,10 @@ function formatPromptStatus(status: TaskStatus): string {
   switch (status) {
     case 'todo':
       return '待开始'
+    case 'paused':
+      return '已暂停'
+    case 'pending_review':
+      return '待验收'
     case 'in_progress':
       return '进行中'
     case 'done':

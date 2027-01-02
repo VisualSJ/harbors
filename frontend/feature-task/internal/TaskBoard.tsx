@@ -169,10 +169,16 @@ export function TaskBoard({
   type Group = [string, string, BoardTask[]]
 
   function groups(): Group[] {
+    const held: Group[] = []
+    for (const state of ['pending_review', 'paused'] as const) {
+      const items = lane(lanes[state])
+      if (items.length) held.push([state, statusLabel({ status: state }, locale), items])
+    }
     if (board) {
       return [
         ['todo', l('待开始', 'To do'), lane(lanes.todo)],
         ['in_progress', l('进行中', 'In progress'), lane(lanes.in_progress)],
+        ...held,
         ['closed', l('已结束', 'Closed'), lane(lanes.closed)]
       ]
     }
@@ -184,6 +190,7 @@ export function TaskBoard({
       const todos = lane(lanes.todo)
       const out: Group[] = []
       if (inProg.length) out.push(['in_progress', l('进行中', 'In progress'), inProg])
+      out.push(...held)
       if (todos.length) out.push(['todo', l('今日待办', 'Today'), todos])
       return out.length ? out : [['list', '', [...visible]]]
     }
@@ -207,6 +214,7 @@ export function TaskBoard({
       const closed = lane(lanes.closed)
       const out: Group[] = []
       if (inProg.length) out.push(['in_progress', l('进行中', 'In progress'), inProg])
+      out.push(...held)
       if (todos.length) out.push(['todo', l('待办', 'To do'), todos])
       if (closed.length) out.push(['closed', l('已结束', 'Closed'), closed])
       return out.length ? out : [['list', '', [...visible]]]

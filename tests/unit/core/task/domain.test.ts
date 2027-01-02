@@ -83,6 +83,11 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
   expect(taskDocument({ ...base, status: 'done' }).status).toBe('done')
   expect(taskDocument({ ...base, status: 'cancelled' }).status).toBe('cancelled')
 
+  expect(taskDocument({ ...base, status: 'paused', pausedDispatchAtMs: 100, pausedLaunchId: 'intent' }))
+    .toMatchObject({ status: 'paused', pausedDispatchAtMs: 100, pausedLaunchId: 'intent' })
+  expect(taskDocument({ ...base, status: 'pending_review', pausedDispatchAtMs: NaN }))
+    .not.toHaveProperty('pausedDispatchAtMs')
+
   const sparse = taskDocument({
     id: 7,
     title: 'Sparse',

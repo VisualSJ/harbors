@@ -533,3 +533,34 @@ describe('unified in-place recurring schedule, missed policies, runNow, undo, an
     }
   })
 })
+
+it('keeps task holds distinct from schedule controls, overdue ticks and recurring cycles', () => {
+  const svc = createTaskService(':memory:', { now: () => 1_000 })
+  try {
+    const { id } = svc.command({ action: 'create', fields: { title: 'Manual' } })
+    svc.command({ action: 'start', id })
+    svc.command({ action: 'schedule', id, at: 2_000 })
+    svc.command({ action: 'pauseTask', id })
+    svc.command({ action: 'pause', id })
+    expect(svc.command({ action: 'resume', id }).status).toBe('paused')
+    svc.tick(3_000)
+    expect(svc.list()[0]).toMatchObject({ status: 'paused', schedule: { at: 2_000 } })
+    for (const action of ['runNow', 'backlog', 'reopen', 'start', 'returnReview'] as const) {
+      expect(() => svc.command({ action, id })).toThrow()
+    }
+    svc.command({ action: 'resumeTask', id })
+    svc.command({ action: 'submitReview', id })
+    svc.tick(4_000)
+    expect(svc.list()[0]?.status).toBe('pending_review')
+    expect(() => svc.command({ action: 'resumeTask', id })).toThrow()
+    svc.command({ action: 'complete', id })
+    const cycle = svc.command({ action: 'create', fields: { title: 'Repeat' }, at: 2_000, minutes: 60 })
+    svc.command({ action: 'start', id: cycle.id })
+    for (const action of ['pauseTask', 'submitReview'] as const) {
+      expect(() => svc.command({ action, id: cycle.id })).toThrow()
+    }
+    expect(svc.command({ action: 'complete', id: cycle.id }).status).toBe('todo')
+  } finally {
+    svc.close()
+  }
+})

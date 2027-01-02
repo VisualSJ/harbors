@@ -45,6 +45,18 @@ export function filterTaskList(
   )
 }
 
+const TASK_ACTION_ALIASES = new Map<string, TaskCommand['action']>([
+  ['import', 'create'],
+  ['rename', 'edit'],
+  ['note', 'comment'],
+  ['run-now', 'runNow'],
+  ['confirm-missed', 'confirmMissedRun'],
+  ['pause-task', 'pauseTask'],
+  ['resume-task', 'resumeTask'],
+  ['submit-review', 'submitReview'],
+  ['return-review', 'returnReview']
+])
+
 const MANAGED_ALLOWED_SUBCOMMANDS = new Set([
   'current',
   'list',
@@ -519,7 +531,7 @@ export async function runTask(
   if (sub === 'list') {
     const statusFilter = flag('status')
     if (statusFilter !== undefined && !TaskStatusSchema.safeParse(statusFilter).success)
-      return invalid('Invalid --status. Expected todo|in_progress|done|cancelled')
+      return invalid('Invalid --status. Expected todo|in_progress|paused|pending_review|done|cancelled')
   }
   if (sub === 'run-now' && ('timezone' in input.flags || 'tz' in input.flags)) {
     return invalid('Use --timezone or --tz with --every. run-now uses the saved schedule time zone.')
@@ -539,18 +551,7 @@ export async function runTask(
   if (managed && sub === 'edit' && !Object.keys(fields).length) {
     return invalid('Specify at least one task field to edit')
   }
-  const action =
-    sub === 'import'
-      ? 'create'
-      : sub === 'rename'
-        ? 'edit'
-        : sub === 'note'
-          ? 'comment'
-          : sub === 'run-now'
-            ? 'runNow'
-            : sub === 'confirm-missed'
-              ? 'confirmMissedRun'
-              : sub
+  const action = TASK_ACTION_ALIASES.get(sub) ?? sub
   const needsImplicitResolve =
     managed &&
     !explicitTargetRef &&

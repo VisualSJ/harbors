@@ -858,7 +858,8 @@ export function TaskInlineEditCard({
   }
 
   const isRule = isRecurringSchedule(task.schedule)
-  const canRunNow = task.status !== 'in_progress' && !task.activeCycleRunId && task.missedScheduleAtMs === undefined
+  const held = task.status === 'paused' || task.status === 'pending_review'
+  const canRunNow = !held && task.status !== 'in_progress' && !task.activeCycleRunId && task.missedScheduleAtMs === undefined
   const dueInfo = !isRule && task.due != null ? formatShortDue(task.due, today, locale) : undefined
   const scheduleBadge = task.schedule ? formatScheduleCompactBadge(task.schedule, today, locale) : undefined
   const nextRun = task.schedule ? formatScheduleNextRun(task.schedule, locale) : undefined
@@ -875,7 +876,7 @@ export function TaskInlineEditCard({
   const dispatching = !!task.activeLaunchId || (task.status === 'in_progress' && !!task.assigneeBotId &&
     !task.launchError && !task.schedule && task.dispatchRequestedAtMs !== undefined)
   const canChangeBot =
-    linkedIds.length === 0 || (isRule && task.status === 'todo' && !task.activeCycleRunId)
+    (linkedIds.length === 0 && !held) || (isRule && task.status === 'todo' && !task.activeCycleRunId)
   const resolvedSessions = resolveLinkedSessions(task, {
     hosts,
     sessionsById,
@@ -1130,6 +1131,11 @@ export function TaskInlineEditCard({
             </ActionSurface>
           )}
 
+          {held && assignedLabel && (
+            <span className="task-attr-chip" data-active="true">
+              <BotIcon size={13} /><span>{assignedLabel}</span>
+            </span>
+          )}
           {canChangeBot && (task.status === 'todo' || !!task.assigneeBotId) && (assignees.length > 0 || !!task.assigneeBotId) &&
             (!editable ? (
               assignedLabel ? (
@@ -1191,6 +1197,34 @@ export function TaskInlineEditCard({
             <small>{l('请在下方选择一个 Bot 会话发送任务', 'Send to one Bot chat below')}</small>
           )}
           {startBlocked && task.status === 'todo' && <small role="status">{blockedReason}</small>}
+          {!isRule && task.status === 'in_progress' && editable && (
+            <>
+              <v-button size="sm" disabled={busy} onClick={() => void commandWithFlush('pauseTask')}>
+                <PauseIcon size={11} aria-hidden />{l('暂停任务', 'Pause task')}
+              </v-button>
+              <v-button size="sm" disabled={busy} onClick={() => void commandWithFlush('submitReview')}>
+                {l('提交验收', 'Submit for review')}
+              </v-button>
+            </>
+          )}
+          {held && (
+            <>
+              <small role="status">{statusLabel(task, locale)}</small>
+              {startBlocked && <small>{blockedReason}</small>}
+              {editable && (
+                <v-button size="sm" disabled={busy || startBlocked}
+                  onClick={() => void commandWithFlush(task.status === 'paused' ? 'resumeTask' : 'returnReview')}>
+                  {task.status === 'paused' ? l('恢复任务', 'Resume task') : l('退回进行中', 'Return to work')}
+                </v-button>
+              )}
+              {editable && task.status === 'pending_review' && (
+                <v-button size="sm" disabled={busy || blocked}
+                  onClick={() => void flushTextIfChanged().then(saved => { if (saved) onToggleComplete() })}>
+                  {l('验收通过并完成', 'Approve and complete')}
+                </v-button>
+              )}
+            </>
+          )}
           {busy && <small role="status">{l('正在保存…', 'Saving…')}</small>}
           {!busy && getDirtyTextFields() && (
             <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => void flushTextIfChanged()}>

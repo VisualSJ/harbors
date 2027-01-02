@@ -21,6 +21,8 @@ import {
 
 function lifecycle(status: string): TaskStatus {
   switch (status) {
+    case 'paused':
+    case 'pending_review':
     case 'todo':
     case 'done':
     case 'cancelled':
@@ -148,6 +150,9 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(launchSessionId ? { launchSessionId } : {}),
     ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
     ...(activeCycleRunId ? { activeCycleRunId } : {}),
+    ...(typeof t.pausedLaunchId === 'string' && t.pausedLaunchId ? { pausedLaunchId: t.pausedLaunchId } : {}),
+    ...(typeof t.pausedDispatchAtMs === 'number' && Number.isFinite(t.pausedDispatchAtMs)
+      ? { pausedDispatchAtMs: t.pausedDispatchAtMs } : {}),
     ...(activeLaunchId ? { activeLaunchId } : {}),
     ...(pendingLaunchOverride ? { pendingLaunchOverride } : {}),
     ...(lastCompletedCycle ? { lastCompletedCycle } : {}),
@@ -310,6 +315,8 @@ export const SCALAR_KEYS = [
   'dispatchRequestedAtMs',
   'activeCycleRunId',
   'activeLaunchId',
+  'pausedLaunchId',
+  'pausedDispatchAtMs',
   'pendingLaunchOverride',
   'lastCompletedCycle',
   'schedule',
