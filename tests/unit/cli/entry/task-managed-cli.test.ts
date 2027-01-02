@@ -86,9 +86,9 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     call.mockResolvedValueOnce({ ok: true, value: [t1, t2] })
     const multi = await runTask({ subcommand: 'current', positionals: [], flags: {} })
     expect(multi.exitCode).toBe(0)
-    expect('text' in multi ? multi.text : '').toContain('[execution]')
-    expect('text' in multi ? multi.text : '').toContain('[linked]')
-    expect('text' in multi ? multi.text : '').toContain('Read only')
+    expect('text' in multi ? multi.text : '').not.toContain('[execution]')
+    expect('text' in multi ? multi.text : '').not.toContain('[linked]')
+    expect(('text' in multi ? multi.text : '')?.match(/Read only/g)).toHaveLength(1)
     expect('data' in multi ? multi.data : undefined).toEqual([t1, t2])
   })
 

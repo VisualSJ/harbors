@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { DelegateStartRejected } from '../../nodes/index.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
 import {
+  acceptsTaskDelivery,
   blocksTaskProgress,
   hostKey,
   isRecurringSchedule,
@@ -354,10 +355,13 @@ export function createBusinessPlugins(
       }
     })
   }
-  function idle(owner: string) {
+  function idle(owner: string, bot?: string) {
     const session = queue.session(owner)
-    if (!session?.botId || session.sideOfSessionId || session.management !== 'active' ||
-        session.pendingApprovalCount || queue.paused?.(owner) ||
+    if (!session?.botId || session.management !== 'active' || queue.paused?.(owner)) return false
+    if (bot) {
+      if (session.botId !== bot || session.createdBySessionId || session.delegatedFrom ||
+          !acceptsTaskDelivery(session) || workers.archiveBlocker(owner)) return false
+    } else if (session.sideOfSessionId || session.pendingApprovalCount ||
         (session.status !== 'idle' && !(session.status === 'dormant' && session.resumable))) return false
     const last = latestTurn(queue.storage, owner)
     if (taskLauncher?.stoppedByUser?.(owner, last.start?.seq ?? 0)) return false
@@ -570,6 +574,7 @@ export function createBusinessPlugins(
         tasks ??= openTasks?.()
         const service = tasks
         if (!service) throw Error('Task service unavailable')
+        service.upgradeLegacyStarts(idle)
         scope.provide('task.manage', 1)
         service.trackStops(!!taskLauncher?.stopExecution)
         scope.cleanup(() => service.trackStops(false))

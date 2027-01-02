@@ -420,6 +420,21 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     return postOrder
   }
 
+  function writeLedger(write: () => void) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      write()
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      rows = repo.list()
+      lastHlc = repo.metaGet('last_hlc')
+      originSeq = repo.maxSeqForOrigin(localNodeId)
+      throw error
+    }
+    rows = repo.list()
+  }
+
   function commitLocal(
     mutated: readonly { prev?: TaskRecord; next: TaskRecord }[],
     deleted?: TaskRecord | readonly TaskRecord[],
@@ -427,14 +442,13 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     cmd?: TaskCommand,
     initiator?: string
   ) {
-    let stops: string[]
+    let stops: string[] = []
     const deletedList: readonly TaskRecord[] = !deleted
       ? []
       : Array.isArray(deleted)
         ? deleted
         : [deleted as TaskRecord]
-    db.exec('BEGIN IMMEDIATE')
-    try {
+    writeLedger(() => {
       for (const item of mutated) {
         recordTaskDiff(item.prev, item.next)
         repo.save(item.next)
@@ -448,15 +462,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       }
       beforeCommit?.()
       stops = progress.record(rows, repo.list(), cmd, initiator)
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      rows = repo.list()
-      lastHlc = repo.metaGet('last_hlc')
-      originSeq = repo.maxSeqForOrigin(localNodeId)
-      throw error
-    }
-    rows = repo.list()
+    })
     progress.notify(stops)
     options.onLocalMutation?.()
   }
@@ -689,20 +695,9 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
        (['in_progress', 'paused', 'pending_review'].includes(other.status) && localizeRefOnImport(taskExecutionSessionId(other), localNodeId) === key)))
   }
 
-  // #212 could record a user's start without dispatching. Require the original
-  // local journal entry, not just history (which normalizes legacy authors).
-  function chatCandidate(session: string, bot: string) {
-    if (!session || !bot || resourceHost(session) || resourceHost(bot)) return
-    const matches = rows.filter(t => !t.archived && t.status === 'in_progress' &&
-      taskHasSession(t, session, localNodeId))
-    const t = matches[0]
-    if (matches.length !== 1 || !t || t.assigneeBotId !== bot || t.sessionIds?.length !== 1 ||
-        t.sessionIds[0] !== session || (t.sessionRefs?.[session]?.kind ?? 'bot') !== 'bot' ||
-        t.schedule || t.inlineParent || t.activeCycleRunId || t.activeLaunchId || t.launchSessionId ||
-        t.dispatchRequestedAtMs !== undefined || t.missedScheduleAtMs !== undefined || t.launchError ||
-        t.pendingDelivery || t.stopRequest || t.manualHold || t.pauseFence || t.cancelFence ||
-        stopPending(t) || progress.uncertainFor(t.id) || heldAbove(rows, t) ||
-        startBlockers(rows, t).length || occupiedByOther(t, session)) return
+  // #212 wrote a user start without dispatching. Check the original journal
+  // because old history entries can acquire a default author on read.
+  function legacyStart(t: TaskRecord, session: string) {
     const start = t.history.findLast(h => h.action !== 'comment' && h.action !== 'edit')
     if (start?.action !== 'start' || start.author !== 'user' || !start.mutationKey) return
     const status = repo.getFieldClock(t.id, 'status')
@@ -711,13 +706,40 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     if (!status?.endsWith(':' + localNodeId) || !assigned?.endsWith(':' + localNodeId) || assigned >= status ||
         links.length !== 1 || links[0]?.elemKey !== session || links[0].addedHlc >= status ||
         !links[0].addedHlc.endsWith(':' + localNodeId) || links[0].removedHlc ||
-        repo.getFieldClock(t.id, 'pendingDelivery') || repo.getFieldClock(t.id, 'launchSessionId') ||
-        repo.getFieldClock(t.id, 'activeLaunchId') || repo.getFieldClock(t.id, 'manualHold')) return
-    const proof = db.prepare(`SELECT 1 FROM task_mutations WHERE task_uid=? AND origin_node_id=?
-      AND origin_node_id || ':' || origin_seq = ? AND hlc > ? AND op_kind='comment_add'
-      AND json_extract(payload_json,'$.action')='start' AND json_extract(payload_json,'$.author')='user'`)
-      .get(t.id, localNodeId, start.mutationKey, status)
-    if (proof) return t
+        ['pendingDelivery', 'launchSessionId', 'activeLaunchId', 'manualHold', 'stopRequest', 'pauseFence',
+          'cancelFence', 'schedule', 'dispatchRequestedAtMs'].some(key => repo.getFieldClock(t.id, key))) return
+    return db.prepare(`SELECT 1 FROM task_mutations h JOIN task_mutations s
+      ON s.task_uid=h.task_uid AND s.origin_node_id=h.origin_node_id AND s.hlc<h.hlc
+      WHERE s.task_uid=? AND s.origin_node_id=? AND s.hlc=? AND s.op_kind='set_scalar'
+      AND s.field_or_set='status' AND s.payload_json='"in_progress"'
+      AND h.origin_node_id || ':' || h.origin_seq=? AND h.op_kind='comment_add' AND h.field_or_set='history'
+      AND json_valid(h.payload_json) AND json_extract(h.payload_json,'$.action')='start'
+      AND json_extract(h.payload_json,'$.author')='user'`).get(t.id, localNodeId, status, start.mutationKey)
+  }
+
+  function upgradeLegacyStarts(available: (session: string, bot: string) => boolean) {
+    const key = 'legacy-start-212'
+    if (repo.metaGet(key)) return
+    // Bypass progression.record so inline descendants cannot trigger a wake.
+    writeLedger(() => {
+      for (const t of rows) {
+        const session = t.sessionIds?.[0]
+        const bot = t.assigneeBotId
+        if (t.archived || t.status !== 'in_progress' || !session || !bot || resourceHost(session) ||
+            resourceHost(bot) || t.sessionIds?.length !== 1 || (t.sessionRefs?.[session]?.kind ?? 'bot') !== 'bot' ||
+            t.schedule || t.inlineParent || t.activeCycleRunId || t.activeLaunchId || t.launchSessionId ||
+            t.dispatchRequestedAtMs !== undefined || t.missedScheduleAtMs !== undefined || t.launchError ||
+            t.pendingDelivery || t.stopRequest || t.manualHold || t.pauseFence || t.cancelFence ||
+            !legacyStart(t, session) || stopPending(t) || progress.uncertainFor(t.id) || heldAbove(rows, t) ||
+            startBlockers(rows, t).length || occupiedByOther(t, session) ||
+            rows.some(other => other !== t && !other.archived && other.status === 'in_progress' &&
+              taskHasSession(other, session, localNodeId)) || !available(session, bot)) continue
+        const next = { ...t, launchSessionId: session, version: t.version + 1 }
+        recordTaskDiff(t, next)
+        repo.save(next)
+      }
+      repo.metaSet(key, '1')
+    })
   }
 
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
@@ -2635,19 +2657,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         }
       })
     },
-    prepareChatResume(session: string, bot: string) {
-      const candidate = chatCandidate(session, bot)
-      if (!candidate) return
-      return () => {
-        const prev = chatCandidate(session, bot)
-        if (!prev || prev.id !== candidate.id || prev.version !== candidate.version) return false
-        const next = structuredClone(prev)
-        next.launchSessionId = session
-        next.version++
-        commitLocal([{ prev, next }])
-        return true
-      }
-    },
+    upgradeLegacyStarts,
     interruptSession(session: string) {
       const changes = rows.filter(t => !t.archived && !t.manualHold && t.status === 'in_progress' &&
         localizeRefOnImport(taskExecutionSessionId(t), localNodeId) === session).map(prev => {

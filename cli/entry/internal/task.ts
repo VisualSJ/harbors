@@ -7,7 +7,9 @@ import {
   buildTaskPromptContext,
   formatTaskPrompt,
   resourceHost,
+  taskDeliveryUncertain,
   taskExecutionSessionId,
+  taskSessionIds,
   type SessionRecord,
   isRecurringSchedule,
   managedTaskDecision,
@@ -188,7 +190,7 @@ export function formatTaskListLine(
   t: Pick<TaskRecord, 'sessionRelation' | 'inlineParent' | 'id' | 'priority' | 'status' | 'title' | 'schedule' | 'missedScheduleAtMs' | 'activeCycleRunId'> & { archived?: boolean }
 ): string {
   const tags: string[] = []
-  if (t.sessionRelation) tags.push('[' + t.sessionRelation + ']')
+  if (t.sessionRelation === 'linked' || t.sessionRelation === 'inherited') tags.push('[Read only]')
   if (t.inlineParent) tags.push('[inline-parent]')
   if (t.archived) tags.push('[archived]')
   if (t.schedule) {
@@ -208,9 +210,6 @@ export function formatTaskDetail(t: TaskRecord): string {
   const owner = taskExecutionSessionId(t)
   if (t.assigneeBotId) lines.push('Assigned Bot: ' + t.assigneeBotId)
   if (owner) lines.push('Execution chat: ' + owner)
-  if (t.sessionRelation === 'linked' || t.sessionRelation === 'inherited') {
-    lines.push('Read only. This chat can view the task but cannot manage it.')
-  }
   if (t.schedule) {
     lines.push(
       '',
@@ -235,7 +234,7 @@ export function formatTaskDetail(t: TaskRecord): string {
       lines.push(`- [${ts}] ${run.runId} [${run.status}]${sid}${err}`)
     }
   }
-  const linked = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
+  const linked = taskSessionIds(t)
   if (linked.length > 0) {
     lines.push('', 'Linked sessions:')
     for (const sid of linked) {
@@ -728,7 +727,7 @@ export async function runTask(
       if (!listed.ok) return { exitCode: 1, error: listed.error }
       const task = matchTaskRef(listed.value, explicitTargetRef)
       if (!task) return invalid('Specify a unique task ID')
-      const links = task.sessionIds?.length ? task.sessionIds : task.sessionId ? [task.sessionId] : []
+      const links = taskSessionIds(task)
       const selected = flag('session')
       if (selected && (!links.includes(selected) || task.schedule)) return invalid('Select a linked Bot chat on an unscheduled task')
       if (!task.schedule && links.length && (task.assigneeBotId || selected)) {
@@ -762,7 +761,7 @@ export async function runTask(
           sessionId, clientMessageId: 'task:' + task.id + ':' + task.version,
           content: formatTaskPrompt(task, buildTaskPromptContext(listed.value, task))
         })
-        if (!sent.ok && ['TIMEOUT', 'OUTCOME_UNKNOWN', 'UNAVAILABLE', 'CANCELLED'].includes(sent.error.code)) return verify()
+        if (!sent.ok && taskDeliveryUncertain(sent.error.code)) return verify()
         const finished = await change(sent.ok ? 'confirm' : 'release', reserved.value.version)
         if (!finished.ok) return verify()
         return sent.ok ? { exitCode: 0, data: finished.value } : { exitCode: 1, error: sent.error }

@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+import { legacyStart } from '../../../e2e/legacy-chat-fixture.js'
 import { effectiveTaskOwner } from '@harbor/core'
 import { expect, it, vi } from 'vitest'
 import { ok, type WorkerDispatch } from '@harbor/contracts'
@@ -155,6 +157,23 @@ it('fences queued child launches and cascades cancellation while preserving inde
   tasks.command({ action: 'cancel', id })
   expect(tasks.list().every(t => t.status === 'cancelled')).toBe(true)
   expect(tasks.progress.batches()).toEqual([])
+})
+
+it.each(['interrupted', 'running', 'completed'] as const)('checks %s turns before upgrading old starts', async outcome => {
+  const f = fixture(['task', 'bot'])
+  storeSession(f)
+  const { id } = f.tasks.command({ action: 'create', fields: { title: 'old', assigneeBotId: 'b', sessionIds: ['p'] } })
+  f.tasks.command({ action: 'take', id })
+  const base = { sessionId: 'p', workspaceId: 'w', timestampMs: 1 }
+  f.storage.commitAgentEvent({ ...base, seq: 1, event: { type: 'turn.started', turnId: 'active' } })
+  if (outcome !== 'running') f.storage.commitAgentEvent({ ...base, seq: 2,
+    event: { type: 'turn.finished', turnId: 'active', outcome } })
+  f.shutdown()
+  legacyStart(join(f.dir, 'state.db'), id)
+  const g = fixture(['task', 'bot'], undefined, f.dir)
+  await Promise.resolve()
+  expect(g.tasks.list()[0]?.launchSessionId).toBe(outcome === 'completed' ? 'p' : undefined)
+  expect(g.send).not.toHaveBeenCalled()
 })
 
 it('checks the latest actual turn across restart and ignores a late finish after user interruption', async () => {

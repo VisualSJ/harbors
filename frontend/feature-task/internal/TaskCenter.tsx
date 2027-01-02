@@ -1133,7 +1133,7 @@ export function TaskCenter({
       setError(l('负责会话已变更，请重新核对', 'Execution chat changed. Check again.'), taskId)
       return
     }
-    if (session?.kind !== 'bot' || !taskSessionIds(latest).includes(sessionId) ||
+    if (session?.kind !== 'bot' || session.acceptsTaskDelivery === false || !taskSessionIds(latest).includes(sessionId) ||
         session.mirror.state !== 'idle' || hostsRef.current.some((h) => h.id === session.host && h.offline) ||
         latest.archived || latest.schedule || latest.launchError || latest.activeLaunchId ||
         (latest.status !== 'todo' && latest.status !== 'in_progress') || stale(latest.host ?? '')) {

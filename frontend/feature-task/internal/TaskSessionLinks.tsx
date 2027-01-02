@@ -281,7 +281,7 @@ export function TaskLinkedSessionsList({
   linkedIds,
   bots = [],
   owner,
-  primaryTarget,
+  sendTargets,
   pendingNewSession,
   editable,
   busy,
@@ -297,7 +297,7 @@ export function TaskLinkedSessionsList({
   linkedIds: readonly string[]
   bots?: readonly TaskSessionCreateTarget[]
   owner?: string
-  primaryTarget?: string
+  sendTargets?: readonly ResolvedLinkedSession[]
   pendingNewSession?: {
     readonly kind: 'bot'
     readonly label: string
@@ -416,7 +416,7 @@ export function TaskLinkedSessionsList({
                 summary={cleanPreview}
                 actions={editable && (
                   <>
-                    {onSendToSession && item.id !== primaryTarget && item.mirror.state === 'idle' && botSessions.some((s) => s.id === item.id) && !item.isRemoteOffline && !item.isClosed && (
+                    {onSendToSession && sendTargets?.includes(item) && (
                       <Tooltip content={l('将当前任务详情发送到该会话', 'Send task details to this session')}>
                         <v-button
                           type="button"

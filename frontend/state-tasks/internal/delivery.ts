@@ -1,4 +1,4 @@
-import { randomUuid, taskExecutionSessionId, type TaskRecord } from '@harbor/contracts'
+import { randomUuid, taskDeliveryUncertain, taskSessionIds, taskExecutionSessionId, type TaskRecord } from '@harbor/contracts'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 import { tasks, type HostedTask } from './tasks.js'
 
@@ -65,7 +65,7 @@ export async function deliverTask(scope: string, task: HostedTask,
     } else if (prior) return { verify: true }
     const receipt = prior ?? { id: randomUuid(), session: 'session' in action ? action.session : '',
       version: task.version, accepted: false }
-    if (!task.sessionIds?.includes(receipt.session) && task.sessionId !== receipt.session) return { verify: true }
+    if (!taskSessionIds(task).includes(receipt.session)) return { verify: true }
     let version = task.version
     const owner = taskExecutionSessionId(task)
     function change(phase: 'reserve' | 'confirm' | 'release') {
@@ -87,7 +87,7 @@ export async function deliverTask(scope: string, task: HostedTask,
           clientMessageId: 'task:' + task.id + ':' + task.version
         })
         if (!sent.ok) {
-          if (['TIMEOUT', 'OUTCOME_UNKNOWN', 'UNAVAILABLE', 'CANCELLED'].includes(sent.error.code)) return { verify: true }
+          if (taskDeliveryUncertain(sent.error.code)) return { verify: true }
           error = sent.error.message
         } else save(key, { ...receipt, accepted: true })
       }

@@ -315,6 +315,7 @@ describe('Task rows, inline cards and linked sessions', () => {
     expect(renderAssigned([sessions[1]!, chat])).toMatch(/(发送任务详情|Send task details) · Review/)
     expect(renderAssigned([chat], 'in_progress')).toMatch(/尚无负责会话|No execution chat/)
     expect(renderAssigned([chat, { ...chat, id: 'second' }])).toMatch(/请选择|请在下方选择|Send to one/)
+    expect(renderAssigned([{ ...chat, acceptsTaskDelivery: false }])).not.toMatch(/发送任务详情|Send task details|task-session-item__send/)
     expect(renderAssigned([{ ...chat, mirror: { state: 'running' } }])).toMatch(/没有空闲|No idle/)
     expect(renderAssigned([{ ...chat, bot: { id: 'other', name: 'RD' } }])).not.toMatch(/(发送任务详情|Send task details) · Review/)
 

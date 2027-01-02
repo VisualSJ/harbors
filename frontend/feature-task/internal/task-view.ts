@@ -2,6 +2,7 @@ import type { PeerHost } from '../../plugin-api/index.js'
 import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
   blocksTaskProgress,
+  taskSessionIds,
   isRecurringSchedule,
   parseTaskSessionAuthor,
   resourceHost,
@@ -229,10 +230,7 @@ export interface TaskSessionSummary {
   readonly preview?: string
 }
 
-export function taskSessionIds(task: Pick<TaskRecord, 'sessionIds' | 'sessionId'>): string[] {
-  if (task.sessionIds && task.sessionIds.length > 0) return [...task.sessionIds]
-  return task.sessionId ? [task.sessionId] : []
-}
+export { taskSessionIds }
 
 export function mirrorStateLabel(state: TaskSessionMirror['state'], locale: 'zh' | 'en'): string {
   switch (state) {

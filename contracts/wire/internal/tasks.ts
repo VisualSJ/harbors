@@ -287,6 +287,15 @@ export function isRecurringSchedule(schedule?: Pick<TaskSchedule, 'minutes' | 'r
   return Boolean(schedule && (schedule.recurrence || schedule.minutes))
 }
 
+export function taskSessionIds(task: Pick<TaskRecord, 'sessionIds' | 'sessionId'>): string[] {
+  if (task.sessionIds && task.sessionIds.length > 0) return [...task.sessionIds]
+  return task.sessionId ? [task.sessionId] : []
+}
+
+export function taskDeliveryUncertain(code: string): boolean {
+  return ['TIMEOUT', 'OUTCOME_UNKNOWN', 'UNAVAILABLE', 'CANCELLED'].includes(code)
+}
+
 // Newly created lazy Bot chats have no runtime until their first explicit send.
 export function acceptsTaskDelivery(s: SessionRecord): boolean {
   if (!s.botId || s.sideOfSessionId || s.management === 'archived' || s.pendingApprovalCount ||

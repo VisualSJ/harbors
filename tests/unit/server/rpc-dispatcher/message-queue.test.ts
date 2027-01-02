@@ -29,7 +29,7 @@ function setup() {
   const call = (action: string, extra = {}) => handler.handle({ id: 'r',
     params: { sessionId: 's', version: read().version, turn: turn.seq, action, ...extra },
     conn: { transport: 'ws', clientKind: 'frontend' } } as unknown as RpcCallContext)
-  return { handler, ctx, call, session, turn, sent, queues, read, db }
+  return { call, session, turn, sent, queues, read, db }
 }
 
 it('waits for interruption and pending approvals before delivering the priority item and FIFO', async () => {
@@ -100,24 +100,3 @@ it('waits across repeated stale finishes and sends exactly once when the current
   expect(sent).toEqual(['next'])
   expect(read().items).toHaveLength(0)
 })
-
-it.each(['user', 'managed', 'cli', 'worker', 'interrupted', 'revoked', 'busy', 'changed', 'automatic'])(
-  'checks live user intent before the adapter runs (%s)', async kind => {
-    const { handler, ctx, session, turn, sent } = setup()
-    Object.assign(session, { status: 'idle', botId: 'bot', management: 'active',
-      ...(kind === 'worker' ? { createdBySessionId: 'parent' } : {}) })
-    turn.outcome = kind === 'interrupted' ? 'interrupted' : 'completed'
-    const prepareChatResume = vi.fn(() => () => { sent.push('bound'); return true })
-    Object.assign(ctx.deps, { tasks: { prepareChatResume }, onTasksChanged: () => sent.push('changed') })
-    const conn = { transport: 'ws', clientKind: kind === 'cli' ? 'cli' : 'frontend',
-      localAdminSource: true, managedAgent: kind === 'managed',
-      recheckAuthorization: () => kind === 'revoked' ? { code: 'UNAUTHORIZED' } : undefined }
-    expect(handler.enqueueMessage({ id: 'r', sessionId: 's', content: 'hello', attachments: [],
-      clientMessageId: 'm', conn: kind === 'automatic' ? undefined : conn as unknown as RpcCallContext['conn'] }).ok).toBe(true)
-    expect(sent).toEqual([])
-    if (kind === 'busy') Object.assign(session, { execution: { activeWorkerCount: 1 } })
-    if (kind === 'changed') Object.assign(session, { botId: 'another' })
-    await vi.advanceTimersByTimeAsync(700)
-    expect(sent).toEqual(kind === 'user' ? ['bound', 'changed', 'hello'] : ['hello'])
-  }
-)

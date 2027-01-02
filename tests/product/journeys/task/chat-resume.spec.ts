@@ -38,7 +38,7 @@ test.use({
   }
 })
 
-test('旧版已启动子任务只在用户向原会话发话时接续', async ({ page, listTasks }) => {
+test('升级补齐原会话权限，只有用户发话才执行', async ({ page, listTasks }) => {
   const harborHome = process.env.HARBOR_HOME!
   const task = (await listTasks()).find(t => t.parent)!
   const sessionId = task.sessionIds![0]!
@@ -51,18 +51,13 @@ test('旧版已启动子任务只在用户向原会话发话时接续', async ({
   const rpc = await connectRpcClient({ harborHome, autoStart: false, managedSessionId: sessionId })
   if (!rpc.ok) throw Error(rpc.error.message)
   try {
-    const current = async () => {
-      const result = await rpc.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { boundOnly: true })
-      if (!result.ok) throw Error(result.error.message)
-      return result.value
-    }
-    const note = () => rpc.value.call(RPC_METHOD.TASK_CHANGE, { action: 'comment', id: task.id, note: '核对中' })
-    expect(await current()).toMatchObject([{ id: task.id, status: 'in_progress', sessionRelation: 'linked' }])
-    expect((await note()).ok).toBe(false)
+    const current = await rpc.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { boundOnly: true })
+    expect(current).toMatchObject({ ok: true, value: [{ id: task.id, status: 'in_progress',
+      launchSessionId: sessionId, sessionRelation: 'execution' }] })
+    expect((await rpc.value.call(RPC_METHOD.TASK_CHANGE, { action: 'comment', id: task.id, note: '核对中' })).ok).toBe(true)
     await composer.press('Enter')
     await expect(page.getByText('Echo[核对接口]', { exact: true }).filter({ visible: true }).first()).toBeVisible()
-    expect(await current()).toMatchObject([{ id: task.id, launchSessionId: sessionId, sessionRelation: 'execution' }])
-    expect((await note()).ok).toBe(true)
+    expect((await listTasks()).find(t => t.id === task.id)?.launchSessionId).toBe(sessionId)
     const log = await readFile(join(harborHome, 'adapter-log.jsonl'), 'utf8')
     expect(log.trim().split('\n').map(s => JSON.parse(s).userPrompt)).toEqual(['核对接口'])
   } finally { await rpc.value.close() }

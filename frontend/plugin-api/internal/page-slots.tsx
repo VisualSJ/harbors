@@ -14,6 +14,7 @@ export interface PageSessionOption {
   readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
   readonly updatedAtMs: number
   readonly mirror: TaskSessionMirror
+  readonly acceptsTaskDelivery?: boolean
   readonly dormant?: boolean
   readonly parentSessionId?: string
 }

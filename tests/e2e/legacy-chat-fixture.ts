@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 export function legacyStart(path: string, id: string, author = 'user') {
   const db = new DatabaseSync(path)
   try {
+    db.exec("DELETE FROM task_meta WHERE key='legacy-start-212'")
     const row = db.prepare('SELECT data FROM tasks WHERE uid=?').get(id)!
     const task = JSON.parse(String(row.data))
     const last = task.history.at(-1)

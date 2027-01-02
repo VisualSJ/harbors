@@ -894,6 +894,7 @@ export function TaskInlineEditCard({
   const startBlocked = startBlockers.length > 0
   const blockedReason = l('请先完成前置任务「', 'Complete first: “') + startBlockers.join('、') + l('」', '”')
   const botChats = resolvedSessions.filter((item) => sessionsById?.get(item.id)?.kind === 'bot' &&
+    sessionsById.get(item.id)?.acceptsTaskDelivery !== false &&
     !item.isClosed && !item.isRemoteOffline && item.mirror.state === 'idle')
   const ownerRow = resolvedSessions.find(item => item.id === owner)
   const canTransfer = !owner || !!(ownerRow && !ownerRow.isRemoteOffline &&
@@ -1494,7 +1495,7 @@ export function TaskInlineEditCard({
             ? (botId) => void commandWithFlush('start', { newSession: true, fields: { assigneeBotId: botId } })
             : undefined}
           onCreateSession={onCreateSession ? (kind, id) => void createSessionWithFlush(kind, id) : undefined}
-          primaryTarget={!owner || task.status === 'todo' ? singleChat?.id : undefined}
+          sendTargets={botChats.filter(item => item !== singleChat || (owner && task.status !== 'todo'))}
           onSendToSession={canExecute && onSendToSession ? (sid) => void sendToSessionWithFlush(sid) : undefined}
           onLink={(sessionId) => void commandWithFlush('link', { sessionId })}
           onUnlink={(sessionId) => void commandWithFlush('unlink', { sessionId })}

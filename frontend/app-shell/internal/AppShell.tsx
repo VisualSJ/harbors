@@ -18,6 +18,7 @@ import {
   type HostBusinessModules
 } from './HostModulesPage.js'
 import {
+  acceptsTaskDelivery,
   hostKey,
   isTemporaryOrigin,
   RPC_METHOD,
@@ -1026,6 +1027,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             ...(s.agentKind ? { agentKind: s.agentKind } : {}),
             updatedAtMs: s.updatedAtMs ?? s.createdAtMs ?? 0,
             mirror,
+            acceptsTaskDelivery: acceptsTaskDelivery(s),
             ...(dormant ? { dormant: true } : {}),
             ...(parentSessionId ? { parentSessionId } : {})
           }
