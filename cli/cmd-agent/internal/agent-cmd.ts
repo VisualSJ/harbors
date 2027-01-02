@@ -205,6 +205,10 @@ export async function runAgentCommand(
     }
   }
   const parent= (sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined) || (input.worker?stringFlag(input.flags,'parent'):undefined)
+  const taskId = stringFlag(input.flags, 'task', 'task-id')
+  if (input.worker && (input.flags.task !== undefined || input.flags['task-id'] !== undefined) && !taskId?.trim()) {
+    return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Expected --task ID') }
+  }
   if(input.worker && sub!=='start' && sub!=='send'){
     const methods:Record<string,string>={bots:'worker.bots',list:'worker.list',get:'worker.get',stop:'worker.stop',
       dispatches:'worker.dispatches',read:'worker.read',wait:'worker.wait'}
@@ -261,7 +265,8 @@ export async function runAgentCommand(
         ...(sub !== 'wait' && sub !== 'read'
           ? { sessionId: stringFlag(input.flags, 'id') ?? (!allFlag ? input.positionals[0] : undefined) }
           : { ...(stringFlag(input.flags, 'id') ? { sessionId: stringFlag(input.flags, 'id') } : {}) }),
-        ...(singleDispatch ? { dispatchId: singleDispatch } : {}),
+        ...(singleDispatch && (sub !== 'stop' || rawDispatch) ? { dispatchId: singleDispatch } : {}),
+        ...(sub === 'stop' && taskId ? { taskId } : {}),
         ...(dispatchIds ? { dispatchIds } : {}),
         ...(allFlag ? { all: true } : {}),
         ...(scopeFlag ? { scope: scopeFlag } : {}),
@@ -380,7 +385,7 @@ export async function runAgentCommand(
           {
             parentSessionId: parent,
             fromBotSession: sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined,
-            targetBotId: delegateTargetBot,
+            taskId, targetBotId: delegateTargetBot,
             ...(delegateTargetHost ? { targetHost: delegateTargetHost } : {}),
             requestId: stringFlag(input.flags, 'request-id'),
             ...(title ? { title } : {}),
@@ -525,7 +530,7 @@ export async function runAgentCommand(
           cwd: stringFlag(input.flags, 'cwd'),
           ...(useWorktree ? { worktree: true } : {}),
           ...(branchFlag ? { branch: branchFlag } : {}),
-          ...(input.worker ? { parentSessionId: parent, reuseSessionId, newSession: Boolean(input.flags.new) } : {}),
+          ...(input.worker ? { parentSessionId: parent, taskId, independentReview: input.flags['independent-review'] === true, reuseSessionId, newSession: Boolean(input.flags.new) } : {}),
           requestId:stringFlag(input.flags,'request-id'),
           ...(explicitAgent || !input.worker ? { agentKind } : {}),
           ...(!explicitAgent ? { useDefaultAgent: true } : {}),
@@ -643,7 +648,7 @@ export async function runAgentCommand(
         method,
         {
           sessionId,
-          ...(input.relation ? { relation: input.relation, parentSessionId: parent } : {}),
+          ...(input.worker ? { taskId, parentSessionId: parent, relation: input.relation, dispatchId: stringFlag(input.flags, 'dispatch') } : {}),
           requestId:stringFlag(input.flags,'request-id'),
           content,
           ...(process.env.HARBOR_BOT_SESSION_ID ? { fromBotSession: process.env.HARBOR_BOT_SESSION_ID } : {}),

@@ -29,12 +29,14 @@ export interface WorkerWatchdogOptions {
 }
 
 const columns = `dispatch_id dispatchId, worker_session_id workerSessionId, parent_session_id parentSessionId,
- task_id taskId, cycle_run_id cycleRunId, bot_id botId, previous_dispatch_id previousDispatchId,
+ checkout_key checkoutKey, independent_review independentReview, task_id taskId, cycle_run_id cycleRunId, bot_id botId, previous_dispatch_id previousDispatchId,
  request_id requestId, source, title, status, turn_id turnId, before_seq beforeSeq, start_seq startSeq,
  end_seq endSeq, error_message errorMessage, failure_reason failureReason, result_summary resultSummary, created_at_ms createdAtMs, started_at_ms startedAtMs,
  finished_at_ms finishedAtMs`
 
 export interface Assignment {
+  checkoutKey?: string
+  independentReview?: boolean
   taskId?: string
   cycleRunId?: string
   workerSessionId: string
@@ -70,6 +72,8 @@ export function createWorkerService(
     CREATE INDEX IF NOT EXISTS worker_history ON worker_dispatches(worker_session_id,created_at_ms);
     CREATE INDEX IF NOT EXISTS parent_history ON worker_dispatches(parent_session_id,created_at_ms);`)
   const existingCols = new Set(db.prepare('PRAGMA table_info(worker_dispatches)').all().map(col => col.name))
+  if (!existingCols.has('checkout_key')) db.exec('ALTER TABLE worker_dispatches ADD COLUMN checkout_key TEXT')
+  if (!existingCols.has('independent_review')) db.exec('ALTER TABLE worker_dispatches ADD COLUMN independent_review INTEGER')
   if (!existingCols.has('task_id')) db.exec('ALTER TABLE worker_dispatches ADD COLUMN task_id TEXT')
   if (!existingCols.has('cycle_run_id')) db.exec('ALTER TABLE worker_dispatches ADD COLUMN cycle_run_id TEXT')
   if (!existingCols.has('result_summary')) {
@@ -146,8 +150,8 @@ export function createWorkerService(
       db.prepare(
         `INSERT INTO worker_dispatches
       (dispatch_id,worker_session_id,parent_session_id,bot_id,request_id,source,title,before_seq,
-       created_at_ms,task_id,cycle_run_id,previous_dispatch_id)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,(SELECT dispatch_id FROM worker_dispatches WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1))`
+       created_at_ms,checkout_key,independent_review,task_id,cycle_run_id,previous_dispatch_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT dispatch_id FROM worker_dispatches WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1))`
       ).run(
         id,
         a.workerSessionId,
@@ -158,6 +162,8 @@ export function createWorkerService(
         sliceUtf16Safe(a.title.trim(), 160),
         a.beforeSeq,
         now,
+        a.checkoutKey ?? null,
+        a.independentReview ? 1 : 0,
         a.taskId ?? null,
         a.cycleRunId ?? null,
         a.workerSessionId
