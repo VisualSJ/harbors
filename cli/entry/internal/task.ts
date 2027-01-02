@@ -84,6 +84,7 @@ const MANAGED_FLAGS: Record<string, readonly string[]> = {
   create: [...OUTPUT_FLAGS, 'note', ...EDIT_FIELDS, 'parent', 'depends', ...SCHEDULE_FLAGS, 'wait'],
   edit: [...CHANGE_FLAGS, ...EDIT_FIELDS, 'depends', ...SCHEDULE_FLAGS, 'wait'],
   ...Object.fromEntries(MANAGEMENT_COMMANDS.map(action => [action, CHANGE_FLAGS])),
+  start: [...CHANGE_FLAGS, 'inline-parent'],
   rename: [...CHANGE_FLAGS, 'title'],
   schedule: [...CHANGE_FLAGS, ...SCHEDULE_FLAGS, 'wait'],
   note: [...CHANGE_FLAGS, 'attention'],
@@ -178,9 +179,10 @@ function formatScheduleBadge(schedule: TaskSchedule): string {
 }
 
 export function formatTaskListLine(
-  t: Pick<TaskRecord, 'id' | 'priority' | 'status' | 'title' | 'schedule' | 'missedScheduleAtMs' | 'activeCycleRunId'> & { archived?: boolean }
+  t: Pick<TaskRecord, 'inlineParent' | 'id' | 'priority' | 'status' | 'title' | 'schedule' | 'missedScheduleAtMs' | 'activeCycleRunId'> & { archived?: boolean }
 ): string {
   const tags: string[] = []
+  if (t.inlineParent) tags.push('[inline-parent]')
   if (t.archived) tags.push('[archived]')
   if (t.schedule) {
     tags.push(`[${formatScheduleBadge(t.schedule)}]`)
@@ -394,11 +396,14 @@ export async function runTask(
     }
   }
 
+  if (input.flags['inline-parent'] !== undefined && (sub !== 'start' || input.flags['inline-parent'] !== true)) {
+    return invalid('Use task start <id> --inline-parent')
+  }
   const allowed = managed || sub === 'rename' ? MANAGED_FLAGS[sub] : undefined
   if (allowed) {
     for (const key of Object.keys(input.flags)) {
       if (!allowed.includes(key)) return invalid(`Unsupported flag --${key} for task ${sub}`)
-      if (key !== 'json' && flag(key) === undefined) return invalid(`Missing value for --${key}`)
+      if (key !== 'json' && key !== 'inline-parent' && flag(key) === undefined) return invalid(`Missing value for --${key}`)
       if (SCHEDULE_FLAGS.includes(key) && !flag(key)?.trim()) return invalid(`Missing value for --${key}`)
     }
   }
@@ -577,6 +582,7 @@ export async function runTask(
     action,
     ...(explicitTargetRef && sub !== 'import' ? { id: explicitTargetRef } : {}),
     ...(sub === 'delete' ? { confirmDelete: true as const } : {}),
+    ...(input.flags['inline-parent'] ? { inlineParent: true } : {}),
     ...(sub === 'complete' && input.flags['end-recurrence'] ? { endRecurrence: true } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(sub === 'link' || sub === 'unlink' ? { sessionId: flag('session') } : {}),

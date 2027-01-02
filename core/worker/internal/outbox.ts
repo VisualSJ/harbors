@@ -77,13 +77,15 @@ export function createOutbox(db: DatabaseSync, changed: (id: string) => void) {
     ).run(Date.now(), id, through)
     if (result.changes) changed(id)
   }
-  function retire(parent: string) {
+  function retire(parent: string, taskId?: string) {
+    const scope = taskId === undefined ? 'parent_session_id=?' : 'parent_session_id=? AND task_id=?'
+    const args = taskId === undefined ? [parent] : [parent, taskId]
     db.prepare(`INSERT OR IGNORE INTO worker_silenced SELECT dispatch_id FROM worker_dispatches
-      WHERE parent_session_id=? AND finished_at_ms IS NULL`).run(parent)
+      WHERE ${scope} AND finished_at_ms IS NULL`).run(...args)
     db.prepare(
       `UPDATE worker_dispatch_notifications SET status='retired' WHERE status='pending'
-      AND dispatch_id IN (SELECT dispatch_id FROM worker_dispatches WHERE parent_session_id=?)`
-    ).run(parent)
+      AND dispatch_id IN (SELECT dispatch_id FROM worker_dispatches WHERE ${scope})`
+    ).run(...args)
   }
   function isSilenced(id: string) {
     return Boolean(db.prepare('SELECT 1 FROM worker_silenced WHERE dispatch_id=?').get(id))

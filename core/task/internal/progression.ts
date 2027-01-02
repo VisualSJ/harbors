@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { onHostId, resourceHost, taskExecutionSessionId, type TaskCommand, type TaskRecord } from '@harbor/contracts'
+import { effectiveTaskOwner, onHostId, resourceHost, taskExecutionSessionId, type TaskCommand, type TaskRecord } from '@harbor/contracts'
 import { managedTaskScope } from './domain.js'
 
-type Kind = 'review' | 'dependency' | 'request' | 'blocked' | 'return' | 'final' | 'failure' | 'child'
+type Kind = 'inline' | 'review' | 'dependency' | 'request' | 'blocked' | 'return' | 'final' | 'failure' | 'child'
 export interface Notice {
   target: string
   owner: string
@@ -25,7 +25,7 @@ export function heldAbove(rows: readonly TaskRecord[], task: TaskRecord) {
   let parent = task.parent
   while (parent) {
     const t = rows.find(r => r.id === parent)
-    if (!t || seen.has(parent) || t.pendingDelivery || t.archived ||
+    if (!t || seen.has(parent) || t.manualHold || awaitingStop(t) || t.pendingDelivery || t.archived ||
         ['paused', 'pending_review', 'cancelled', 'done'].includes(t.status)) return true
     seen.add(parent)
     parent = t.parent
@@ -80,6 +80,9 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
         ['in_progress', 'paused', 'pending_review'].includes(target.status) &&
         (n.kind !== 'review' || (source.parent === prev.get(source.id)?.parent && source.status === 'pending_review')) &&
         (n.kind !== 'final' || authorized(target, n.owner, state)) &&
+        (!source.inlineParent || !['inline', 'return', 'request'].includes(n.kind) ||
+          (source.status === 'in_progress' && !source.pendingDelivery)) &&
+        (n.kind !== 'inline' || source.inlineParent) &&
         (n.kind !== 'return' || target.status === 'in_progress') &&
         (n.kind === 'dependency' || n.kind === 'child' || source.status !== 'cancelled')
     })
@@ -100,6 +103,15 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
       const old = prev.get(t.id)
       if (!old) continue // importing history is never an execution request
       const parent = t.parent ? next.get(t.parent) : undefined
+      if (t.inlineParent && t.status === 'in_progress' && !t.pendingDelivery &&
+          (old.status !== 'in_progress' || !old.inlineParent || effectiveTaskOwner(before, old) !== effectiveTaskOwner(after, t)) &&
+          old.status !== 'pending_review' && effectiveTaskOwner(after, t)) {
+        enqueue(t, t, 'inline')
+      }
+      if (t.inlineParent && t.status === 'pending_review' && old.status === t.status &&
+          effectiveTaskOwner(before, old) !== effectiveTaskOwner(after, t) && effectiveTaskOwner(after, t)) {
+        enqueue(parent, t, 'review')
+      }
       if (old.status !== t.status || old.archived !== t.archived) {
         if (t.status === 'pending_review' && !t.archived) enqueue(parent, t, 'review')
         if (old.status === 'pending_review' && t.status === 'in_progress') enqueue(t, t, 'return')
@@ -146,6 +158,8 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
           !source || source.version < n.version || local(t) !== n.owner || heldAbove(ledger, t) ||
           !managedTaskScope(ledger, n.owner, node()).includes(t) ||
           (n.kind === 'final' ? !authorized(t, n.owner, state) : t.status !== 'in_progress')) continue
+      if (source.inlineParent && ['inline', 'return', 'request'].includes(n.kind) &&
+          (source.status !== 'in_progress' || effectiveTaskOwner(ledger, source) !== taskExecutionSessionId(t))) continue
       const group = batches.get(n.owner) ?? []
       if (group.length >= 32) continue
       group.push(n)

@@ -89,6 +89,8 @@
 
 负责 Bot 用 `submit-review <id> --note "交付与证据"` 提交。上级负责人用 `return-review <id> --note "原因"` 退回或用 `complete <id>` 验收待验收子任务。主任务默认由用户验收。也可以在主任务待验收详情授权负责 Bot 验收本次交付，撤销或交付版本发生变化后失效。退回时说明原因，原会话继续返工。
 
+简单子任务可在详情选择「由上级 Bot 直接推进」，或执行 `harbor task start <id> --inline-parent`。命令只在上级负责会话所在主机执行，无需新建会话。用 `harbor task get <id>` 查看 `[inline-parent]` 标记。需要独立现场时给子任务指派 Bot，并使用原来的启动命令。上级会话无效、依赖未满足或 Bot 不匹配时，直接推进会被拒绝，不会自动改成独立派发。
+
 普通备注静默。用 `harbor task note <id> --attention request --note "请确认接口"` 通知该任务负责人，用 `--attention blocked` 向上级报告阻塞。只可写入负责范围内的任务。依赖解除后由负责 Bot 按资源情况逐项执行 `harbor task start <id>`，不会批量启动。永久删除只允许用户在确认框或 CLI 使用 `delete <id> --confirm`，须先归档整棵子树并解除外部引用。
 
 **需要确认的变更**。非旁路的本机受管会话可以申请创建定时任务、修改负责范围内任务的其他普通字段或设置排期。可一次提交清单和排期。父子关系和依赖变更不在确认范围内。

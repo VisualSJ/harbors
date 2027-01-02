@@ -1,3 +1,4 @@
+export { effectiveTaskOwner } from '@harbor/contracts'
 export { taskDocument } from './internal/record.js'
 export {
   add,

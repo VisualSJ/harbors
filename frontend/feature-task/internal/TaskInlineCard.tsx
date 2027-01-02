@@ -717,6 +717,7 @@ export function TaskInlineEditCard({
   botName,
   mirror,
   resolveSessionMirror,
+  canInline,
   startBlockers = [],
   blocked,
   readOnly,
@@ -754,6 +755,7 @@ export function TaskInlineEditCard({
   botName?: (botId: string) => string | undefined
   mirror?: TaskSessionMirror
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
+  canInline?: boolean
   startBlockers?: string[]
   blocked?: boolean
   readOnly?: boolean
@@ -880,7 +882,7 @@ export function TaskInlineEditCard({
   const dispatching = !!task.activeLaunchId || (task.status === 'in_progress' && !!task.assigneeBotId &&
     !task.launchError && !task.schedule && task.dispatchRequestedAtMs !== undefined)
   const owner = taskExecutionSessionId(task)
-  const canChangeBot = !held && !owner && !dispatching && !task.pendingDelivery && !task.launchError
+  const canChangeBot = !task.inlineParent && !held && !owner && !dispatching && !task.pendingDelivery && !task.launchError
   const resolvedSessions = resolveLinkedSessions(task, {
     hosts,
     sessionsById,
@@ -1240,8 +1242,14 @@ export function TaskInlineEditCard({
           {!owner && !startBlocked && task.status === 'todo' && !task.schedule && linkedIds.length > 1 && botChats.length > 0 && (
             <small>{l('请在下方选择一个 Bot 会话发送任务', 'Send to one Bot chat below')}</small>
           )}
+          {task.inlineParent && <small role="status">{l('由上级 Bot 直接推进', 'Handled in the parent Bot chat')}</small>}
+          {canInline && editable && !task.schedule && !task.launchError && (
+            <v-button size="sm" disabled={!canExecute} onClick={() => void commandWithFlush('start', { inlineParent: true })}>
+              {l('由上级 Bot 直接推进', 'Work in parent Bot chat')}
+            </v-button>
+          )}
           {startBlocked && task.status === 'todo' && <small role="status">{blockedReason}</small>}
-          {!isRule && owner && editable && (task.status === 'in_progress' || task.status === 'pending_review') && (
+          {!isRule && (owner || task.inlineParent) && editable && (task.status === 'in_progress' || task.status === 'pending_review') && (
             <textarea
               className="task-inline-card__notes"
               aria-label={task.status === 'in_progress' ? l('交付与证据', 'Delivery and evidence') : l('退回原因', 'Reason for return')}
@@ -1253,8 +1261,8 @@ export function TaskInlineEditCard({
               <v-button size="sm" disabled={busy} onClick={() => void commandWithFlush('pauseTask')}>
                 <PauseIcon size={11} aria-hidden />{l('暂停任务', 'Pause task')}
               </v-button>
-              <v-button size="sm" disabled={busy || verify || task.stopPending || blocked || (!!owner && !reviewText.trim())}
-                onClick={() => void commandWithFlush('submitReview', owner ? { note: reviewText } : undefined)}>
+              <v-button size="sm" disabled={busy || verify || task.stopPending || blocked || ((!!owner || task.inlineParent) && !reviewText.trim())}
+                onClick={() => void commandWithFlush('submitReview', (owner || task.inlineParent) ? { note: reviewText } : undefined)}>
                 {l('提交验收', 'Submit for review')}
               </v-button>
             </>
@@ -1264,9 +1272,9 @@ export function TaskInlineEditCard({
               <small role="status">{statusLabel(task, locale)}</small>
               {startBlocked && <small>{blockedReason}</small>}
               {editable && (
-                <v-button size="sm" disabled={busy || verify || task.stopPending || startBlocked || (task.status === 'pending_review' && !!owner && !reviewText.trim())}
+                <v-button size="sm" disabled={busy || verify || task.stopPending || startBlocked || (task.status === 'pending_review' && (!!owner || task.inlineParent) && !reviewText.trim())}
                   onClick={() => void commandWithFlush(task.status === 'paused' ? 'resumeTask' : 'returnReview',
-                    task.status === 'pending_review' && owner ? { note: reviewText } : undefined)}>
+                    task.status === 'pending_review' && (owner || task.inlineParent) ? { note: reviewText } : undefined)}>
                   {task.status === 'paused' ? l('恢复任务', 'Resume task') : l('退回进行中', 'Return to work')}
                 </v-button>
               )}

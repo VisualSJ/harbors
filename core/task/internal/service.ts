@@ -13,6 +13,7 @@ import {
   TaskFieldsSchema,
   TaskRunRecordSchema,
   taskIdPrefix,
+  effectiveTaskOwner,
   taskExecutionSessionId,
   type TaskCommand,
   type TaskMergeBatch,
@@ -100,7 +101,7 @@ const NULLABLE_DELETE_SCALARS = new Set<ScalarKey>([
   'missedScheduleAtMs',
   'launchSafetyMode',
   'nativeLaunchMode',
-  'launchSessionId',
+  'inlineParent', 'launchSessionId',
   'pauseFence', 'cancelFence', 'manualHold', 'stopRequest', 'stopAck',
   'pendingDelivery',
   'dispatchRequestedAtMs',
@@ -659,6 +660,13 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
 
   function requestStop(prev: TaskRecord, next: TaskRecord, root: string) {
     if (awaitingStop(prev) || prev.manualHold) return
+    if (prev.inlineParent && !prev.pendingDelivery) {
+      const owner = effectiveTaskOwner(rows, prev)
+      if (!owner || (!stopTracking && !isPeerOnlineFn)) return
+      // No session stop: the same Bot is also running the parent and other children.
+      next.stopRequest = { id: randomUUID(), root, host: resourceHost(owner) || localNodeId }
+      return
+    }
     const remote = repo.metaGet('remote-launch:' + prev.id)
     const reserved = remote ? JSON.parse(remote)[2] as string : undefined
     const session = reserved ?? prev.pendingDelivery?.sessionId ?? taskExecutionSessionId(prev)
@@ -711,6 +719,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     ) throw Error('任务已统一继承 Bot 权限，请在 Bot 默认设置中调整')
     if (input.verifyExecution && (actor.kind !== 'user' || approval || input.action !== 'comment' ||
         input.attention || input.finalReview)) throw Error('仅用户可核实执行')
+    if (input.inlineParent !== undefined && (input.action !== 'start' || input.delivery || input.newSession ||
+        input.fields || input.sessionId)) throw Error('直接推进与独立会话参数不能混用')
     if ((input.delivery || input.newSession) && input.action !== 'start') throw Error('只有启动操作可以指定执行会话')
     if ((input.finalReview || input.attention) && (input.action !== 'comment' || approval ||
         (input.finalReview && input.attention))) throw Error('无效的任务事件')
@@ -765,7 +775,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     }
     checkVersion(current, input.version)
 
-    const ownerHost = resourceHost(taskExecutionSessionId(current))
+    const ownerHost = resourceHost(current.inlineParent ? effectiveTaskOwner(rows, current) : taskExecutionSessionId(current))
     if ((input.newSession || input.delivery) && heldAbove(rows, current)) throw Error('上级任务已暂停或停止推进')
     if ((input.verifyExecution || input.newSession || input.delivery) && ownerHost && ownerHost !== localNodeId) {
       throw Error('请在原负责会话所在主机核实并移交，不能由副本接管')
@@ -831,6 +841,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         delete task.pendingDelivery
         if (phase === 'confirm') {
           if (occupiedByOther(task, sid)) throw Error('该会话正在负责其他任务')
+          delete task.inlineParent
           task.launchSessionId = sid
           const run = task.runs?.find(r => r.runId === task.activeCycleRunId)
           if (run) upsertTaskRun(task, { ...run, sessionId: sid })
@@ -969,6 +980,9 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           if (merged.parent === task.id || merged.depends.includes(task.id)) {
             throw Error('任务层级或依赖存在循环')
           }
+          if (task.inlineParent && (merged.parent !== task.parent || merged.assigneeBotId !== task.assigneeBotId)) {
+            throw Error('请先退回待办再调整直接推进关系')
+          }
           const existingSessions = normalizeSessionIds(task.sessionIds, task.sessionId)
           if (held && (merged.assigneeBotId ?? null) !== (task.assigneeBotId ?? null)) {
             throw Error('请先恢复任务或退回进行中再改派')
@@ -1046,6 +1060,22 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       case 'take': {
         assertUnarchived(task)
         const linked = normalizeSessionIds(task.sessionIds, task.sessionId)
+        if (input.inlineParent) {
+          if (task.status !== 'todo' || !task.parent || task.schedule || task.launchSessionId || task.launchError ||
+              task.missedScheduleAtMs !== undefined || heldAbove(rows, task)) throw Error('仅无独立执行的普通子任务可由上级直接推进')
+          if (startBlockers(candidate, task).length) throw Error('请先完成前置依赖任务')
+          task.inlineParent = true
+          task.status = 'in_progress'
+          const owner = localizeRefOnImport(effectiveTaskOwner(candidate, task), localNodeId)
+          if (!owner || resourceHost(owner) || (actor.kind === 'managed_session' && task.assigneeBotId &&
+              localizeRefOnImport(task.assigneeBotId, localNodeId) !== actor.botId) || !managedTaskScope(candidate, owner, localNodeId).includes(task) ||
+              (actor.kind === 'managed_session' && owner !== actor.sessionId)) {
+            throw Error('需要同一 Bot 的有效上级负责会话，请核实负责人或独立启动')
+          }
+          log(task, 'start', note, historyAuthor, undefined, now())
+          break
+        }
+        delete task.inlineParent
         if (input.newSession && linked.length >= 32) {
           throw Error('请先移除一个参考书签再新开会话')
         }
@@ -1178,6 +1208,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         delete task.lastCompletedCycle
         const currentIds = normalizeSessionIds(task.sessionIds, task.sessionId)
         if (input.action === 'backlog') {
+          delete task.inlineParent
           if (isRec) {
             if (task.activeCycleRunId) {
               const curRun = (task.runs ?? []).find((r) => r.runId === task.activeCycleRunId)
@@ -1234,7 +1265,12 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         } else {
           delete task.dispatchRequestedAtMs
           syncSessions(task, currentIds)
-          task.status = taskExecutionSessionId(task) && !startBlockers(candidate, task).length ? 'in_progress' : 'todo'
+          task.status = 'in_progress'
+          if (!(task.inlineParent ? effectiveTaskOwner(candidate, task) : taskExecutionSessionId(task)) ||
+              startBlockers(candidate, task).length) {
+            task.status = 'todo'
+            delete task.inlineParent
+          }
         }
         log(task, input.action, note, historyAuthor, undefined, nowMs)
         break
@@ -1755,7 +1791,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       !t.archived &&
       t.status === 'in_progress' &&
       !!t.assigneeBotId &&
-      !t.manualHold && !awaitingStop(t) && !t.launchError && !t.pendingDelivery && !heldAbove(rows, t) &&
+      !t.inlineParent && !t.manualHold && !awaitingStop(t) && !t.launchError && !t.pendingDelivery && !heldAbove(rows, t) &&
       t.missedScheduleAtMs === undefined &&
       !startBlockers(rows, t).length &&
       (t.activeLaunchId !== undefined ||

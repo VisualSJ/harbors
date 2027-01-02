@@ -8,6 +8,7 @@ import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
   NON_RPC_AUTHZ_ACTIONS,
+  hostKey,
   onHostId,
   resourceHost,
   managedTaskDecision,
@@ -22,10 +23,11 @@ import {
   type RpcResponse,
   type ServerEvent,
   type SessionId,
+  type TaskRecord,
   type SessionRecord,
   type WorkerDispatch
 } from '@harbor/contracts'
-import { RuntimeDiagnostics, managedTaskScope, resolveTaskRef, taskHasSession } from '@harbor/core'
+import { RuntimeDiagnostics, effectiveTaskOwner, managedTaskScope, resolveTaskRef, taskHasSession } from '@harbor/core'
 import { createDefaultAuthzPort } from '../../auth/index.js'
 import type {
   RpcReceiver,
@@ -431,7 +433,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const parsed = TaskListParamsSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务查询'))
       const query = parsed.data.query?.toLowerCase()
-      const allTasks = (ctx.deps.tasks?.list() ?? []).filter(t => !query ||
+      const ledger = ctx.deps.tasks?.list() ?? []
+      const allTasks = ledger.filter(t => !query ||
         [t.id, t.title, t.description, t.acceptance, ...t.tags].some(v => v.toLowerCase().includes(query)) ||
         t.history.some(h => h.note.toLowerCase().includes(query)))
       if (conn.managedAgent || conn.managedSessionId) {
@@ -442,10 +445,15 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         const boundOnly = params.boundOnly === true
         const node = ctx.deps.tasks?.getNodeId() ?? ''
         const parent = !callerSession.botId && callerSession.createdBySessionId
+        const inherited = (t: TaskRecord) => {
+          const owner = t.inlineParent && effectiveTaskOwner(ledger, t)
+          return owner && (owner === callerSession.sessionId || owner === hostKey(node, callerSession.sessionId))
+        }
         return rpcOk(
           id,
           allTasks
             .filter(t => !boundOnly || taskHasSession(t, callerSession.sessionId, node) ||
+              inherited(t) ||
               (parent && taskHasSession(t, parent, node)))
             .map(projectManagedTask)
         )
@@ -533,6 +541,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           if (cmd.action !== 'create') {
             const target = managedTarget(cmd.id)
             if (!target) return denied()
+            if (cmd.inlineParent && target.assigneeBotId && target.assigneeBotId !== callerSession.botId &&
+                target.assigneeBotId !== hostKey(node, callerSession.botId!)) return denied()
             if ((cmd.action === 'complete' || cmd.action === 'returnReview') &&
                 !(cmd.action === 'complete' && tasks.progress.authorized(target, verifiedSessionId)) &&
                 (target.status !== 'pending_review' || !managedTasks.some(t => t.id === target.parent))) return denied()
@@ -547,10 +557,29 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', async () => {
           const cmd = parsed.data
+          if (cmd.inlineParent) {
+            const ledger = tasks.list()
+            const child = resolveTaskRef(ledger, cmd.id)
+            const owner = child && effectiveTaskOwner(ledger, { ...child, status: 'in_progress', inlineParent: true })
+            const host = resourceHost(owner)
+            const session = owner && (!host || host === tasks.getNodeId())
+              ? sessionService.getSession(host ? onHostId(host, owner) : owner) : undefined
+            if (!session?.botId || session.sideOfSessionId || session.management !== 'active' ||
+                (child?.assigneeBotId && child.assigneeBotId !== session.botId &&
+                 child.assigneeBotId !== hostKey(tasks.getNodeId(), session.botId))) {
+              throw Error('请在有效上级 Bot 会话所在主机直接推进')
+            }
+          }
           if (cmd.verifyExecution || cmd.newSession || cmd.delivery?.phase === 'reserve') {
             const task = resolveTaskRef(tasks.list(), cmd.id)
             if (!task || task.version !== cmd.version) throw Error('任务已更新，请刷新后核对最新版本')
             const owner = taskExecutionSessionId(task)
+            const inherited = task.inlineParent && effectiveTaskOwner(tasks.list(), task)
+            if (task.inlineParent && !cmd.verifyExecution && (!inherited ||
+                (resourceHost(inherited) && resourceHost(inherited) !== tasks.getNodeId()) ||
+                deps.workers?.unconsumedByParent(onHostId(resourceHost(inherited), inherited)).some(d => d.taskId === task.id))) {
+              throw Error('请先核实上级会话和本任务在途委派')
+            }
             const target = cmd.delivery ? cmd.sessionId : undefined
             if (owner && (resourceHost(owner) && resourceHost(owner) !== tasks.getNodeId())) {
               throw Error('请在原负责会话所在主机核实并移交')
@@ -584,7 +613,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             }
             if (owner && deps.workers?.archiveBlocker?.(owner)) throw Error('原会话仍有在途委派或未读回执')
             const fresh = resolveTaskRef(tasks.list(), cmd.id)
-            if (!fresh || taskExecutionSessionId(fresh) !== owner) throw Error('负责会话已变更，请重新核对')
+            if (!fresh || taskExecutionSessionId(fresh) !== owner ||
+                (task.inlineParent && effectiveTaskOwner(tasks.list(), fresh) !== inherited)) throw Error('负责会话已变更，请重新核对')
           }
           const updated = tasks.command(parsed.data, {
             kind: 'user',

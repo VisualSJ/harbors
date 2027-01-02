@@ -202,23 +202,25 @@ export function createWorkerService(
     const d = get(id)
     if (d) changed(d.parentSessionId)
   }
-  function interruptByParent(parentSessionId: string): WorkerDispatch[] {
-    const active = rows('parent_session_id=? AND finished_at_ms IS NULL', parentSessionId)
+  function interruptByParent(parentSessionId: string, taskId?: string): WorkerDispatch[] {
+    const scope = taskId === undefined ? 'parent_session_id=?' : 'parent_session_id=? AND task_id=?'
+    const args = taskId === undefined ? [parentSessionId] : [parentSessionId, taskId]
+    const active = rows(scope + ' AND finished_at_ms IS NULL', ...args)
     const now = nowFn()
     db.exec('BEGIN IMMEDIATE')
     try {
-      outbox.retire(parentSessionId)
+      outbox.retire(parentSessionId, taskId)
       if (active.length > 0) {
         db.prepare(
           `UPDATE worker_dispatches
            SET status='interrupted', failure_reason='interrupted', finished_at_ms=?, end_seq=COALESCE(end_seq, start_seq)
-           WHERE parent_session_id=? AND finished_at_ms IS NULL AND worker_session_id NOT LIKE '@%'`
-        ).run(now, parentSessionId)
+           WHERE ${scope} AND finished_at_ms IS NULL AND worker_session_id NOT LIKE '@%'`
+        ).run(now, ...args)
         // Keep remote slots open and reconcilable until their host confirms the outcome.
         db.prepare(
           `UPDATE worker_dispatches SET status='uncertain', failure_reason='interrupted', error_message='远端停止待确认，请核实或重试'
-           WHERE parent_session_id=? AND finished_at_ms IS NULL AND worker_session_id LIKE '@%'`
-        ).run(parentSessionId)
+           WHERE ${scope} AND finished_at_ms IS NULL AND worker_session_id LIKE '@%'`
+        ).run(...args)
       }
       db.exec('COMMIT')
     } catch (error) {
@@ -917,6 +919,10 @@ export function createWorkerService(
     pendingStop, requestRemoteStop,
     sweepWatchdog,
     interruptByParent,
+    interruptTask(taskId: string) {
+      const parents = new Set(rows('task_id=?', taskId).map(d => d.parentSessionId))
+      for (const parent of parents) interruptByParent(parent, taskId)
+    },
     onCascadeStop(listener: (dispatches: readonly WorkerDispatch[]) => void) {
       cascadeStopListener = listener
     },

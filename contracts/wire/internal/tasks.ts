@@ -246,6 +246,7 @@ export const TaskCommandSchema = z
     fields: TaskFieldsSchema.partial().optional(),
     sessionId: z.string().trim().min(1).max(256).optional(),
     sessionSnapshot: TaskSessionSnapshotSchema.optional(),
+    inlineParent: z.boolean().optional(),
     newSession: z.boolean().optional(),
     delivery: z.object({
       id: z.string().trim().min(1).max(128),
@@ -288,13 +289,41 @@ export function isRecurringSchedule(schedule?: Pick<TaskSchedule, 'minutes' | 'r
 
 // A bookmark, its order and a Bot assignment are never proof of delivery.
 export function taskExecutionSessionId(task: TaskRecord): string | undefined {
-  if (task.launchError || task.activeLaunchId || task.dispatchRequestedAtMs !== undefined) return
+  if (task.inlineParent || task.launchError || task.activeLaunchId || task.dispatchRequestedAtMs !== undefined) return
   const run = task.activeCycleRunId && task.runs?.find(r => r.runId === task.activeCycleRunId)
   const current = run && run.status === 'running' ? run.sessionId : undefined
   const sid = isRecurringSchedule(task.schedule) ? current : task.launchSessionId ?? current
   if (!sid) return
   const kind = task.sessionRefs?.[sid]?.kind
   return !kind || kind === 'bot' ? sid : undefined
+}
+
+// Execution inheritance is resolved at read time. Never turn a bookmark into ownership.
+export function effectiveTaskOwner(rows: readonly TaskRecord[], task: TaskRecord): string | undefined {
+  const seen = new Set<string>()
+  let current = task
+  let bot = task.assigneeBotId
+  while (true) {
+    if (seen.has(current.id) || current.archived || current.pendingDelivery || current.manualHold ||
+        current.stopPending || current.wakeUncertain || (current.stopRequest && current.stopRequest.id !== current.stopAck) ||
+        (current === task ? !['in_progress', 'paused', 'pending_review'].includes(current.status)
+          : current.status !== 'in_progress' || current.pauseFence || current.cancelFence)) return
+    seen.add(current.id)
+    if (bot && current.assigneeBotId && bot !== current.assigneeBotId) return
+    bot ??= current.assigneeBotId
+    if (!current.inlineParent) {
+      const sid = taskExecutionSessionId(current)
+      if (!sid || (task.inlineParent && bot && !current.assigneeBotId)) return
+      if (rows.some(other => other.id !== current.id && !other.archived &&
+          ['in_progress', 'paused', 'pending_review'].includes(other.status) && taskExecutionSessionId(other) === sid)) return
+      return sid
+    }
+    if (!current.parent || current.launchSessionId || current.activeLaunchId || current.dispatchRequestedAtMs !== undefined ||
+        current.launchError || current.schedule || current.activeCycleRunId) return
+    const parents = rows.filter(r => r.id === current.parent)
+    if (parents.length !== 1) return
+    current = parents[0]!
+  }
 }
 
 export interface TaskRecord extends TaskFields {
@@ -306,6 +335,7 @@ export interface TaskRecord extends TaskFields {
   sourceRuleId?: TaskUid
   missedScheduleAtMs?: number
   launchSafetyMode?: PermissionTier | null
+  inlineParent?: boolean
   launchSessionId?: string
   pendingDelivery?: { id: string; sessionId: string }
   dispatchRequestedAtMs?: number
@@ -984,6 +1014,7 @@ export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny
   const fields = c.fields ?? {}
   const keys = Object.keys(fields).filter(k => fields[k as keyof typeof fields] !== undefined)
   const scheduled = c.at !== undefined || c.recurrence !== undefined || c.minutes !== undefined
+  if (c.inlineParent !== undefined && c.action !== 'start') return 'deny'
   if (c.verifyExecution !== undefined || c.finalReview !== undefined || (c.attention && c.action !== 'comment') || c.confirmDelete !== undefined || c.newSession !== undefined || c.delivery !== undefined ||
       c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
       c.endRecurrence !== undefined || c.runNowSafetyMode !== undefined || c.runNowNativeLaunchMode !== undefined ||
