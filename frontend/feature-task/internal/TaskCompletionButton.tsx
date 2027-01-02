@@ -15,13 +15,18 @@ export function TaskCompletionButton({ task, blocked, blockedHint, disabled, onT
   const zh = locale === 'zh'
   const checked = task.status === 'done' || task.status === 'cancelled'
   const waiting = !checked && blocked
+  const paused = task.status === 'paused'
   const label = checked
     ? (zh ? '重新打开' : 'Reopen')
-    : waiting
-      ? (zh ? '等待前置任务完成' : 'Waiting on prerequisites')
-      : isRecurringSchedule(task.schedule)
-        ? (zh ? '完成本期' : 'Complete this cycle')
-        : (zh ? '标记完成' : 'Mark done')
+    : paused
+      ? (zh ? '请先恢复任务' : 'Resume the task first')
+      : waiting
+        ? (zh ? '等待前置任务完成' : 'Waiting on prerequisites')
+        : task.status === 'pending_review'
+          ? (zh ? '验收通过并完成' : 'Approve and complete')
+          : isRecurringSchedule(task.schedule)
+            ? (zh ? '完成本期' : 'Complete this cycle')
+            : (zh ? '标记完成' : 'Mark done')
 
   return (
     <Tooltip content={waiting ? blockedHint ?? label : label}>
@@ -30,11 +35,11 @@ export function TaskCompletionButton({ task, blocked, blockedHint, disabled, onT
         className="task-checkbox"
         data-checked={checked ? 'true' : undefined}
         data-blocked={waiting ? 'true' : undefined}
-        disabled={disabled || waiting}
+        disabled={disabled || waiting || paused}
         aria-label={label + ' ' + task.title}
         onClick={(event) => {
           event.stopPropagation()
-          if (!disabled && !waiting) onToggle()
+          if (!disabled && !waiting && !paused) onToggle()
         }}
       >
         {checked && <CheckIcon size={11} strokeWidth={3} aria-hidden />}

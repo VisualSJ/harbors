@@ -104,13 +104,15 @@
 | `send` | 已配对且未暂停的本人主机 → 可写会话 | `true`，不盲重发 |
 | `delegate` | 已配对且未暂停的本人主机 → Bot 主机 | `NodeDelegateResult`，只重试查询 |
 | `task` | 已配对且未暂停的本人主机 → 任务主机 | 单项命令成功为 `true`，结果未知先查 |
-| `taskSync` | 仅内部 `callPeer`，要求双方已配对且双向开启 `syncTasks`。传 `versionVector` 及可选 `mutations`，每批最多 500 条 | `TaskSyncDelta` 含版本向量、增量、可选 `hasMore` 和 `clockDriftMs`。按向量续传，接收方事务提交 HLC 变更和回滚前像后触发调度 |
+| `taskSync` | 仅内部 `callPeer`，要求双方已配对且双向开启 `syncTasks`。传 `versionVector` 及可选 `mutations`，每批最多 500 条 | `TaskSyncDelta` 含版本向量、增量、可选 `hasMore` 和 `clockDriftMs`。每次先交换向量，再按对端缺口续传，接收方事务提交 HLC 变更和回滚前像后触发调度 |
 | `workbench` | 已配对且未暂停的本人主机 → 目标独立工作台通道，逐方法校验并禁止多跳 `node.call` | 转发 RPC 响应，读可恢复，写先核实 |
 
 ### 跨主机委派启动
 
 - **普通委派**。验证来源、父会话和目标 Bot，按目标 Bot 默认配置新建，未覆盖项继承目标主机上该 Bot 绑定的 Agent 插件默认值。调用方不指定模式，父会话的模式不限制子 Bot。最多跨 Bot 一跳。
 - **任务启动**。目标主机按目标 Bot 默认权限启动。跨主机启动拒绝旧任务传入的权限覆盖，来源端须先在详情改用 Bot 默认权限。日历循环的任务派发携带可选 `automated: true`，目标端保留该标记用于会话分组和 Worker 审批超时。普通 Bot 委派不允许设置此标记。纯计算节点只需提供 Bot 执行能力。双方共享账本时，指派给对端 Bot 的定时任务由归属主机合并后调度，见[业务模块分工](business-plugin-control.md)。
+- **混版节点**。端点协商 `task-progression-v1`，Hub 无需广告此能力。缺失时，双方的有效共享权限为关，新端在 `hello` 和 `changed` 中发送 `syncTasks: false`，忽略对方开启声明。新端在收发两侧拒绝 `task`、工作台 `task.*` 及来源为 `harbor-task` 的 `delegate.start`。普通工作台和既有委派的状态查询、停止仍按原权限处理。账本交换另需 `task-sync` 和双向同意。此降级不改持久化授权，升级后重新协商。见[混版协商测试](../../tests/unit/server/nodes/route-replacement.test.ts)。
+- **账本参与范围**。`node.status` 可选 `taskSyncMode` 为 `trusted`（新账本）、`confirm`（既有账本）或 `disabled`（模块停用）。缺字段按旧版逐台确认展示。新建时才在本机 `task_meta` 写入 `sync_default=trusted`，不从可见任务数推断。逐台保存的 `syncTasks` 布尔值优先于默认值。旧关系继续生效，新增关系由用户确认后调用原 `node.manage` 开启。未双向允许时不发送同步批次，跨主机 `list` 返回空任务列表，工作台 `task.*` 拒绝。独立会话和 Bot 委派不受影响。
 - **调度归属**。主机可信、未暂停、工作台链路有效且双方均开启账本同步时，按对等账本处理。调度器和派发器使用同一[节点判断](../../server/nodes/internal/nodes.ts)。对端 Bot 的定时期次由对端推进。未共享账本的纯计算目标离线时，来源等待目标上线。
 
 来源端在首次发送前持久记录启动标识、目标 Bot 和带主机前缀的预留号。下表为目标主机内的 `reservedSessionId`。接收方按预留号去重，重复请求不再发送首条消息。

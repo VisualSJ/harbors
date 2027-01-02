@@ -1,3 +1,4 @@
+import { projectWork, validWorkerDirectory } from './worker-task.js'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
@@ -207,9 +208,25 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
     const worker = asNonEmptyString(params.sessionId) ?? asNonEmptyString(params.remoteSessionId)
     const session = worker && !resourceHost(worker) ? sessionService.getSession(worker) : undefined
 
+    const latestLocal = session && !session.botId ? workers.latest(session.sessionId) : undefined
+    const currentParent = latestLocal?.parentSessionId ?? session?.createdBySessionId
+    const work = projectWork(ctx.deps, parent ?? '', params.taskId)
+    if (params.independentReview !== undefined && (typeof params.independentReview !== 'boolean' ||
+        method !== RPC_METHOD.WORKER_START || params.targetBotId || params.bot)) return invalid('Expected a project review')
+    if (params.taskId !== undefined && (!parent || !asNonEmptyString(params.taskId))) return invalid('Expected taskId and parent')
+    if (method === RPC_METHOD.WORKER_START || method === RPC_METHOD.WORKER_SEND || params.taskId !== undefined) {
+      const reason = work.conflict()
+      if (reason) return conflict(reason)
+      const prior = parent && workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
+      if (prior && (prior.taskId ?? undefined) !== work.taskId) return conflict('请求编号已用于另一任务')
+    }
+    if (method === RPC_METHOD.WORKER_STOP && latestLocal &&
+        ((parent && currentParent !== parent) || (params.dispatchId && latestLocal.dispatchId !== params.dispatchId))) {
+      return conflict('委派已变化，无法中断')
+    }
     const childOnly = params.relation === 'child'
     if (childOnly && (!parent || params.all || params.scope === 'bot' ||
-        (worker && (!session || session.botId || session.createdBySessionId !== parent)))) {
+        (worker && (!session || session.botId || currentParent !== parent)))) {
       return invalid('Expected a project child of this conversation')
     }
     if (method === RPC_METHOD.WORKER_SEND && params.relation === 'dispatch' &&
@@ -260,7 +277,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         .filter(
           (s) =>
             s.createdByBotId && (!childOnly || !s.botId) &&
-            (!filterParent || s.createdBySessionId === filterParent) &&
+            (!filterParent || (workers.latest(s.sessionId)?.parentSessionId ?? s.createdBySessionId) === filterParent) &&
             (!requestedBotId || s.createdByBotId === requestedBotId) &&
             s.management !== 'archived'
         )
@@ -293,6 +310,11 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       }
       if (source && parent !== source) {
         return conflict('Only the originating Bot conversation may stop its subtasks')
+      }
+      if (!source && ctx.deps.queues && ctx.deps.queueTurn) {
+        const pending = ctx.deps.queues.get(parent)
+        pending.stopSeq = ctx.deps.queueTurn(parent).seq
+        ctx.deps.queues.put(parent, pending)
       }
       const affected = workers.interruptByParent(parent)
       await ctx.waitForRemoteStops?.(affected.map(d => d.dispatchId))
@@ -360,7 +382,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
             : (d.endSeq ??
               (typeof summary?.lastSeq === 'number' ? summary.lastSeq : undefined) ??
               (d.status === 'waiting_input' ? d.startSeq : null))
-          if (consume && ackSeq) workers.outbox.consume(d.dispatchId, ackSeq)
+          if (consume && (!parent || d.parentSessionId === parent) && ackSeq) workers.outbox.consume(d.dispatchId, ackSeq)
           return {
             ok: true,
             value: {
@@ -380,7 +402,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
             : undefined
 
         if (!d.startSeq) {
-          if (consume && d.endSeq) workers.outbox.consume(d.dispatchId, d.endSeq)
+          if (consume && (!parent || d.parentSessionId === parent) && d.endSeq) workers.outbox.consume(d.dispatchId, d.endSeq)
           return {
             ok: true,
             value: {
@@ -400,7 +422,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
             })
           : agentSupervisor.readLatestSummary(d.workerSessionId, d.endSeq ?? undefined)
         if (!result.ok) return { ok: false, error: result.error }
-        if (consume) workers.outbox.consume(d.dispatchId, result.value.lastSeq)
+        if (consume && (!parent || d.parentSessionId === parent)) workers.outbox.consume(d.dispatchId, result.value.lastSeq)
         return {
           ok: true,
           value: {
@@ -543,6 +565,14 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       }
       const initialPrompt = asNonEmptyString(params.initialPrompt)
       if (!parent || !initialPrompt) return invalid('Parent and prompt required')
+      if (params.managedWorktree !== undefined || params.temporaryDirectory !== undefined) {
+        return invalid('项目委派必须使用已登记项目或由服务端创建的工作树')
+      }
+      if (params.reuseSessionId !== undefined && (!asNonEmptyString(params.reuseSessionId) ||
+          params.independentReview || params.newSession || params.worktree || params.targetBotId || params.bot ||
+          params.agentKind || params.agent || params.kind || params.model || params.speed || params.effort)) {
+        return invalid('指定项目会话不能同时新建、委派 Bot 或覆盖启动配置')
+      }
       const targetBotRaw = asNonEmptyString(params.targetBotId) ?? asNonEmptyString(params.bot)
       const workspaceId = asNonEmptyString(params.workspaceId)
       if (targetBotRaw && workspaceId) {
@@ -566,6 +596,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
           const baseProject = ctx.deps.workspaceService.get(workspaceId)
           if (!baseProject) {
             return rpcErr(id, createHarborError('NOT_FOUND', 'Workspace not found: ' + workspaceId))
+          }
+          if (!await validWorkerDirectory(ctx.deps, workspaceId, baseProject.path)) {
+            return rpcErr(id, createHarborError('UNAUTHORIZED', '项目工作目录已不可用'))
           }
           if (!ctx.deps.workspaceService.createManagedWorkerWorktree) {
             return rpcErr(
@@ -712,6 +745,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         let dispatch: WorkerDispatch
         try {
           dispatch = workers.start({
+            taskId: work.taskId, cycleRunId: work.cycleRunId,
             workerSessionId: 'sess_' + randomUUID(),
             parentSessionId: parent,
             botId: parentSession.botId,
@@ -779,6 +813,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       try {
         hostId = ctx.deps.resolvePeerHost(targetHost)
         dispatch = workers.start({
+          taskId: work.taskId, cycleRunId: work.cycleRunId,
           workerSessionId: hostKey(hostId, reservedSessionId),
           parentSessionId: parent,
           botId: parentSession.botId,
@@ -876,6 +911,10 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         sessionId: ownerParent
       }
       if (method === RPC_METHOD.WORKER_STOP) {
+        const active = workers.open(worker)
+        if (!active || active.parentSessionId !== ownerParent || !workers.requestRemoteStop(active.dispatchId)) {
+          return conflict('没有可停止的在途委派')
+        }
         try {
           const result = await ctx.deps.delegatePeer(remoteWorkerHost, {
             action: 'stop',
@@ -885,11 +924,10 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
           if (result.sessionId !== remoteSessionId || result.status !== 'interrupted') {
             return rpcErr(id, createHarborError('OUTCOME_UNKNOWN', '远端停止待确认，请核实或重试'))
           }
-        } catch (e) {
-          return conflict(e instanceof Error ? e.message : '远端停止失败')
+        } catch {
+          return rpcErr(id, createHarborError('OUTCOME_UNKNOWN', '远端停止待确认，重连后核实'))
         }
-        const active = workers.open(worker)
-        if (active) {
+        if (workers.open(worker)?.dispatchId === active.dispatchId) {
           if (!source) {
             workers.syncRemote(active.dispatchId, { status: 'interrupted' })
           } else {
@@ -947,10 +985,15 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         if (snapshot.sessionId !== remoteSessionId || (snapshot.status === 'failed' && !snapshot.summary))
           return conflict(snapshot.errorMessage ?? 'Remote session unavailable')
         if (workers.latest(worker)?.dispatchId !== latest.dispatchId) return conflict('Worker changed during dispatch')
+        const current = projectWork(ctx.deps, ownerParent, params.taskId)
+        if (current.conflict() || current.taskId !== work.taskId || current.cycleRunId !== work.cycleRunId) {
+          return conflict('任务负责范围已变化')
+        }
         const beforeSeq = snapshot.beforeSeq > 0
           ? snapshot.beforeSeq
           : Math.max(snapshot.endSeq ?? 0, latest.endSeq ?? 0, latest.beforeSeq)
         dispatch = workers.start({
+          taskId: work.taskId, cycleRunId: work.cycleRunId,
           workerSessionId: worker,
           parentSessionId: ownerParent,
           botId: parentSession.botId,
@@ -991,7 +1034,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
     if (!worker || (!session?.createdByBotId && !session?.delegatedFrom)) {
       return invalid('Unknown Worker')
     }
-    if (parent && session.createdBySessionId !== parent) {
+    if (parent && currentParent !== parent) {
       const parentBotId = sessionService.getSession(parent)?.botId
       if (!parentBotId || session.createdByBotId !== parentBotId) {
         return invalid('Unknown Worker')
@@ -1030,7 +1073,11 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
     if (!session.createdBySessionId) return invalid('No originating conversation')
     return agents[RPC_METHOD.AGENT_SEND_TURN]!({
       ...call,
-      params: method === RPC_METHOD.WORKER_STOP ? { ...params, interrupt: true, content: '' } : params
+      params: {
+        ...params,
+        ...(parent && conn.clientKind === 'cli' ? { fromBotSession: parent } : {}),
+        ...(method === RPC_METHOD.WORKER_STOP ? { interrupt: true, content: '' } : {})
+      }
     })
   }
   return Object.fromEntries(

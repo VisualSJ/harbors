@@ -21,7 +21,7 @@ it('compacts offline without losing comments, terminal states or session data', 
       CREATE TABLE sessions(id TEXT);
       INSERT INTO sessions VALUES('s');
     `)
-    const statuses = ['done','needs_me','cancelled','todo','running','failed','waiting','queued','review']
+    const statuses = ['done','needs_me','cancelled','todo','running','failed','waiting','queued','review','paused','pending_review']
     for (const [i,status] of statuses.entries()) {
       const record = {id:i+1, status, archived:i===2, version:7, title:'example', runs:[{session:'s',start:2,end:3}],
         history:['create','session','question','comment','submit',i===0?'accept':'progress'].map((action,time)=>({
@@ -43,7 +43,7 @@ it('compacts offline without losing comments, terminal states or session data', 
     copy.close()
     const after = new DatabaseSync(file,{readOnly:true})
     const rows = after.prepare('SELECT data FROM tasks ORDER BY id').all().map(r=>JSON.parse(String(r.data)))
-    expect(rows.map(t=>t.status)).toEqual(['done','in_progress','cancelled','todo',...Array(5).fill('in_progress')])
+    expect(rows.map(t=>t.status)).toEqual(['done','in_progress','cancelled','todo',...Array(5).fill('in_progress'),'paused','pending_review'])
     expect(rows[2].archived).toBe(true)
     expect(rows[0].history).toEqual([
       {action:'create',time:0,author:'user',note:'create'},

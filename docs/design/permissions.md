@@ -54,7 +54,7 @@
 | 本人新增 Bot | [接口策略](../../contracts/wire/internal/policies.ts)允许本人创建。[主机选择](../../frontend/feature-bot/internal/plugin.tsx)和[创建表单](../../frontend/feature-bot/internal/BotModals.tsx)还检查连接、可用目标、名称与已安装的结构化 Agent。具体受阻原因见[待核实问题](open-questions.md) |
 | Agent 代建 Bot | [服务端](../../server/rpc-dispatcher/internal/dispatcher.ts)仅接受本机活跃的结构化主对话。沿用引擎类型，不复制当前会话的权限。Bot 主对话可改自己的名称与职责，不能改其他角色、启动新角色或代改运行配置 |
 | 项目目录 | 本人选择并注册新目录。Bot 可以在已注册项目中创建工作树，不能自行把新目录加入工作台的读取范围 |
-| Agent 管理任务 | 已支持受限草稿、改名、备注和部分变更申请。可见范围与确认规则见[任务权限矩阵](../security/permission-matrix.md#受管任务范围) |
+| Agent 管理任务 | 支持跨树检索、受限草稿、负责范围内的任务管理和部分变更申请。可见范围与确认规则见[任务权限矩阵](../security/permission-matrix.md#受管任务范围) |
 | 远程管理敏感功能 | 官方隔离工作台跨机保存 Bot、项目或引擎默认设置须经可信页确认。插件安装等主机管理操作在目标主机的完整工作台办理 |
 
 [个人工作台决策](../adr/ADR-0021-personal-workbench.md) · [产品验收](checklist.md)

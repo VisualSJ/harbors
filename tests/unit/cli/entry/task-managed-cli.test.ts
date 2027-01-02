@@ -161,13 +161,13 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     const noteExplicit = await runTask({
       subcommand: 'note',
       positionals: ['aaaa1111-1'],
-      flags: { note: '显式 ID 备注' }
+      flags: { note: '显式 ID 备注', attention: 'request' }
     })
     expect(noteExplicit.exitCode).toBe(0)
     expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, {
       action: 'comment',
       id: 'aaaa1111-1',
-      note: '显式 ID 备注'
+      attention: 'request', note: '显式 ID 备注'
     })
 
     // Multiple bound tasks without <id> returns clear disambiguation error with IDs and titles
@@ -459,6 +459,26 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     ]) {
       expect(await runCli(['task', ...args], { stderr: vi.fn() }), args.join(' ')).toBe(2)
     }
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('searches archives, requests scoped changes and never forwards managed delete confirmation', async () => {
+    const task = makeTask('t1', { archived: true })
+    call.mockResolvedValueOnce({ ok: true, value: [task] })
+    const search = await runTask({ subcommand: 'search', positionals: ['proof'], flags: {} })
+    expect(search).toMatchObject({ data: [task] })
+    expect(call).toHaveBeenCalledWith(RPC_METHOD.TASK_LIST, { query: 'proof' })
+    call.mockResolvedValueOnce({ ok: true, value: task })
+    await runTask({ subcommand: 'start', positionals: ['t1'], flags: { 'inline-parent': true } })
+    expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, { action: 'start', id: 't1', inlineParent: true })
+    for (const [subcommand, action] of [['submit-review', 'submitReview'], ['return-review', 'returnReview'],
+      ['pause-task', 'pauseTask'], ['resume-task', 'resumeTask'], ['complete', 'complete']] as const) {
+      call.mockResolvedValueOnce({ ok: true, value: task })
+      await runTask({ subcommand, positionals: ['t1'], flags: { note: 'proof' } })
+      expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, { action, id: 't1', note: 'proof' })
+    }
+    call.mockClear()
+    expect((await runTask({ subcommand: 'delete', positionals: ['t1'], flags: { confirm: true } })).exitCode).toBe(2)
     expect(call).not.toHaveBeenCalled()
   })
 

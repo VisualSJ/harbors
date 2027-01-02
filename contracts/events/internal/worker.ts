@@ -16,6 +16,10 @@ export type WorkerFailureReason =
   | 'execution_error'
 
 export interface WorkerDispatch {
+  checkoutKey?: string | null
+  independentReview?: number | null
+  taskId?: string | null
+  cycleRunId?: string | null
   dispatchId: string
   workerSessionId: string
   parentSessionId: string

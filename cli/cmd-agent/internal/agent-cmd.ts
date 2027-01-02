@@ -205,6 +205,15 @@ export async function runAgentCommand(
     }
   }
   const parent= (sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined) || (input.worker?stringFlag(input.flags,'parent'):undefined)
+  if (input.flags['independent-review'] !== undefined &&
+      (input.flags['independent-review'] !== true || !input.worker || sub !== 'start' ||
+       input.flags.bot !== undefined || input.flags['target-bot'] !== undefined)) {
+    return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Use --independent-review only for a project Worker start') }
+  }
+  const taskId = stringFlag(input.flags, 'task', 'task-id')
+  if (input.worker && (input.flags.task !== undefined || input.flags['task-id'] !== undefined) && !taskId?.trim()) {
+    return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Expected --task ID') }
+  }
   if(input.worker && sub!=='start' && sub!=='send'){
     const methods:Record<string,string>={bots:'worker.bots',list:'worker.list',get:'worker.get',stop:'worker.stop',
       dispatches:'worker.dispatches',read:'worker.read',wait:'worker.wait'}
@@ -261,7 +270,8 @@ export async function runAgentCommand(
         ...(sub !== 'wait' && sub !== 'read'
           ? { sessionId: stringFlag(input.flags, 'id') ?? (!allFlag ? input.positionals[0] : undefined) }
           : { ...(stringFlag(input.flags, 'id') ? { sessionId: stringFlag(input.flags, 'id') } : {}) }),
-        ...(singleDispatch ? { dispatchId: singleDispatch } : {}),
+        ...(singleDispatch && (sub !== 'stop' || rawDispatch) ? { dispatchId: singleDispatch } : {}),
+        ...(sub === 'stop' && taskId ? { taskId } : {}),
         ...(dispatchIds ? { dispatchIds } : {}),
         ...(allFlag ? { all: true } : {}),
         ...(scopeFlag ? { scope: scopeFlag } : {}),
@@ -380,7 +390,7 @@ export async function runAgentCommand(
           {
             parentSessionId: parent,
             fromBotSession: sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined,
-            targetBotId: delegateTargetBot,
+            taskId, targetBotId: delegateTargetBot,
             ...(delegateTargetHost ? { targetHost: delegateTargetHost } : {}),
             requestId: stringFlag(input.flags, 'request-id'),
             ...(title ? { title } : {}),
@@ -481,6 +491,10 @@ export async function runAgentCommand(
     const model = stringFlag(input.flags, 'model')
     const effort = stringFlag(input.flags, 'effort')
     const useWorktree = Boolean(input.flags.worktree)
+    const reuseSessionId = stringFlag(input.flags, 'session')
+    if (input.worker && input.flags.session !== undefined && (!reuseSessionId || input.flags.new || useWorktree)) {
+      return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Expected --session ID without --new or --worktree') }
+    }
     const branchFlag =
       stringFlag(input.flags, 'branch') ??
       (typeof input.flags.worktree === 'string' && input.flags.worktree.trim().length > 0
@@ -521,7 +535,7 @@ export async function runAgentCommand(
           cwd: stringFlag(input.flags, 'cwd'),
           ...(useWorktree ? { worktree: true } : {}),
           ...(branchFlag ? { branch: branchFlag } : {}),
-          ...(input.worker?{parentSessionId:parent}:{}),
+          ...(input.worker ? { parentSessionId: parent, taskId, independentReview: input.flags['independent-review'] === true, reuseSessionId, newSession: Boolean(input.flags.new) } : {}),
           requestId:stringFlag(input.flags,'request-id'),
           ...(explicitAgent || !input.worker ? { agentKind } : {}),
           ...(!explicitAgent ? { useDefaultAgent: true } : {}),
@@ -639,7 +653,7 @@ export async function runAgentCommand(
         method,
         {
           sessionId,
-          ...(input.relation ? { relation: input.relation, parentSessionId: parent } : {}),
+          ...(input.worker ? { taskId, parentSessionId: parent, relation: input.relation, dispatchId: stringFlag(input.flags, 'dispatch') } : {}),
           requestId:stringFlag(input.flags,'request-id'),
           content,
           ...(process.env.HARBOR_BOT_SESSION_ID ? { fromBotSession: process.env.HARBOR_BOT_SESSION_ID } : {}),

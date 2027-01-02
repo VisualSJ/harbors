@@ -323,6 +323,13 @@ process.stdin.on('end', () => {
     expect(waitMulti.exitCode).toBe(0)
     expect((waitMulti.data as { items: unknown[] }).items).toHaveLength(2)
 
+    const select = ['child', 'start', '--workspace', wsRes.value.workspaceId, '--parent', chat2.value.sessionId,
+      '--session', s2Data.sessionId, '--prompt', 'Explicit follow-up']
+    expect((await runSessionCli([...select, '--new'])).exitCode).toBe(2)
+    const reused = await runSessionCli(select)
+    expect(reused.data).toMatchObject({ sessionId: s2Data.sessionId, reused: true })
+    expect((reused.data as { dispatchId: string }).dispatchId).not.toBe(s2Data.dispatchId)
+
     // 3. worker read --offset 4 --limit 12
     const pagedRead = await runWorkerCli([
       'read',

@@ -6,6 +6,8 @@ import {
   isRecurringSchedule,
   resourceHost,
   taskOperation,
+  effectiveTaskOwner,
+  taskExecutionSessionId,
   truncateUtf16Safe,
   type DaemonAutostartResult,
   type Result,
@@ -52,7 +54,7 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
-import { deliverTask, taskReceipt, type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
+import { offlineStop, rememberStop, deliverTask, taskReceipt, type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
 import {
   canPermanentlyDeleteTask,
   collectHostSubtree,
@@ -176,7 +178,7 @@ function buildCandidateBlockers(
         !r.archived &&
         !isRecurringSchedule(r.schedule) &&
         !excluded.has(r.id) &&
-        (selectedSet.has(r.id) || r.status === 'todo' || r.status === 'in_progress')
+        (selectedSet.has(r.id) || (r.status !== 'done' && r.status !== 'cancelled'))
     )
     .sort(newestTaskFirst)
     .map((r) => ({ id: r.id, title: r.title, status: r.status }))
@@ -345,11 +347,13 @@ export function TaskCenter({
   const [navigationError, setNavigationError] = useState('')
   const [errors, setErrors] = useState(new Map<string, string>())
 
+  const stopScope = localNodeId || storageKey || ''
   const { rows: allRows, isConnected, loaded, loadError, refresh, stale, disabled, applyTask, removeTask } = useTaskList(
     active,
     selection?.id,
     selection?.host ?? '',
-    hosts
+    hosts,
+    stopScope
   )
   const currentSelection = useRef(selection)
   currentSelection.current = selection
@@ -618,13 +622,14 @@ export function TaskCenter({
   const mirrorOptions = { hosts, sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
   const attention = descendantAttention(relations.byKey, mirrorOptions)
 
-  // Build unified three-section open roots (In progress -> Scheduled -> To do)
   const openCandidates = views.anytime
   const flags = useTaskFlags(storageKey, allRows, localNodeId)
   const promoted = flaggedRoots(openCandidates, flags.order)
   const openKeys = new Set(openCandidates.map((t) => taskKey(t)))
   const openRootsRaw = openCandidates.filter((t) => !t.parent || !openKeys.has(taskKey(t, t.parent)))
   const {
+    review: reviewRoots,
+    paused: pausedRoots,
     inProgress: inProgressRoots,
     upcoming: upcomingRoots,
     todo: todoRoots
@@ -634,11 +639,11 @@ export function TaskCenter({
     sortMode
   })
   // A flag changes navigation order without switching the implicit detail selection.
-  const defaultOpenRoot = inProgressRoots[0] ?? upcomingRoots[0] ?? todoRoots[0]
+  const defaultOpenRoot = inProgressRoots[0] ?? reviewRoots[0] ?? pausedRoots[0] ?? upcomingRoots[0] ?? todoRoots[0]
   const notPromoted = (row: HostedTask) => !promoted.has(taskKey(row))
   const orderedOpenRoots = [
     ...promoted.values(),
-    ...[...inProgressRoots, ...upcomingRoots, ...todoRoots].filter(notPromoted)
+    ...[...inProgressRoots, ...reviewRoots, ...pausedRoots, ...upcomingRoots, ...todoRoots].filter(notPromoted)
   ]
 
   const openRootsRef = useRef(orderedOpenRoots)
@@ -914,6 +919,9 @@ export function TaskCenter({
     const targetHost = ''
     const cmdErrorKey = command.id !== undefined ? String(command.id) : ':create'
     if (stale(targetHost)) {
+      if (!isConnected && target && stopScope && !disabled(targetHost) &&
+          (command.action === 'cancel' || command.action === 'pauseTask') &&
+          rememberStop(stopScope, target, command.action)) return null
       setError(disabled(targetHost) ? disabledText : l('设备未连接', 'Device offline'), cmdErrorKey)
       return null
     }
@@ -921,8 +929,18 @@ export function TaskCenter({
       command.id !== undefined
         ? allRowsRef.current.find((r) => String(r.id) === String(command.id))
         : undefined
+    if ((command.newSession || command.verifyExecution) && latestForId && options?.target &&
+        taskExecutionSessionId(latestForId) !== taskExecutionSessionId(options.target)) {
+      setError(l('负责会话已变更，请重新核对', 'Execution chat changed. Check again.'), cmdErrorKey)
+      return null
+    }
+    // A flush can advance the version, but a review decision must still target the displayed state.
+    if (command.action === 'complete' && target && latestForId && target.status !== latestForId.status) {
+      setError(l('任务状态已改变，请重新核对', 'Task status changed. Check it again.'), cmdErrorKey)
+      return null
+    }
     const resolvedVersion =
-      command.version !== undefined && latestForId && latestForId.version > command.version
+      !command.verifyExecution && command.action !== 'delete' && command.version !== undefined && latestForId && latestForId.version > command.version
         ? latestForId.version
         : command.version
     const withVersion: TaskCommand =
@@ -943,9 +961,15 @@ export function TaskCenter({
       const res = await taskApi.change(enrichedCommand, targetHost)
       if (!mounted.current) return null
       if (!res.ok) {
+        if (target && (command.action === 'cancel' || command.action === 'pauseTask') &&
+            ['TIMEOUT', 'OUTCOME_UNKNOWN', 'UNAVAILABLE'].includes(res.error.code)) {
+          rememberStop(stopScope, target, command.action)
+        }
         setError(res.error.message, cmdErrorKey)
         return null
       }
+      if (target && (command.action === 'cancel' || command.action === 'pauseTask') &&
+          offlineStop(stopScope, target)?.action === command.action) rememberStop(stopScope, target)
       if (enrichedCommand.action === 'delete' && enrichedCommand.id !== undefined) {
         const deletedId = String(enrichedCommand.id)
         const removedRoot = allRowsRef.current.find((r) => String(r.id) === deletedId)
@@ -1039,7 +1063,9 @@ export function TaskCenter({
         ) ?? item
       await mutateTaskRecord(
         latest.host ?? '',
-        { action, id: latest.id, version: latest.version },
+        action === 'delete'
+          ? { action, id: item.id, version: item.version, confirmDelete: true }
+          : { action, id: latest.id, version: latest.version },
         { confirmed: true, skipAdvance: true }
       )
     }
@@ -1093,13 +1119,17 @@ export function TaskCenter({
     })
   }
 
-  async function handleSendTaskToSession(taskId: string, sessionId: string) {
+  async function handleSendTaskToSession(taskId: string, sessionId: string, expectedOwner?: string) {
     if (!mounted.current) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
     const session = sessionsRef.current.find((s) => s.id === sessionId)
     const lock = taskKey(latest)
     if (inFlight.current.has(lock)) return
+    if (taskExecutionSessionId(latest) !== expectedOwner) {
+      setError(l('负责会话已变更，请重新核对', 'Execution chat changed. Check again.'), taskId)
+      return
+    }
     if (session?.kind !== 'bot' || !taskSessionIds(latest).includes(sessionId) ||
         session.mirror.state !== 'idle' || hostsRef.current.some((h) => h.id === session.host && h.offline) ||
         latest.archived || latest.schedule || latest.launchError || latest.activeLaunchId ||
@@ -1161,7 +1191,7 @@ export function TaskCenter({
       action: 'complete',
       id: row.id,
       version: row.version
-    })
+    }, { target: row })
     if (!ok || !mounted.current) return
     if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
     setUndoToast({ host, id: row.id, title: row.title, recurringCycle: wasRecurring })
@@ -1416,6 +1446,8 @@ export function TaskCenter({
         allRows={allRows}
         flags={flags}
         promoted={promoted}
+        reviewRoots={reviewRoots.filter(notPromoted)}
+        pausedRoots={pausedRoots.filter(notPromoted)}
         inProgressRoots={inProgressRoots.filter(notPromoted)}
         upcomingRoots={upcomingRoots.filter(notPromoted)}
         todoRoots={todoRoots.filter(notPromoted)}
@@ -1636,11 +1668,16 @@ export function TaskCenter({
     const isRule = isRecurringSchedule(row.schedule)
     const busy = pendingKeys.has(taskKey(row))
     const receipt = taskReceipt(receiptScope, row)
+    const waiting = offlineStop(stopScope, row)
     const sortedRuns = [...(row.runs ?? [])].sort((a, b) => b.triggeredAtMs - a.triggeredAtMs)
     const showAllRuns = runsExpandedIds.has(taskKey(row))
     const visibleRuns = showAllRuns ? sortedRuns : sortedRuns.slice(0, 5)
 
     const eventsMap: Record<string, string> = {
+      pauseTask: l('暂停了任务', 'paused the task'),
+      resumeTask: l('恢复了任务', 'resumed the task'),
+      submitReview: l('提交验收', 'submitted for review'),
+      returnReview: l('退回进行中', 'returned to work'),
       backlog: l('退回待开始', 'returned to to-do'),
       reopen: l('重新打开了任务', 'reopened the task'),
       take: l('开始推进', 'started working'),
@@ -1688,26 +1725,53 @@ export function TaskCenter({
 
     return (
       <div className="task-editor" ref={detail} tabIndex={-1}>
-        {receipt && !busy && (
+        {waiting && (
+          <Banner variant="warning">
+            {waiting.action === 'cancel' ? l('取消待同步', 'Cancellation pending sync') : l('暂停待同步', 'Pause pending sync')}
+            {isConnected && (waiting.matches
+              ? l('，尚未确认，请检查连接与权限', '. Unconfirmed. Check connectivity and permissions.')
+              : l('，任务已变化，请核对后重新操作', '. Task changed. Review before trying again.'))}
+            <v-button size="sm" onClick={() => rememberStop(stopScope, row)}>
+              {l('清除本地请求', 'Clear local request')}
+            </v-button>
+          </Banner>
+        )}
+        {!isConnected && stopScope && !waiting && canEditTask(row) && !row.archived &&
+          !['cancelled', 'done'].includes(row.status) && (
+            <Banner variant="warning">
+              {l('离线，重连后核对并提交', 'Offline. Check and submit on reconnect.')}
+              {!isRule && row.status === 'in_progress' && (
+                <v-button size="sm" onClick={() => void mutateTask(host, { action: 'pauseTask', id: row.id }, { target: row })}>
+                  {l('暂停任务', 'Pause task')}
+                </v-button>
+              )}
+              <v-button size="sm" onClick={() => void mutateTask(host, { action: 'cancel', id: row.id }, { target: row })}>
+                {l('取消任务', 'Cancel task')}
+              </v-button>
+            </Banner>
+          )}
+        {receipt && !waiting && !row.stopPending && !busy && (
           <Banner variant="warning">
             {receipt.accepted ? l('任务已发送，请核对进度。', 'Task sent. Check its status.')
               : l('上次发送结果未知，请先核对会话。', 'Delivery unknown. Check the chat first.')}
             {taskSessionIds(row).includes(receipt.session) && (
               <v-button size="sm" onClick={() => openTask(row, receipt.session)}>{l('查看会话', 'Check chat')}</v-button>
             )}
-            {editable && row.status === 'todo' && !row.schedule && !row.launchError && taskSessionIds(row).includes(receipt.session) && (
+            {editable && row.pendingDelivery?.id === receipt.id && taskSessionIds(row).includes(receipt.session) && (
               <v-button size="sm" onClick={() => void submitDelivery(row, { checked: receipt.id, advance: true })}>
                 {l('已送达，仅推进状态', 'Delivered, update status only')}
               </v-button>
             )}
             {editable && <v-button size="sm" onClick={() => void submitDelivery(row, { checked: receipt.id, advance: false })}>
-              {l('已核对，清除提示', 'Checked, dismiss')}
+              {row.pendingDelivery ? l('确认未送达，释放会话', 'Not delivered, release chat') : l('已核对，清除提示', 'Checked, dismiss')}
             </v-button>}
           </Banner>
         )}
         <TaskInlineEditCard
           key={taskKey(row)}
           task={row}
+          canInline={!!row.parent && row.status === 'todo' && !!effectiveTaskOwner(rowRows,
+            { ...row, status: 'in_progress', inlineParent: true })}
           today={today}
           assignees={displayAssignees}
           sessions={displaySessions}
@@ -1724,7 +1788,7 @@ export function TaskCenter({
           resolveSessionMirror={resolveSessionMirror}
           blocked={isBlocked}
           startBlockers={blockers.filter((r) => row.depends.includes(r.id)).map((r) => r.title)}
-          readOnly={stale(host)}
+          readOnly={stale(host) || !!waiting}
           busy={busy}
           error={errors.get(row.id) ?? ''}
           onToggleComplete={() => {
@@ -1751,7 +1815,7 @@ export function TaskCenter({
               ? (targetType, targetId) => handleStartNewSessionForTask(row.id, targetType, targetId)
               : undefined
           }
-          onSendToSession={(id) => handleSendTaskToSession(row.id, id)}
+          onSendToSession={(id) => handleSendTaskToSession(row.id, id, taskExecutionSessionId(row))}
           onOpenDependency={(depId) => {
             const targetDep = rowRows.find((r) => r.id === depId)
             if (targetDep) openTask(targetDep)
@@ -2547,6 +2611,7 @@ export function TaskCenter({
                 {
                   ...pending.extra,
                   action: pending.action,
+                  ...(pending.action === 'delete' ? { confirmDelete: true as const } : {}),
                   id: pending.task.id,
                   version: pending.task.version
                 },

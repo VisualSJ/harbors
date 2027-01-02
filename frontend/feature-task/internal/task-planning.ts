@@ -1,4 +1,4 @@
-import type { TaskRecord } from '@harbor/contracts'
+import { blocksTaskProgress, type TaskRecord } from '@harbor/contracts'
 
 type Row = TaskRecord & { host?: string }
 
@@ -14,7 +14,7 @@ export function taskKey(row: Row, id: string | number = row.id) {
   return (row.host ?? '') + ':' + String(id)
 }
 
-// Build this index before filtering. A hidden child or prerequisite still blocks its target unless archived.
+// Build this index before filtering. A hidden child or prerequisite still blocks its target.
 export function taskRelations(rows: Row[]) {
   const byKey = new Map(rows.map((row) => [taskKey(row), row]))
   const waiting = new Map<string, Set<string>>()
@@ -24,11 +24,11 @@ export function taskRelations(rows: Row[]) {
     waiting.set(key, ids)
   }
   for (const row of rows) {
-    if (!row.archived && row.parent && row.status !== 'cancelled' && row.status !== 'done')
+    if (row.parent && row.status !== 'cancelled' && blocksTaskProgress(row))
       add(taskKey(row, row.parent), String(row.id))
     for (const id of row.depends) {
       const dep = byKey.get(taskKey(row, id))
-      if (!dep?.archived && dep?.status !== 'done') add(taskKey(row), String(id))
+      if (!dep || blocksTaskProgress(dep)) add(taskKey(row), String(id))
     }
   }
   return { byKey, waiting }

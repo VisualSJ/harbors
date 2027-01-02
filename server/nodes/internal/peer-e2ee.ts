@@ -268,9 +268,16 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       }
     >()
 
+    // Legacy task-sync peers cannot preserve paused/review states or stop receipts.
+    const progression = negotiation.effectiveCapabilities.includes('task-progression-v1')
+    const ledger = progression && negotiation.effectiveCapabilities.includes('task-sync')
+
     function supports(input: NodeOperation): boolean {
       const caps = negotiation.effectiveCapabilities
-      if (input.op === 'taskSync') return caps.includes('task-sync')
+      if (input.op === 'taskSync') return ledger
+      if (input.op === 'task') return progression
+      if (input.op === 'delegate' && input.action === 'start' && input.origin?.botId === 'harbor-task') return progression
+      if (input.op === 'workbench' && input.method.startsWith('task.') && !progression) return false
       if (input.op !== 'workbench') return true
       if (!caps.includes('workbench')) return false
       const required = requiredRpcCapability(input.method, input.params)
@@ -347,6 +354,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       // An authenticated route has no usable permissions until the peer's first hello.
       isReady: () => helloReceived && !closed,
       sendPermissions(type, perms, topic) {
+        if (!ledger) perms = { ...perms, syncTasks: false }
         return sendEncrypted(
           type === 'hello'
             ? { type: 'hello', ...perms }
@@ -422,7 +430,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       link.supportsControl = true
       link.workbench = negotiation.effectiveCapabilities.includes('workbench') && allowedByPeer
       link.syncTasks =
-        link.workbench && negotiation.effectiveCapabilities.includes('task-sync') && msg.syncTasks === true
+        link.workbench && ledger && msg.syncTasks === true
     }
 
     function handleWire(msg: EncryptedPeerWireMessage): void {

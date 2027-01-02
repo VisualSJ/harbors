@@ -49,13 +49,19 @@ it('manages the personal task kanban lifecycle through real CLI, daemon and pers
     const started = await task('start', String(created.id))
     expect(started.status).toBe('in_progress')
 
+    expect((await task('pause-task', created.id)).status).toBe('paused')
+    expect((await task('list', '--status', 'paused'))[0].id).toBe(created.id)
+    expect((await task('resume-task', created.id)).status).toBe('in_progress')
+    expect((await task('submit-review', created.id)).status).toBe('pending_review')
+    expect((await task('return-review', created.id)).status).toBe('in_progress')
+    await task('submit-review', created.id)
     const commented = await task('comment', String(created.id), '--note', 'halfway through')
     expect(commented.history.at(-1)).toMatchObject({ action: 'comment', note: 'halfway through' })
 
     await daemon.shutdown()
     daemon = await start()
 
-    expect((await task('list', '--status', 'in_progress'))[0].id).toBe(created.id)
+    expect((await task('list', '--status', 'pending_review'))[0].id).toBe(created.id)
     const stale = await runCli(
       ['task', 'complete', String(created.id), '--task-version', String(created.version), '--home', harborHome, '--json'],
       { stdout: () => {}, stderr: () => {} }
@@ -70,6 +76,8 @@ it('manages the personal task kanban lifecycle through real CLI, daemon and pers
     expect(await task('list')).toHaveLength(0)
     expect(await task('list', '--all')).toHaveLength(1)
 
+    expect(await task('search', 'HALFWAY')).toMatchObject([{ id: created.id, archived: true }])
+    expect(await task('list', '--query', 'no such note')).toEqual([])
     await task('delete', String(created.id), '--confirm')
     expect(await task('list', '--all')).toHaveLength(0)
   } finally {
@@ -681,11 +689,11 @@ it('links and unlinks multiple existing project and Bot sessions as one-way book
       if (!allSessions.ok) throw Error(allSessions.error.message)
       expect(allSessions.value.filter((s) => s.botId === bot.value.botId)).toHaveLength(1)
 
-      // 3. Complete + reopen (Undo) preserves ALL linked sessionIds and restores in_progress.
+      // 3. Complete + reopen (Undo) keeps all bookmarks without assuming execution.
       await taskCli('complete', String(prelinked.id))
       const undone: TaskRecord = await taskCli('reopen', String(prelinked.id))
       expect(undone).toMatchObject({
-        status: 'in_progress',
+        status: 'todo',
         sessionIds: [projChat.value.sessionId, botChat.value.sessionId]
       })
 

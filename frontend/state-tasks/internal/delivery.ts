@@ -1,4 +1,4 @@
-import { randomUuid, type TaskRecord } from '@harbor/contracts'
+import { randomUuid, taskExecutionSessionId, type TaskRecord } from '@harbor/contracts'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 import { tasks, type HostedTask } from './tasks.js'
 
@@ -38,7 +38,11 @@ function save(key: string, value?: Receipt) {
 
 export function taskReceipt(scope: string, task: HostedTask) {
   const key = keyFor(scope, task)
-  return active.has(key) ? undefined : read(key)
+  if (active.has(key)) return
+  const local = read(key)
+  const pending = task.pendingDelivery
+  if (!pending || pending.id === local?.id) return local
+  return { id: pending.id, session: pending.sessionId, version: task.version, accepted: false }
 }
 
 type Outcome = { updated?: TaskRecord; error?: string; verify?: boolean }
@@ -50,44 +54,48 @@ export async function deliverTask(scope: string, task: HostedTask,
   const connection = client.getConnectionSnapshot()
   async function run(): Promise<Outcome> {
     if (active.has(key) || connection !== client.getConnectionSnapshot()) return { verify: true }
-    const prior = read(key)
+    const prior = taskReceipt(scope, task)
     if ('checked' in action) {
-      if (prior?.id !== action.checked) return { verify: true }
-      if (action.advance && !task.sessionIds?.includes(prior.session) && task.sessionId !== prior.session) {
-        return { verify: true }
-      }
-      if (!action.advance) {
+      if (!prior || prior.id !== action.checked) return { verify: true }
+      if (!task.pendingDelivery) {
+        // A different browser may already have resolved this receipt.
         save(key)
         return {}
       }
     } else if (prior) return { verify: true }
+    const receipt = prior ?? { id: randomUuid(), session: 'session' in action ? action.session : '',
+      version: task.version, accepted: false }
+    if (!task.sessionIds?.includes(receipt.session) && task.sessionId !== receipt.session) return { verify: true }
+    let version = task.version
+    const owner = taskExecutionSessionId(task)
+    function change(phase: 'reserve' | 'confirm' | 'release') {
+      return tasks.change({ action: 'start', id: task.id, version, sessionId: receipt.session,
+        delivery: { id: receipt.id, phase, ...(owner && owner !== receipt.session ? { handoffFrom: owner } : {}) }
+      }, task.host)
+    }
     active.add(key)
     try {
+      let error: string | undefined
       if ('session' in action) {
-        // Two browsers can submit the same pending revision to the same chat.
-        // The supervisor deduplicates recent client IDs within that session.
-        const id = task.status === 'todo' ? 'task:' + task.id + ':' + task.version : randomUuid()
-        const receipt = { id: randomUuid(), session: action.session, version: task.version, accepted: false }
+        const reserved = await change('reserve')
+        if (!reserved.ok) return { error: reserved.error.message }
+        if (reserved.value.pendingDelivery?.id !== receipt.id) return { verify: true }
+        version = reserved.value.version
         save(key, receipt)
-        const sent = await client.sendAgentTurn(action.session, action.content, { clientMessageId: id })
+        if (connection !== client.getConnectionSnapshot()) return { verify: true }
+        const sent = await client.sendAgentTurn(action.session, action.content, {
+          clientMessageId: 'task:' + task.id + ':' + task.version
+        })
         if (!sent.ok) {
           if (['TIMEOUT', 'OUTCOME_UNKNOWN', 'UNAVAILABLE', 'CANCELLED'].includes(sent.error.code)) return { verify: true }
-          save(key)
-          return { error: sent.error.message }
-        }
-        save(key, { ...receipt, accepted: true })
+          error = sent.error.message
+        } else save(key, { ...receipt, accepted: true })
       }
-      if (task.status !== 'todo') {
-        save(key)
-        return {}
-      }
-      // Never promote a newer revision or a different host after awaiting the send.
-      if (connection !== client.getConnectionSnapshot() || task.schedule || task.launchError ||
-          task.archived || !(task.sessionIds?.length || task.sessionId)) return { verify: true }
-      const result = await tasks.change({ action: 'start', id: task.id, version: task.version }, task.host)
+      if (connection !== client.getConnectionSnapshot()) return { verify: true }
+      const result = await change(error !== undefined || ('checked' in action && !action.advance) ? 'release' : 'confirm')
       if (!result.ok) return { verify: true, error: result.error.message }
       save(key)
-      return { updated: result.value }
+      return { updated: result.value, error }
     } catch {
       return { verify: true }
     } finally {

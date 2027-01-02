@@ -31,14 +31,16 @@ it('allows editing unarchived personal tasks and blocks archived ones', () => {
   expect(canEditTask(task(1, { archived: true }))).toBe(false)
 })
 
-it('filters personal kanban states, schedules and archives cleanly across 3 lanes', () => {
+it('filters personal kanban states, schedules and archives including paused and review lanes', () => {
   const rows = [
     task(1, { status: 'in_progress' }),
     task(2, { status: 'todo', schedule: { at: 100 } }),
     task(3, { status: 'done' }),
     task(4, { status: 'cancelled' }),
     task(5, { archived: true, status: 'done' }),
-    task(6, { title: 'Other' })
+    task(6, { title: 'Other' }),
+    task(7, { status: 'paused' }),
+    task(8, { status: 'pending_review' })
   ]
   const view = (filter: string) => taskView(rows, ' DRAFT ', filter)
   expect(view('scheduled').visible.map((t) => t.id)).toEqual(['2'])
@@ -48,7 +50,9 @@ it('filters personal kanban states, schedules and archives cleanly across 3 lane
   expect(view('completed').visible.map((t) => t.id)).toEqual(['3'])
   expect(view('cancelled').visible.map((t) => t.id)).toEqual(['4'])
   expect(view('archive').visible.map((t) => t.id)).toEqual(['5'])
-  expect(view('').views.all).toHaveLength(4)
+  expect(view('paused').visible.map(t => t.id)).toEqual(['7'])
+  expect(view('pending_review').visible.map(t => t.id)).toEqual(['8'])
+  expect(view('').views.all).toHaveLength(6)
 })
 
 it('excludes cancelled children from progress and counts archived completions', () => {
@@ -268,7 +272,7 @@ it('summarizes linked sessions into a single hot or cold pill', () => {
 
   // Launch error -> danger single pill.
   const errSummary = summarizeTaskSessions(
-    task(14, { sessionIds: ['s-idle', 's-appr'], launchError: 'failed' }),
+    task(14, { sessionIds: ['s-idle', 's-appr'], launchSessionId: 's-idle', launchError: 'failed' }),
     { sessionsById, locale: 'zh' }
   )
   expect(errSummary).toMatchObject({ count: 2, label: '派发异常 · 2 个会话', heat: 'danger' })

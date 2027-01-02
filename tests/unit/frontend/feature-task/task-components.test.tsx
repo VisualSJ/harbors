@@ -68,6 +68,7 @@ describe('Task rows, inline cards and linked sessions', () => {
       status: 'in_progress',
       assigneeBotId: 'bot-steward',
       sessionId: 'sess-42',
+      launchSessionId: 'sess-42',
       sessionMirror: { state: 'idle', preview: 'All checks passed; ready for your review.' }
     })
     const boardHtml = renderToStaticMarkup(

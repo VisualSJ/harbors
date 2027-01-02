@@ -340,6 +340,9 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
 
     const changeCalls: any[] = []
     vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, args: any) => {
+      if (method === 'task.list' && args.query) {
+        return { ok: true, value: ledger.filter(t => args.query === 'proof' && t.id === 'arch-parent') }
+      }
       if (method === 'task.list') return { ok: true, value: structuredClone(ledger) }
       expect(method).toBe('task.change')
       changeCalls.push(args)
@@ -384,6 +387,12 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
     await act(async () => entryBtn.click())
     const archiveSearch = el.querySelector<HTMLInputElement>('.task-archive__search v-input')!
     expect(archiveSearch.value).toBe('')
+    await act(async () => {
+      archiveSearch.shadowRoot!.querySelector('input')!.value = 'proof'
+      archiveSearch.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 260)) })
+    expect(el.querySelector('[data-archive-row=":arch-parent"]')).not.toBeNull()
     await act(async () => {
       archiveSearch.shadowRoot!.querySelector('input')!.value = 'Legacy migration'
       archiveSearch.shadowRoot!.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
@@ -461,7 +470,7 @@ describe('feature-task Stage 2: convergence, icon alignment, and TaskArchiveView
       /确认永久删除|Delete permanently/.test(b.textContent ?? '')
     )!
     await act(async () => confirmBtn.click())
-    expect(changeCalls.at(-1)).toMatchObject({ action: 'delete', id: 'arch-parent' })
+    expect(changeCalls.at(-1)).toMatchObject({ action: 'delete', id: 'arch-parent', confirmDelete: true })
     expect(el.querySelector('[data-archive-row=":arch-parent"]')).toBeNull()
   })
 })

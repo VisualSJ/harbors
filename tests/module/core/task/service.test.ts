@@ -90,7 +90,8 @@ it('manages the personal task lifecycle, blockers, comments, archive and guarded
     // Archiving parent cascades to remaining unarchived descendants, and deleting parent deletes entire subtree bottom-up
     tasks.command({ action: 'archive', id: main.id })
     expect(tasks.list().find((t) => t.id === sub.id)?.archived).toBe(true)
-    tasks.command({ action: 'delete', id: main.id })
+    expect(() => tasks.command({ action: 'delete', id: main.id })).toThrow('用户确认')
+    tasks.command({ action: 'delete', id: main.id, confirmDelete: true })
     expect(tasks.list().map((t) => t.id)).toEqual([dep.id, downstream.id])
   } finally {
     tasks.close()
@@ -229,14 +230,14 @@ it('computes ready Bot-assigned tasks, links external conversations cleanly', ()
     expect(tasks.readyForBot().map(t => t.id)).toEqual([second.id, blocked.id])
 
     // Reopening a completed Bot-linked task (undo complete) preserves `sessionId` and returns to `in_progress` without re-dispatch;
-    // explicit `backlog` resets it back to `todo` and clears `sessionId` WITHOUT re-dispatching.
+    // explicit `backlog` resets it back to `todo` and keeps `sessionId` WITHOUT re-dispatching.
     const undone = tasks.command({ action: 'reopen', id: first.id })
     expect(undone).toMatchObject({ status: 'in_progress', sessionId: 'sess-1' })
     expect(tasks.readyForBot().map(t => t.id)).not.toContain(first.id)
     const reset = tasks.command({ action: 'backlog', id: first.id })
     expect(reset.status).toBe('todo')
-    expect(reset.sessionId).toBeUndefined()
-    expect(reset.launchSessionId).toBeUndefined()
+    expect(reset.sessionId).toBe('sess-1')
+    expect(reset.launchSessionId).toBe('sess-1')
     expect(tasks.readyForBot().map(t => t.id)).not.toContain(first.id)
 
     expect(() => tasks.command({ action: 'edit', id: first.id, fields: { launchSafetyMode: 'plan' } })).toThrow(/Bot 权限/)
@@ -345,11 +346,11 @@ it('manages one-way multi-session bookmarks, preserves them on reopen undo, and 
     const linked2 = tasks.command({ action: 'link', id: plain.id, sessionId: 'proj-be' })
     expect(linked2).toMatchObject({ sessionId: 'proj-fe', sessionIds: ['proj-fe', 'proj-be'] })
 
-    // 3. Complete + reopen (Toast Undo) preserves ALL sessionIds and restores in_progress.
+    // 3. Complete + reopen (Toast Undo) preserves bookmarks without assuming they executed the task.
     tasks.command({ action: 'complete', id: plain.id })
     const undone = tasks.command({ action: 'reopen', id: plain.id })
     expect(undone).toMatchObject({
-      status: 'in_progress',
+      status: 'todo',
       sessionId: 'proj-fe',
       sessionIds: ['proj-fe', 'proj-be']
     })
@@ -425,7 +426,6 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     const created = tasks.command({
       action: 'create',
       fields: { title: 'Initial Title', assigneeBotId: 'bot_1' },
-      at: Date.now() + 60_000
     })
     expect(created.executionGrant).toBeUndefined()
 
@@ -433,8 +433,11 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     expect(() => tasks.command({ action: 'comment', id: created.id, note: 'hidden' }, actor)).toThrow('任务不存在')
     expect(() => tasks.command({ action: 'edit', id: created.id, fields: { title: 'hidden' } }, actor)).toThrow('任务不存在')
     expect(tasks.list()[0]).toEqual(created)
-    tasks.command({ action: 'link', id: created.id, sessionId: actor.sessionId })
+    const linked = tasks.command({ action: 'link', id: created.id, sessionId: actor.sessionId })
 
+    expect(() => tasks.command({ action: 'comment', id: created.id, note: 'bookmark' }, actor)).toThrow('任务不存在')
+    const started = tasks.command({ action: 'start', id: created.id, version: linked.version, newSession: true })
+    tasks.linkSession(created.id, started.version, actor.sessionId)
     // Managed session can append comment
     const commented = tasks.command(
       { action: 'comment', id: created.id, note: 'Session note summary' },
@@ -466,13 +469,13 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     expect(draft.author).toBe('session:sess_abc')
     expect(draft.status).toBe('todo')
 
-    // Managed session is blocked from editing non-title fields, scheduling on create, or changing status
+    // Checklist changes, scheduling and final acceptance require the user.
     expect(() =>
       tasks.command(
-        { action: 'edit', id: created.id, fields: { description: 'hijack' } },
+        { action: 'edit', id: created.id, fields: { acceptance: 'hijack' } },
         { kind: 'managed_session', sessionId: 'sess_abc' }
       )
-    ).toThrow('受管会话仅允许修改任务标题')
+    ).toThrow('该字段需要用户确认')
     expect(() =>
       tasks.command(
         { action: 'create', fields: { title: 'Timed' }, at: Date.now() + 60_000 },
@@ -481,7 +484,7 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     ).toThrow('受管会话仅允许创建无定时、无权限覆盖的待办草稿任务')
     expect(() =>
       tasks.command({ action: 'complete', id: created.id }, { kind: 'managed_session', sessionId: 'sess_abc' })
-    ).toThrow('受管会话仅允许受控创建待办草稿、修改任务标题或添加备注')
+    ).toThrow('只能验收负责范围内')
   } finally {
     tasks.close()
   }
@@ -642,4 +645,73 @@ it('checks the live workbench permission again for stored and indirect task targ
   } finally {
     tasks.close()
   }
+})
+
+it('reserves one execution chat across restarts and transfers only on a matching receipt', () => {
+  withTaskRestarts(restart => {
+    const first = restart(1000)
+    const create = (title: string) => first.command({
+      action: 'create', fields: { title, sessionIds: ['reference', 'old', 'next'] }
+    })
+    const task = create('primary')
+    const other = create('other')
+    const claim = { action: 'start' as const, id: task.id, version: task.version, sessionId: 'old',
+      delivery: { phase: 'reserve' as const, id: 'd1' } }
+    const pending = first.command(claim)
+    expect(pending.status).toBe('todo')
+    expect(pending.launchSessionId).toBeUndefined()
+    const db = restart(2000)
+    expect(() => db.command({ ...claim, version: pending.version, sessionId: 'next' })).toThrow('核对')
+    expect(() => db.command({ ...claim, id: other.id })).toThrow('其他任务')
+    const running = db.command({ ...claim, version: pending.version, delivery: { phase: 'confirm', id: 'd1' } })
+    expect(running.launchSessionId).toBe('old')
+    expect(() => db.command({ ...claim, id: other.id })).toThrow('其他任务')
+    expect(() => db.command({ action: 'unlink', id: task.id, sessionId: 'old' })).toThrow('移交')
+    const transfer = { ...claim, version: running.version, sessionId: 'next' }
+    expect(() => db.command(transfer)).toThrow('移交')
+    const reserved = db.command({ ...transfer, delivery: { phase: 'reserve', id: 'd2', handoffFrom: 'old' } })
+    expect(reserved.launchSessionId).toBe('old')
+    expect(() => db.command({ ...claim, version: reserved.version, delivery: { phase: 'confirm', id: 'd1' } })).toThrow('投递已变更')
+    const moved = db.command({ ...transfer, version: reserved.version, delivery: { phase: 'confirm', id: 'd2' } })
+    expect(moved.launchSessionId).toBe('next')
+    db.launchFailed(task.id, 'old', 'late failure')
+    const reset = db.command({ action: 'backlog', id: task.id })
+    expect(reset).toMatchObject({ status: 'todo', launchSessionId: 'next', sessionIds: task.sessionIds })
+    const fresh = db.command({ action: 'start', id: task.id, version: reset.version, newSession: true,
+      fields: { assigneeBotId: 'bot' } })
+    expect(fresh.activeLaunchId).toMatch(/^retry-/)
+    expect(fresh.launchSessionId).toBeUndefined()
+    db.launchFailed(task.id, 'next', 'prior kickoff')
+    expect(db.linkSession(task.id, fresh.version, 'new', undefined, 'bot', fresh.activeLaunchId))
+      .toMatchObject({ launchSessionId: 'new', sessionIds: ['new', ...task.sessionIds!] })
+  })
+})
+
+it.each([
+  ['pauseTask', 'resumeTask'],
+  ['submitReview', 'returnReview']
+] as const)('retains exclusive ownership through %s and rejects late receipts', (hold, resume) => {
+  withTaskRestarts(restart => {
+    const db = restart(1000)
+    const create = (title: string) => db.command({ action: 'create', fields: { title, sessionIds: ['chat'] } })
+    const task = create('primary')
+    const other = create('other')
+    const claim = { action: 'start' as const, id: task.id, version: task.version, sessionId: 'chat',
+      delivery: { phase: 'reserve' as const, id: 'send' } }
+    const pending = db.command(claim)
+    const receipt = { ...claim, version: pending.version, delivery: { phase: 'confirm' as const, id: 'send' } }
+    db.command(receipt)
+    const held = db.command({ action: hold, id: task.id, note: 'evidence' })
+    const next = restart(2000)
+    expect(() => next.command({ ...claim, id: other.id })).toThrow('其他任务')
+    next.launchFailed(task.id, 'chat', 'late')
+    expect(next.list().find(t => t.id === task.id)).toEqual(held)
+    const resumed = next.command({ action: resume, id: task.id, note: 'reason' })
+    expect(resumed).toMatchObject({ status: 'in_progress', launchSessionId: 'chat' })
+    expect(() => next.command({ ...claim, id: other.id })).toThrow('其他任务')
+    next.launchFailed(task.id, 'chat', 'late after resume')
+    expect(() => next.command(receipt)).toThrow()
+    expect(next.linkSession(task.id, pending.version, 'late')).toBeUndefined()
+    expect(next.list().filter(t => t.launchSessionId === 'chat')).toEqual([resumed])
+  })
 })

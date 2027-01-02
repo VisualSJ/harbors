@@ -1,8 +1,9 @@
+import { accessibleDirectory } from './worker-directory.js'
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createHarborError, err, isScopeIconKey, ok } from '@harbor/contracts'
+import { createHarborError, err, isScopeIconKey, isTemporaryOrigin, ok, temporaryScope } from '@harbor/contracts'
 import type {
   CreateManagedWorkerWorktreeInput,
   IEventBus,
@@ -94,7 +95,7 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
       return removing.has(workspaceId) ? undefined : storage.getWorkspace(workspaceId)
     },
 
-    async registerExisting(repoPath: string, name?: string, icon?: string | null): Promise<Result<WorkspaceInfo>> {
+    async registerExisting(repoPath, name, icon, promotion): Promise<Result<WorkspaceInfo>> {
       if (!repoPath || repoPath.trim() === '') {
         return err(createHarborError('INVALID_ARGUMENT', 'repoPath must not be empty'))
       }
@@ -103,6 +104,16 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
       }
 
       const resolvedPath = path.resolve(repoPath)
+      const scope = promotion && temporaryScope(promotion.sessionId)
+      const canPromote = () => {
+        if (!promotion) return true
+        const session = storage.getSession(promotion.sessionId)
+        return session && isTemporaryOrigin(session) && session.cwd === resolvedPath &&
+          session.management === 'active' && promotion.authorized()
+      }
+      if (promotion && (!canPromote() || await accessibleDirectory(resolvedPath) !== resolvedPath)) {
+        return err(createHarborError('UNAUTHORIZED', 'Temporary session or directory unavailable'))
+      }
       let stat: Awaited<ReturnType<typeof fs.stat>>
       try {
         stat = await fs.stat(resolvedPath)
@@ -118,6 +129,9 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
         .listWorkspaces()
         .find((ws) => path.resolve(ws.path) === resolvedPath)
       if (existing) {
+        if (promotion && (!canPromote() || existing.workspaceId !== scope)) {
+          return err(createHarborError('CONFLICT', 'Directory already registered or session unavailable'))
+        }
         return ok(existing)
       }
 
@@ -137,8 +151,18 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
         }
       }
 
+      if (promotion && (await accessibleDirectory(resolvedPath) !== resolvedPath || !canPromote())) {
+        return err(createHarborError('UNAUTHORIZED', 'Temporary session or directory unavailable'))
+      }
+      // Another registration may have completed during Git discovery.
+      const concurrent = storage.listWorkspaces().find(ws => path.resolve(ws.path) === resolvedPath)
+      if (concurrent) {
+        return scope && concurrent.workspaceId !== scope
+          ? err(createHarborError('CONFLICT', 'Directory already registered'))
+          : ok(concurrent)
+      }
       const workspace: WorkspaceInfo = {
-        workspaceId: `ws_${randomUUID()}`,
+        workspaceId: scope ?? `ws_${randomUUID()}`,
         repoPath: resolvedPath,
         path: resolvedPath,
         name: name?.trim() || path.basename(resolvedPath) || 'workspace',

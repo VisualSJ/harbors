@@ -87,7 +87,7 @@ function makeUnixConn(
 }
 
 describe('Managed session controlled task access (Authz engine)', () => {
-  it('allows task.list, comment, title-only edit, and plain todo draft create for main managed sessions while blocking leaf workers, side-chats, schedules, and privilege overrides', () => {
+  it('checks managed command shapes before object-level authorization', () => {
     const subject = { kind: 'managed_agent' as const, sessionId: 'sess_1' }
     const botSubject = {
       kind: 'managed_agent' as const,
@@ -195,12 +195,9 @@ describe('Managed session controlled task access (Authz engine)', () => {
 
     // Disallowed edit fields & schedule params are denied
     for (const badParams of [
-      { action: 'edit', id: 't1', fields: { description: 'tamper' } },
-      { action: 'edit', id: 't1', fields: { title: 'ok', description: 'extra' } },
       { action: 'edit', id: 't1', fields: { acceptance: '- [x] self-check' } },
       { action: 'edit', id: 't1', fields: { assigneeBotId: 'bot_2' } },
       { action: 'edit', id: 't1', fields: { launchSafetyMode: 'auto' } },
-      { action: 'edit', id: 't1', fields: { priority: 0 } },
       { action: 'edit', id: 't1', fields: { sessionIds: ['sess_2'] } },
       { action: 'edit', id: 't1', fields: { title: '   ' } },
       { action: 'edit', id: 't1', fields: { title: 'ok' }, at: Date.now() + 60_000 }
@@ -212,15 +209,11 @@ describe('Managed session controlled task access (Authz engine)', () => {
 
     // Disallowed actions & other task.* RPCs are denied
     for (const action of [
-      'complete',
-      'cancel',
       'delete',
-      'start',
       'take',
       'backlog',
-      'reopen',
-      'archive',
-      'restore',
+      'submitReview',
+      'returnReview',
       'link',
       'unlink',
       'schedule',
@@ -354,6 +347,13 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     expect((await call(agent, { ...request, command: { ...command, at: 5000 } })).error).toBeDefined()
   })
 
+  function assign(tasks: ReturnType<typeof createTaskService>, id: string, sessionId: string, handoffFrom?: string) {
+    const linked = tasks.command({ action: 'link', id, sessionId })
+    const cmd = { action: 'start' as const, id, sessionId }
+    const pending = tasks.command({ ...cmd, version: linked.version, delivery: { phase: 'reserve', id: sessionId, handoffFrom } })
+    return tasks.command({ ...cmd, version: pending.version, delivery: { phase: 'confirm', id: sessionId } })
+  }
+
   it('persists receipts atomically across restart, denies stale edits and expires abandoned requests', () => {
     let time = Date.now()
     const path = join(makeTempDir('hb-approval-'), 'test.db')
@@ -361,6 +361,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     let service = createTaskService(path, options)
     const actor = { kind: 'managed_session' as const, sessionId: 'a' }
     const task = service.command({ action: 'create', fields: { title: 'draft' } }, actor)
+    assign(service, task.id, 'a')
     const edit = { action: 'edit' as const, id: task.id, fields: { acceptance: 'one\ntwo' }, at: time + 3600000 }
     service.approvals.request('a', 'stale', edit)
     service.command({ action: 'edit', id: task.id, fields: { title: 'new' } })
@@ -384,7 +385,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     service.close()
   })
 
-  it('scopes task.list strictly to bound sessions, returns full history, and enforces title-only edit + note with session author', async () => {
+  it('searches archived work without chat previews and checks current authority for every write', async () => {
     const { dir, tasks, sessionService, dispatcher, setTaskPluginEnabled, getNotifications } = setupHarness()
 
     sessionService.createAgentSessionRecord({
@@ -395,7 +396,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
       agentMode: 'structured',
       agentKind: 'codex',
       status: 'idle',
-      botId: null
+      botId: 'bot_1'
     })
 
     const boundTask = tasks.command({
@@ -406,7 +407,6 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
         acceptance: '- [ ] Check A',
         assigneeBotId: 'bot_1'
       },
-      at: Date.now() + 60_000
     })
     tasks.command({
       action: 'link',
@@ -431,19 +431,21 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
       }
     })
 
-    // Unbound task must remain completely invisible and inaccessible
+    // An archived task in a separate tree remains searchable
     const unboundTask = tasks.command({
       action: 'create',
       fields: { title: 'Private Unbound Task', description: 'Top secret' }
     })
 
+    tasks.command({ action: 'comment', id: unboundTask.id, note: 'Archived proof' })
+    tasks.command({ action: 'archive', id: unboundTask.id })
     const managedConn = makeUnixConn('conn-managed', {
       managedAgent: true,
       managedSessionId: 'sess_bound'
     })
     dispatcher.handler.onConnect(managedConn)
 
-    // 1. task.list even with compact: true returns ONLY bound tasks WITH full history & sessionMirrors
+    // 1. task.list returns ledger history without live previews
     const listRes = await dispatcher.handler.onRpcRequest(managedConn, {
       id: 'req-1',
       method: RPC_METHOD.TASK_LIST,
@@ -451,11 +453,22 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     })
     expect(listRes.error).toBeUndefined()
     const listed = listRes.result as TaskRecord[]
-    expect(listed.map((t) => t.id).sort()).toEqual([boundTask.id, qualifiedBound.id].sort())
+    expect(listed.map((t) => t.id).sort()).toEqual([boundTask.id, qualifiedBound.id, unboundTask.id].sort())
     const foundBound = listed.find((t) => t.id === boundTask.id)!
     expect(foundBound.history.some((h) => h.note === 'Initial human note')).toBe(true)
-    expect(foundBound.sessionMirrors).toBeDefined()
-    expect(foundBound.sessionRefs?.sess_peer?.scopeName).toBe('Frontend')
+    expect(foundBound.sessionMirrors).toBeUndefined()
+    expect(foundBound.sessionRefs).toBeUndefined()
+    const result = await dispatcher.handler.onRpcRequest(managedConn, {
+      id: 'search', method: RPC_METHOD.TASK_LIST, params: { query: 'ARCHIVED proof' }
+    })
+    expect(result.result).toMatchObject([{ id: unboundTask.id, archived: true }])
+    const change = (params: Record<string, unknown>) => dispatcher.handler.onRpcRequest(managedConn, {
+      id: 'change', method: RPC_METHOD.TASK_CHANGE, params
+    })
+    for (const id of [boundTask.id, qualifiedBound.id]) {
+      expect((await change({ action: 'comment', id, note: 'bookmark' })).error?.code).toBe('UNAUTHORIZED')
+    }
+    assign(tasks, boundTask.id, 'sess_bound')
 
     // 2. Adding a note stamps author as session:<managedSessionId>
     const noteRes = await dispatcher.handler.onRpcRequest(managedConn, {
@@ -504,11 +517,11 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
 
     // 5. Attempting disallowed fields or actions on bound task is UNAUTHORIZED
     for (const [idx, params] of [
-      { action: 'edit', id: boundTask.id, fields: { title: 'x', description: 'tampered' } },
+      { action: 'edit', id: boundTask.id, fields: { title: 'x', acceptance: 'tampered' } },
       { action: 'edit', id: boundTask.id, fields: { launchSafetyMode: 'bypass' } },
       { action: 'complete', id: boundTask.id },
       { action: 'delete', id: boundTask.id },
-      { action: 'start', id: boundTask.id },
+      { action: 'delete', id: unboundTask.id, confirmDelete: true },
       { action: 'link', id: boundTask.id, sessionId: 'sess_evil' }
     ].entries()) {
       const denied = await dispatcher.handler.onRpcRequest(managedConn, {
@@ -518,6 +531,27 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
       })
       expect(denied.error?.code).toBe('UNAUTHORIZED')
     }
+
+    const submit = await change({ action: 'submitReview', id: boundTask.id, note: 'tests passed' })
+    expect((submit.result as TaskRecord).history.at(-1)).toMatchObject({ author: 'session:sess_bound', note: 'tests passed' })
+    expect((await change({ action: 'complete', id: boundTask.id })).error?.code).toBe('UNAUTHORIZED')
+    const grant = { action: 'comment', id: boundTask.id, version: (submit.result as TaskRecord).version,
+      note: 'delegate', finalReview: 'delegate' } as const
+    expect((await change(grant)).error?.code).toBe('UNAUTHORIZED')
+    const delegated = tasks.command(grant)
+    expect(delegated.finalReviewDelegated).toBe(true)
+    tasks.command({ ...grant, version: delegated.version, finalReview: 'revoke' })
+    expect((await change({ action: 'complete', id: boundTask.id })).error?.code).toBe('UNAUTHORIZED')
+    tasks.command({ action: 'returnReview', id: boundTask.id, note: 'recheck' })
+    tasks.approvals.request('sess_bound', 'before-transfer', {
+      action: 'edit', id: boundTask.id, fields: { acceptance: 'old request' }
+    })
+    assign(tasks, boundTask.id, 'replacement', 'sess_bound')
+    expect(tasks.approvals.decide('before-transfer', true, 'human').status).toBe('failed')
+    expect((await change({ action: 'comment', id: boundTask.id, note: 'stale' })).error?.code).toBe('UNAUTHORIZED')
+    expect(() => tasks.approvals.request('sess_bound', 'stale', {
+      action: 'edit', id: boundTask.id, fields: { acceptance: 'stale' }
+    })).toThrow()
 
     // 6. Spoofing via fromBotSession without managedSessionId, or referencing unknown/nonexistent managedSessionId, is UNAUTHORIZED
     const unverifiedConn = makeUnixConn('conn-spoof', { managedAgent: true })
@@ -650,7 +684,8 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     const visible = await dispatcher.handler.onRpcRequest(contact, {
       id: 'peer-tasks', method: RPC_METHOD.TASK_LIST, params: {}
     })
-    expect(visible.result).toEqual([])
+    expect(visible.result).toHaveLength(2)
+    assign(tasks, boundParent.id, 'sess_main_bot')
 
     const childDraft = await dispatcher.handler.onRpcRequest(workerConn, {
       id: 'req-child-draft', method: RPC_METHOD.TASK_CHANGE,
@@ -710,7 +745,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
         action: 'create',
         fields: {
           title: 'Subtask 1: Schema',
-          parent: boundParent.id.slice(0, 12),
+          parent: boundParent.id,
           tags: ['backend']
         }
       }
@@ -777,7 +812,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     }
 
     // boundOnly: true returns ONLY boundParent (protecting `harbor task current`),
-    // while normal TASK_LIST returns boundParent + sub1 + sub2 (and hides privateTask & projDraft)
+    // while normal TASK_LIST includes every tree
     const boundOnlyRes = await dispatcher.handler.onRpcRequest(botConn, {
       id: 'req-list-bound',
       method: RPC_METHOD.TASK_LIST,
@@ -793,10 +828,10 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     })
     expect(allVisibleRes.error).toBeUndefined()
     expect((allVisibleRes.result as TaskRecord[]).map((t) => t.id).sort()).toEqual(
-      [boundParent.id, sub1.id, sub2.id].sort()
+      [boundParent.id, sub1.id, sub2.id, privateTask.id, projDraft.id, (childDraft.result as TaskRecord).id].sort()
     )
 
-    // Session can rename title and comment on tasks it created (even though unbound), but cannot start/complete them
+    // Parent owner can manage its subtree
     const renameSub1 = await dispatcher.handler.onRpcRequest(botConn, {
       id: 'req-rename-sub1',
       method: RPC_METHOD.TASK_CHANGE,
@@ -815,9 +850,32 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     const startSub1 = await dispatcher.handler.onRpcRequest(botConn, {
       id: 'req-start-sub1',
       method: RPC_METHOD.TASK_CHANGE,
-      params: { action: 'start', id: sub1.id }
+      params: { action: 'start', id: sub1.id, inlineParent: true }
     })
-    expect(startSub1.error?.code).toBe('UNAUTHORIZED')
+    expect(startSub1.error).toBeUndefined()
+    expect(startSub1.result).toMatchObject({ inlineParent: true, status: 'in_progress' })
+    expect((startSub1.result as TaskRecord).launchSessionId).toBeUndefined()
+    const change = (params: Record<string, unknown>) => dispatcher.handler.onRpcRequest(botConn, {
+      id: 'subtree', method: RPC_METHOD.TASK_CHANGE, params: { id: sub1.id, ...params }
+    })
+    expect((await change({ action: 'complete' })).error?.code).toBe('UNAUTHORIZED')
+    expect((await change({ action: 'edit', fields: { depends: [privateTask.id] } })).error?.code).toBe('UNAUTHORIZED')
+    const crossBot = await dispatcher.handler.onRpcRequest(botConn, {
+      id: 'draft-other', method: RPC_METHOD.TASK_CHANGE,
+      params: { action: 'create', fields: { parent: boundParent.id, title: 'Other Bot', assigneeBotId: 'bot_2' } }
+    })
+    const otherId = (crossBot.result as TaskRecord).id
+    expect((await change({ action: 'start', id: otherId })).error?.message).toContain('其他 Bot')
+    expect(tasks.readyForBot()).toEqual([])
+    tasks.command({ action: 'cancel', id: otherId })
+    expect((await change({ action: 'edit', fields: { description: 'work', priority: 1 } })).error).toBeUndefined()
+    for (const action of ['pauseTask', 'resumeTask', 'submitReview', 'returnReview', 'submitReview', 'complete']) {
+      const result = await change({ action, note: 'evidence' })
+      expect((result.result as TaskRecord).history.at(-1)).toMatchObject({ action, author: 'session:sess_main_bot' })
+    }
+    tasks.command({ action: 'complete', id: sub2.id })
+    tasks.command({ action: 'complete', id: boundParent.id })
+    expect((await change({ action: 'comment', note: 'expired' })).error?.code).toBe('UNAUTHORIZED')
 
     // Reopening TaskService from SQLite AND syncing to a peer preserves top-level `author = session:<id>`
     const reloaded = createTaskService(dbPath, { nodeId: HOST_A })
@@ -875,8 +933,8 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     expect(enabledAgents).toContain('harbor task rename')
     expect(enabledAgents).toContain('harbor task note')
     for (const doc of [enabledAgents, readFileSync(claudePath, 'utf8')]) {
-      expect(doc).toContain('Create drafts, split tasks or rename them only on explicit user request')
-      expect(doc).toContain('Add notes only when requested or to summarize completed async or scheduled work')
+      expect(doc).toContain('Bookmarks and authorship grant no control')
+      expect(doc).toContain('Never paste full chats, raw logs or credentials')
       expect(doc).toContain('harbor task get ID')
     }
     expect(readFileSync(claudePath, 'utf8')).toContain('harbor task create')

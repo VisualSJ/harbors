@@ -10,10 +10,11 @@ import {
   requireTask,
   resolveTaskRef,
   taskHasSession,
+  managedTaskScope,
   validateGraph
 } from '../../../../core/task/internal/domain.js'
 import { createTaskRepository, taskDocument } from '../../../../core/task/internal/record.js'
-import type { TaskRecord } from '@harbor/contracts'
+import { taskExecutionSessionId, type TaskRecord } from '@harbor/contracts'
 
 it('matches launch, current and legacy bindings without accepting a foreign host or stale alias', () => {
   const task = add([], '1', { title: 'bound' }, 'user')
@@ -28,6 +29,35 @@ it('matches launch, current and legacy bindings without accepting a foreign host
   expect(taskHasSession({ ...task, launchSessionId: local, sessionIds: [foreign] }, 's', node)).toBe(true)
   expect(taskHasSession({ ...task, launchSessionId: foreign, sessionIds: [local] }, 's', node)).toBe(true)
   expect(taskHasSession({ ...task, launchSessionId: foreign }, 's', node)).toBe(false)
+})
+
+it('derives a unique current execution subtree and fails closed on conflicts or cycles', () => {
+  const rows: TaskRecord[] = []
+  const node = 'a'.repeat(64)
+  const root = add(rows, '1', { title: 'root' }, 'user')
+  const child = add(rows, '2', { title: 'child', parent: '1' }, 'user')
+  const sibling = add(rows, '3', { title: 'sibling', parent: '1' }, 'user')
+  const leaf = add(rows, '4', { title: 'leaf', parent: '2' }, 'user')
+  const other = add(rows, '5', { title: 'other', sessionIds: ['s'] }, 'session:s')
+  root.launchSessionId = '@' + node + '/s'
+  const scope = () => managedTaskScope(rows, 's', node)
+  expect(scope()).toEqual([])
+  root.status = 'paused'
+  expect(managedTaskScope(rows, '', node)).toEqual([])
+  expect(managedTaskScope(rows, 's', '')).toEqual([])
+  expect(managedTaskScope(rows, 's', 'b'.repeat(64))).toEqual([])
+  expect(scope()).toEqual([root, child, sibling, leaf])
+  root.status = 'pending_review'
+  root.pendingDelivery = { id: 'handoff', sessionId: 'next' }
+  expect(scope()).toEqual([])
+  delete root.pendingDelivery
+  other.status = 'in_progress'
+  other.launchSessionId = 's'
+  expect(scope()).toEqual([])
+  other.archived = true
+  expect(scope()).toEqual([root, child, sibling, leaf])
+  root.parent = leaf.id
+  expect(scope()).toEqual([])
 })
 
 it('validates task lookup, DAG dependencies, hierarchy cycles and blockers', () => {
@@ -82,6 +112,11 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
   }
   expect(taskDocument({ ...base, status: 'done' }).status).toBe('done')
   expect(taskDocument({ ...base, status: 'cancelled' }).status).toBe('cancelled')
+
+  expect(taskDocument({ ...base, status: 'paused', pausedDispatchAtMs: 100, pausedLaunchId: 'intent' }))
+    .toMatchObject({ status: 'paused', pausedDispatchAtMs: 100, pausedLaunchId: 'intent' })
+  expect(taskDocument({ ...base, status: 'pending_review', pausedDispatchAtMs: NaN }))
+    .not.toHaveProperty('pausedDispatchAtMs')
 
   const sparse = taskDocument({
     id: 7,
@@ -534,4 +569,37 @@ it('truncates UTF-16 strings without lone surrogates and bounds cross-host deleg
     origin: { botId: 'harbor-task', sessionId: 'sess_task_sub_1' }
   })
   expect(parsedOp.success).toBe(true)
+})
+
+it('only resumes proven launches and never inherits the previous recurring run', () => {
+  const legacy = taskDocument({ ...add([], 'old', { title: 'old', assigneeBotId: 'bot' }, 'user'),
+    status: 'in_progress', sessionId: 'bookmark' })
+  expect(taskExecutionSessionId(legacy)).toBeUndefined()
+  const launched = taskDocument({ ...legacy, launchSessionId: 'actual' })
+  expect(launched.sessionIds).toEqual(['bookmark', 'actual'])
+  expect(taskExecutionSessionId(launched)).toBe('actual')
+  expect(taskExecutionSessionId({ ...launched, launchError: 'unknown' })).toBeUndefined()
+  expect(taskExecutionSessionId({ ...launched, sessionRefs: { actual: { kind: 'project' } } })).toBeUndefined()
+  const cycle = { ...launched, schedule: { at: 120000, minutes: 1 }, activeCycleRunId: 'next' }
+  expect(taskExecutionSessionId(cycle)).toBeUndefined()
+  expect(taskExecutionSessionId({ ...cycle, runs: [
+    { runId: 'next', status: 'running', triggeredAtMs: 60000, sessionId: 'fresh' }
+  ] })).toBe('fresh')
+})
+
+it('persists inline execution without inventing a child session', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const repo = createTaskRepository(db)
+    const parent = add([], 'parent', { title: 'Release' }, 'user')
+    repo.save({ ...parent, status: 'in_progress', launchSessionId: 'owner' })
+    repo.save({ ...parent, id: 'child', parent: parent.id, status: 'in_progress', inlineParent: true })
+    const rows = createTaskRepository(db).list()
+    const child = rows.find(t => t.id === 'child')!
+    expect(child.inlineParent).toBe(true)
+    expect(child.launchSessionId).toBeUndefined()
+    expect(rows.find(t => t.id === parent.id)?.inlineParent).toBeUndefined()
+  } finally {
+    db.close()
+  }
 })

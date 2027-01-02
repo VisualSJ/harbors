@@ -103,11 +103,11 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect((await a.status()).name).toBe('Mini')
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.name).toBe('Mini'))
     expect((await b.manage('defaultHost', { nodeId: A })).defaultHost).toBe(A)
-    expect((await b.list(A)).tasks).toMatchObject([{ id: expect.any(String), title: 'A' }])
+    expect((await b.list(A)).tasks).toContainEqual(expect.objectContaining({ id: expect.any(String), title: 'A' }))
     await b.send(A, create('from B'))
     await expect(b.send(A, { op: 'list', nodeId: B })).rejects.toThrow()
     await expect(b.send(A, { op: 'daemon.shutdown' })).rejects.toThrow()
-    expect((await a.list(B)).tasks).toMatchObject([{ title: 'B' }])
+    expect((await a.list(B)).tasks).toContainEqual(expect.objectContaining({ title: 'B' }))
     await expect(remote('settings.read')).resolves.toMatchObject({ result: { modelOptions: expect.any(Array) } })
     await expect(remote('agent.models')).rejects.toThrow()
     for (const method of [
@@ -120,7 +120,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(remote('node.manage')).resolves.toHaveProperty('error')
     await expect(remote('daemon.shutdown')).rejects.toThrow()
     await expect(remote('task.list')).resolves.toMatchObject({
-      result: [{ title: 'A' }, { title: 'from B' }]
+      result: expect.arrayContaining([expect.objectContaining({ title: 'A' }), expect.objectContaining({ title: 'from B' })])
     })
     const events: unknown[] = []
     const off = b.rpc.onFrame((frame) => {
@@ -246,18 +246,18 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     stop()
     await remote('terminal.detach', { sessionId: terminalId })
     await remote('session.stop', { sessionId: terminalId })
-    const firstTask = (await b.list(A)).tasks[0]!
+    const firstTask = (await b.list(A)).tasks.find(t => t.title === 'A')!
     await expect(
       remote('task.change', { action: 'comment', id: firstTask.id, version: firstTask.version, note: 'on A' })
     ).resolves.toMatchObject({ result: { id: firstTask.id, title: 'A' } })
-    expect((await a.list(B)).tasks[0]?.title).toBe('B')
+    expect((await a.list(B)).tasks).toContainEqual(expect.objectContaining({ title: 'B' }))
     const scoped = {
       op: 'task',
       command: { action: 'create', fields: { title: 'scoped' } }
     }
     expect((await b.list(A)).workspaces).toEqual([{ workspaceId, name: 'test' }])
     await b.send(A, scoped)
-    expect((await b.list(A)).tasks.at(-1)).not.toHaveProperty('project')
+    expect((await b.list(A)).tasks.find(t => t.title === 'scoped')).not.toHaveProperty('project')
     expect((await a.list(B)).workspaces).toEqual([])
     await writeFile(join(repoPath,'sample.png'), Buffer.from('89504e470d0a1a0a','hex'))
     await expect(
@@ -330,7 +330,9 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
       { timeout: 8000 }
     )
     expect((await b.list(A)).tasks.map((t) => t.title)).toEqual(expect.arrayContaining(['A', 'from B']))
-    expect((await a.list(B)).tasks).toHaveLength(2)
+    await vi.waitFor(async () => {
+      expect((await a.list(B)).tasks.map(t => t.title).sort()).toEqual(['A', 'B', 'Completed work', 'from B', 'offline', 'scoped'])
+    }, { timeout: 8000 })
     expect((await a.status()).name).toBe('Mini')
     await expect(remote('session.get', { sessionId: blankId })).resolves.toMatchObject({
       result: { status: 'dormant', capabilities: expect.arrayContaining(['send']) }
@@ -625,7 +627,7 @@ it('confirms an edited schedule once on its originating host through a paired wo
       expect(await agent.value.call('task.approval', request)).toMatchObject({ ok: true, value: { status: 'applied' } })
       expect(await a.call('task.list')).toMatchObject([{ title: 'After', acceptance: changes.acceptance,
         schedule: { recurrence: { timeOfDay: '07:00' } } }])
-      expect(await b.call('task.list')).toEqual([])
+      await vi.waitFor(async () => expect(await b.call('task.list')).toMatchObject([{ title: 'After' }]))
     } finally {
       await agent.value.close()
     }

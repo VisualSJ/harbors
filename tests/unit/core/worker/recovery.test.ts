@@ -32,14 +32,14 @@ it('reconciles a committed result once, closes dead restart dispatches as daemon
     db.close()
     rmSync(dir, { recursive: true, force: true })
   })
-  const first = workers.start(args)
+  const first = workers.start({ ...args, taskId: 'task', cycleRunId: 'cycle' })
   const second = workers.start({ ...args, workerSessionId: 'w2', requestId: 'two' })
   workers.close()
   const append = db.prepare("INSERT INTO agent_events VALUES('w',?,?,?)")
   append.run(1, 10, JSON.stringify({ type: 'turn.started', turnId: 'turn' }))
   append.run(2, 20, JSON.stringify({ type: 'turn.finished', turnId: 'turn', outcome: 'completed' }))
   workers = createWorkerService(path, bus)
-  expect(workers.get(first.dispatchId)).toMatchObject({ status: 'completed', endSeq: 2 })
+  expect(workers.get(first.dispatchId)).toMatchObject({ status: 'completed', endSeq: 2, taskId: 'task', cycleRunId: 'cycle' })
   expect(workers.get(second.dispatchId)).toMatchObject({
     status: 'failed',
     failureReason: 'daemon_restart'
@@ -370,4 +370,41 @@ it('recovers dead Workers across pending, tool.started, and approval.requested a
     .all()
     .map((r) => r.status)
   expect(statuses).toEqual(['sent', 'sent', 'sent'])
+})
+
+it('recovers a single offline stop without silencing its sibling or trusting a late completion', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-stop-'))
+  const path = join(dir, 'state.db')
+  const bus = createEventBus()
+  let workers = createWorkerService(path, bus)
+  onTestFinished(() => {
+    workers.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const host = '@' + 'b'.repeat(64) + '/'
+  const first = workers.start({ ...args, workerSessionId: host + 'first' })
+  const second = workers.start({ ...args, workerSessionId: host + 'second', requestId: 'two' })
+  workers.requestRemoteStop(first.dispatchId)
+  workers.close()
+  workers = createWorkerService(path, bus)
+  workers.syncRemote(first.dispatchId, { status: 'completed', endSeq: 9 })
+  expect(workers.pendingStop(workers.get(first.dispatchId)!)).toBe(true)
+  workers.syncRemote(second.dispatchId, { status: 'completed', endSeq: 2 })
+  expect(workers.get(second.dispatchId)?.status).toBe('completed')
+  workers.syncRemote(first.dispatchId, { status: 'interrupted' })
+  expect(workers.outbox.due().map(n => n.outcome).sort()).toEqual(['completed', 'interrupted'])
+})
+
+it('retires only the interrupted child’s notifications within a shared parent session', () => {
+  const workers = createWorkerService(':memory:', createEventBus())
+  onTestFinished(() => workers.close())
+  const first = workers.start({ ...args, taskId: 'first' })
+  const other = workers.start({ ...args, workerSessionId: 'w2', requestId: 'two', taskId: 'other' })
+  for (const dispatch of [first, other]) workers.outbox.notify(dispatch, 1, 'failed')
+  expect(workers.outbox.due()).toHaveLength(2)
+  workers.interruptTask('first')
+  expect(workers.outbox.isSilenced(first.dispatchId)).toBe(true)
+  expect(workers.outbox.isSilenced(other.dispatchId)).toBe(false)
+  expect(workers.outbox.due()).toMatchObject([{ dispatchId: other.dispatchId }])
+  expect(workers.open('w2')?.dispatchId).toBe(other.dispatchId)
 })

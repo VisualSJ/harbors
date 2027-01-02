@@ -52,7 +52,9 @@ describe('CLI personal task list filtering and status formatting', () => {
     }
   })
 
-  it('formats 4 personal task states clearly', () => {
+  it('formats six personal task states clearly', () => {
+    expect(formatTaskStatus({ status: 'paused' })).toBe('paused')
+    expect(formatTaskStatus({ status: 'pending_review' })).toBe('pending_review')
     expect(formatTaskStatus({ status: 'todo' })).toBe('todo')
     expect(formatTaskStatus({ status: 'in_progress' })).toBe('in_progress')
     expect(formatTaskStatus({ status: 'done' })).toBe('done')

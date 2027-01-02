@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   hostKey,
   ok,
@@ -323,6 +323,176 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     }
   }
 
+  it('requires an explicit live inline owner chain and prefers the current child over siblings', async () => {
+    const f = setupFixture()
+    const ws = await f.workspaceService.registerExisting(f.repoDir, 'main')
+    const bot = await f.botService.create({ name: 'Owner', agentKind: 'codex' })
+    if (!ws.ok || !bot.ok) throw Error('setup')
+    const makeParent = async (name: string) => {
+      const chat = await f.botService.createSession(bot.value.botId, name)
+      if (!chat.ok) throw Error('chat')
+      const managedSessionId = chat.value.sessionId
+      const conn = makeConn(name, { kind: 'cli', managedAgent: true, managedSessionId })
+      f.dispatcher.handler.onConnect(conn)
+      return conn
+    }
+    const a = await makeParent('upstream')
+    const draft = f.tasks.command({ action: 'create', fields: { title: 'parent', assigneeBotId: bot.value.botId } })
+    const parent: TaskRecord = { ...draft, status: 'in_progress', launchSessionId: a.managedSessionId! }
+    const child = { ...draft, id: 'child', status: 'in_progress' as const, parent: parent.id, inlineParent: true }
+    let rows: TaskRecord[] = [parent, child]
+    vi.spyOn(f.tasks, 'list').mockImplementation(() => rows)
+    const start = (id: string, taskId: string, extra = {}) => f.dispatcher.handler.onRpcRequest(a, {
+      id, method: RPC_METHOD.WORKER_START, params: { workspaceId: ws.value.workspaceId, initialPrompt: id, taskId, ...extra }
+    })
+    for (const override of [{ inlineParent: false }, { launchSessionId: 'another' }, { parent: 'missing' },
+      { manualHold: true }, { wakeUncertain: true }, { stopPending: true }, { status: 'paused' }, { status: 'pending_review' }]) {
+      rows = [parent, { ...child, ...override } as TaskRecord]
+      expect((await start('blocked', child.id)).error).toBeDefined()
+    }
+    rows = [parent, child]
+    const first = await start('child-start', child.id)
+    expect(first.error).toBeUndefined()
+    const { sessionId, dispatchId } = first.result as SessionRecord & { dispatchId: string }
+    expect(f.workers.latest(sessionId)?.taskId).toBe(child.id)
+    await f.dispatcher.handler.onRpcRequest(a, { id: 'ack', method: RPC_METHOD.WORKER_READ, params: { dispatchId } })
+    const sibling = { ...child, id: 'sibling' }
+    rows = [parent, { ...child, status: 'done' } as TaskRecord, sibling]
+    expect((await start('sibling-start', sibling.id)).result).toMatchObject({ sessionId, reused: true })
+    expect((await start('parent', parent.id)).result).not.toMatchObject({ sessionId })
+    expect((await start('sibling-again', sibling.id)).result).toMatchObject({ sessionId, reused: true })
+  })
+
+  it('serially reuses acknowledged dependencies with a fresh dispatch and rejects stale control', async () => {
+    const f = setupFixture()
+    const ws = await f.workspaceService.registerExisting(f.repoDir, 'main')
+    const bot = await f.botService.create({ name: 'Owner', agentKind: 'codex' })
+    if (!ws.ok || !bot.ok) throw Error('setup')
+    const makeParent = async (name: string) => {
+      const chat = await f.botService.createSession(bot.value.botId, name)
+      if (!chat.ok) throw Error('chat')
+      const managedSessionId = chat.value.sessionId
+      const conn = makeConn(name, { kind: 'cli', managedAgent: true, managedSessionId })
+      f.dispatcher.handler.onConnect(conn)
+      return conn
+    }
+    const a = await makeParent('upstream')
+    const b = await makeParent('downstream')
+    const bind = (conn: DispatcherConnection, depends: string[]) => {
+      const { id } = f.tasks.command({ action: 'create', fields: { title: conn.id, depends, assigneeBotId: bot.value.botId } })
+      const started = f.tasks.command({ action: 'start', id })
+      f.tasks.linkSession(id, started.version, conn.managedSessionId!)
+      return id
+    }
+    const start = (conn: DispatcherConnection, id: string, taskId: string, extra = {}) =>
+      f.dispatcher.handler.onRpcRequest(conn, { id, method: RPC_METHOD.WORKER_START,
+        params: { workspaceId: ws.value.workspaceId, initialPrompt: id, taskId, ...extra } })
+    const first = bind(a, [])
+    const created = await start(a, 'implement', first)
+    expect(created.error).toBeUndefined()
+    const { sessionId, dispatchId } = created.result as SessionRecord & { dispatchId: string }
+    f.tasks.command({ action: 'complete', id: first })
+    const second = bind(b, [first])
+    expect((await start(b, 'fake', first, { newSession: true })).error).toBeDefined()
+    expect((await start(b, 'unread', second, { reuseSessionId: sessionId })).error).toBeDefined()
+    await f.dispatcher.handler.onRpcRequest(a, { id: 'read', method: RPC_METHOD.WORKER_READ, params: { dispatchId } })
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: f.repoDir, stdio: 'ignore' })
+    git('switch', '-c', 'another')
+    expect((await start(b, 'wrong-checkout', second, { reuseSessionId: sessionId })).error).toBeDefined()
+    git('switch', 'main')
+    const review = await start(b, 'review', second, { independentReview: true })
+    expect(review.error).toBeUndefined()
+    expect((review.result as SessionRecord).sessionId).not.toBe(sessionId)
+    f.setAutoComplete(false)
+    const next = await start(b, 'continue', second)
+    expect(next.result).toMatchObject({ sessionId, reused: true })
+    const current = f.workers.open(sessionId)!
+    expect(current).toMatchObject({ taskId: second, parentSessionId: b.managedSessionId, previousDispatchId: dispatchId })
+    expect(current.dispatchId).not.toBe(dispatchId)
+    for (const caller of [a, b]) {
+      expect((await f.dispatcher.handler.onRpcRequest(caller, { id: 'late', method: RPC_METHOD.WORKER_STOP,
+        params: { sessionId, dispatchId } })).error).toBeDefined()
+    }
+    expect(f.workers.open(sessionId)?.dispatchId).toBe(current.dispatchId)
+    f.emitters.get(sessionId)!({ type: 'turn.finished', outcome: 'completed', turnId: current.turnId! })
+    f.emitters.get(sessionId)!({ type: 'session.status', status: 'idle' })
+    expect(f.workers.unconsumedByParent(b.managedSessionId!).map(d => d.dispatchId)).toContain(current.dispatchId)
+    expect(f.workers.unconsumedByParent(a.managedSessionId!)).toHaveLength(0)
+    f.setAutoComplete(true)
+    await f.supervisor.sendTurn(sessionId, 'user takes over')
+    expect((await start(b, 'taken', second, { reuseSessionId: sessionId })).error).toBeDefined()
+  })
+
+  it('reuses only matching task dispatches and protects idle work from other conversations', async () => {
+    const f = setupFixture()
+    const ws = await f.workspaceService.registerExisting(f.repoDir, 'main')
+    const bot = await f.botService.create({ name: 'Owner', agentKind: 'codex' })
+    if (!ws.ok || !bot.ok) throw Error('setup')
+    const makeParent = async (name: string) => {
+      const chat = await f.botService.createSession(bot.value.botId, name)
+      if (!chat.ok) throw Error('chat')
+      const managedSessionId = chat.value.sessionId
+      const conn = makeConn(name, { kind: 'cli', managedAgent: true, managedSessionId })
+      f.dispatcher.handler.onConnect(conn)
+      return conn
+    }
+    const a = await makeParent('first')
+    const b = await makeParent('second')
+    const bind = (conn: DispatcherConnection) => {
+      const { id } = f.tasks.command({ action: 'create', fields: { title: conn.id, assigneeBotId: bot.value.botId } })
+      const started = f.tasks.command({ action: 'start', id })
+      f.tasks.linkSession(id, started.version, conn.managedSessionId!)
+      return id
+    }
+    const start = (conn: DispatcherConnection, id: string, extra = {}) =>
+      f.dispatcher.handler.onRpcRequest(conn, { id, method: RPC_METHOD.WORKER_START,
+        params: { workspaceId: ws.value.workspaceId, initialPrompt: 'implement', ...extra } })
+    f.tasks.command({ action: 'create', fields: { title: 'bookmark', sessionIds: [a.managedSessionId!] } })
+    const first = await start(a, 'bookmark')
+    expect(first.error).toBeUndefined()
+    const bookmark = (first.result as SessionRecord).sessionId
+    expect(f.workers.latest(bookmark)?.taskId).toBeNull()
+    const taskId = bind(a)
+    bind(b)
+    const created = await start(a, 'create')
+    expect(created.error).toBeUndefined()
+    const worker = (created.result as SessionRecord).sessionId
+    expect(worker).not.toBe(bookmark)
+    expect(f.workers.latest(worker)).toMatchObject({ taskId, status: 'completed' })
+    const retry = await start(a, 'reuse')
+    expect(retry.result).toMatchObject({ sessionId: worker, reused: true })
+    await start(a, 'reuse')
+    expect(f.workers.list(worker)).toHaveLength(2)
+    expect((await start(b, 'steal', { reuseSessionId: worker, taskId })).error?.message).toContain('占用')
+    for (const method of [RPC_METHOD.WORKER_SEND, RPC_METHOD.AGENT_SEND_TURN, RPC_METHOD.SESSION_ARCHIVE]) {
+      expect((await f.dispatcher.handler.onRpcRequest(b, { id: method, method,
+        params: { sessionId: worker, content: 'steal' } })).error).toBeDefined()
+    }
+    expect((await start(a, 'fresh', { newSession: true })).result).not.toMatchObject({ sessionId: worker })
+    expect((await start(a, 'choose', { reuseSessionId: worker })).result).toMatchObject({ sessionId: worker })
+    const leaf = makeConn('leaf', { kind: 'cli', managedAgent: true, managedSessionId: worker })
+    f.dispatcher.handler.onConnect(leaf)
+    expect((await start(leaf, 'nested')).error?.code).toBe('UNAUTHORIZED')
+    expect((await start(a, 'escape', { cwd: f.unregisteredDir })).error).toBeDefined()
+    const manual = await f.supervisor.createStructuredAgent({ workspaceId: ws.value.workspaceId,
+      cwd: ws.value.path, kind: 'codex', title: 'user' })
+    if (!manual.ok) throw Error('manual')
+    const reuseSessionId = manual.value.sessionId
+    expect((await start(a, 'manual', { reuseSessionId })).error).toBeDefined()
+    expect((await start(f.uiConn, 'selected', { reuseSessionId, parentSessionId: a.managedSessionId })).result)
+      .toMatchObject({ sessionId: reuseSessionId, reused: true })
+    expect((await start(a, 'again', { reuseSessionId })).error).toBeDefined()
+    f.setAutoComplete(false)
+    expect((await start(a, 'active', { reuseSessionId: worker })).error).toBeUndefined()
+    expect((await start(a, 'busy', { reuseSessionId: worker })).error?.code).toBe('CONFLICT')
+    expect((await start(a, 'fallback')).result).not.toMatchObject({ sessionId: worker })
+    rmSync(f.repoDir, { recursive: true })
+    expect((await start(a, 'missing')).error?.code).toBe('UNAUTHORIZED')
+    symlinkSync(f.unregisteredDir, f.repoDir, 'junction')
+    expect((await start(a, 'redirected', { reuseSessionId: worker })).error?.code).toBe('UNAUTHORIZED')
+    expect((await start(a, 'redirected-wt', { worktree: true })).error?.code).toBe('UNAUTHORIZED')
+  })
+
   it('allows archived history from a main session and isolates side chats, stale callers and raw streams', async () => {
     const f = setupFixture()
     const ws = await f.workspaceService.registerExisting(f.repoDir, 'main')
@@ -521,6 +691,9 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     })
     expect((await stop('offline')).error?.code).toBe('OUTCOME_UNKNOWN')
     expect(f.workers.openRemote()).toMatchObject([{ dispatchId: d.dispatchId, status: 'uncertain' }])
+    f.workers.syncRemote(d.dispatchId, { status: 'completed', endSeq: 10 })
+    expect(f.workers.pendingStop(f.workers.get(d.dispatchId)!)).toBe(true)
+    expect(f.workers.resolve(d.dispatchId)).toBe(false)
     offline = false
     expect((await stop('retry')).result).toMatchObject({ stoppedCount: 1 })
     expect(f.workers.get(d.dispatchId)?.status).toBe('interrupted')
@@ -803,7 +976,7 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     await f.supervisor.sendTurn(workerRecord.sessionId, 'quick check')
     expect(f.spawnedEnvs.get(workerRecord.sessionId)?.HARBOR_TASK_ID).toBe(boundTask.id)
 
-    // Leaf Worker connection: can READ parent's boundTask (boundOnly & list), CANNOT see secretOtherTask, CANNOT mutate boundTask or call workspace.create!
+    // Leaf Worker connection: can READ parent's boundTask (boundOnly & list), can search secretOtherTask, CANNOT mutate boundTask or call workspace.create!
     const connLeaf = makeConn('conn-leaf', {
       kind: 'cli',
       managedAgent: true,
@@ -829,9 +1002,8 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       method: RPC_METHOD.TASK_LIST,
       params: {}
     })
-    expect((leafAllVisible.result as TaskRecord[]).map((t) => t.id)).toEqual([boundTask.id])
-    expect((leafAllVisible.result as TaskRecord[]).some((t) => t.id === secretOtherTask.id)).toBe(
-      false
+    expect((leafAllVisible.result as TaskRecord[]).map(t => t.id)).toEqual(
+      expect.arrayContaining([boundTask.id, secretOtherTask.id])
     )
 
     // A child can create its own draft without acquiring write access to the inherited task.

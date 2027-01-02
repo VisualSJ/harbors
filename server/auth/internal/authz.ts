@@ -115,7 +115,7 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
       return deny('MANAGED_AGENT_DENIED', 'Managed agent lacks verified session identity for task access')
     }
     if (action === RPC_METHOD.TASK_LIST) {
-      return allow('Managed agent may list tasks visible to its own session')
+      return allow('Managed agent may search the personal task ledger')
     }
     if (action === RPC_METHOD.TASK_APPROVAL && !subject.isSideChat &&
         (params?.action === 'get' || (params?.action === 'request' && managedTaskDecision(params.command) === 'confirm'))) {
@@ -133,7 +133,7 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
         )
       }
       if (managedTaskDecision(params) === 'allow') {
-        return allow('Managed agent may rename title or add comment on tasks visible to its own session')
+        return allow('Managed agent may request task changes subject to current execution scope')
       }
     }
     return deny('MANAGED_AGENT_DENIED', `Managed agent cannot invoke ${action}`)

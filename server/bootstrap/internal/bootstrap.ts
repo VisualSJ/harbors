@@ -2,7 +2,7 @@ import { createTaskSync } from './task-sync.js'
 import { installAgentCli } from './install-cli.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createResources, normalizeResourceRoots } from './resources.js'
+import { createResources, normalizeResourceRoots, sharedSessionRoots } from './resources.js'
 import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
@@ -642,6 +642,22 @@ export async function startHarborDaemon(
         if (agentSupervisor.pendingApprovalCount(sessionId) > 0) return false
         return s.status === 'running'
       },
+      stoppedByUser: (id, seq) => storage.queues.get(id).stopSeq === seq,
+      async stopRemote(hostId, sessionId) {
+        const reply = await delegatePeer(hostId, {
+          action: 'stop', sessionId, origin: { botId: 'harbor-task', sessionId }
+        })
+        if (reply.sessionId !== sessionId || reply.status !== 'interrupted') throw Error('远端停止待确认')
+      },
+      async stopExecution(sessionId) {
+        const session = sessionService.getSession(sessionId)
+        if (!session?.botId) throw Error('未找到执行会话')
+        if (!['running', 'waiting_input', 'waiting_approval'].includes(session.status)) return
+        const result = await agentSupervisor.abortExecution?.(sessionId, {
+          outcome: 'interrupted', reason: 'Task paused or cancelled'
+        })
+        if (!result?.ok) throw Error('停止执行待确认')
+      },
       isSessionIdleAfterTurn: sessionId => {
         if (resourceHost(sessionId)) return false
         const s = sessionService.getSession(sessionId)
@@ -719,13 +735,14 @@ export async function startHarborDaemon(
       session: id => sessionService.getSession(id),
       paused: parent => {
         const q = storage.queues.get(parent)
-        return Boolean(q.paused || q.sending || q.items.length > 0)
+        return Boolean(q.paused || q.sending || q.items.length > 0 || agentSupervisor.pendingApprovalCount(parent))
       },
       send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
     }
   }, enabled), id => {
     if (id === 'task') {
       resetTaskSync()
+      nodes.refreshTaskPermissions()
       if (available('task')) {
         configureTasks()
         scheduleTaskSync()
@@ -812,6 +829,7 @@ export async function startHarborDaemon(
           syncTasks: initialAuthz?.syncTasks
         }
       ),
+    taskSyncMode: () => !available('task') ? 'disabled' : slots.tasks.syncTrustedByDefault ? 'trusted' : 'confirm',
     getLocalTaskCount: () => (available('task') ? slots.tasks.list().length : 0)
   })
   function configureTasks() {
@@ -883,7 +901,10 @@ export async function startHarborDaemon(
         uncertainBackoff.prune(new Set(openDispatches.map((d) => d.dispatchId)))
       }
       const currentNodes = nodes.nodeStatus()
-      for (const d of openDispatches) {
+      for (const snapshot of openDispatches) {
+        // A previous network await may have finished this dispatch or recorded a stop.
+        const d = workers.get(snapshot.dispatchId)
+        if (!d || d.finishedAtMs !== null) continue
         // A pending start is still creating the reserved session. Recovery marks interrupted starts uncertain.
         if (d.status === 'pending') continue
         if (!targetDispatchId && !force && d.previousDispatchId && d.status === 'uncertain') {
@@ -903,6 +924,17 @@ export async function startHarborDaemon(
         }
         try {
           const remoteSessionId = onHostId(hostId, d.workerSessionId)
+          if (workers.pendingStop(d)) {
+            const reply = await delegatePeer(hostId, {
+              action: 'stop', sessionId: remoteSessionId,
+              origin: { botId: d.botId, sessionId: d.parentSessionId }
+            })
+            if (generation !== botGeneration || !available('bot')) return
+            if (reply.sessionId === remoteSessionId && reply.status === 'interrupted') {
+              workers.syncRemote(d.dispatchId, { status: 'interrupted' })
+            }
+            continue
+          }
           const res = (await nodes.callPeer(hostId, {
             op: 'delegate',
             action: 'status',
@@ -1042,10 +1074,7 @@ export async function startHarborDaemon(
   function resolveInherentResourceRoots(): string[] {
     return normalizeResourceRoots([
       ...workspaceService.list().filter((w) => w.workspaceId !== '__harbor_bots__').map((w) => w.path),
-      ...sessionService
-        .listSessions()
-        .filter((s) => s.management !== 'archived' && Boolean(s.cwd))
-        .map((s) => s.cwd),
+      ...sharedSessionRoots(sessionService.listSessions()),
       ...(available('bot') ? botService.list().map(b => b.homePath) : []),
       paths.botsDir,
       paths.worktreesDir,
@@ -1198,7 +1227,7 @@ export async function startHarborDaemon(
   }
   const taskTimer = setInterval(() => {
     if (available('task')) {
-      const versions = slots.tasks.list().map(t => t.id + ':' + t.version).join(',')
+      const versions = slots.tasks.list().map(t => [t.id, t.version, t.stopPending, t.wakeUncertain, t.manualHold].join(':')).join(',')
       if (versions !== taskVersions) {
         taskVersions = versions
         eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'tasks' } })

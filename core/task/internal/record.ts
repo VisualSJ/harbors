@@ -5,6 +5,7 @@ import {
   isTaskSessionAuthor,
   TaskRunRecordSchema,
   taskIdPrefix,
+  taskExecutionSessionId,
   taskOperation,
   type TaskCycleUndoSnapshot,
   type TaskMergeBatch,
@@ -21,6 +22,8 @@ import {
 
 function lifecycle(status: string): TaskStatus {
   switch (status) {
+    case 'paused':
+    case 'pending_review':
     case 'todo':
     case 'done':
     case 'cancelled':
@@ -136,7 +139,7 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     }
     runs.sort((a, b) => b.triggeredAtMs - a.triggeredAtMs || (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0))
   }
-  return {
+  const task: TaskRecord = {
     id,
     ...(legacyLocalId !== undefined ? { legacyLocalId } : {}),
     ...(originNodeId ? { originNodeId } : {}),
@@ -145,9 +148,24 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(missedScheduleAtMs !== undefined ? { missedScheduleAtMs } : {}),
     ...(launchSafetyMode ? { launchSafetyMode } : {}),
     ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
+    ...(rawInput.inlineParent === true ? { inlineParent: true } : {}),
     ...(launchSessionId ? { launchSessionId } : {}),
+    ...(rawInput.pauseFence === true ? { pauseFence: true } : {}),
+    ...(rawInput.cancelFence === true ? { cancelFence: true } : {}),
+    ...(rawInput.manualHold === true ? { manualHold: true } : {}),
+    ...(typeof rawInput.stopAck === 'string' ? { stopAck: rawInput.stopAck } : {}),
+    ...(rawInput.stopRequest && typeof rawInput.stopRequest.id === 'string' &&
+      typeof rawInput.stopRequest.host === 'string' && typeof rawInput.stopRequest.root === 'string' &&
+      (!rawInput.stopRequest.session || typeof rawInput.stopRequest.session === 'string') &&
+      (!rawInput.stopRequest.delegate || typeof rawInput.stopRequest.delegate === 'string')
+      ? { stopRequest: rawInput.stopRequest } : {}),
+    ...(rawInput.pendingDelivery && typeof rawInput.pendingDelivery.id === 'string' &&
+      typeof rawInput.pendingDelivery.sessionId === 'string' ? { pendingDelivery: rawInput.pendingDelivery } : {}),
     ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
     ...(activeCycleRunId ? { activeCycleRunId } : {}),
+    ...(typeof t.pausedLaunchId === 'string' && t.pausedLaunchId ? { pausedLaunchId: t.pausedLaunchId } : {}),
+    ...(typeof t.pausedDispatchAtMs === 'number' && Number.isFinite(t.pausedDispatchAtMs)
+      ? { pausedDispatchAtMs: t.pausedDispatchAtMs } : {}),
     ...(activeLaunchId ? { activeLaunchId } : {}),
     ...(pendingLaunchOverride ? { pendingLaunchOverride } : {}),
     ...(lastCompletedCycle ? { lastCompletedCycle } : {}),
@@ -176,6 +194,12 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     status: lifecycle(typeof t.status === 'string' ? t.status : 'todo'),
     history
   }
+  const owner = taskExecutionSessionId(task)
+  if (owner && !linked.includes(owner)) {
+    linked.push(owner)
+    task.sessionId ??= owner
+  }
+  return task
 }
 
 export interface StoredUndoEntry {
@@ -306,10 +330,14 @@ export const SCALAR_KEYS = [
   'missedScheduleAtMs',
   'launchSafetyMode',
   'nativeLaunchMode',
-  'launchSessionId',
+  'inlineParent', 'launchSessionId',
+  'pauseFence', 'cancelFence', 'manualHold', 'stopRequest', 'stopAck',
+  'pendingDelivery',
   'dispatchRequestedAtMs',
   'activeCycleRunId',
   'activeLaunchId',
+  'pausedLaunchId',
+  'pausedDispatchAtMs',
   'pendingLaunchOverride',
   'lastCompletedCycle',
   'schedule',
@@ -442,8 +470,14 @@ function migrateLegacyTasksIfNeeded(db: DatabaseSync, preferredNodeId?: string) 
 }
 
 export function createTaskRepository(db: DatabaseSync, preferredNodeId?: string) {
+  // Only a newly created ledger inherits trust. Empty projections, deleted tasks
+  // and integer-ID migrations are all existing ledgers, even after a restart.
+  const existing = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND (name='tasks' OR name GLOB 'task_*') LIMIT 1"
+  ).get()
   initSchema(db)
   migrateLegacyTasksIfNeeded(db, preferredNodeId)
+  if (!existing) db.exec("INSERT INTO task_meta(key, value) VALUES('sync_default', 'trusted')")
 
   const writeTask = db.prepare(
     'INSERT OR REPLACE INTO tasks(uid, legacy_local_id, deleted_hlc, restore_hlc, data) VALUES(?, ?, ?, ?, ?)'

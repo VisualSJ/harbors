@@ -121,7 +121,7 @@ describe('ADR-0021 unified personal-workbench authz engine: subjects & redlines'
       { action: RPC_METHOD.NODE_MANAGE, params: { action: 'revoke', nodeId: 'a'.repeat(64) } },
       { action: RPC_METHOD.DAEMON_SHUTDOWN },
       { action: RPC_METHOD.TASK_CHANGE, params: { action: 'delete', id: 't1' } },
-      { action: RPC_METHOD.TASK_CHANGE, params: { action: 'complete', id: 't1' } },
+      { action: RPC_METHOD.TASK_CHANGE, params: { action: 'complete', id: 't1', endRecurrence: true } },
       { action: NON_RPC_AUTHZ_ACTIONS.HTTP_LOCAL_IMAGE }
     ]
     for (const tc of blocked) {

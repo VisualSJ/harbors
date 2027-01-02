@@ -32,6 +32,8 @@ export interface ProjectSessionRowProps {
   readonly onSelect: (sessionId: string) => void
   readonly pinned?: boolean
   readonly pinItem?: DropdownMenuItemSpec
+  readonly onRegister?: () => void
+  readonly temporary?: boolean
   readonly onArchive?: () => void
   readonly onInspect: (sessionId: string) => void
 }
@@ -50,7 +52,7 @@ export function ProjectSessionRow({
   onSelect,
   pinned,
   pinItem,
-  onArchive,
+  onRegister, temporary, onArchive,
   onInspect
 }: ProjectSessionRowProps) {
   const { locale, t } = useI18n()
@@ -111,6 +113,9 @@ export function ProjectSessionRow({
       : undefined
 
   const menuItems: DropdownMenuItemSpec[] = []
+  if (!archived && onRegister) {
+    menuItems.push({ id: 'register', label: t('projectModal.promote'), onSelect: onRegister })
+  }
   if (!archived && pinItem) {
     menuItems.push(pinItem)
   }
@@ -135,7 +140,7 @@ export function ProjectSessionRow({
         kind={sessionIconKind} tone={dot.tone} pulse={dot.pulse} statusTitle={statusTitle}
         className="hb-sidebar__item"
         aria-current={active ? 'true' : undefined}
-        title={[sessionTitle, activeWorkerSummary?.text ?? context ?? subtitle, source]
+        title={[sessionTitle, temporary && session.cwd, activeWorkerSummary?.text ?? context ?? subtitle, source]
           .filter(Boolean)
           .join(' · ')}
         disabled={!archived && !available}
@@ -158,6 +163,7 @@ export function ProjectSessionRow({
               {activeWorkerSummary.text}
             </span>
           )}
+          {temporary && <span className="hb-sidebar__item-sub">{session.cwd}</span>}
           {context && <span className="hb-sidebar__item-sub">{context}</span>}
           {terminalHint && <span className="hb-sidebar__item-sub">{terminalHint}</span>}
           {source && <span className="hb-sidebar__item-sub">{source}</span>}

@@ -150,6 +150,15 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
   expect(db.list()[0]?.status).toBe('in_progress')
   expect(document.querySelector('.task-entry[aria-current=page] .hb-badge')?.textContent).toBe('1')
 
+  await click(/暂停任务|Pause task/)
+  expect(document.querySelector('[data-group="paused"]')).not.toBeNull()
+  expect(document.querySelector('.task-entry .hb-badge')).toBeNull()
+  await click(/恢复任务|Resume task/)
+  await click(/提交验收|Submit for review/)
+  expect(document.querySelector('[data-group="pending_review"]')).not.toBeNull()
+  await click(/退回进行中|Return to work/)
+  expect(db.list()[0]?.status).toBe('in_progress')
+
   // Empty Subtasks and Notes inputs do not clutter the page until clicked in the progressive add bar
   expect(document.querySelector('.task-subtasks-section')).toBeNull()
   expect(document.querySelector('.task-comment-inline')).toBeNull()
@@ -178,7 +187,13 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
     document.querySelector<HTMLButtonElement>('.task-undo-toast :is(button, v-button)')!.click()
   })
   expect(db.list()[0]?.status).toBe('todo')
-  expect(actions).toEqual(['create', 'edit', 'edit', 'edit', 'start', 'comment', 'complete', 'reopen'])
+  expect(actions).toEqual(['create', 'edit', 'edit', 'edit', 'start', 'pauseTask', 'resumeTask', 'submitReview', 'returnReview', 'comment', 'complete', 'reopen'])
+
+  await click(/标记为进行中|Mark in progress/)
+  await click(/提交验收|Submit for review/)
+  await click(/验收通过并完成|Approve and complete/)
+  expect(db.list()[0]?.status).toBe('done')
+  await act(async () => document.querySelector<HTMLButtonElement>('.task-undo-toast :is(button, v-button)')!.click())
 
   // Continuous create (Ctrl+Enter) and draft preservation when clicking an existing task in the left tree
   await click(/新建任务|New task/)
@@ -306,6 +321,56 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   expect(sendTurnSpy.mock.calls[0]![1]).toContain('# Audit auth')
   expect(sendTurnSpy.mock.calls[0]![1]).toContain('Verify JWT scopes')
   expect(sendTurnSpy.mock.calls[0]![1]).not.toContain(created.id)
+
+  db.command({ action: 'link', id: created.id, sessionId: 'reference' })
+  db.command({ action: 'backlog', id: created.id })
+  const both = [{ ...sessions[0]!, id: 'reference', title: 'Reference' }, ...sessions]
+  await act(async () => {
+    root.render(<Suspense><View key="resume" active assignees={assignees} sessions={both} request={{ id: created.id }} /></Suspense>)
+  })
+  const resume = document.querySelector<HTMLButtonElement>('.task-inline-card__start v-button')!
+  expect(resume.textContent).toMatch(/继续原会话执行|Resume in original chat/)
+  expect(document.body.textContent).toMatch(/新开会话执行|Run in a new chat/)
+  expect(document.querySelector('.task-session-item__send')?.textContent).toMatch(/移交并发送|Transfer and send/)
+  await act(async () => resume.click())
+  expect(sendTurnSpy).toHaveBeenCalledTimes(2)
+  expect(sendTurnSpy.mock.calls[1]?.[0]).toBe('sess_bot_1')
+  expect(db.list()[0]).toMatchObject({ status: 'in_progress', launchSessionId: 'sess_bot_1' })
+  expect(db.readyForBot()).toEqual([])
+
+  const reviewAction = async (text: string) => {
+    const button = [...document.querySelectorAll<HTMLElement>('v-button')].find(el => el.textContent?.trim() === text)
+    expect(button, text).toBeTruthy()
+    await act(async () => button!.click())
+  }
+  const reviewNote = async (label: string, value: string) => {
+    const field = document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  await reviewNote('交付与证据', 'tests passed')
+  await reviewAction('提交验收')
+  expect(db.list()[0]?.history.at(-1)?.note).toBe('tests passed')
+  await reviewAction('授权负责 Bot 验收本次交付')
+  expect(db.list()[0]?.finalReviewDelegated).toBe(true)
+  await reviewAction('撤销验收授权')
+  expect(db.list()[0]?.finalReviewDelegated).toBeUndefined()
+  await reviewNote('退回原因', 'one more test')
+  await reviewAction('退回进行中')
+  expect(db.list()[0]?.history.at(-1)?.note).toBe('one more test')
+  expect(db.list()[0]?.launchSessionId).toBe('sess_bot_1')
+  const child = db.command({ action: 'create', fields: { title: 'Small', parent: created.id, assigneeBotId: 'bot_1' } })
+  await act(async () => {
+    root.render(<Suspense><View key="child" active assignees={assignees} sessions={both} request={{ id: child.id }} /></Suspense>)
+  })
+  await reviewAction('由上级 Bot 直接推进')
+  const started = db.list().find(t => t.id === child.id)!
+  expect(started.inlineParent).toBe(true)
+  expect(started.launchSessionId).toBeUndefined()
+  expect(db.readyForBot()).toEqual([])
+  expect(sendTurnSpy).toHaveBeenCalledTimes(2)
 })
 
 it('starts a new Bot session from Task Detail without prefilling the task prompt, links without starting, and renders clickable URL chips', async () => {
@@ -417,8 +482,8 @@ it('starts a new Bot session from Task Detail without prefilling the task prompt
   expect(db.list()[0]?.history.map((h) => h.action)).not.toContain('start')
   expect(openedSessions).toEqual([])
 
-  // A linked chat is the target. New drafts can also pick a Bot directly.
-  expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="指派 Bot"], :is(button, v-button)[aria-label="Assign Bot"]')).toBeNull()
+  // A bookmark does not prevent choosing an execution Bot.
+  expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="指派 Bot"], :is(button, v-button)[aria-label="Assign Bot"]')).not.toBeNull()
   expect(document.querySelector('.task-drawer')).toBeNull()
 
   // New Task canvas aligns with Task Detail: hides competing Assign Bot, supports inline Prerequisites + "+ New session"
@@ -607,4 +672,51 @@ it('runs through the selected Bot once from the new chat menu without creating a
   expect(createEmpty).not.toHaveBeenCalled()
   expect(db.readyForBot()).toMatchObject([{ id: task.id, assigneeBotId: 'bot_rd', status: 'in_progress' }])
   expect(db.list()[0]?.history.filter((h) => h.action === 'start')).toHaveLength(1)
+})
+
+it('saves an offline pause in the task detail and reconciles it once on reconnect', async () => {
+  const db = createTaskService(':memory:')
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const { id } = db.command({ action: 'create', fields: { title: 'Offline review' } })
+  db.command({ action: 'start', id })
+  const connected = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  const offline = { ...connected, state: 'disconnected' as const }
+  type Snapshot = ReturnType<typeof client.getConnectionSnapshot>
+  let snapshot: Snapshot = connected
+  const listeners = new Set<(s: Snapshot) => void>()
+  const change = (s: Snapshot) => {
+    snapshot = s
+    listeners.forEach(listener => listener(s))
+  }
+  onTestFinished(() => {
+    act(() => root.unmount())
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    db.close()
+  })
+  vi.spyOn(client, 'getConnectionSnapshot').mockImplementation(() => snapshot)
+  vi.spyOn(client, 'onConnectionState').mockImplementation(cb => {
+    listeners.add(cb)
+    cb(snapshot)
+    return () => listeners.delete(cb)
+  })
+  const commands: string[] = []
+  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, p: any) => {
+    if (method === 'task.list') return ok(db.list())
+    commands.push(p.action)
+    return ok(db.command(p))
+  })
+  const { View } = taskPlugin.page
+  await act(async () => root.render(<Suspense><View active request={{ id }} localNodeId={db.getNodeId()} /></Suspense>))
+  await act(async () => change(offline))
+  const pause = [...document.querySelectorAll('v-button')].find(el => /暂停任务|Pause task/.test(el.textContent ?? ''))
+  expect(pause).toBeDefined()
+  await act(async () => pause!.click())
+  expect(document.body.textContent).toMatch(/暂停待同步|Pause pending sync/)
+  expect(commands).toEqual([])
+  await act(async () => change(connected))
+  expect(commands).toEqual(['pauseTask'])
+  expect(db.list()[0]?.status).toBe('paused')
+  expect(document.body.textContent).not.toMatch(/暂停待同步|Pause pending sync/)
 })

@@ -280,6 +280,8 @@ export function TaskLinkedSessionsList({
   sessions,
   linkedIds,
   bots = [],
+  owner,
+  primaryTarget,
   pendingNewSession,
   editable,
   busy,
@@ -294,6 +296,8 @@ export function TaskLinkedSessionsList({
   sessions: readonly TaskLinkedSessionOption[]
   linkedIds: readonly string[]
   bots?: readonly TaskSessionCreateTarget[]
+  owner?: string
+  primaryTarget?: string
   pendingNewSession?: {
     readonly kind: 'bot'
     readonly label: string
@@ -336,7 +340,7 @@ export function TaskLinkedSessionsList({
           )}
           {canLinkExisting && onLink && onUnlink && (
             <TaskSessionLinkPopover
-              sessions={botSessions}
+              sessions={botSessions.filter(s => s.id !== owner)}
               linkedIds={linkedIds}
               disabled={busy}
               tooltip={l('关联或管理已有会话', 'Link or manage existing sessions')}
@@ -387,6 +391,7 @@ export function TaskLinkedSessionsList({
             />
           )}
           {items.map((item) => {
+            const handoff = owner && item.id !== owner
             const displayHead =
               item.scopeName && item.title && item.scopeName !== item.title
                 ? `${item.scopeName} · ${item.title}`
@@ -406,26 +411,26 @@ export function TaskLinkedSessionsList({
                     <SessionKindIcon kind={item.kind} size={15} />
                   </StatusIcon>
                 }
-                title={displayHead}
+                title={(owner === item.id ? l('负责会话 · ', 'Execution · ') : l('书签 · ', 'Bookmark · ')) + displayHead}
                 status={<span className="task-session-item__state" data-heat={item.heat}>{item.stateText}</span>}
                 summary={cleanPreview}
                 actions={editable && (
                   <>
-                    {onSendToSession && item.mirror.state === 'idle' && botSessions.some((s) => s.id === item.id) && !item.isRemoteOffline && !item.isClosed && (
+                    {onSendToSession && item.id !== primaryTarget && item.mirror.state === 'idle' && botSessions.some((s) => s.id === item.id) && !item.isRemoteOffline && !item.isClosed && (
                       <Tooltip content={l('将当前任务详情发送到该会话', 'Send task details to this session')}>
                         <v-button
                           type="button"
                           className="task-session-item__send"
                           disabled={busy}
-                          aria-label={l('发送任务内容到 ', 'Send task to ') + displayHead}
+                          aria-label={(handoff ? l('移交并发送到 ', 'Transfer and send to ') : l('发送任务内容到 ', 'Send task to ')) + displayHead}
                           onClick={() => onSendToSession(item.id)}
                         >
                           <ArrowUpIcon size={11} aria-hidden />
-                          <span>{l('发送任务详情', 'Send task details')}</span>
+                          <span>{handoff ? l('移交并发送', 'Transfer and send') : l('发送任务详情', 'Send task details')}</span>
                         </v-button>
                       </Tooltip>
                     )}
-                    {onUnlink && (
+                    {onUnlink && item.id !== owner && !item.isLaunchFailed && (
                       <Tooltip content={l('解除关联（不删除原会话）', 'Unlink (keeps original session)')}>
                         <v-button
                           type="button"

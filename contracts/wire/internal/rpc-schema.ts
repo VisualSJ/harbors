@@ -33,7 +33,8 @@ export const NODE_CAPABILITIES = [
   'agent-usage-v1',
   'terminal-control',
   'chat-attachments',
-  'task-sync'
+  'task-sync',
+  'task-progression-v1'
 ] as const
 
 export const HUB_CAPABILITIES = [

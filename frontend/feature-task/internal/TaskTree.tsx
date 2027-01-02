@@ -32,6 +32,7 @@ import {
   isActivePersonalRecurringCycle,
   isUpcomingScheduledTask,
   newestTaskFirst,
+  recentlyUpdatedTaskFirst,
   resolveLinkedSessions,
   sessionTargets,
   summarizeTaskSessions,
@@ -104,11 +105,17 @@ export function sortOpenRootTasks(
     readonly sortMode?: TaskSortMode
   }
 ): {
+  readonly review: HostedTask[]
+  readonly paused: HostedTask[]
   readonly inProgress: HostedTask[]
   readonly upcoming: HostedTask[]
   readonly todo: HostedTask[]
 } {
   const mode = options.sortMode ?? 'smart'
+  const heldRoots = (compare: (a: HostedTask, b: HostedTask) => number) => ({
+    review: roots.filter(t => t.status === 'pending_review').sort(compare),
+    paused: roots.filter(t => t.status === 'paused').sort(compare)
+  })
   const rawInProgress = roots.filter((t) => t.status === 'in_progress')
   const rawUpcoming = roots.filter((t) => isUpcomingScheduledTask(t))
   const rawTodo = roots.filter((t) => t.status === 'todo' && !isUpcomingScheduledTask(t))
@@ -116,6 +123,7 @@ export function sortOpenRootTasks(
 
   if (mode === 'created') {
     return {
+      ...heldRoots(newestTaskFirst),
       inProgress: [...rawInProgress].sort(newestTaskFirst),
       upcoming,
       todo: [...rawTodo].sort(newestTaskFirst)
@@ -126,6 +134,7 @@ export function sortOpenRootTasks(
     const byPriority = (a: HostedTask, b: HostedTask) =>
       a.priority - b.priority || compareDeadlineMs(a, b) || newestTaskFirst(a, b)
     return {
+      ...heldRoots(byPriority),
       inProgress: [...rawInProgress].sort(byPriority),
       upcoming,
       todo: [...rawTodo].sort(byPriority)
@@ -136,6 +145,7 @@ export function sortOpenRootTasks(
     const byDue = (a: HostedTask, b: HostedTask) =>
       compareDeadlineMs(a, b) || a.priority - b.priority || newestTaskFirst(a, b)
     return {
+      ...heldRoots(byDue),
       inProgress: [...rawInProgress].sort(byDue),
       upcoming,
       todo: [...rawTodo].sort(byDue)
@@ -168,13 +178,15 @@ export function sortOpenRootTasks(
     return a.priority - b.priority || newestTaskFirst(a, b)
   })
 
-  return { inProgress, upcoming, todo }
+  return { ...heldRoots(recentlyUpdatedTaskFirst), inProgress, upcoming, todo }
 }
 
 export interface TaskTreeProps {
   readonly allRows: readonly HostedTask[]
   readonly flags: ReturnType<typeof useTaskFlags>
   readonly promoted: ReadonlyMap<string, HostedTask>
+  readonly reviewRoots?: readonly HostedTask[]
+  readonly pausedRoots?: readonly HostedTask[]
   readonly inProgressRoots: readonly HostedTask[]
   readonly upcomingRoots: readonly HostedTask[]
   readonly todoRoots: readonly HostedTask[]
@@ -208,6 +220,8 @@ export function TaskTree({
   flags,
   promoted,
   inProgressRoots,
+  pausedRoots = [],
+  reviewRoots = [],
   upcomingRoots,
   todoRoots,
   today,
@@ -254,6 +268,8 @@ export function TaskTree({
   const rootKeys = [...promoted.keys()]
   const dragging = useRef<string | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const [pausedOpen, setPausedOpen] = useNavigationGroup('task.Paused')
+  const [reviewOpen, setReviewOpen] = useNavigationGroup('task.PendingReview')
   const [inProgressOpen, setInProgressOpen] = useNavigationGroup('task.InProgress')
   const [upcomingOpen, setUpcomingOpen] = useNavigationGroup('task.Upcoming')
   const [todoOpen, setTodoOpen] = useNavigationGroup('task.Todo')
@@ -290,6 +306,10 @@ export function TaskTree({
       setFlaggedOpen(true)
     } else if (selectedRoot.status === 'in_progress') {
       setInProgressOpen(true)
+    } else if (selectedRoot.status === 'paused') {
+      setPausedOpen(true)
+    } else if (selectedRoot.status === 'pending_review') {
+      setReviewOpen(true)
     } else if (isUpcomingScheduledTask(selectedRoot)) {
       setUpcomingOpen(true)
     } else {
@@ -451,7 +471,7 @@ export function TaskTree({
     const isBlocked = Boolean(waiting?.size)
     const isRecurring = isRecurringSchedule(row.schedule)
     const isActivePersonalCycle = isActivePersonalRecurringCycle(row)
-    const isPaused = Boolean(row.schedule?.paused && !isClosed)
+    const isPaused = row.status === 'paused' || Boolean(row.schedule?.paused && !isClosed)
     const writable = canChange(row) && canEditTask(row)
     const isSelected =
       !archiveActive &&
@@ -527,7 +547,9 @@ export function TaskTree({
               {!isClosed && row.missedScheduleAtMs !== undefined && !row.launchError && (
                 <StatusDot tone="warning" />
               )}
-              {isPaused ? (
+              {row.status === 'pending_review' ? (
+                <small className="task-tree__sched">{l('待验收', 'Pending review')}</small>
+              ) : isPaused ? (
                 <small className="task-tree__sched" data-paused="true">
                   <PauseIcon size={10} aria-hidden />
                   <span>{l('已暂停', 'Paused')}</span>
@@ -640,7 +662,7 @@ export function TaskTree({
     )
   }
 
-  const hasOpenTasks = promoted.size > 0 || inProgressRoots.length > 0 || upcomingRoots.length > 0 || todoRoots.length > 0
+  const hasOpenTasks = promoted.size > 0 || pausedRoots.length > 0 || reviewRoots.length > 0 || inProgressRoots.length > 0 || upcomingRoots.length > 0 || todoRoots.length > 0
 
   return (
     <>
@@ -666,6 +688,10 @@ export function TaskTree({
                 open: flaggedOpen, change: setFlaggedOpen },
               { id: 'in_progress', title: l('进行中', 'In progress'), roots: inProgressRoots,
                 open: inProgressOpen, change: setInProgressOpen },
+              { id: 'pending_review', title: l('待验收', 'Pending review'), roots: reviewRoots,
+                open: reviewOpen, change: setReviewOpen },
+              { id: 'paused', title: l('已暂停', 'Paused'), roots: pausedRoots,
+                open: pausedOpen, change: setPausedOpen },
               { id: 'upcoming', title: l('即将执行', 'Scheduled'), roots: upcomingRoots,
                 open: upcomingOpen, change: setUpcomingOpen },
               { id: 'todo', title: l('待办', 'To do'), roots: todoRoots,

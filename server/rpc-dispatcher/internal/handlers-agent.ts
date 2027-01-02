@@ -1,6 +1,7 @@
+import { checkoutKey, takenOver, projectWork, selectProjectWorker, validWorkerDirectory } from './worker-task.js'
 import { adapterMetadata } from './workbench-reads.js'
 import { conversationHistory } from './session-history.js'
-import { workerDirectory } from '@harbor/core'
+import { accessibleDirectory, workerDirectory } from '@harbor/core'
 import { randomUUID } from 'node:crypto'
 import type { WorkerDispatch } from '@harbor/contracts'
 import {
@@ -9,7 +10,7 @@ import {
   AgentPluginsParamsSchema,
   CHAT_ATTACHMENT_LIMITS,
   HARBOR_VERSION,
-  hostKey,
+  hostKey, temporaryScope,
   isPermissionTier,
   normalizePermissionTier, matchesSelection, readRunConfig, transferModelSettings,
   pickProjectAgent,
@@ -21,7 +22,7 @@ import {
   type ManagedWorkerWorktree,
   type PermissionTier
 } from '@harbor/contracts'
-import { endpoint, recheckAuthorization } from './requests.js'
+import { canAuthorizeDirectory, endpoint, recheckAuthorization } from './requests.js'
 import {
   asNonEmptyString,
   asOptionalBoolean,
@@ -70,7 +71,8 @@ export function createAgentHandlers(
     worker: string,
     title: string,
     beforeSeq: number,
-    bot: boolean
+    bot: boolean,
+    key?: string
   ) {
     const owner = sessionService.getSession(parent)
     if (
@@ -81,7 +83,14 @@ export function createAgentHandlers(
     )
       return rpcErr(id, createHarborError('CONFLICT', 'Worker requires an active Bot conversation'))
     try {
+      const work = projectWork(ctx.deps, parent, params.taskId)
+      const reason = work.conflict(workers.latest(worker))
+      if (reason) throw Error(reason)
       return workers.start({
+        checkoutKey: key,
+        independentReview: params.independentReview === true,
+        taskId: work.taskId,
+        cycleRunId: work.cycleRunId,
         workerSessionId: worker,
         parentSessionId: parent,
         botId: owner.botId,
@@ -116,7 +125,7 @@ export function createAgentHandlers(
     state.agentSubscriptions.handle(id, method, params, remote)
 
   async function send(id: string, params: Record<string, unknown>,
-    conn: RpcCallContext['conn'] | undefined, beforeSend?: () => boolean) {
+    conn: RpcCallContext['conn'] | undefined, beforeSend?: () => boolean, selectedProject = false, key?: string) {
     const frontend =
       !conn ||
       (conn.transport === 'ws' &&
@@ -129,7 +138,7 @@ export function createAgentHandlers(
     const source = asNonEmptyString(params.fromBotSession)
     const worker = sessionService.getSession(sessionId)
     if (source) {
-      if (conn?.transport !== 'unix' || conn.clientKind !== 'cli')
+      if (!selectedProject && (conn?.transport !== 'unix' || conn.clientKind !== 'cli'))
         return rpcErr(
           id,
           createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch')
@@ -138,9 +147,36 @@ export function createAgentHandlers(
       const directExchange = params.relation === 'dispatch' && !params.interrupt &&
         worker?.delegatedFrom?.sessionId === source && worker.delegatedFrom.botId === owner &&
         worker.createdBySessionId === source
-      if (!owner || !worker || (worker.botId && !directExchange) || worker.createdByBotId !== owner)
+      if (!owner || !worker || (worker.botId && !directExchange) || (!selectedProject && worker.createdByBotId !== owner))
         return rpcErr(id, createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch'))
-      if (worker.createdBySessionId !== source) {
+      if (!worker.botId) {
+        const work = projectWork(ctx.deps, source, params.taskId)
+        const last = workers?.latest(sessionId)
+        const reason = work.conflict(last)
+        if (reason) return rpcErr(id, createHarborError('CONFLICT', reason))
+        if (!selectedProject && (params.interrupt !== true || content.trim()) &&
+            !await validWorkerDirectory(ctx.deps, worker.workspaceId, worker.cwd)) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '项目工作目录已不可用'))
+        }
+        if (!selectedProject && last) {
+          const previous = last.previousDispatchId && workers?.get(last.previousDispatchId)
+          const transferred = previous && previous.taskId !== last.taskId
+          if ((params.dispatchId !== undefined && params.dispatchId !== last.dispatchId) ||
+              (params.interrupt && (last.finishedAtMs !== null || last.parentSessionId !== source ||
+              (transferred && !params.dispatchId)))) {
+            return rpcErr(id, createHarborError('CONFLICT', '委派已变化，无法中断'))
+          }
+          if (!params.interrupt || content.trim()) {
+            key = await checkoutKey(worker.cwd)
+            if (workers?.latest(sessionId)?.dispatchId !== last.dispatchId ||
+                (last.taskId && !work.matches(last)) || last.independentReview ||
+                (last.checkoutKey && key !== last.checkoutKey) || ((work.taskId || last.taskId) && takenOver(ctx.deps, last))) {
+              return rpcErr(id, createHarborError('CONFLICT', '项目上下文已变化，请重新选择或新建会话'))
+            }
+          }
+        }
+      }
+      if (worker.createdBySessionId !== source && workers?.latest(sessionId)?.parentSessionId !== source) {
         if (workers?.open(sessionId) || (worker.activity && worker.activity !== 'idle')) {
           return rpcErr(
             id,
@@ -201,7 +237,8 @@ export function createAgentHandlers(
     if (!stopping && source && parent && workers) {
       const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
       if (prior)
-        return prior.workerSessionId === sessionId
+        return prior.workerSessionId === sessionId &&
+          (prior.taskId ?? undefined) === projectWork(ctx.deps, parent, params.taskId).taskId
           ? rpcOk(id, {
               sessionId,
               workerId: sessionId,
@@ -218,6 +255,7 @@ export function createAgentHandlers(
     }
     const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
     if (stopping && worker?.botId && workers) {
+      if (conn && !source) ctx.deps.tasks?.interruptSession(sessionId)
       workers.interruptByParent(sessionId)
     }
     const store = ctx.deps.queues
@@ -258,7 +296,8 @@ export function createAgentHandlers(
           return invalid('Session does not support ' + capability)
       }
       if (!stopping && source && parent && workers) {
-        const entry = reserve(id, params, parent, sessionId, content || 'Attachments', beforeSeq, true)
+        const entry = reserve(id, params, parent, sessionId, content || 'Attachments', beforeSeq,
+          !selectedProject || conn?.clientKind === 'cli', key)
         if (!('dispatchId' in entry)) return entry
         dispatch = entry
       }
@@ -403,6 +442,10 @@ export function createAgentHandlers(
         session && session.workspaceId !== '__harbor_bots__'
           ? session.cwd
           : ws?.path ?? session?.cwd
+      if (session && session.workspaceId === temporaryScope(session.sessionId) &&
+          await accessibleDirectory(session.cwd) !== session.cwd) {
+        return rpcErr(id, createHarborError('UNAUTHORIZED', 'Session directory unavailable or changed'))
+      }
       const agentKind = requestedKind ?? session?.agentKind ?? undefined
       const commands = agentSupervisor.discoverCommands
         ? await agentSupervisor.discoverCommands({
@@ -414,8 +457,20 @@ export function createAgentHandlers(
       return rpcOk(id, { commands })
     },
 
-    [RPC_METHOD.AGENT_CREATE]: async ({ id, params, conn }) => {
-      const workspaceId = asNonEmptyString(params.workspaceId)
+    [RPC_METHOD.AGENT_CREATE]: async ({ id, params, conn, method }) => {
+      const temporary = params.temporaryDirectory !== undefined
+      if (temporary) {
+        if (!canAuthorizeDirectory(conn)) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Only the workbench can authorize a directory'))
+        }
+        const allowed = new Set(['temporaryDirectory', 'agentKind', 'useDefaultAgent', 'mode', 'lazy', 'title'])
+        if (Object.keys(params).some(key => !allowed.has(key)) || params.mode === 'pty' ||
+            params.lazy !== true || !asNonEmptyString(params.temporaryDirectory)) {
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Expected a temporary structured conversation'))
+        }
+      }
+      const temporaryId = temporary ? 'sess_' + randomUUID() : undefined
+      const workspaceId = temporaryId ? temporaryScope(temporaryId) : asNonEmptyString(params.workspaceId)
       const explicitKind = (asNonEmptyString(params.agentKind) ??
         asNonEmptyString(params.agent) ??
         asNonEmptyString(params.kind)) as AgentKind | undefined
@@ -443,16 +498,22 @@ export function createAgentHandlers(
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'mode must be "structured" or "pty"'))
       }
 
-      const project = workspaceService.get(workspaceId)
-      if (!project) return rpcErr(id, createHarborError('NOT_FOUND', 'Workspace not found: ' + workspaceId))
-      let cwd = project.path
-      if (params.cwd !== undefined && params.cwd !== cwd) {
-        const requested = asNonEmptyString(params.cwd)
-        if (!requested) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Expected a working directory'))
-        try { cwd = await workerDirectory(project.path, requested) }
-        catch { return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid project working directory')) }
+      let cwd: string
+      if (temporary) {
+        const directory = await accessibleDirectory(String(params.temporaryDirectory))
+        if (!directory) return rpcErr(id, createHarborError('UNAUTHORIZED', 'Cannot access the selected directory'))
+        cwd = directory
+      } else {
+        const project = workspaceService.get(workspaceId)
+        if (!project) return rpcErr(id, createHarborError('NOT_FOUND', 'Workspace not found: ' + workspaceId))
+        cwd = project.path
+        if (params.cwd !== undefined && params.cwd !== cwd) {
+          const requested = asNonEmptyString(params.cwd)
+          if (!requested) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Expected a working directory'))
+          try { cwd = await workerDirectory(project.path, requested) }
+          catch { return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid project working directory')) }
+        }
       }
-
       const title = asOptionalString(params.title)
       const model = asNonEmptyString(params.model)
       const effort = asNonEmptyString(params.effort)
@@ -746,7 +807,22 @@ export function createAgentHandlers(
 
       let dispatch: WorkerDispatch | undefined
       if (workers && createdBySessionId && initialPrompt?.trim()) {
+        if (method === RPC_METHOD.WORKER_START) {
+          if (!await validWorkerDirectory(ctx.deps, workspaceId, cwd)) {
+            return rpcErr(id, createHarborError('UNAUTHORIZED', '项目工作目录已不可用'))
+          }
+        }
+        const key = await checkoutKey(cwd)
+        if (method === RPC_METHOD.WORKER_START) {
+          const revoked = recheckAuthorization(conn, method, params, ctx.deps)
+          if (revoked) return rpcErr(id, revoked)
+        }
+        const work = projectWork(ctx.deps, createdBySessionId, params.taskId)
+        const reason = work.conflict()
+        if (reason) return rpcErr(id, createHarborError('CONFLICT', reason))
         const prior = workers.prior(createdBySessionId, asNonEmptyString(params.requestId) ?? id)
+        if (prior && (prior.taskId ?? undefined) !== work.taskId)
+          return rpcErr(id, createHarborError('CONFLICT', '请求编号已用于另一任务'))
         if (prior)
           return rpcOk(id, {
             ...sessionService.getSession(prior.workerSessionId),
@@ -755,6 +831,28 @@ export function createAgentHandlers(
             dispatchId: prior.dispatchId,
             dispatchStatus: prior.status
           })
+        if (method === RPC_METHOD.WORKER_START && createdByBotId && !params.newSession && !params.independentReview &&
+            !params.managedWorktree && !explicitKind && !model && !effort && !params.speed) {
+          const requested = asNonEmptyString(params.reuseSessionId)
+          const userSelected = !!requested && !params.fromBotSession && !conn.managedAgent && !conn.managedSessionId &&
+            conn.trusted !== false && (canAuthorizeDirectory(conn) || (conn.transport === 'unix' && conn.clientKind === 'cli'))
+          let target
+          try {
+            target = selectProjectWorker(ctx.deps, createdBySessionId, createdByBotId, workspaceId, cwd,
+              requested, userSelected, work.taskId, key)
+          } catch (error) {
+            return rpcErr(id, createHarborError('CONFLICT', error instanceof Error ? error.message : '无法复用项目会话'))
+          }
+          if (target) {
+            const sent = await send(id, {
+              sessionId: target.sessionId, fromBotSession: createdBySessionId,
+              taskId: work.taskId, requestId: params.requestId, content: initialPrompt
+            }, conn, undefined, true, key)
+            if (sent.error) return sent
+            return rpcOk(id, { ...withApprovals(sessionService.getSession(target.sessionId) ?? target),
+              ...sent.result as object, reused: true })
+          }
+        }
         const entry = reserve(
           id,
           params,
@@ -762,7 +860,7 @@ export function createAgentHandlers(
           'sess_' + randomUUID(),
           title || initialPrompt,
           0,
-          conn.clientKind === 'cli'
+          conn.clientKind === 'cli', key
         )
         if (!('dispatchId' in entry)) return entry
         dispatch = entry
@@ -773,9 +871,13 @@ export function createAgentHandlers(
         !Array.isArray(params.managedWorktree)
           ? (params.managedWorktree as ManagedWorkerWorktree)
           : undefined
+      if (temporary) {
+        const denied = recheckAuthorization(conn, RPC_METHOD.AGENT_CREATE, params, ctx.deps)
+        if (denied) return rpcErr(id, denied)
+      }
       const res = await track(dispatch, () =>
         agentSupervisor.createStructuredAgent({
-          reservedSessionId: dispatch?.workerSessionId,
+          reservedSessionId: temporaryId ?? dispatch?.workerSessionId,
           workspaceId,
           cwd,
           kind: resolvedKind,

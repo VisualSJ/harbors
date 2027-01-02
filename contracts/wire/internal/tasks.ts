@@ -64,10 +64,18 @@ export type TaskFieldsInput = z.input<typeof TaskFieldsSchema>
 export const TaskStatusSchema = z.enum([
   'todo',
   'in_progress',
+  'paused',
+  'pending_review',
   'done',
   'cancelled'
 ])
 export type TaskStatus = z.infer<typeof TaskStatusSchema>
+
+// Archiving work awaiting a decision must not implicitly approve it.
+export function blocksTaskProgress(task: Pick<TaskRecord, 'status' | 'archived'>): boolean {
+  return task.status === 'pending_review' || task.status === 'paused' ||
+    (!task.archived && task.status !== 'done')
+}
 
 export const TaskRecurrenceModeSchema = z.enum(['calendar', 'after_completion'])
 
@@ -199,7 +207,8 @@ export const TaskListParamsSchema = z
   .object({
     compact: z.boolean().optional(),
     selected: z.union([z.string(), z.number()]).optional(),
-    boundOnly: z.boolean().optional()
+    boundOnly: z.boolean().optional(),
+    query: z.string().trim().min(1).max(512).optional()
   })
   .strict()
 export type TaskListParams = z.infer<typeof TaskListParamsSchema>
@@ -212,6 +221,10 @@ export const TaskCommandSchema = z
       'start',
       'take',
       'backlog',
+      'pauseTask',
+      'resumeTask',
+      'submitReview',
+      'returnReview',
       'reopen',
       'complete',
       'cancel',
@@ -233,6 +246,17 @@ export const TaskCommandSchema = z
     fields: TaskFieldsSchema.partial().optional(),
     sessionId: z.string().trim().min(1).max(256).optional(),
     sessionSnapshot: TaskSessionSnapshotSchema.optional(),
+    inlineParent: z.boolean().optional(),
+    newSession: z.boolean().optional(),
+    delivery: z.object({
+      id: z.string().trim().min(1).max(128),
+      phase: z.enum(['reserve', 'confirm', 'release']),
+      handoffFrom: z.string().trim().min(1).max(256).optional()
+    }).strict().optional(),
+    attention: z.enum(['request', 'blocked']).optional(),
+    verifyExecution: z.boolean().optional(),
+    finalReview: z.enum(['delegate', 'revoke']).optional(),
+    confirmDelete: z.literal(true).optional(),
     note: body.optional(),
     at: positiveInt.max(8640000000000000).optional(),
     minutes: positiveInt.max(525600).optional(),
@@ -263,6 +287,45 @@ export function isRecurringSchedule(schedule?: Pick<TaskSchedule, 'minutes' | 'r
   return Boolean(schedule && (schedule.recurrence || schedule.minutes))
 }
 
+// A bookmark, its order and a Bot assignment are never proof of delivery.
+export function taskExecutionSessionId(task: TaskRecord): string | undefined {
+  if (task.inlineParent || task.launchError || task.activeLaunchId || task.dispatchRequestedAtMs !== undefined) return
+  const run = task.activeCycleRunId && task.runs?.find(r => r.runId === task.activeCycleRunId)
+  const current = run && run.status === 'running' ? run.sessionId : undefined
+  const sid = isRecurringSchedule(task.schedule) ? current : task.launchSessionId ?? current
+  if (!sid) return
+  const kind = task.sessionRefs?.[sid]?.kind
+  return !kind || kind === 'bot' ? sid : undefined
+}
+
+// Execution inheritance is resolved at read time. Never turn a bookmark into ownership.
+export function effectiveTaskOwner(rows: readonly TaskRecord[], task: TaskRecord): string | undefined {
+  const seen = new Set<string>()
+  let current = task
+  let bot = task.assigneeBotId
+  while (true) {
+    if (seen.has(current.id) || current.archived || current.pendingDelivery || current.manualHold ||
+        current.stopPending || current.wakeUncertain || (current.stopRequest && current.stopRequest.id !== current.stopAck) ||
+        (current === task ? !['in_progress', 'paused', 'pending_review'].includes(current.status)
+          : current.status !== 'in_progress' || current.pauseFence || current.cancelFence)) return
+    seen.add(current.id)
+    if (bot && current.assigneeBotId && bot !== current.assigneeBotId) return
+    bot ??= current.assigneeBotId
+    if (!current.inlineParent) {
+      const sid = taskExecutionSessionId(current)
+      if (!sid || (task.inlineParent && bot && !current.assigneeBotId)) return
+      if (rows.some(other => other.id !== current.id && !other.archived &&
+          ['in_progress', 'paused', 'pending_review'].includes(other.status) && taskExecutionSessionId(other) === sid)) return
+      return sid
+    }
+    if (!current.parent || current.launchSessionId || current.activeLaunchId || current.dispatchRequestedAtMs !== undefined ||
+        current.launchError || current.schedule || current.activeCycleRunId) return
+    const parents = rows.filter(r => r.id === current.parent)
+    if (parents.length !== 1) return
+    current = parents[0]!
+  }
+}
+
 export interface TaskRecord extends TaskFields {
   id: string
   legacyLocalId?: number
@@ -272,10 +335,14 @@ export interface TaskRecord extends TaskFields {
   sourceRuleId?: TaskUid
   missedScheduleAtMs?: number
   launchSafetyMode?: PermissionTier | null
+  inlineParent?: boolean
   launchSessionId?: string
+  pendingDelivery?: { id: string; sessionId: string }
   dispatchRequestedAtMs?: number
   activeCycleRunId?: string
   activeLaunchId?: string
+  pausedLaunchId?: string
+  pausedDispatchAtMs?: number
   pendingLaunchOverride?: TaskPendingLaunchOverride
   lastCompletedCycle?: TaskCycleUndoSnapshot
   runs?: TaskRunRecord[]
@@ -292,6 +359,17 @@ export interface TaskRecord extends TaskFields {
   sessionRefs?: Record<string, TaskSessionSnapshot>
   launchError?: string
   waitingForHost?: string
+  /** Local display projection only. Authorization always comes from the owner ledger. */
+  finalReviewDelegated?: true
+  stopPending?: boolean
+  wakeUncertain?: boolean
+  executionOffline?: boolean
+  /** Independent registers prevent a concurrent completion from erasing a stop. */
+  pauseFence?: true
+  cancelFence?: true
+  manualHold?: true
+  stopRequest?: { id: string; root: string; host: string; session?: string; delegate?: string }
+  stopAck?: string
   sessionMirror?: TaskSessionMirror
   sessionMirrors?: Record<string, TaskSessionMirror>
   schedule?: TaskSchedule
@@ -300,6 +378,7 @@ export interface TaskRecord extends TaskFields {
     action: string
     note: string
     author: string
+    attention?: 'request' | 'blocked'
     mutationKey?: string
   }[]
 }
@@ -486,6 +565,10 @@ const operations = new Set([
   'take',
   'start',
   'backlog',
+  'pauseTask',
+  'resumeTask',
+  'submitReview',
+  'returnReview',
   'reopen',
   'complete',
   'cancel',
@@ -540,6 +623,7 @@ export function taskOperation(entry: {
   note: string
   mutationKey?: string
   dispatch?: string
+  attention?: 'request' | 'blocked'
 }): TaskRecord['history'][number] | undefined {
   if (entry.action === 'acceptMerge' && entry.dispatch) return
   const accepted = entry.action === 'accept' || entry.action === 'acceptMerge'
@@ -552,6 +636,8 @@ export function taskOperation(entry: {
     action,
     author,
     note,
+    ...(action === 'comment' && (entry.attention === 'request' || entry.attention === 'blocked')
+      ? { attention: entry.attention } : {}),
     ...(entry.mutationKey ? { mutationKey: entry.mutationKey } : {})
   }
 }
@@ -582,6 +668,10 @@ function formatPromptStatus(status: TaskStatus): string {
   switch (status) {
     case 'todo':
       return '待开始'
+    case 'paused':
+      return '已暂停'
+    case 'pending_review':
+      return '待验收'
     case 'in_progress':
       return '进行中'
     case 'done':
@@ -924,9 +1014,17 @@ export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny
   const fields = c.fields ?? {}
   const keys = Object.keys(fields).filter(k => fields[k as keyof typeof fields] !== undefined)
   const scheduled = c.at !== undefined || c.recurrence !== undefined || c.minutes !== undefined
-  if (c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
+  if (c.inlineParent !== undefined && c.action !== 'start') return 'deny'
+  if (c.verifyExecution !== undefined || c.finalReview !== undefined || (c.attention && c.action !== 'comment') || c.confirmDelete !== undefined || c.newSession !== undefined || c.delivery !== undefined ||
+      c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
       c.endRecurrence !== undefined || c.runNowSafetyMode !== undefined || c.runNowNativeLaunchMode !== undefined ||
       c.recurrence?.launchSafetyMode !== undefined || c.recurrence?.nativeLaunchMode !== undefined) return 'deny'
+  if (['start', 'pauseTask', 'resumeTask', 'submitReview', 'returnReview', 'complete',
+       'cancel', 'reopen', 'archive', 'restore'].includes(c.action)) {
+    if (!c.id || scheduled || keys.length) return 'deny'
+    if ((c.action === 'submitReview' || c.action === 'returnReview') && !c.note?.trim()) return 'deny'
+    return 'allow'
+  }
   if (c.action === 'comment') return !scheduled && !keys.length ? 'allow' : 'deny'
   if (c.action === 'schedule') return c.id && scheduled && !keys.length ? 'confirm' : 'deny'
   if (c.action !== 'edit' && c.action !== 'create') return 'deny'
@@ -935,7 +1033,7 @@ export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny
     if (c.id !== undefined || c.version !== undefined || !fields.title) return 'deny'
     if (!scheduled) return 'allow'
   } else {
-    if (!scheduled && keys.length === 1 && fields.title) return 'allow'
+    if (!scheduled && keys.length && keys.every(k => ['title', 'description', 'priority', 'depends'].includes(k))) return 'allow'
     if (!c.id || (!keys.length && !scheduled)) return 'deny'
   }
   // Graph changes need their own multi-object preview.

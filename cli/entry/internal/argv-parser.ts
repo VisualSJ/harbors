@@ -44,6 +44,8 @@ const BOOLEAN_FLAGS = new Set([
   'exec-probe',
   'scheduled',
   'recurring',
+  'inline-parent',
+  'independent-review',
   'end-recurrence'
 ])
 

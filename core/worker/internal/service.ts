@@ -29,12 +29,16 @@ export interface WorkerWatchdogOptions {
 }
 
 const columns = `dispatch_id dispatchId, worker_session_id workerSessionId, parent_session_id parentSessionId,
- bot_id botId, previous_dispatch_id previousDispatchId,
+ checkout_key checkoutKey, independent_review independentReview, task_id taskId, cycle_run_id cycleRunId, bot_id botId, previous_dispatch_id previousDispatchId,
  request_id requestId, source, title, status, turn_id turnId, before_seq beforeSeq, start_seq startSeq,
  end_seq endSeq, error_message errorMessage, failure_reason failureReason, result_summary resultSummary, created_at_ms createdAtMs, started_at_ms startedAtMs,
  finished_at_ms finishedAtMs`
 
 export interface Assignment {
+  checkoutKey?: string
+  independentReview?: boolean
+  taskId?: string
+  cycleRunId?: string
   workerSessionId: string
   parentSessionId: string
   botId: string
@@ -68,6 +72,10 @@ export function createWorkerService(
     CREATE INDEX IF NOT EXISTS worker_history ON worker_dispatches(worker_session_id,created_at_ms);
     CREATE INDEX IF NOT EXISTS parent_history ON worker_dispatches(parent_session_id,created_at_ms);`)
   const existingCols = new Set(db.prepare('PRAGMA table_info(worker_dispatches)').all().map(col => col.name))
+  if (!existingCols.has('checkout_key')) db.exec('ALTER TABLE worker_dispatches ADD COLUMN checkout_key TEXT')
+  if (!existingCols.has('independent_review')) db.exec('ALTER TABLE worker_dispatches ADD COLUMN independent_review INTEGER')
+  if (!existingCols.has('task_id')) db.exec('ALTER TABLE worker_dispatches ADD COLUMN task_id TEXT')
+  if (!existingCols.has('cycle_run_id')) db.exec('ALTER TABLE worker_dispatches ADD COLUMN cycle_run_id TEXT')
   if (!existingCols.has('result_summary')) {
     db.exec('ALTER TABLE worker_dispatches ADD COLUMN result_summary TEXT')
   }
@@ -142,8 +150,8 @@ export function createWorkerService(
       db.prepare(
         `INSERT INTO worker_dispatches
       (dispatch_id,worker_session_id,parent_session_id,bot_id,request_id,source,title,before_seq,
-       created_at_ms,previous_dispatch_id)
-      VALUES(?,?,?,?,?,?,?,?,?,(SELECT dispatch_id FROM worker_dispatches WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1))`
+       created_at_ms,checkout_key,independent_review,task_id,cycle_run_id,previous_dispatch_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT dispatch_id FROM worker_dispatches WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1))`
       ).run(
         id,
         a.workerSessionId,
@@ -154,6 +162,10 @@ export function createWorkerService(
         sliceUtf16Safe(a.title.trim(), 160),
         a.beforeSeq,
         now,
+        a.checkoutKey ?? null,
+        a.independentReview ? 1 : 0,
+        a.taskId ?? null,
+        a.cycleRunId ?? null,
         a.workerSessionId
       )
       db.exec('COMMIT')
@@ -177,6 +189,7 @@ export function createWorkerService(
     failureReason: WorkerFailureReason | null = 'execution_error'
   ) {
     const target = get(id)
+    if (target && pendingStop(target)) return
     db.prepare(
       `UPDATE worker_dispatches SET status=?, failure_reason=?, error_message=?, finished_at_ms=?,end_seq=?
       WHERE dispatch_id=? AND finished_at_ms IS NULL`
@@ -195,23 +208,25 @@ export function createWorkerService(
     const d = get(id)
     if (d) changed(d.parentSessionId)
   }
-  function interruptByParent(parentSessionId: string): WorkerDispatch[] {
-    const active = rows('parent_session_id=? AND finished_at_ms IS NULL', parentSessionId)
+  function interruptByParent(parentSessionId: string, taskId?: string): WorkerDispatch[] {
+    const scope = taskId === undefined ? 'parent_session_id=?' : 'parent_session_id=? AND task_id=?'
+    const args = taskId === undefined ? [parentSessionId] : [parentSessionId, taskId]
+    const active = rows(scope + ' AND finished_at_ms IS NULL', ...args)
     const now = nowFn()
     db.exec('BEGIN IMMEDIATE')
     try {
-      outbox.retire(parentSessionId)
+      outbox.retire(parentSessionId, taskId)
       if (active.length > 0) {
         db.prepare(
           `UPDATE worker_dispatches
            SET status='interrupted', failure_reason='interrupted', finished_at_ms=?, end_seq=COALESCE(end_seq, start_seq)
-           WHERE parent_session_id=? AND finished_at_ms IS NULL AND worker_session_id NOT LIKE '@%'`
-        ).run(now, parentSessionId)
+           WHERE ${scope} AND finished_at_ms IS NULL AND worker_session_id NOT LIKE '@%'`
+        ).run(now, ...args)
         // Keep remote slots open and reconcilable until their host confirms the outcome.
         db.prepare(
-          `UPDATE worker_dispatches SET status='uncertain', error_message='远端停止待确认，请核实或重试'
-           WHERE parent_session_id=? AND finished_at_ms IS NULL AND worker_session_id LIKE '@%'`
-        ).run(parentSessionId)
+          `UPDATE worker_dispatches SET status='uncertain', failure_reason='interrupted', error_message='远端停止待确认，请核实或重试'
+           WHERE ${scope} AND finished_at_ms IS NULL AND worker_session_id LIKE '@%'`
+        ).run(...args)
       }
       db.exec('COMMIT')
     } catch (error) {
@@ -506,7 +521,7 @@ export function createWorkerService(
       if (d.workerSessionId.startsWith('@')) {
         db.prepare(
           "UPDATE worker_dispatches SET status='uncertain',error_message=? WHERE dispatch_id=? AND finished_at_ms IS NULL"
-        ).run(outbox.isSilenced(d.dispatchId) ? '远端停止待确认，请核实或重试' : '远端离线待核实', d.dispatchId)
+        ).run(pendingStop(d) ? '远端停止待确认，请核实或重试' : '远端离线待核实', d.dispatchId)
         continue
       }
       const state = classify ? (classify(current) ?? 'stopped') : 'stopped'
@@ -764,6 +779,7 @@ export function createWorkerService(
   }
   function resolve(id: string, stopped = false) {
     const target = get(id)
+    if (!stopped && target && pendingStop(target)) return false
     const resolved =
       db
         .prepare(
@@ -808,6 +824,19 @@ export function createWorkerService(
     if (failure) return state('error', String(failure.worker), 'failure')
     return state(session.status)
   }
+  function pendingStop(d: WorkerDispatch) {
+    return d.finishedAtMs === null && (d.failureReason === 'interrupted' || outbox.isSilenced(d.dispatchId))
+  }
+
+  function requestRemoteStop(id: string) {
+    const d = get(id)
+    if (!d || !d.workerSessionId.startsWith('@') || d.finishedAtMs !== null) return false
+    db.prepare(`UPDATE worker_dispatches SET status='uncertain', failure_reason='interrupted',
+      error_message='远端停止待确认，请核实或重试' WHERE dispatch_id=?`).run(id)
+    changed(d.parentSessionId)
+    return true
+  }
+
   function syncRemote(
     id: string,
     patch: {
@@ -821,7 +850,7 @@ export function createWorkerService(
   ) {
     const d = get(id)
     if (!d || d.finishedAtMs !== null) return d
-    if (outbox.isSilenced(id) && !['completed', 'failed', 'interrupted'].includes(patch.status)) {
+    if (pendingStop(d) && patch.status !== 'interrupted') {
       // A late start/status response cannot acknowledge a stop.
       return d
     }
@@ -893,8 +922,13 @@ export function createWorkerService(
 
   return {
     recover,
+    pendingStop, requestRemoteStop,
     sweepWatchdog,
     interruptByParent,
+    interruptTask(taskId: string) {
+      const parents = new Set(rows('task_id=?', taskId).map(d => d.parentSessionId))
+      for (const parent of parents) interruptByParent(parent, taskId)
+    },
     onCascadeStop(listener: (dispatches: readonly WorkerDispatch[]) => void) {
       cascadeStopListener = listener
     },

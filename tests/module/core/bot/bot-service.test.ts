@@ -385,6 +385,8 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
 
       const agentsDoc = await fs.readFile(path.join(botA.homePath, 'AGENTS.md'), 'utf8')
       expect(agentsDoc).toContain('harbor session child start')
+      expect(agentsDoc).toContain('Delegate project edits and tests to local children by default')
+      expect(agentsDoc).toContain('Verify results, tests and risks against acceptance criteria')
       expect(agentsDoc).toContain('harbor session dispatch bots')
       expect(agentsDoc).toContain('Guard layered module boundaries')
 

@@ -23,5 +23,5 @@ it('gates Bot task instructions behind taskPluginEnabled', () => {
   expect(withTaskPlugin['AGENTS.md']).toContain('harbor task current --json')
   expect(withTaskPlugin['AGENTS.md']).toContain('harbor task rename')
   expect(withTaskPlugin['AGENTS.md']).toContain('harbor task note')
-  expect(withTaskPlugin['AGENTS.md']).toContain('rename them only on explicit user request')
+  expect(withTaskPlugin['AGENTS.md']).toContain('Manage only your current execution task and its subtree')
 })

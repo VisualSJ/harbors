@@ -13,7 +13,7 @@ import {
   useI18n,
   type HostBadgeMeta
 } from '../../design-system/index.js'
-import type { HostedTask } from '../../state-tasks/index.js'
+import { tasks, type HostedTask } from '../../state-tasks/index.js'
 import { TaskStatusBadge } from './TaskBoard.js'
 import {
   canPermanentlyDeleteTask,
@@ -31,7 +31,7 @@ import {
 
 const ARCHIVE_PAGE_STEP = 80
 
-export type ArchiveSegment = 'in_progress' | 'todo' | 'unarchived' | 'archived' | 'all'
+export type ArchiveSegment = 'in_progress' | 'paused' | 'pending_review' | 'todo' | 'unarchived' | 'archived' | 'all'
 export type ArchiveStatusFilter = 'all' | 'done' | 'cancelled' | 'open_archived'
 export type ArchiveSortMode = 'updated' | 'created'
 
@@ -65,7 +65,7 @@ export function belongsToOpenUnarchivedParent(
     seen.add(pKey)
     const p = byKey.get(pKey)
     if (!p) break
-    if (!p.archived && (p.status === 'todo' || p.status === 'in_progress')) {
+    if (!p.archived && p.status !== 'done' && p.status !== 'cancelled') {
       return true
     }
     pid = p.parent
@@ -153,6 +153,8 @@ export function TaskArchiveView({
   const pools = useMemo(() => ({
     all: allRows,
     in_progress: allRows.filter(r => !r.archived && r.status === 'in_progress'),
+    paused: allRows.filter(r => !r.archived && r.status === 'paused'),
+    pending_review: allRows.filter(r => !r.archived && r.status === 'pending_review'),
     todo: allRows.filter(r => !r.archived && r.status === 'todo'),
     unarchived: unarchivedPool,
     archived: archivedPool
@@ -165,6 +167,8 @@ export function TaskArchiveView({
   const tabs = [
     ['all', l('全部', 'All'), countRoots(allRows)],
     ['in_progress', l('进行中', 'In progress'), countRoots(pools.in_progress)],
+    ['pending_review', l('待验收', 'Pending review'), countRoots(pools.pending_review)],
+    ['paused', l('已暂停', 'Paused'), countRoots(pools.paused)],
     ['todo', l('待办', 'To do'), countRoots(pools.todo)],
     ['unarchived', l('已结束', 'Closed'), unarchivedCount],
     ['archived', l('已归档', 'Archived'), countRoots(archivedPool)]
@@ -195,6 +199,26 @@ export function TaskArchiveView({
       (state.botFilter && availableBots.some((b) => b.id === state.botFilter))
   )
 
+  // Compact rows omit history. Keep local results immediate and add ledger note matches.
+  const query = state.query.trim()
+  const [search, setSearch] = useState<{ query: string; ids?: Set<string>; failed?: boolean }>()
+  useEffect(() => {
+    if (!query) return
+    let current = true
+    const timer = window.setTimeout(() => {
+      void tasks.search(query).then(result => {
+        if (!current) return
+        setSearch(result.ok ? { query, ids: new Set(result.value.map(t => t.id)) } : { query, failed: true })
+      }).catch(() => {
+        if (current) setSearch({ query, failed: true })
+      })
+    }, 200)
+    return () => {
+      current = false
+      window.clearTimeout(timer)
+    }
+  }, [query, allRows])
+  const matches = search?.query === query ? search : undefined
   const filteredRows = useMemo(() => {
     const lowerQuery = state.query.trim().toLowerCase()
     const effectiveTag = state.tagFilter && availableTags.includes(state.tagFilter) ? state.tagFilter : ''
@@ -202,12 +226,12 @@ export function TaskArchiveView({
       state.botFilter && availableBots.some((b) => b.id === state.botFilter) ? state.botFilter : ''
 
     const matchesItem = (r: HostedTask) => {
-      if (!matchesTaskSearch(r, lowerQuery)) return false
+      if (!matchesTaskSearch(r, lowerQuery) && !matches?.ids?.has(r.id)) return false
       if (state.statusFilter === 'done' && r.status !== 'done') return false
       if (state.statusFilter === 'cancelled' && r.status !== 'cancelled') return false
       if (
         state.statusFilter === 'open_archived' &&
-        !(r.archived && (r.status === 'todo' || r.status === 'in_progress'))
+        !(r.archived && r.status !== 'done' && r.status !== 'cancelled')
       ) {
         return false
       }
@@ -225,14 +249,14 @@ export function TaskArchiveView({
       if (!r.parent) return true
       const parentInMatched = matchedKeys.has(taskKey(r, r.parent))
       if (!parentInMatched) return true
-      if (lowerQuery && matchesTaskSearch(r, lowerQuery)) return true
-      return false
+      return Boolean(lowerQuery)
     })
 
     const comparator = state.sortBy === 'created' ? newestTaskFirst : recentlyUpdatedTaskFirst
     return [...rows].sort(comparator)
   }, [
     segmentPool,
+    matches,
     state.query,
     state.statusFilter,
     state.tagFilter,
@@ -376,6 +400,7 @@ export function TaskArchiveView({
           )}
         </div>
 
+        {matches?.failed && <span role="status">{l('暂时无法检索备注与交付，显示本地匹配项', 'Note search unavailable. Showing local matches.')}</span>}
         <div className="task-archive__filters">
           <div className="task-search task-archive__search">
             <SearchIcon size={14} aria-hidden />
@@ -383,8 +408,8 @@ export function TaskArchiveView({
               type="search"
               aria-label={l('搜索全部任务', 'Search all tasks')}
               placeholder={l(
-                '搜索 #编号、标题、描述、验收标准、标签…',
-                'Search #id, title, description, checklist, tags…'
+                '搜索 #编号、标题、描述、验收标准、标签、备注与交付…',
+                'Search #id, title, description, checklist, tags, notes and deliveries…'
               )}
               value={state.query}
               oninput={(e) => onStateChange({ query: e.detail.value })}
@@ -402,7 +427,7 @@ export function TaskArchiveView({
           </div>
 
           <div className="task-archive__filter-pills">
-            {state.segment !== 'todo' && state.segment !== 'in_progress' && <v-select className="hb-select hb-select--pill"
+            {['all', 'archived', 'unarchived'].includes(state.segment) && <v-select className="hb-select hb-select--pill"
               aria-label={l('状态筛选', 'Filter by status')}
               value={
                 state.segment === 'unarchived' && state.statusFilter === 'open_archived'

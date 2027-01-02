@@ -1,6 +1,7 @@
 import type { PeerHost } from '../../plugin-api/index.js'
 import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
+  blocksTaskProgress,
   isRecurringSchedule,
   parseTaskSessionAuthor,
   resourceHost,
@@ -98,6 +99,8 @@ export function runStatusTone(
 export const lanes = {
   todo: ['todo'],
   in_progress: ['in_progress'],
+  paused: ['paused'],
+  pending_review: ['pending_review'],
   closed: ['done', 'cancelled']
 } satisfies Record<string, TaskStatus[]>
 
@@ -165,8 +168,7 @@ export function matchesTaskSearch(
 export function dependenciesOf(rows: readonly TaskRecord[], task: TaskRecord) {
   return rows.filter(
     (r) =>
-      !r.archived &&
-      r.status !== 'done' &&
+      blocksTaskProgress(r) &&
       (task.depends.includes(r.id) || (r.parent === task.id && r.status !== 'cancelled'))
   )
 }
@@ -177,6 +179,10 @@ export function canEditTask(t: Pick<TaskRecord, 'archived'>): boolean {
 
 export function statusLabel(t: Pick<TaskRecord, 'status'>, locale: 'zh' | 'en') {
   switch (t.status) {
+    case 'paused':
+      return locale === 'zh' ? '已暂停' : 'Paused'
+    case 'pending_review':
+      return locale === 'zh' ? '待验收' : 'Pending review'
     case 'todo':
       return locale === 'zh' ? '待开始' : 'To do'
     case 'done':
@@ -282,9 +288,9 @@ export function resolveLinkedSessions(
       : liveMirror
         ? { state: liveMirror.state, preview: liveMirror.preview ?? serverMirror?.preview }
         : serverMirror ?? { state: snap?.lastState ?? 'idle' }
-    const kind = meta?.kind ?? snap?.kind ?? (task.assigneeBotId && index === 0 ? 'bot' : 'project')
+    const kind = meta?.kind ?? snap?.kind ?? (task.launchSessionId === id ? 'bot' : 'project')
     const isLaunchFailed = Boolean(
-      task.launchError && (task.launchSessionId ? task.launchSessionId === id : index === 0)
+      task.launchError && task.launchSessionId === id
     )
     const isLiveTerminal = !isClosed && kind === 'terminal' && (mirror.state === 'running' || mirror.state === 'idle')
 
@@ -338,7 +344,7 @@ export function resolveLinkedSessions(
       stateText = locale === 'zh' ? '已关闭' : 'Closed'
       tone = 'muted'
     }
-    const scopeName = meta?.scopeName || snap?.scopeName || (index === 0 ? fallbackBot : '')
+    const scopeName = meta?.scopeName || snap?.scopeName || (task.launchSessionId === id ? fallbackBot : '')
     const title = meta?.title || snap?.title || (scopeName ? (locale === 'zh' ? '已关联会话' : 'Linked session') : id)
     return {
       id,
