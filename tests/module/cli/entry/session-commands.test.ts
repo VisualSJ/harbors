@@ -125,6 +125,23 @@ it('routes worker requests by original conversation and dispatch ID without task
   }
 })
 
+it('forwards child ownership and isolated review only to a project start', async () => {
+  vi.stubEnv('HARBOR_BOT_SESSION_ID', 'owner')
+  vi.stubEnv('HARBOR_BOT_ID', 'bot')
+  try {
+    const args = ['--task', 'child-id', '--independent-review', '--prompt', 'verify']
+    expect((await run('session', 'child', 'start', '--workspace', 'repo', ...args)).code).toBe(0)
+    expect(call).toHaveBeenCalledWith('worker.start', expect.objectContaining({
+      taskId: 'child-id', independentReview: true, parentSessionId: 'owner', workspaceId: 'repo'
+    }), expect.any(Number))
+    expect((await run('session', 'dispatch', 'start', '--bot', 'other', ...args)).code).toBe(2)
+    expect((await run('session', 'child', 'send', '--id', 's1', ...args)).code).toBe(2)
+    expect(call.mock.calls.map(([method]) => method)).toEqual(['workspace.list', 'worker.start'])
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it('keeps agent project membership fixed, removes legacy memory CLI, and enforces 1-hop Bot delegation rules', async () => {
   vi.stubEnv('HARBOR_SESSION_ID', 'owner')
   vi.stubEnv('HARBOR_BOT_ID', 'bot')

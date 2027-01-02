@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
 import { lstat, stat } from 'node:fs/promises'
-import { accessibleDirectory, workerDirectory } from '@harbor/core'
+import { accessibleDirectory, effectiveTaskOwner, workerDirectory } from '@harbor/core'
 import { hostKey, taskExecutionSessionId, type TaskRecord, type WorkerDispatch } from '@harbor/contracts'
 import type { RpcDispatcherDeps } from './rpc-helpers.js'
 
@@ -47,21 +47,6 @@ function blocked(t: TaskRecord) {
   return t.archived || t.pendingDelivery || t.manualHold || t.stopPending || t.wakeUncertain ||
     t.executionOffline || t.pauseFence || t.cancelFence || t.launchError || t.activeLaunchId ||
     t.dispatchRequestedAtMs !== undefined || t.waitingForHost || (t.stopRequest && t.stopRequest.id !== t.stopAck)
-}
-
-// 09: replace this temporary owner lookup with @harbor/core effectiveTaskOwner from 10.
-function effectiveTaskOwner(rows: readonly TaskRecord[], task: TaskRecord): string | undefined {
-  const seen = new Set<string>()
-  let current = task
-  while ((current as TaskRecord & { inlineParent?: boolean }).inlineParent) {
-    if (seen.has(current.id) || current.launchSessionId || current.activeCycleRunId || blocked(current)) return
-    seen.add(current.id)
-    const next = rows.find(t => t.id === current.parent)
-    if (!next || next.status !== 'in_progress' || blocked(next) ||
-        (current.assigneeBotId && current.assigneeBotId !== next.assigneeBotId)) return
-    current = next
-  }
-  return taskExecutionSessionId(current)
 }
 
 export function projectWork(deps: RpcDispatcherDeps, parent: string, requested?: unknown) {

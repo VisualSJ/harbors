@@ -213,7 +213,7 @@ function buildPlatformProtocolSection(
     'Start prefers this task, then acknowledged completed dependencies or siblings. Use --task for a child you directly execute. Use --independent-review for isolated verification. Respect an explicit session choice. On conflict ask whether to wait or start fresh. Never take over another task.',
     '```sh',
     'harbor project list --json',
-    'harbor session child start --workspace PROJECT [--task ID] [--session ID | --new | --worktree [--branch BRANCH]] --prompt "GOAL AND ACCEPTANCE CRITERIA" --json',
+    'harbor session child start --workspace PROJECT [--task ID] [--session ID | --new | --independent-review | --worktree [--branch BRANCH]] --prompt "GOAL AND ACCEPTANCE CRITERIA" --json',
     'harbor session child list --json',
     'harbor session child send --id ID [--task ID] --prompt "FOLLOW-UP" --json',
     'harbor session child read --dispatch ID --json',

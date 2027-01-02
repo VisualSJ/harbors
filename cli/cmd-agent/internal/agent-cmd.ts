@@ -205,6 +205,11 @@ export async function runAgentCommand(
     }
   }
   const parent= (sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined) || (input.worker?stringFlag(input.flags,'parent'):undefined)
+  if (input.flags['independent-review'] !== undefined &&
+      (input.flags['independent-review'] !== true || !input.worker || sub !== 'start' ||
+       input.flags.bot !== undefined || input.flags['target-bot'] !== undefined)) {
+    return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Use --independent-review only for a project Worker start') }
+  }
   const taskId = stringFlag(input.flags, 'task', 'task-id')
   if (input.worker && (input.flags.task !== undefined || input.flags['task-id'] !== undefined) && !taskId?.trim()) {
     return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Expected --task ID') }

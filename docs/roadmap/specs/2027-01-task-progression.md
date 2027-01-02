@@ -130,6 +130,20 @@ P0 提交交付内容、测试结果和已知风险后进入待验收。父任�
 
 本地 `pnpm check` 通过。回归 1732 项、零外发 5 项、安全 145 项、主流程 510 项通过。抽样 47 项通过，另两次按名称筛选各通过 1 项、跳过 17 项。不同套件有重叠。指定系统 Chrome 执行 `pnpm test:product`，13 项全部通过。
 
+## 09、10、11 最终集成验收（2027-01-02）
+
+从 `84eac5d2` 依次合入 `67ded1d9` 和 `717649ca`，合并提交为 `75bc484e` 和 `7f2bcc39`。项目委派统一使用核心的 `effectiveTaskOwner` 校验上级负责关系。沿用上述隔离环境，构建并发为 1。
+
+- [连续子项 Chrome 用例](../../../tests/product/journeys/task/progression.spec.ts)在 1440×844 和 390×844 首轮均通过。用户从任务详情启动父任务并最终验收。受管父会话以 `inlineParent: true` 启动两个子项，第一项通过前第二项被阻塞。两项及第二项返工共用一个项目会话，三个派发编号各异。核对了 Bot 会话数量、每次回执的任务编号，以及刷新后从服务端读取的各项交付和退回记录。
+- [任务详情组件](../../../tests/unit/frontend/feature-task/manual-flow.test.tsx)验证「由上级 Bot 直接推进」不会新增派发。[任务命令](../../../tests/unit/cli/entry/task-managed-cli.test.ts)验证 `--inline-parent`。[项目命令](../../../tests/module/cli/entry/session-commands.test.ts)验证 `--task` 和 `--independent-review` 传参及误用拒绝。[项目调度](../../../tests/module/server/rpc-dispatcher/worker-orchestration-pr3.test.ts)验证隔离验收、旧委派控制和目录变化。[中断与验收](../../../tests/unit/server/bootstrap/task-progression.test.ts)覆盖共享会话内的子项隔离。
+- 定向首轮 65 项通过、1 项失败。新增 CLI 用例漏计工作区解析查询，修正为依次断言 `workspace.list`、`worker.start`，并确认两次参数误用均未发起额外请求。重跑 66 项全部通过。
+
+首轮 `pnpm check` 在主流程覆盖率门禁退出。[任务记录](../../../tests/unit/core/task/domain.test.ts)补测 SQLite 保留上级推进标记且不生成子会话，[委派通知](../../../tests/unit/core/worker/recovery.test.ts)补测同一父会话只撤销被中断子项的通知。复测两个文件的分支覆盖率均为 100%，未调整门槛。
+
+第二轮 `pnpm check` 退出码为 0。回归 1741 项、零外发 5 项、安全 145 项、主流程 512 项通过。抽样 47 项通过，另两次按名称各选中 1 项通过、各过滤 17 项。两轮完整 `pnpm test:product` 各 15 项通过，无重试。各套件有重叠。
+
+本地日志行数按运行顺序记录。串行构建 34 行，新增 Chrome 用例 17 行，定向测试首轮 52 行、复测 27 行，完整门禁首轮 1446 行、复测 1553 行，单独复测主流程 163 行，两轮完整产品测试各 37 行。结果仅代表本地集成。
+
 ### 发布前仍须验证
 
 - [混版测试](../../../tests/unit/server/nodes/route-replacement.test.ts)使用缺少新能力的握手配置，覆盖双向任务拒绝与普通工作台保留。未运行历史发行包。旧机仍可能操作离线旧副本，滚动升级前应暂停新派发，核对所有执行端。

@@ -586,3 +586,20 @@ it('only resumes proven launches and never inherits the previous recurring run',
     { runId: 'next', status: 'running', triggeredAtMs: 60000, sessionId: 'fresh' }
   ] })).toBe('fresh')
 })
+
+it('persists inline execution without inventing a child session', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const repo = createTaskRepository(db)
+    const parent = add([], 'parent', { title: 'Release' }, 'user')
+    repo.save({ ...parent, status: 'in_progress', launchSessionId: 'owner' })
+    repo.save({ ...parent, id: 'child', parent: parent.id, status: 'in_progress', inlineParent: true })
+    const rows = createTaskRepository(db).list()
+    const child = rows.find(t => t.id === 'child')!
+    expect(child.inlineParent).toBe(true)
+    expect(child.launchSessionId).toBeUndefined()
+    expect(rows.find(t => t.id === parent.id)?.inlineParent).toBeUndefined()
+  } finally {
+    db.close()
+  }
+})

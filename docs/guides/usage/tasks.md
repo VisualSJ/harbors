@@ -89,6 +89,8 @@
 
 负责 Bot 用 `submit-review <id> --note "交付与证据"` 提交。上级负责人用 `return-review <id> --note "原因"` 退回或用 `complete <id>` 验收待验收子任务。主任务默认由用户验收。也可以在主任务待验收详情授权负责 Bot 验收本次交付，撤销或交付版本发生变化后失效。退回时说明原因，原会话继续返工。
 
+在上级 Bot 会话中用 `harbor session child start --workspace PROJECT --task CHILD_ID --prompt "核对参数表"` 把项目委派记到子项。下一项依赖前项时，先验收前项并核对委派回执，再用下一项的编号启动。需要隔离验收时加 `--independent-review`，另开项目会话。此选项不适用于跨 Bot 委派，也不授予最终验收权。
+
 简单子任务可在详情选择「由上级 Bot 直接推进」，或执行 `harbor task start <id> --inline-parent`。命令只在上级负责会话所在主机执行，无需新建会话。用 `harbor task get <id>` 查看 `[inline-parent]` 标记。需要独立现场时给子任务指派 Bot，并使用原来的启动命令。上级会话无效、依赖未满足或 Bot 不匹配时，直接推进会被拒绝，不会自动改成独立派发。
 
 普通备注静默。用 `harbor task note <id> --attention request --note "请确认接口"` 通知该任务负责人，用 `--attention blocked` 向上级报告阻塞。只可写入负责范围内的任务。依赖解除后由负责 Bot 按资源情况逐项执行 `harbor task start <id>`，不会批量启动。永久删除只允许用户在确认框或 CLI 使用 `delete <id> --confirm`，须先归档整棵子树并解除外部引用。

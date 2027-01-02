@@ -394,3 +394,17 @@ it('recovers a single offline stop without silencing its sibling or trusting a l
   workers.syncRemote(first.dispatchId, { status: 'interrupted' })
   expect(workers.outbox.due().map(n => n.outcome).sort()).toEqual(['completed', 'interrupted'])
 })
+
+it('retires only the interrupted child’s notifications within a shared parent session', () => {
+  const workers = createWorkerService(':memory:', createEventBus())
+  onTestFinished(() => workers.close())
+  const first = workers.start({ ...args, taskId: 'first' })
+  const other = workers.start({ ...args, workerSessionId: 'w2', requestId: 'two', taskId: 'other' })
+  for (const dispatch of [first, other]) workers.outbox.notify(dispatch, 1, 'failed')
+  expect(workers.outbox.due()).toHaveLength(2)
+  workers.interruptTask('first')
+  expect(workers.outbox.isSilenced(first.dispatchId)).toBe(true)
+  expect(workers.outbox.isSilenced(other.dispatchId)).toBe(false)
+  expect(workers.outbox.due()).toMatchObject([{ dispatchId: other.dispatchId }])
+  expect(workers.open('w2')?.dispatchId).toBe(other.dispatchId)
+})

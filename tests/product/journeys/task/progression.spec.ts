@@ -200,7 +200,6 @@ for (const width of [1440, 390]) {
         expect(sessions.filter(s => s.botId === botId).map(s => s.sessionId)).toEqual([parentSessionId])
       }
       await checkOwner()
-      // 10/11 integration: inlineParent is assumed to be a top-level task.change start option.
       const start = (id: string) => call<TaskRecord>(parent, RPC_METHOD.TASK_CHANGE, {
         action: 'start', id, inlineParent: true
       })
