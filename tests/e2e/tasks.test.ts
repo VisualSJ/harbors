@@ -681,11 +681,11 @@ it('links and unlinks multiple existing project and Bot sessions as one-way book
       if (!allSessions.ok) throw Error(allSessions.error.message)
       expect(allSessions.value.filter((s) => s.botId === bot.value.botId)).toHaveLength(1)
 
-      // 3. Complete + reopen (Undo) preserves ALL linked sessionIds and restores in_progress.
+      // 3. Complete + reopen (Undo) keeps all bookmarks without assuming execution.
       await taskCli('complete', String(prelinked.id))
       const undone: TaskRecord = await taskCli('reopen', String(prelinked.id))
       expect(undone).toMatchObject({
-        status: 'in_progress',
+        status: 'todo',
         sessionIds: [projChat.value.sessionId, botChat.value.sessionId]
       })
 

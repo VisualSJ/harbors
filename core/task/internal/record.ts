@@ -5,6 +5,7 @@ import {
   isTaskSessionAuthor,
   TaskRunRecordSchema,
   taskIdPrefix,
+  taskExecutionSessionId,
   taskOperation,
   type TaskCycleUndoSnapshot,
   type TaskMergeBatch,
@@ -136,7 +137,7 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     }
     runs.sort((a, b) => b.triggeredAtMs - a.triggeredAtMs || (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0))
   }
-  return {
+  const task: TaskRecord = {
     id,
     ...(legacyLocalId !== undefined ? { legacyLocalId } : {}),
     ...(originNodeId ? { originNodeId } : {}),
@@ -146,6 +147,8 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(launchSafetyMode ? { launchSafetyMode } : {}),
     ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
     ...(launchSessionId ? { launchSessionId } : {}),
+    ...(rawInput.pendingDelivery && typeof rawInput.pendingDelivery.id === 'string' &&
+      typeof rawInput.pendingDelivery.sessionId === 'string' ? { pendingDelivery: rawInput.pendingDelivery } : {}),
     ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
     ...(activeCycleRunId ? { activeCycleRunId } : {}),
     ...(activeLaunchId ? { activeLaunchId } : {}),
@@ -176,6 +179,12 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     status: lifecycle(typeof t.status === 'string' ? t.status : 'todo'),
     history
   }
+  const owner = taskExecutionSessionId(task)
+  if (owner && !linked.includes(owner)) {
+    linked.push(owner)
+    task.sessionId ??= owner
+  }
+  return task
 }
 
 export interface StoredUndoEntry {
@@ -307,6 +316,7 @@ export const SCALAR_KEYS = [
   'launchSafetyMode',
   'nativeLaunchMode',
   'launchSessionId',
+  'pendingDelivery',
   'dispatchRequestedAtMs',
   'activeCycleRunId',
   'activeLaunchId',

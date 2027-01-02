@@ -13,7 +13,7 @@ import {
   validateGraph
 } from '../../../../core/task/internal/domain.js'
 import { createTaskRepository, taskDocument } from '../../../../core/task/internal/record.js'
-import type { TaskRecord } from '@harbor/contracts'
+import { taskExecutionSessionId, type TaskRecord } from '@harbor/contracts'
 
 it('matches launch, current and legacy bindings without accepting a foreign host or stale alias', () => {
   const task = add([], '1', { title: 'bound' }, 'user')
@@ -534,4 +534,20 @@ it('truncates UTF-16 strings without lone surrogates and bounds cross-host deleg
     origin: { botId: 'harbor-task', sessionId: 'sess_task_sub_1' }
   })
   expect(parsedOp.success).toBe(true)
+})
+
+it('only resumes proven launches and never inherits the previous recurring run', () => {
+  const legacy = taskDocument({ ...add([], 'old', { title: 'old', assigneeBotId: 'bot' }, 'user'),
+    status: 'in_progress', sessionId: 'bookmark' })
+  expect(taskExecutionSessionId(legacy)).toBeUndefined()
+  const launched = taskDocument({ ...legacy, launchSessionId: 'actual' })
+  expect(launched.sessionIds).toEqual(['bookmark', 'actual'])
+  expect(taskExecutionSessionId(launched)).toBe('actual')
+  expect(taskExecutionSessionId({ ...launched, launchError: 'unknown' })).toBeUndefined()
+  expect(taskExecutionSessionId({ ...launched, sessionRefs: { actual: { kind: 'project' } } })).toBeUndefined()
+  const cycle = { ...launched, schedule: { at: 120000, minutes: 1 }, activeCycleRunId: 'next' }
+  expect(taskExecutionSessionId(cycle)).toBeUndefined()
+  expect(taskExecutionSessionId({ ...cycle, runs: [
+    { runId: 'next', status: 'running', triggeredAtMs: 60000, sessionId: 'fresh' }
+  ] })).toBe('fresh')
 })

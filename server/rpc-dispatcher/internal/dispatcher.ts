@@ -12,6 +12,7 @@ import {
   managedTaskDecision,
   TaskApprovalParamsSchema,
   TaskCommandSchema,
+  taskExecutionSessionId,
   TaskUnmergeRequestSchema,
   RPC_METHOD,
   type AuthzSubject,
@@ -570,7 +571,39 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             return projectTask(updated, false)
           })
         }
-        return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {
+        return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', async () => {
+          const cmd = parsed.data
+          if (cmd.newSession || cmd.delivery?.phase === 'reserve') {
+            const task = resolveTaskRef(tasks.list(), cmd.id)
+            if (!task || task.version !== cmd.version) throw Error('任务已更新，请刷新后核对最新版本')
+            const owner = taskExecutionSessionId(task)
+            const target = cmd.delivery ? cmd.sessionId : undefined
+            // Check live records. The last persisted remote mirror can outlive the turn.
+            for (const sid of new Set([owner, target])) {
+              if (!sid) continue
+              const host = resourceHost(sid)
+              let record: SessionRecord | undefined
+              if (host && host !== tasks.getNodeId()) {
+                if (conn.id.startsWith('peer-') || !deps.onNodeRequest) throw Error('无法核实远端会话')
+                const reply = await deps.onNodeRequest(RPC_METHOD.NODE_CALL, {
+                  nodeId: host, input: { op: 'workbench', method: RPC_METHOD.SESSION_GET,
+                    params: { sessionId: onHostId(host, sid) } }
+                }, conn) as RpcResponse
+                if (reply.error || !reply.result) throw Error('无法核实远端会话，请检查连接和权限')
+                record = reply.result as SessionRecord
+              } else {
+                const raw = sessionService.getSession(host ? onHostId(host, sid) : sid)
+                if (raw) record = withApprovals(raw)
+              }
+              const state = record?.execution?.status ?? record?.status
+              if (sid !== target && (!record || record.management === 'archived' || state === 'exited')) continue
+              if (!record?.botId || record.sideOfSessionId || record.management === 'archived' ||
+                  state !== 'idle' || record.status !== 'idle' ||
+                  (record.execution?.pendingApprovalCount ?? record.pendingApprovalCount ?? 0) > 0) {
+                throw Error('请先确认负责会话和目标 Bot 会话均已空闲')
+              }
+            }
+          }
           const updated = tasks.command(parsed.data, {
             kind: 'user',
             pairedWorkbench: conn.hostWorkbench === true,

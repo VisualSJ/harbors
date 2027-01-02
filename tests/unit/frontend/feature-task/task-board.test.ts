@@ -268,7 +268,7 @@ it('summarizes linked sessions into a single hot or cold pill', () => {
 
   // Launch error -> danger single pill.
   const errSummary = summarizeTaskSessions(
-    task(14, { sessionIds: ['s-idle', 's-appr'], launchError: 'failed' }),
+    task(14, { sessionIds: ['s-idle', 's-appr'], launchSessionId: 's-idle', launchError: 'failed' }),
     { sessionsById, locale: 'zh' }
   )
   expect(errSummary).toMatchObject({ count: 2, label: '派发异常 · 2 个会话', heat: 'danger' })

@@ -282,9 +282,9 @@ export function resolveLinkedSessions(
       : liveMirror
         ? { state: liveMirror.state, preview: liveMirror.preview ?? serverMirror?.preview }
         : serverMirror ?? { state: snap?.lastState ?? 'idle' }
-    const kind = meta?.kind ?? snap?.kind ?? (task.assigneeBotId && index === 0 ? 'bot' : 'project')
+    const kind = meta?.kind ?? snap?.kind ?? (task.launchSessionId === id ? 'bot' : 'project')
     const isLaunchFailed = Boolean(
-      task.launchError && (task.launchSessionId ? task.launchSessionId === id : index === 0)
+      task.launchError && task.launchSessionId === id
     )
     const isLiveTerminal = !isClosed && kind === 'terminal' && (mirror.state === 'running' || mirror.state === 'idle')
 
@@ -338,7 +338,7 @@ export function resolveLinkedSessions(
       stateText = locale === 'zh' ? '已关闭' : 'Closed'
       tone = 'muted'
     }
-    const scopeName = meta?.scopeName || snap?.scopeName || (index === 0 ? fallbackBot : '')
+    const scopeName = meta?.scopeName || snap?.scopeName || (task.launchSessionId === id ? fallbackBot : '')
     const title = meta?.title || snap?.title || (scopeName ? (locale === 'zh' ? '已关联会话' : 'Linked session') : id)
     return {
       id,

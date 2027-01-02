@@ -5,6 +5,7 @@ import {
   isRecurringSchedule,
   resourceHost,
   taskOperation,
+  taskExecutionSessionId,
   type DaemonAutostartResult,
   type TaskCommand,
   type TaskRecurrence,
@@ -874,8 +875,8 @@ export function TaskInlineEditCard({
   const linkedIds = taskSessionIds(task)
   const dispatching = !!task.activeLaunchId || (task.status === 'in_progress' && !!task.assigneeBotId &&
     !task.launchError && !task.schedule && task.dispatchRequestedAtMs !== undefined)
-  const canChangeBot =
-    linkedIds.length === 0 || (isRule && task.status === 'todo' && !task.activeCycleRunId)
+  const owner = taskExecutionSessionId(task)
+  const canChangeBot = !owner && !dispatching && !task.pendingDelivery && !task.launchError
   const resolvedSessions = resolveLinkedSessions(task, {
     hosts,
     sessionsById,
@@ -888,7 +889,15 @@ export function TaskInlineEditCard({
   const blockedReason = l('请先完成前置任务「', 'Complete first: “') + startBlockers.join('、') + l('」', '”')
   const botChats = resolvedSessions.filter((item) => sessionsById?.get(item.id)?.kind === 'bot' &&
     !item.isClosed && !item.isRemoteOffline && item.mirror.state === 'idle')
-  const singleChat = onSendToSession && botChats.length === 1 && linkedIds.length === 1 ? botChats[0] : undefined
+  const ownerRow = resolvedSessions.find(item => item.id === owner)
+  const canTransfer = !owner || !!(ownerRow && !ownerRow.isRemoteOffline &&
+    (ownerRow.isClosed || ownerRow.mirror.state === 'exited' || botChats.includes(ownerRow)))
+  const canExecute = editable && !busy && !task.pendingDelivery && !dispatching && !startBlocked &&
+    !task.schedule && !task.launchError && canTransfer && (task.status === 'todo' || task.status === 'in_progress')
+  const preferred = owner ? botChats.find(item => item.id === owner)
+    : !task.assigneeBotId && linkedIds.length === 1 ? botChats[0] : undefined
+  const singleChat = onSendToSession ? preferred : undefined
+  const newBotId = (owner && sessionsById?.get(owner)?.bot?.id) || task.assigneeBotId
   const startHint = singleChat
     ? l('发送任务给 ', 'Send task to ') + (singleChat.scopeName || singleChat.title)
     : willLaunchBot
@@ -1187,7 +1196,16 @@ export function TaskInlineEditCard({
               </ActionSurface>
             ))}
 
-          {!startBlocked && task.status === 'todo' && !task.schedule && linkedIds.length > 1 && botChats.length > 0 && (
+          {owner && !canTransfer && !task.schedule && !task.archived && (
+            <small role="status">{l('请先核实原负责会话已空闲或结束，再移交', 'Check that the previous chat is idle or closed before transferring')}</small>
+          )}
+          {canExecute && newBotId && linkedIds.length > 0 && (
+            <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm"
+              onClick={() => void commandWithFlush('start', { newSession: true, fields: { assigneeBotId: newBotId } })}>
+              {l('新开会话执行', 'Run in a new chat')}
+            </v-button>
+          )}
+          {!owner && !startBlocked && task.status === 'todo' && !task.schedule && linkedIds.length > 1 && botChats.length > 0 && (
             <small>{l('请在下方选择一个 Bot 会话发送任务', 'Send to one Bot chat below')}</small>
           )}
           {startBlocked && task.status === 'todo' && <small role="status">{blockedReason}</small>}
@@ -1197,7 +1215,7 @@ export function TaskInlineEditCard({
               {l('保存修改', 'Save changes')}
             </v-button>
           )}
-          {editable && !task.schedule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
+          {editable && !task.pendingDelivery && (!owner || singleChat) && !task.schedule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
             <div className="task-inline-card__start">
               <Tooltip
                 content={startBlocked ? blockedReason : startHint}
@@ -1210,7 +1228,7 @@ export function TaskInlineEditCard({
                   {singleChat ? <ArrowUpIcon size={11} aria-hidden /> : willLaunchBot
                     ? <PlayIcon size={11} aria-hidden />
                     : <CircleDotIcon size={11} aria-hidden />}
-                  {singleChat ? l('发送任务详情', 'Send task details') : willLaunchBot ? l('启动执行', 'Run task') : l('标记为进行中', 'Mark in progress')}
+                  {singleChat && owner ? l('继续原会话执行', 'Resume in original chat') : singleChat ? l('发送任务详情', 'Send task details') : willLaunchBot ? l('启动执行', 'Run task') : l('标记为进行中', 'Mark in progress')}
                 </v-button>
               </Tooltip>
             </div>
@@ -1373,15 +1391,13 @@ export function TaskInlineEditCard({
           editable={editable}
           busy={busy}
           onOpenSession={onOpenSession}
-          onExecute={editable && task.status === 'todo' && !task.schedule && !task.launchError &&
-            !startBlocked && linkedIds.length === 0 && !task.activeLaunchId
-            ? async (botId) => {
-                if (await saveFieldsWithFlush({ assigneeBotId: botId })) onCommand('start')
-              }
+          owner={owner}
+          onExecute={canExecute
+            ? (botId) => void commandWithFlush('start', { newSession: true, fields: { assigneeBotId: botId } })
             : undefined}
           onCreateSession={onCreateSession ? (kind, id) => void createSessionWithFlush(kind, id) : undefined}
-          onSendToSession={editable && !busy && !(singleChat && task.status === 'todo') && !startBlocked && !task.schedule && !task.launchError && !task.activeLaunchId &&
-            (task.status === 'todo' || task.status === 'in_progress') && onSendToSession ? (sid) => void sendToSessionWithFlush(sid) : undefined}
+          primaryTarget={task.status === 'todo' ? singleChat?.id : undefined}
+          onSendToSession={canExecute && onSendToSession ? (sid) => void sendToSessionWithFlush(sid) : undefined}
           onLink={(sessionId) => void commandWithFlush('link', { sessionId })}
           onUnlink={(sessionId) => void commandWithFlush('unlink', { sessionId })}
         />

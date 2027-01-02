@@ -12,6 +12,7 @@ import {
   TaskFieldsSchema,
   TaskRunRecordSchema,
   taskIdPrefix,
+  taskExecutionSessionId,
   type TaskCommand,
   type TaskMergeBatch,
   type TaskMergeCycleFix,
@@ -99,6 +100,7 @@ const NULLABLE_DELETE_SCALARS = new Set<ScalarKey>([
   'launchSafetyMode',
   'nativeLaunchMode',
   'launchSessionId',
+  'pendingDelivery',
   'dispatchRequestedAtMs',
   'activeCycleRunId',
   'activeLaunchId',
@@ -128,6 +130,12 @@ function mutatePayloadForExport(m: TaskMutation, originNodeId: string): TaskMuta
     if (val) {
       return { ...m, payloadJson: JSON.stringify(qualifyRefForExport(val, originNodeId)) }
     }
+  }
+  if (m.opKind === 'set_scalar' && m.fieldOrSet === 'pendingDelivery') {
+    const value = JSON.parse(m.payloadJson)
+    if (value) return { ...m, payloadJson: JSON.stringify({
+      ...value, sessionId: qualifyRefForExport(value.sessionId, originNodeId)
+    }) }
   }
   if ((m.opKind === 'elem_add' || m.opKind === 'elem_remove') && m.fieldOrSet === 'sessionIds') {
     const parsed = JSON.parse(m.payloadJson) as { key: string; snapshot?: TaskSessionSnapshot }
@@ -620,6 +628,13 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     return next as Partial<NonNullable<TaskCommand['fields']>>
   }
 
+  function occupiedByOther(task: TaskRecord, sid: string) {
+    const key = localizeRefOnImport(sid, localNodeId)
+    return rows.some(other => other.id !== task.id && !other.archived &&
+      (localizeRefOnImport(other.pendingDelivery?.sessionId, localNodeId) === key ||
+       (other.status === 'in_progress' && localizeRefOnImport(taskExecutionSessionId(other), localNodeId) === key)))
+  }
+
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
     return applyCommand(input, rawActor)
   }
@@ -648,6 +663,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       input.recurrence?.launchSafetyMode != null || input.recurrence?.nativeLaunchMode != null ||
       input.runNowSafetyMode !== undefined || input.runNowNativeLaunchMode !== undefined
     ) throw Error('任务已统一继承 Bot 权限，请在 Bot 默认设置中调整')
+    if ((input.delivery || input.newSession) && input.action !== 'start') throw Error('只有启动操作可以指定执行会话')
     const note = input.note?.trim() ?? ''
     const allowedRows = actor.kind === 'managed_session'
       ? rows.filter(t => isTaskVisibleToSession(t, actor.sessionId, localNodeId))
@@ -682,6 +698,11 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     const current = requireTask(allowedRows, input.id)
     checkVersion(current, input.version)
 
+    if (current.activeLaunchId && repo.metaGet('remote-launch:' + current.id) &&
+        !['link', 'comment', 'edit'].includes(input.action)) throw Error('请先核实跨机启动结果')
+    if (current.pendingDelivery && !input.delivery && input.action !== 'comment') {
+      throw Error('请先核对上次任务投递结果')
+    }
     if (input.action === 'delete') {
       if (!current.archived) throw Error('请先归档任务，再执行永久删除')
       const subtree = collectSubtreePostOrder(rows, current.id)
@@ -708,6 +729,41 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     // Lift old recurrence-only settings before a command can remove or replace the schedule.
     if (!task.launchSafetyMode && !task.nativeLaunchMode) syncLaunchModesFromSchedule(task)
     const extraMutated: { prev?: TaskRecord; next: TaskRecord }[] = []
+
+    if (input.delivery) {
+      assertUnarchived(task)
+      const { phase, id, handoffFrom } = input.delivery
+      const sid = input.sessionId
+      if (input.newSession || !sid || input.version === undefined ||
+          !normalizeSessionIds(task.sessionIds, task.sessionId).includes(sid) ||
+          task.schedule || task.launchError || task.activeLaunchId || task.dispatchRequestedAtMs !== undefined ||
+          (task.status !== 'todo' && task.status !== 'in_progress')) throw Error('当前任务无法投递到该会话')
+      if (phase === 'reserve') {
+        if (task.pendingDelivery) throw Error('请先核对上次任务投递结果')
+        const kind = task.sessionRefs?.[sid]?.kind
+        if (kind && kind !== 'bot') throw Error('只能向 Bot 会话发送任务')
+        if (startBlockers(candidate, task).length) throw Error('请先完成前置依赖任务')
+        const owner = taskExecutionSessionId(task)
+        if ((owner && owner !== sid ? owner : undefined) !== handoffFrom) throw Error('请确认原负责会话后再移交')
+        if (occupiedByOther(task, sid)) throw Error('该会话正在负责其他任务')
+        task.pendingDelivery = { id, sessionId: sid }
+        task.version++
+      } else {
+        if (task.pendingDelivery?.id !== id || task.pendingDelivery.sessionId !== sid) throw Error('投递已变更，请重新核对')
+        delete task.pendingDelivery
+        if (phase === 'confirm') {
+          if (occupiedByOther(task, sid)) throw Error('该会话正在负责其他任务')
+          task.launchSessionId = sid
+          const run = task.runs?.find(r => r.runId === task.activeCycleRunId)
+          if (run) upsertTaskRun(task, { ...run, sessionId: sid })
+          task.status = 'in_progress'
+          delete task.lastCompletedCycle
+          log(task, 'start', sid, 'user', undefined, now())
+        } else task.version++
+      }
+      commit([{ prev: prevSnap, next: task }])
+      return structuredClone(rows.find(r => r.id === task.id)!)
+    }
 
     if (input.action === 'runNow') {
       assertUnarchived(task)
@@ -830,12 +886,18 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           const canReassignWaitingRecurring =
             isRecurringSchedule(task.schedule) && task.status === 'todo' && !task.activeCycleRunId
           if (
-            existingSessions.length > 0 &&
+            (taskExecutionSessionId(task) || task.activeLaunchId || task.launchError) &&
             !canReassignWaitingRecurring &&
             (merged.assigneeBotId ?? null) !== (task.assigneeBotId ?? null)
           ) {
             throw Error('已关联会话，无法直接改派')
           }
+          if (resolvedFields.sessionIds && task.launchSessionId && !merged.sessionIds?.includes(task.launchSessionId)) {
+            throw Error('不能通过编辑移除负责会话')
+          }
+          const owner = taskExecutionSessionId(task)
+          const kind = owner && resolvedFields.sessionRefs?.[owner]?.kind
+          if (kind && kind !== 'bot') throw Error('负责会话必须是 Bot 会话')
           const mergedRefs =
             resolvedFields.sessionRefs !== undefined
               ? { ...(task.sessionRefs ?? {}), ...resolvedFields.sessionRefs }
@@ -893,14 +955,28 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       case 'start':
       case 'take': {
         assertUnarchived(task)
-        if (task.status !== 'todo') throw Error('只有待开始事项可以开始推进')
+        const linked = normalizeSessionIds(task.sessionIds, task.sessionId)
+        if (input.newSession && linked.length >= 32) {
+          throw Error('请先移除一个参考书签再新开会话')
+        }
+        if (input.newSession && input.fields?.assigneeBotId && input.fields.assigneeBotId !== task.assigneeBotId) {
+          task.assigneeBotId = input.fields.assigneeBotId
+          delete task.launchSafetyMode
+          delete task.nativeLaunchMode
+          delete task.pendingLaunchOverride
+        }
+        if (input.newSession && (input.version === undefined || !task.assigneeBotId || task.schedule ||
+            task.activeLaunchId || task.launchError || task.dispatchRequestedAtMs !== undefined)) {
+          throw Error('当前任务无法新开执行会话')
+        }
+        if (task.status !== 'todo' && !(input.newSession && task.status === 'in_progress')) throw Error('只有待开始事项可以开始推进')
         if (startBlockers(candidate, task).length) throw Error('请先完成前置依赖任务')
         const nowMs = now()
         const isRec = isRecurringSchedule(task.schedule)
         if (task.schedule && !isRec) {
           delete task.schedule
         }
-        const linked = normalizeSessionIds(task.sessionIds, task.sessionId)
+        if (task.launchError) delete task.launchSessionId
         task.status = 'in_progress'
         delete task.launchError
         delete task.missedScheduleAtMs
@@ -917,7 +993,10 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
             triggeredAtMs: nowMs,
             status: 'running'
           })
-        } else if (task.assigneeBotId && linked.length === 0) {
+        } else if (input.newSession) {
+          delete task.launchSessionId
+          task.activeLaunchId = mintLaunchId('retry', nowMs)
+        } else if (task.assigneeBotId && linked.length === 0 && !task.launchSessionId) {
           task.activeLaunchId = mintLaunchId('launch', nowMs)
         }
         log(task, input.action, note, 'user', undefined, nowMs)
@@ -974,8 +1053,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
             delete task.dispatchRequestedAtMs
             delete task.launchSessionId
           } else {
-            syncSessions(task, [])
-            delete task.launchSessionId
+            // Preserve both the resume target and unrelated bookmarks.
+            if (hadLaunchError) delete task.launchSessionId
             delete task.activeLaunchId
             delete task.activeCycleRunId
             delete task.pendingLaunchOverride
@@ -983,7 +1062,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           }
           task.status = 'todo'
         } else if (hadLaunchError) {
-          const failedSid = task.launchSessionId ?? currentIds[0]
+          const failedSid = task.launchSessionId
           delete task.launchSessionId
           const remainingIds = failedSid ? currentIds.filter((s) => s !== failedSid) : currentIds
           syncSessions(task, remainingIds)
@@ -1017,7 +1096,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         } else {
           delete task.dispatchRequestedAtMs
           syncSessions(task, currentIds)
-          task.status = currentIds.length > 0 && !startBlockers(candidate, task).length ? 'in_progress' : 'todo'
+          task.status = taskExecutionSessionId(task) && !startBlockers(candidate, task).length ? 'in_progress' : 'todo'
         }
         log(task, input.action, note, 'user', undefined, nowMs)
         break
@@ -1028,6 +1107,9 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         if (!sid) throw Error('请指定要关联的会话')
         const currentIds = normalizeSessionIds(task.sessionIds, task.sessionId)
         if (currentIds.includes(sid)) {
+          if (sid === taskExecutionSessionId(task) && input.sessionSnapshot?.kind && input.sessionSnapshot.kind !== 'bot') {
+            throw Error('负责会话必须是 Bot 会话')
+          }
           if (input.sessionSnapshot) {
             const nextRefs = { ...(task.sessionRefs ?? {}), [sid]: input.sessionSnapshot }
             task.sessionRefs = nextRefs
@@ -1050,17 +1132,10 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         if (!sid) throw Error('请指定要解绑的会话')
         const currentIds = normalizeSessionIds(task.sessionIds, task.sessionId)
         if (!currentIds.includes(sid)) return structuredClone(task)
+        if (sid === taskExecutionSessionId(task)) throw Error('请先移交负责会话')
+        if (sid === task.launchSessionId && task.launchError) throw Error('请先核对上次派发结果')
         const nextIds = currentIds.filter((item) => item !== sid)
-        const prevLaunchSid = task.launchSessionId
-        if (prevLaunchSid === sid) {
-          delete task.launchSessionId
-        }
-        if (
-          task.launchError &&
-          (sid === prevLaunchSid || (!prevLaunchSid && currentIds[0] === sid) || nextIds.length === 0)
-        ) {
-          delete task.launchError
-        }
+        if (sid === task.launchSessionId) delete task.launchSessionId
         syncSessions(task, nextIds)
         log(task, 'unlink', sid, 'user', undefined, now())
         break
@@ -1245,6 +1320,10 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       }
     }
 
+    if (task.status === 'in_progress') {
+      const owner = taskExecutionSessionId(task)
+      if (owner && occupiedByOther(task, owner)) throw Error('该会话正在负责其他任务')
+    }
     commit([{ prev: prevSnap, next: task }, ...extraMutated])
     return structuredClone(rows.find((r) => r.id === task.id)!)
   }
@@ -1513,7 +1592,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       !t.archived &&
       t.status === 'in_progress' &&
       !!t.assigneeBotId &&
-      !t.launchError &&
+      !t.launchError && !t.pendingDelivery &&
       t.missedScheduleAtMs === undefined &&
       !startBlockers(rows, t).length &&
       (t.activeLaunchId !== undefined ||
@@ -1542,7 +1621,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     expectedLaunchId?: string
   ): TaskRecord | undefined {
     const current = resolveTaskRef(rows, id)
-    if (!current || !canDispatch(current)) {
+    if (!current || !canDispatch(current) || occupiedByOther(current, sessionId)) {
       return undefined
     }
     if (expectedLaunchId && current.activeLaunchId !== expectedLaunchId) return undefined
@@ -1787,6 +1866,9 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
               let val = JSON.parse(mut.payloadJson)
               if ((field === 'assigneeBotId' || field === 'launchSessionId') && typeof val === 'string') {
                 val = localizeRefOnImport(val, localNodeId)
+              }
+              if (field === 'pendingDelivery' && val?.sessionId) {
+                val.sessionId = localizeRefOnImport(val.sessionId, localNodeId)
               }
               if (val === null && NULLABLE_DELETE_SCALARS.has(field)) {
                 delete task[field]
@@ -2285,16 +2367,12 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       const current = resolveTaskRef(rows, id)
       if (expectedLaunchId && current?.activeLaunchId !== expectedLaunchId) return
       if (!current || current.status !== 'in_progress') return
-      const currentIds = normalizeSessionIds(current.sessionIds, current.sessionId)
-      if (current.launchSessionId && current.launchSessionId !== sessionId && !current.activeLaunchId) return
-      if (
-        !current.launchSessionId &&
-        !current.activeLaunchId &&
-        currentIds.length > 0 &&
-        !currentIds.includes(sessionId) &&
-        current.dispatchRequestedAtMs === undefined
-      ) {
-        return
+      // A late kickoff failure must never revoke a transfer or a newer launch.
+      if (current.pendingDelivery) return
+      if (!expectedLaunchId) {
+        if (current.activeLaunchId) {
+          if (current.activeLaunchId.startsWith('retry-') || current.sessionIds?.includes(sessionId)) return
+        } else if (current.launchSessionId !== sessionId) return
       }
       const prev = structuredClone(current)
       const next = structuredClone(current)

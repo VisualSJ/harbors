@@ -840,3 +840,35 @@ it('binds task and module restrictions to the authenticated workbench connection
   expect(plugins).not.toHaveBeenCalled()
   expect((await call(cli, 'daemon.plugins', { action: 'status' })).result).toEqual([{ id: 'task', revision: 'private' }])
 })
+
+it('checks the live Bot before handoff and rejects a project chat as the new owner', async () => {
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage: createMemoryStorage(), eventBus, ptyRuntime })
+  const tasks = createTaskService(':memory:')
+  const dispatcher = createRpcDispatcher({
+    tasks, eventBus, ptyRuntime, sessionService, agentSupervisor: {} as IAgentSupervisor,
+    workspaceService: {} as IWorkspaceService, getMetadata: () => { throw Error('unexpected') }, onShutdown: () => {}
+  })
+  onTestFinished(() => { dispatcher.dispose(); tasks.close(); sessionService.dispose() })
+  const cli: DispatcherConnection = { ...createConnection('local'), transport: 'unix', clientKind: 'cli' }
+  dispatcher.handler.onConnect(cli)
+  const { id } = tasks.command({ action: 'create', fields: { title: 'handoff', assigneeBotId: 'bot' } })
+  const started = tasks.command({ action: 'start', id })
+  tasks.linkSession(id, started.version, 'old')
+  const { version } = tasks.command({ action: 'link', id, sessionId: 'next' })
+  let busy = true
+  let project = true
+  vi.spyOn(sessionService, 'getSession').mockImplementation(sessionId => ({
+    sessionId, botId: sessionId === 'next' && project ? undefined : 'bot',
+    status: sessionId === 'old' && busy ? 'running' : 'idle'
+  } as SessionRecord))
+  const reserve = () => dispatcher.handler.onRpcRequest(cli, { id: 'claim', method: 'task.change',
+    params: { action: 'start', id, version, sessionId: 'next',
+      delivery: { phase: 'reserve', handoffFrom: 'old', id: 'tx' } } })
+  expect((await reserve()).error?.message).toContain('空闲')
+  busy = false
+  expect((await reserve()).error?.message).toContain('空闲')
+  project = false
+  expect((await reserve()).result).toMatchObject({ pendingDelivery: { sessionId: 'next' } })
+})

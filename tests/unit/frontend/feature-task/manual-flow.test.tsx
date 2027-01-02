@@ -306,6 +306,22 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   expect(sendTurnSpy.mock.calls[0]![1]).toContain('# Audit auth')
   expect(sendTurnSpy.mock.calls[0]![1]).toContain('Verify JWT scopes')
   expect(sendTurnSpy.mock.calls[0]![1]).not.toContain(created.id)
+
+  db.command({ action: 'link', id: created.id, sessionId: 'reference' })
+  db.command({ action: 'backlog', id: created.id })
+  const both = [{ ...sessions[0]!, id: 'reference', title: 'Reference' }, ...sessions]
+  await act(async () => {
+    root.render(<Suspense><View key="resume" active assignees={assignees} sessions={both} request={{ id: created.id }} /></Suspense>)
+  })
+  const resume = document.querySelector<HTMLButtonElement>('.task-inline-card__start v-button')!
+  expect(resume.textContent).toMatch(/继续原会话执行|Resume in original chat/)
+  expect(document.body.textContent).toMatch(/新开会话执行|Run in a new chat/)
+  expect(document.querySelector('.task-session-item__send')?.textContent).toMatch(/移交并发送|Transfer and send/)
+  await act(async () => resume.click())
+  expect(sendTurnSpy).toHaveBeenCalledTimes(2)
+  expect(sendTurnSpy.mock.calls[1]?.[0]).toBe('sess_bot_1')
+  expect(db.list()[0]).toMatchObject({ status: 'in_progress', launchSessionId: 'sess_bot_1' })
+  expect(db.readyForBot()).toEqual([])
 })
 
 it('starts a new Bot session from Task Detail without prefilling the task prompt, links without starting, and renders clickable URL chips', async () => {
@@ -417,8 +433,8 @@ it('starts a new Bot session from Task Detail without prefilling the task prompt
   expect(db.list()[0]?.history.map((h) => h.action)).not.toContain('start')
   expect(openedSessions).toEqual([])
 
-  // A linked chat is the target. New drafts can also pick a Bot directly.
-  expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="指派 Bot"], :is(button, v-button)[aria-label="Assign Bot"]')).toBeNull()
+  // A bookmark does not prevent choosing an execution Bot.
+  expect(document.querySelector<HTMLButtonElement | HTMLElementTagNameMap['v-button']>(':is(button, v-button)[aria-label="指派 Bot"], :is(button, v-button)[aria-label="Assign Bot"]')).not.toBeNull()
   expect(document.querySelector('.task-drawer')).toBeNull()
 
   // New Task canvas aligns with Task Detail: hides competing Assign Bot, supports inline Prerequisites + "+ New session"

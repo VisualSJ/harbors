@@ -233,6 +233,12 @@ export const TaskCommandSchema = z
     fields: TaskFieldsSchema.partial().optional(),
     sessionId: z.string().trim().min(1).max(256).optional(),
     sessionSnapshot: TaskSessionSnapshotSchema.optional(),
+    newSession: z.boolean().optional(),
+    delivery: z.object({
+      id: z.string().trim().min(1).max(128),
+      phase: z.enum(['reserve', 'confirm', 'release']),
+      handoffFrom: z.string().trim().min(1).max(256).optional()
+    }).strict().optional(),
     note: body.optional(),
     at: positiveInt.max(8640000000000000).optional(),
     minutes: positiveInt.max(525600).optional(),
@@ -263,6 +269,17 @@ export function isRecurringSchedule(schedule?: Pick<TaskSchedule, 'minutes' | 'r
   return Boolean(schedule && (schedule.recurrence || schedule.minutes))
 }
 
+// A bookmark, its order and a Bot assignment are never proof of delivery.
+export function taskExecutionSessionId(task: TaskRecord): string | undefined {
+  if (task.launchError || task.activeLaunchId || task.dispatchRequestedAtMs !== undefined) return
+  const run = task.activeCycleRunId && task.runs?.find(r => r.runId === task.activeCycleRunId)
+  const current = run && run.status === 'running' ? run.sessionId : undefined
+  const sid = isRecurringSchedule(task.schedule) ? current : task.launchSessionId ?? current
+  if (!sid) return
+  const kind = task.sessionRefs?.[sid]?.kind
+  return !kind || kind === 'bot' ? sid : undefined
+}
+
 export interface TaskRecord extends TaskFields {
   id: string
   legacyLocalId?: number
@@ -273,6 +290,7 @@ export interface TaskRecord extends TaskFields {
   missedScheduleAtMs?: number
   launchSafetyMode?: PermissionTier | null
   launchSessionId?: string
+  pendingDelivery?: { id: string; sessionId: string }
   dispatchRequestedAtMs?: number
   activeCycleRunId?: string
   activeLaunchId?: string
@@ -924,7 +942,8 @@ export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny
   const fields = c.fields ?? {}
   const keys = Object.keys(fields).filter(k => fields[k as keyof typeof fields] !== undefined)
   const scheduled = c.at !== undefined || c.recurrence !== undefined || c.minutes !== undefined
-  if (c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
+  if (c.newSession !== undefined || c.delivery !== undefined ||
+      c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
       c.endRecurrence !== undefined || c.runNowSafetyMode !== undefined || c.runNowNativeLaunchMode !== undefined ||
       c.recurrence?.launchSafetyMode !== undefined || c.recurrence?.nativeLaunchMode !== undefined) return 'deny'
   if (c.action === 'comment') return !scheduled && !keys.length ? 'allow' : 'deny'

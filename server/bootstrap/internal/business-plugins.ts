@@ -10,6 +10,7 @@ import {
   sanitizeLogArg,
   sliceUtf16Safe,
   taskReservedSessionId,
+  taskExecutionSessionId,
   truncateUtf16Safe,
   type IEventBus,
   type NodeDelegateResult,
@@ -235,8 +236,8 @@ export function createBusinessPlugins(
         .list()
         .filter((t) => {
           if (t.archived || t.status !== 'in_progress' || !t.assigneeBotId) return false
-          const linked = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
-          return linked.some((sid) => taskLauncher.isSessionRunning(sid))
+          const owner = taskExecutionSessionId(t)
+          return !!owner && taskLauncher.isSessionRunning(owner)
         }).length
     if (activeRunning >= maxRunning) return
 

@@ -6,6 +6,7 @@ import {
   isRecurringSchedule,
   resourceHost,
   taskOperation,
+  taskExecutionSessionId,
   truncateUtf16Safe,
   type DaemonAutostartResult,
   type Result,
@@ -921,6 +922,11 @@ export function TaskCenter({
       command.id !== undefined
         ? allRowsRef.current.find((r) => String(r.id) === String(command.id))
         : undefined
+    if (command.newSession && latestForId && options?.target &&
+        taskExecutionSessionId(latestForId) !== taskExecutionSessionId(options.target)) {
+      setError(l('负责会话已变更，请重新核对', 'Execution chat changed. Check again.'), cmdErrorKey)
+      return null
+    }
     const resolvedVersion =
       command.version !== undefined && latestForId && latestForId.version > command.version
         ? latestForId.version
@@ -1093,13 +1099,17 @@ export function TaskCenter({
     })
   }
 
-  async function handleSendTaskToSession(taskId: string, sessionId: string) {
+  async function handleSendTaskToSession(taskId: string, sessionId: string, expectedOwner?: string) {
     if (!mounted.current) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
     const session = sessionsRef.current.find((s) => s.id === sessionId)
     const lock = taskKey(latest)
     if (inFlight.current.has(lock)) return
+    if (taskExecutionSessionId(latest) !== expectedOwner) {
+      setError(l('负责会话已变更，请重新核对', 'Execution chat changed. Check again.'), taskId)
+      return
+    }
     if (session?.kind !== 'bot' || !taskSessionIds(latest).includes(sessionId) ||
         session.mirror.state !== 'idle' || hostsRef.current.some((h) => h.id === session.host && h.offline) ||
         latest.archived || latest.schedule || latest.launchError || latest.activeLaunchId ||
@@ -1695,13 +1705,13 @@ export function TaskCenter({
             {taskSessionIds(row).includes(receipt.session) && (
               <v-button size="sm" onClick={() => openTask(row, receipt.session)}>{l('查看会话', 'Check chat')}</v-button>
             )}
-            {editable && row.status === 'todo' && !row.schedule && !row.launchError && taskSessionIds(row).includes(receipt.session) && (
+            {editable && row.pendingDelivery?.id === receipt.id && taskSessionIds(row).includes(receipt.session) && (
               <v-button size="sm" onClick={() => void submitDelivery(row, { checked: receipt.id, advance: true })}>
                 {l('已送达，仅推进状态', 'Delivered, update status only')}
               </v-button>
             )}
             {editable && <v-button size="sm" onClick={() => void submitDelivery(row, { checked: receipt.id, advance: false })}>
-              {l('已核对，清除提示', 'Checked, dismiss')}
+              {row.pendingDelivery ? l('确认未送达，释放会话', 'Not delivered, release chat') : l('已核对，清除提示', 'Checked, dismiss')}
             </v-button>}
           </Banner>
         )}
@@ -1751,7 +1761,7 @@ export function TaskCenter({
               ? (targetType, targetId) => handleStartNewSessionForTask(row.id, targetType, targetId)
               : undefined
           }
-          onSendToSession={(id) => handleSendTaskToSession(row.id, id)}
+          onSendToSession={(id) => handleSendTaskToSession(row.id, id, taskExecutionSessionId(row))}
           onOpenDependency={(depId) => {
             const targetDep = rowRows.find((r) => r.id === depId)
             if (targetDep) openTask(targetDep)
