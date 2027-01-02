@@ -148,7 +148,7 @@ export function nodeResources({
     if (input.op === 'list') {
       const workspaces = workspaceService.list().filter((w) => w.workspaceId !== '__harbor_bots__')
       const shared = new Set(workspaces.map((w) => w.workspaceId))
-      const canReadTasks = available('task')
+      const canReadTasks = !caller || caller.isLocalSelf || caller.syncTasks === true
       return NodeSnapshot.parse({
         workspaces,
         tasks: canReadTasks ? (tasks?.list() ?? []) : [],

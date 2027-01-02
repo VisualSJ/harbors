@@ -121,6 +121,10 @@ export function NodePanel({
     expiringSoon: inviteExpiringSoon
   } = useInviteCountdown(invite?.url, invite?.expiresAtMs, invite?.serverTimeMs)
 
+  useEffect(() => {
+    setConfirmSyncPeer(null)
+  }, [targetHost, selected, status?.nodeId, status?.taskSyncMode])
+
   function openDevice(peer: NodePeer) {
     setPage('home')
     setError('')
@@ -267,6 +271,8 @@ export function NodePanel({
   </>
   const { enabled, peers, nodeId, discovery, discoverable = [] } = status
   const device = peers.find((p) => p.nodeId === selected)
+  const syncHint = t(status.taskSyncMode === 'disabled' ? 'nodes.syncTasksDisabled'
+    : status.taskSyncMode === 'trusted' ? 'nodes.syncTasksHint' : 'nodes.syncTasksLegacy')
   const discoveryList = <>
           {discoverable.length > 0 && (
             <section className="hb-nodes-settings" data-testid="discoverable-hosts">
@@ -301,7 +307,7 @@ export function NodePanel({
                 void manage('requestPeer', target)
               }}
             >
-              <p className="hb-confirm-copy">{t('nodes.fullTrustHint')}</p>
+              <p className="hb-confirm-copy">{t('nodes.fullTrustHint')} {syncHint}</p>
             </ConfirmDialog>
           )}
 
@@ -369,7 +375,7 @@ export function NodePanel({
           <strong>{t('hub.paste')}</strong>
           {paste}
           {error && !confirmHub && <Banner variant="danger">{error}</Banner>}
-          <small>{t('nodes.fullTrustHint')}</small>
+          <small>{t('nodes.fullTrustHint')} {syncHint}</small>
           {discoveryList}
         </section>}
       </InviteDialog>}
@@ -586,8 +592,8 @@ export function NodePanel({
           {(device.allowWorkbench || connected(device)) && (
             <section className="hb-nodes-settings">
               <strong>{t('nodes.syncTasks')}</strong>
-              <p>{t('nodes.syncTasksHint')}</p>
-              <p>
+              <p>{syncHint}</p>
+              {status.taskSyncMode !== 'disabled' && <p>
                 {device.syncTasks && device.peerSyncTasks
                   ? t('nodes.syncTasksOn')
                   : device.syncTasks
@@ -595,7 +601,7 @@ export function NodePanel({
                     : device.peerSyncTasks
                       ? t('nodes.syncTasksPeerOnly')
                       : t('nodes.syncTasksOff')}
-              </p>
+              </p>}
               {device.syncClockDriftMs ? (
                 <Banner variant="warning">
                   {t('nodes.syncTasksClockDrift', {
@@ -614,7 +620,7 @@ export function NodePanel({
               ) : (
                 <v-button className="hb-btn hb-btn--secondary hb-btn--sm"
                   size="sm"
-                  disabled={busy || !connected(device)}
+                  disabled={busy || !connected(device) || status.taskSyncMode === 'disabled'}
                   onClick={() => {
                     setConfirmSyncPeer({
                       nodeId: device.nodeId,
@@ -628,7 +634,7 @@ export function NodePanel({
               )}
             </section>
           )}
-          {confirmSyncPeer && (
+          {confirmSyncPeer?.nodeId === device.nodeId && connected(device) && status.taskSyncMode !== 'disabled' && (
             <ConfirmDialog
               title={t('nodes.syncTasksConfirmTitle', { name: confirmSyncPeer.name })}
               confirmLabel={t('nodes.syncTasksEnable')}
@@ -778,7 +784,7 @@ export function NodePanel({
         <>
           {paste}
           <p>{t('nodes.addHint')}</p>
-          <p>{t('nodes.fullTrustHint')}</p>
+          <p>{t('nodes.fullTrustHint')} {syncHint}</p>
         </>
       )}
     </div>

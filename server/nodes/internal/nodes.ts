@@ -176,6 +176,7 @@ export interface CreateNodesOptions {
       readonly syncTasks?: boolean
     }
   ) => WorkbenchChannelHandle
+  readonly taskSyncMode?: () => NonNullable<NodeStatus['taskSyncMode']>
   readonly getLocalTaskCount?: () => number
   readonly now?: () => number
 }
@@ -668,8 +669,14 @@ export function createNodes(options: CreateNodesOptions) {
     )
   }
 
+  function allowsTaskSync(peer?: StoredPeer): boolean {
+    if (!peer || !isTrustedPeerRecord(peer) || options.securityAudit?.isPeerRevoked(peer.nodeId)) return false
+    const mode = options.taskSyncMode?.()
+    return mode !== 'disabled' && (peer.syncTasks ?? (mode === 'trusted'))
+  }
+
   function isLedgerPeer(peer?: StoredPeer): boolean {
-    if (!peer?.syncTasks || !isTrustedPeerRecord(peer)) return false
+    if (!peer || !allowsTaskSync(peer)) return false
     const active = selectOptimalRoute(peer.nodeId)
     return Boolean(active?.workbench && active.syncTasks)
   }
@@ -680,7 +687,7 @@ export function createNodes(options: CreateNodesOptions) {
     return {
       name: deviceName(),
       workbench: trusted,
-      syncTasks: trusted && p?.syncTasks === true
+      syncTasks: allowsTaskSync(p)
     }
   }
 
@@ -697,7 +704,7 @@ export function createNodes(options: CreateNodesOptions) {
     const map = inboundWorkbenchChannels.get(peerNodeId)
     if (!map) return
     for (const ch of map.values()) {
-      ch.updateAuthz?.({ trusted: true, syncTasks: p?.syncTasks === true })
+      ch.updateAuthz?.({ trusted: true, syncTasks: allowsTaskSync(p) })
     }
   }
 
@@ -1083,10 +1090,14 @@ export function createNodes(options: CreateNodesOptions) {
         }
         throw new Error('未授权工作台控制')
       }
-      if (input.op === 'taskSync' && !(peerRecord!.syncTasks === true && active.syncTasks === true)) {
+      if (input.op === 'taskSync' && !(allowsTaskSync(peerRecord) && active.syncTasks === true)) {
         throw new Error('未开启任务账本共享')
       }
       if (input.op === 'workbench') {
+        // Do not expose the ledger through a workbench read while migration is pending.
+        if (input.method.startsWith('task.') && !isLedgerPeer(peerRecord)) {
+          throw new Error('未开启任务账本共享')
+        }
         if (input.method === 'device.rename') {
           await manageNodes({ action: 'rename', name: input.params?.name })
           return { result: true }
@@ -1116,11 +1127,14 @@ export function createNodes(options: CreateNodesOptions) {
                   inboundWorkbenchChannels.get(peerNodeId)?.get(channelId) === wbChannel)
               }
             },
-            { trusted: true, syncTasks: peerRecord!.syncTasks === true }
+            { trusted: true, syncTasks: allowsTaskSync(peerRecord) }
           )
           peerChannels.set(channelId, wbChannel)
         }
         const result = await wbChannel.call(input)
+        if (input.method.startsWith('task.') && !isLedgerPeer(findPeer(peerNodeId))) {
+          throw new Error('任务账本共享已关闭')
+        }
         if (
           inboundWorkbenchChannels.get(peerNodeId)?.get(channelId) !== wbChannel ||
           !selectOptimalRoute(peerNodeId)
@@ -1133,7 +1147,7 @@ export function createNodes(options: CreateNodesOptions) {
         nodeId: peerRecord!.nodeId,
         name: peerRecord!.alias || peerRecord!.name,
         trusted: true,
-        syncTasks: peerRecord!.syncTasks === true && active.syncTasks === true
+        syncTasks: allowsTaskSync(peerRecord) && active.syncTasks === true
       })
       if (!selectOptimalRoute(peerNodeId)) {
         throw new Error('连接已断开')
@@ -1972,6 +1986,7 @@ export function createNodes(options: CreateNodesOptions) {
       nodeId: id.nodeId,
       discovery: state.discovery,
       port: embeddedLanHub?.port ?? state.port,
+      ...(options.taskSyncMode ? { taskSyncMode: options.taskSyncMode() } : {}),
       ...(options.getLocalTaskCount ? { localTaskCount: options.getLocalTaskCount() } : {}),
       hosts: listLanHosts(),
       nearby: discoverable.map((d) => ({
@@ -2000,7 +2015,7 @@ export function createNodes(options: CreateNodesOptions) {
           // Keep workbench authorization config separate from online linkState so
           // frontend retainedOffline() preserves offline peer context cleanly.
           workbench: optimal ? optimal.workbench === true : (lastPeerWorkbench.get(nodeId) ?? trusted),
-          syncTasks: trusted && peerRec.syncTasks === true,
+          syncTasks: allowsTaskSync(peerRec),
           peerSyncTasks: optimal?.syncTasks === true,
           ...(clockDrifts.get(nodeId) ? { syncClockDriftMs: clockDrifts.get(nodeId) } : {}),
           supportsControl: optimal ? optimal.supportsControl : true,
@@ -3203,12 +3218,16 @@ export function createNodes(options: CreateNodesOptions) {
         if (auditRes && !auditRes.ok) {
           throw new Error(`安全审计写入失败，已拒绝开启任务账本共享：${auditRes.error ?? 'audit write failed'}`)
         }
-        const previous = { ...record }
+        if (options.taskSyncMode?.() === 'disabled' || findPeer(record.nodeId) !== record ||
+            !isTrustedPeerRecord(record) || selectOptimalRoute(record.nodeId) !== active) {
+          throw new Error('任务模块已停用或连接已变化，请刷新后重试')
+        }
+        const previous = record.syncTasks
         record.syncTasks = true
         try {
           saveState()
         } catch (error) {
-          Object.assign(record, previous)
+          record.syncTasks = previous
           throw error
         }
         syncLiveWorkbenchChannels(record.nodeId)
@@ -3415,7 +3434,7 @@ export function createNodes(options: CreateNodesOptions) {
           ...(rawPeer.name ? { name: rawPeer.name } : {}),
           ...(rawPeer.alias ? { alias: rawPeer.alias } : {}),
           ...(rawPeer.paused ? { paused: true } : {}),
-          ...(rawPeer.syncTasks === true ? { syncTasks: true } : {})
+          ...(typeof rawPeer.syncTasks === 'boolean' ? { syncTasks: rawPeer.syncTasks } : {})
         })
       }
       const purgedHalfTrustedPeers = trustedPeers.length !== rawPeersCount || strippedLegacyPeerFields
@@ -3502,12 +3521,20 @@ export function createNodes(options: CreateNodesOptions) {
     },
     clockDrifts: () =>
       [...clockDrifts.entries()].map(([peerNodeId, driftMs]) => ({ peerNodeId, driftMs })),
+    refreshTaskPermissions() {
+      for (const { nodeId } of state.peers) {
+        syncLiveWorkbenchChannels(nodeId)
+        const perms = localPermissions(nodeId)
+        for (const route of onlineCandidateRoutes(nodeId)) route.sendPermissions('changed', perms, 'tasks')
+      }
+    },
     disableTaskSyncPeer(nodeId: string) {
       const record = findPeer(nodeId)
-      if (!record || !record.syncTasks) return
+      if (!record || record.syncTasks === false) return
       record.syncTasks = false
       clockDrifts.delete(nodeId)
       saveState()
+      syncLiveWorkbenchChannels(nodeId)
       const perms = localPermissions(nodeId)
       for (const route of onlineCandidateRoutes(nodeId)) {
         route.sendPermissions('changed', perms, 'tasks')
@@ -3550,7 +3577,7 @@ export function createNodes(options: CreateNodesOptions) {
       const active = selectOptimalRoute(nodeId)
       if (!active || !isTrustedPeerRecord(peerRecord)) throw new Error('节点离线')
       if (!active.workbench) throw new Error('请在对方设备上确认连接')
-      if (input.op === 'taskSync' && !(peerRecord?.syncTasks === true && active.syncTasks === true)) {
+      if (input.op === 'taskSync' && !(allowsTaskSync(peerRecord) && active.syncTasks === true)) {
         throw new Error('未开启任务账本共享')
       }
       const result = await active.call(input)
@@ -3568,7 +3595,7 @@ export function createNodes(options: CreateNodesOptions) {
         if (!isTrustedPeerRecord(p)) continue
         const optimal = selectOptimalRoute(p.nodeId)
         if (!optimal) continue
-        if (topic === 'tasks' && !(p.syncTasks && optimal.syncTasks)) continue
+        if (topic === 'tasks' && !(allowsTaskSync(p) && optimal.syncTasks)) continue
         const perms = localPermissions(p.nodeId)
         for (const route of onlineCandidateRoutes(p.nodeId)) {
           route.sendPermissions('changed', perms, topic)

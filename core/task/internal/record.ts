@@ -459,8 +459,14 @@ function migrateLegacyTasksIfNeeded(db: DatabaseSync, preferredNodeId?: string) 
 }
 
 export function createTaskRepository(db: DatabaseSync, preferredNodeId?: string) {
+  // Only a newly created ledger inherits trust. Empty projections, deleted tasks
+  // and integer-ID migrations are all existing ledgers, even after a restart.
+  const existing = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND (name='tasks' OR name GLOB 'task_*') LIMIT 1"
+  ).get()
   initSchema(db)
   migrateLegacyTasksIfNeeded(db, preferredNodeId)
+  if (!existing) db.exec("INSERT INTO task_meta(key, value) VALUES('sync_default', 'trusted')")
 
   const writeTask = db.prepare(
     'INSERT OR REPLACE INTO tasks(uid, legacy_local_id, deleted_hlc, restore_hlc, data) VALUES(?, ?, ?, ?, ?)'

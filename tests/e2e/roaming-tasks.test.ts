@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -7,6 +8,7 @@ import {
   taskReservedSessionId,
   type BotRecord,
   type NodeStatus,
+  type PluginStatus,
   type TaskRecord,
   type TaskUnmergeResult
 } from '../../contracts/index.js'
@@ -56,19 +58,63 @@ async function pairAndAuthorize(
   )
 }
 
+async function toggleTasks(host: Awaited<ReturnType<typeof bootNode>>, enabled: boolean) {
+  const rows = await host.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, { action: 'status', businessVersion: 1 })
+  const task = rows.find(row => row.id === 'task')!
+  await host.call(RPC_METHOD.DAEMON_PLUGINS, {
+    action: 'setEnabled', businessVersion: 1, id: 'task', revision: task.revision,
+    generation: task.business!.generation, enabled
+  })
+}
+
+it('shares fresh ledgers by default, withdraws live permissions and remembers opt-out', async () => {
+  await withTestHosts('hb-fresh-', async (root, boot) => {
+    const a = await bootNode(boot, join(root, 'a'), 'A')
+    const home = join(root, 'b')
+    let b = await bootNode(boot, home, 'B')
+    const task = await a.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'create', fields: { title: 'Before pairing' }
+    })
+    await pairAndAuthorize(a, b)
+    expect((await a.status()).taskSyncMode).toBe('trusted')
+    await vi.waitFor(async () => {
+      expect(await b.call(RPC_METHOD.TASK_LIST)).toMatchObject([{ id: task.id }])
+    }, { timeout: 8000 })
+    await toggleTasks(b, false)
+    await vi.waitFor(async () => expect((await a.status()).peers[0]?.peerSyncTasks).toBe(false))
+    expect((await b.status()).taskSyncMode).toBe('disabled')
+    await a.call(RPC_METHOD.TASK_CHANGE, { action: 'edit', id: task.id, fields: { title: 'While off' } })
+    await toggleTasks(b, true)
+    await vi.waitFor(async () => {
+      expect(await b.call(RPC_METHOD.TASK_LIST)).toMatchObject([{ id: task.id, title: 'While off' }])
+    }, { timeout: 8000 })
+    await b.manage('syncTasks', { nodeId: a.nodeId, enabled: false })
+    await b.close()
+    b = await bootNode(boot, home, 'B')
+    expect(await b.status()).toMatchObject({ taskSyncMode: 'trusted', peers: [{ syncTasks: false }] })
+  })
+}, 30_000)
+
 it('relays roaming task ledger across A <-> B <-> C, purges mixed data without tombstones, and deduplicates pure-compute Bot dispatch', async () => {
   await withTestHosts('hb-roam-', async (root, boot) => {
     let a = await bootNode(boot, join(root, 'a'), 'DesktopA')
-    const b = await bootNode(boot, join(root, 'b'), 'LaptopB')
+    const data = join(root, 'b', 'data')
+    await mkdir(data, { recursive: true })
+    const db = new DatabaseSync(join(data, 'state.db'))
+    db.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)')
+    db.prepare('INSERT INTO tasks(data) VALUES(?)').run(JSON.stringify({
+      title: 'Legacy private', created: Date.now(), tags: [], history: [], version: 1, status: 'todo'
+    }))
+    db.close()
+    let b = await bootNode(boot, join(root, 'b'), 'LaptopB')
     const c = await bootNode(boot, join(root, 'c'), 'HomeC')
     await pairAndAuthorize(a, b)
     await pairAndAuthorize(b, c)
 
-    // Default: syncTasks is OFF (pure compute nodes do NOT share task ledgers)
-    expect((await a.status()).peers[0]?.syncTasks).toBe(false)
-    expect((await b.status()).peers.find((p) => p.nodeId === c.nodeId)?.syncTasks).toBe(false)
-
-    // Create task on A before enabling syncTasks -> must NOT appear on B yet
+    expect((await b.status()).taskSyncMode).toBe('confirm')
+    expect((await b.status()).peers.every(peer => peer.syncTasks === false)).toBe(true)
+    expect((await a.status()).peers[0]).toMatchObject({ syncTasks: true, peerSyncTasks: false })
+    await b.manage('syncTasks', { nodeId: c.nodeId, enabled: false })
     const taskA = await a.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
       action: 'create',
       fields: { title: 'From A Private' }
@@ -80,11 +126,22 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
       })
     ).rejects.toThrow()
 
-    // Enable bidirectional syncTasks between A <-> B
-    await a.manage('syncTasks', { nodeId: b.nodeId, enabled: true })
+    for (const requester of [a, c]) {
+      const nodeId = b.nodeId
+      await expect(requester.call('node.call', { nodeId, input: { op: 'list' } })).resolves.toMatchObject({ tasks: [] })
+      await expect(requester.call('node.call', { nodeId, input: { op: 'workbench', method: 'task.list' } }))
+        .rejects.toThrow()
+    }
+    // Wait past the sync debounce. A is unconfirmed, C explicitly refused.
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(await a.call(RPC_METHOD.TASK_LIST)).toMatchObject([{ id: taskA.id }])
+    expect(await b.call(RPC_METHOD.TASK_LIST)).toMatchObject([{ title: 'Legacy private' }])
+    expect(await c.call(RPC_METHOD.TASK_LIST)).toEqual([])
     await b.manage('syncTasks', { nodeId: a.nodeId, enabled: true })
     await vi.waitFor(
       async () => {
+        expect(await a.call(RPC_METHOD.TASK_LIST)).toContainEqual(expect.objectContaining({ title: 'Legacy private' }))
+        expect(await c.call(RPC_METHOD.TASK_LIST)).toEqual([])
         const listB = await b.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
         expect(listB.some((t) => t.id === taskA.id)).toBe(true)
       },
@@ -96,6 +153,17 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
       nodeId: a.nodeId, input: { op: 'taskSync', versionVector: {} }
     })).rejects.toThrow()
 
+    // A pre-existing grant survives migration and restart without promoting C.
+    await b.close()
+    b = await bootNode(boot, join(root, 'b'), 'LaptopB')
+    expect((await b.status()).taskSyncMode).toBe('confirm')
+    expect((await b.status()).peers.find(p => p.nodeId === a.nodeId)?.syncTasks).toBe(true)
+    expect((await b.status()).peers.find(p => p.nodeId === c.nodeId)?.syncTasks).toBe(false)
+    await vi.waitFor(async () => {
+      expect((await b.status()).peers.every(p => p.online)).toBe(true)
+    }, { timeout: 8000 })
+    expect(await c.call(RPC_METHOD.TASK_LIST)).toEqual([])
+
     // Disconnect A, then enable bidirectional syncTasks between B <-> C -> A's task relays through B to C!
     await a.close()
     await vi.waitFor(
@@ -105,7 +173,7 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
       { timeout: 8000 }
     )
     await b.manage('syncTasks', { nodeId: c.nodeId, enabled: true })
-    await c.manage('syncTasks', { nodeId: b.nodeId, enabled: true })
+
     await vi.waitFor(
       async () => {
         const listC = await c.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
@@ -182,6 +250,8 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
     })
     expect(firstStart.sessionId).toBe(reserved)
     expect(secondStart.sessionId).toBe(reserved)
+    await toggleTasks(a, false)
+    expect(await a.call(RPC_METHOD.SESSION_GET, { sessionId: reserved })).toMatchObject({ sessionId: reserved })
     const lines = await readFile(join(root, 'a', 'adapter-log.jsonl'), 'utf8')
     expect(lines.trim().split('\n').map(line => JSON.parse(line)).filter(turn => turn.sessionId === reserved))
       .toMatchObject([{ sessionId: reserved, userPrompt: 'hello' }])

@@ -732,6 +732,7 @@ export async function startHarborDaemon(
   }, enabled), id => {
     if (id === 'task') {
       resetTaskSync()
+      nodes.refreshTaskPermissions()
       if (available('task')) {
         configureTasks()
         scheduleTaskSync()
@@ -818,6 +819,7 @@ export async function startHarborDaemon(
           syncTasks: initialAuthz?.syncTasks
         }
       ),
+    taskSyncMode: () => !available('task') ? 'disabled' : slots.tasks.syncTrustedByDefault ? 'trusted' : 'confirm',
     getLocalTaskCount: () => (available('task') ? slots.tasks.list().length : 0)
   })
   function configureTasks() {

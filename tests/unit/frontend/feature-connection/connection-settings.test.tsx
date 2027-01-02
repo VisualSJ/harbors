@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as connection from '../../../../frontend/state-connection/index.js'
+import { t } from '../../../../frontend/design-system/index.js'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -1026,6 +1027,39 @@ it('clears a stale route after a failed refresh and recovers on the next session
     expect(controller.status?.connectionPath).toBe('official')
     expect(controller.error).toBe('')
     expect(refresh).toHaveBeenCalledTimes(3)
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('keeps an independent ledger isolated until the selected host and scope are confirmed', async () => {
+  const { root, container } = mountContainer()
+  const nodeId = 'b'.repeat(64)
+  const status: NodeStatus = {
+    nodeId: 'a'.repeat(64), name: 'Desktop', pairingVersion: 3, enabled: true,
+    discovery: false, hosts: [], nearby: [], port: 8787, taskSyncMode: 'confirm', localTaskCount: 17,
+    peers: [{ nodeId, name: 'Laptop', online: true, supportsControl: true, workbench: true, peerSyncTasks: true }]
+  }
+  const manage = vi.spyOn(connectionService, 'nodeManage').mockResolvedValue(ok(status))
+  const button = (scope: Element, label: string) =>
+    [...scope.querySelectorAll<HTMLElement>('v-button')].find(b => b.textContent === label)!
+  try {
+    act(() => root.render(
+      <NodesContext.Provider value={{ status, targetHost: '', linkState: 'connected', preferred: '', error: '', changed: vi.fn() }}>
+        <NodePanel />
+      </NodesContext.Provider>
+    ))
+    act(() => container.querySelectorAll<HTMLElement>('.hb-node-device')[1]!.click())
+    expect(container.textContent).toContain(t('nodes.syncTasksLegacy'))
+    const enable = button(container, t('nodes.syncTasksEnable'))
+    act(() => enable.click())
+    const dialog = () => document.querySelector('[role="dialog"]')!
+    expect(dialog().textContent).toContain(t('nodes.syncTasksConfirmDesc', { name: 'Laptop', count: 17 }))
+    act(() => button(dialog(), t('common.cancel')).click())
+    expect(manage).not.toHaveBeenCalled()
+    act(() => enable.click())
+    await act(async () => button(dialog(), t('nodes.syncTasksEnable')).click())
+    expect(manage).toHaveBeenCalledExactlyOnceWith({ action: 'syncTasks', nodeId, enabled: true }, '')
   } finally {
     act(() => root.unmount())
   }

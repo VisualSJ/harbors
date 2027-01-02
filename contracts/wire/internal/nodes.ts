@@ -294,6 +294,7 @@ export interface NodeStatus {
   nodeId: string
   port: number
   localTaskCount?: number
+  taskSyncMode?: 'trusted' | 'confirm' | 'disabled'
   hosts: string[]
   nearby: NodeAddress[]
   discoverable?: NodeDiscoverableHost[]
