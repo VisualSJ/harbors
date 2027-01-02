@@ -56,7 +56,7 @@ const HELP_TEXT = [
   '  ws rm <id> [--destroy [--delete-branch [--force]]]          Unregister by default, preserve files',
   '  ws       list | create | rm                                  Manage Git worktree projects (alias: project)',
   '  term     new | ls | send | kill                              Manage headless PTY terminal sessions',
-  '  session  child start --workspace NAME [--worktree [--branch B] --cwd DIR --agent KIND --model MODEL --effort LEVEL --speed SPEED] --prompt TEXT',
+  '  session  child start --workspace NAME [--session ID | --new | --worktree [--branch B]] [--cwd DIR --agent KIND --model MODEL --effort LEVEL --speed SPEED] --prompt TEXT',
   '  session  child list | get | send --id ID --prompt TEXT | stop --id ID | dispatches --id ID | read --dispatch ID | wait --dispatch ID',
   '  bot      create --name NAME [--purpose TEXT] [--agent KIND] | profile --id ID --name NAME --purpose TEXT',
   '           Managed primary chats create on this host with their own engine and may edit only their own Bot profile.',

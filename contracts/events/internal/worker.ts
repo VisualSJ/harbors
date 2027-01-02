@@ -16,6 +16,8 @@ export type WorkerFailureReason =
   | 'execution_error'
 
 export interface WorkerDispatch {
+  taskId?: string | null
+  cycleRunId?: string | null
   dispatchId: string
   workerSessionId: string
   parentSessionId: string

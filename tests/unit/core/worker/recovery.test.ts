@@ -32,14 +32,14 @@ it('reconciles a committed result once, closes dead restart dispatches as daemon
     db.close()
     rmSync(dir, { recursive: true, force: true })
   })
-  const first = workers.start(args)
+  const first = workers.start({ ...args, taskId: 'task', cycleRunId: 'cycle' })
   const second = workers.start({ ...args, workerSessionId: 'w2', requestId: 'two' })
   workers.close()
   const append = db.prepare("INSERT INTO agent_events VALUES('w',?,?,?)")
   append.run(1, 10, JSON.stringify({ type: 'turn.started', turnId: 'turn' }))
   append.run(2, 20, JSON.stringify({ type: 'turn.finished', turnId: 'turn', outcome: 'completed' }))
   workers = createWorkerService(path, bus)
-  expect(workers.get(first.dispatchId)).toMatchObject({ status: 'completed', endSeq: 2 })
+  expect(workers.get(first.dispatchId)).toMatchObject({ status: 'completed', endSeq: 2, taskId: 'task', cycleRunId: 'cycle' })
   expect(workers.get(second.dispatchId)).toMatchObject({
     status: 'failed',
     failureReason: 'daemon_restart'

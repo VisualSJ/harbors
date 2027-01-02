@@ -481,6 +481,10 @@ export async function runAgentCommand(
     const model = stringFlag(input.flags, 'model')
     const effort = stringFlag(input.flags, 'effort')
     const useWorktree = Boolean(input.flags.worktree)
+    const reuseSessionId = stringFlag(input.flags, 'session')
+    if (input.worker && input.flags.session !== undefined && (!reuseSessionId || input.flags.new || useWorktree)) {
+      return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Expected --session ID without --new or --worktree') }
+    }
     const branchFlag =
       stringFlag(input.flags, 'branch') ??
       (typeof input.flags.worktree === 'string' && input.flags.worktree.trim().length > 0
@@ -521,7 +525,7 @@ export async function runAgentCommand(
           cwd: stringFlag(input.flags, 'cwd'),
           ...(useWorktree ? { worktree: true } : {}),
           ...(branchFlag ? { branch: branchFlag } : {}),
-          ...(input.worker?{parentSessionId:parent}:{}),
+          ...(input.worker ? { parentSessionId: parent, reuseSessionId, newSession: Boolean(input.flags.new) } : {}),
           requestId:stringFlag(input.flags,'request-id'),
           ...(explicitAgent || !input.worker ? { agentKind } : {}),
           ...(!explicitAgent ? { useDefaultAgent: true } : {}),

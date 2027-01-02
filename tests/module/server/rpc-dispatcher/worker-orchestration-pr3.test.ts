@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
@@ -322,6 +322,76 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       }
     }
   }
+
+  it('reuses only matching task dispatches and protects idle work from other conversations', async () => {
+    const f = setupFixture()
+    const ws = await f.workspaceService.registerExisting(f.repoDir, 'main')
+    const bot = await f.botService.create({ name: 'Owner', agentKind: 'codex' })
+    if (!ws.ok || !bot.ok) throw Error('setup')
+    const makeParent = async (name: string) => {
+      const chat = await f.botService.createSession(bot.value.botId, name)
+      if (!chat.ok) throw Error('chat')
+      const managedSessionId = chat.value.sessionId
+      const conn = makeConn(name, { kind: 'cli', managedAgent: true, managedSessionId })
+      f.dispatcher.handler.onConnect(conn)
+      return conn
+    }
+    const a = await makeParent('first')
+    const b = await makeParent('second')
+    const bind = (conn: DispatcherConnection) => {
+      const { id } = f.tasks.command({ action: 'create', fields: { title: conn.id, assigneeBotId: bot.value.botId } })
+      const started = f.tasks.command({ action: 'start', id })
+      f.tasks.linkSession(id, started.version, conn.managedSessionId!)
+      return id
+    }
+    const start = (conn: DispatcherConnection, id: string, extra = {}) =>
+      f.dispatcher.handler.onRpcRequest(conn, { id, method: RPC_METHOD.WORKER_START,
+        params: { workspaceId: ws.value.workspaceId, initialPrompt: 'implement', ...extra } })
+    f.tasks.command({ action: 'create', fields: { title: 'bookmark', sessionIds: [a.managedSessionId!] } })
+    const first = await start(a, 'bookmark')
+    expect(first.error).toBeUndefined()
+    const bookmark = (first.result as SessionRecord).sessionId
+    expect(f.workers.latest(bookmark)?.taskId).toBeNull()
+    const taskId = bind(a)
+    bind(b)
+    const created = await start(a, 'create')
+    expect(created.error).toBeUndefined()
+    const worker = (created.result as SessionRecord).sessionId
+    expect(worker).not.toBe(bookmark)
+    expect(f.workers.latest(worker)).toMatchObject({ taskId, status: 'completed' })
+    const retry = await start(a, 'reuse')
+    expect(retry.result).toMatchObject({ sessionId: worker, reused: true })
+    await start(a, 'reuse')
+    expect(f.workers.list(worker)).toHaveLength(2)
+    expect((await start(b, 'steal', { reuseSessionId: worker, taskId })).error?.message).toContain('占用')
+    for (const method of [RPC_METHOD.WORKER_SEND, RPC_METHOD.AGENT_SEND_TURN, RPC_METHOD.SESSION_ARCHIVE]) {
+      expect((await f.dispatcher.handler.onRpcRequest(b, { id: method, method,
+        params: { sessionId: worker, content: 'steal' } })).error).toBeDefined()
+    }
+    expect((await start(a, 'fresh', { newSession: true })).result).not.toMatchObject({ sessionId: worker })
+    expect((await start(a, 'choose', { reuseSessionId: worker })).result).toMatchObject({ sessionId: worker })
+    const leaf = makeConn('leaf', { kind: 'cli', managedAgent: true, managedSessionId: worker })
+    f.dispatcher.handler.onConnect(leaf)
+    expect((await start(leaf, 'nested')).error?.code).toBe('UNAUTHORIZED')
+    expect((await start(a, 'escape', { cwd: f.unregisteredDir })).error).toBeDefined()
+    const manual = await f.supervisor.createStructuredAgent({ workspaceId: ws.value.workspaceId,
+      cwd: ws.value.path, kind: 'codex', title: 'user' })
+    if (!manual.ok) throw Error('manual')
+    const reuseSessionId = manual.value.sessionId
+    expect((await start(a, 'manual', { reuseSessionId })).error).toBeDefined()
+    expect((await start(f.uiConn, 'selected', { reuseSessionId, parentSessionId: a.managedSessionId })).result)
+      .toMatchObject({ sessionId: reuseSessionId, reused: true })
+    expect((await start(a, 'again', { reuseSessionId })).error).toBeDefined()
+    f.setAutoComplete(false)
+    expect((await start(a, 'active', { reuseSessionId: worker })).error).toBeUndefined()
+    expect((await start(a, 'busy', { reuseSessionId: worker })).error?.code).toBe('CONFLICT')
+    expect((await start(a, 'fallback')).result).not.toMatchObject({ sessionId: worker })
+    rmSync(f.repoDir, { recursive: true })
+    expect((await start(a, 'missing')).error?.code).toBe('UNAUTHORIZED')
+    symlinkSync(f.unregisteredDir, f.repoDir, 'junction')
+    expect((await start(a, 'redirected', { reuseSessionId: worker })).error?.code).toBe('UNAUTHORIZED')
+    expect((await start(a, 'redirected-wt', { worktree: true })).error?.code).toBe('UNAUTHORIZED')
+  })
 
   it('allows archived history from a main session and isolates side chats, stale callers and raw streams', async () => {
     const f = setupFixture()

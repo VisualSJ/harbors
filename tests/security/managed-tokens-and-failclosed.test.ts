@@ -634,6 +634,8 @@ describe('Network auth enforcement, local 0o700 Unix socket IPC, and cooperative
 
 describe('M2.6 dispatcher managed caller isolation gaps', () => {
   it('blocks cross-session agent.sendTurn, terminal attach/control/pty.write, workspace register/create, and cross-bot memory writes', async () => {
+    const project = await makeTempDir()
+    let registered = false
     const sessions = new Map<string, SessionRecord>()
     const botSession: SessionRecord = {
       sessionId: 'sess_bot_a',
@@ -657,6 +659,7 @@ describe('M2.6 dispatcher managed caller isolation gaps', () => {
     const childWorker: SessionRecord = {
       ...botSession,
       sessionId: 'sess_worker_of_a',
+      cwd: project,
       workspaceId: 'ws-1',
       botId: null,
       createdBySessionId: 'sess_bot_a',
@@ -693,7 +696,7 @@ describe('M2.6 dispatcher managed caller isolation gaps', () => {
         resume: () => ok(undefined)
       } as never,
       workspaceService: {
-        get: () => undefined,
+        get: (id: string) => registered && id === 'ws-1' ? { workspaceId: id, path: project } : undefined,
         list: () => [],
         registerExisting: async () => {
           throw new Error('should not be called')
@@ -837,7 +840,16 @@ describe('M2.6 dispatcher managed caller isolation gaps', () => {
       ).toBe('UNAUTHORIZED')
       expect(sendTurnCalls).toHaveLength(0)
 
-      // Bot A CAN sendTurn to its own delegated Worker (legitimate delegation workflow preserved)
+      // Parent identity cannot replace a missing project grant.
+      const unregistered = await dispatcher.handler.onRpcRequest(botConn, {
+        id: 'missing-project', method: RPC_METHOD.AGENT_SEND_TURN,
+        params: { sessionId: 'sess_worker_of_a', content: 'no project' }
+      })
+      expect(unregistered.error?.code).toBe('UNAUTHORIZED')
+      expect(sendTurnCalls).toHaveLength(0)
+
+      // Bot A CAN sendTurn to its own delegated Worker in the registered project.
+      registered = true
       const okSend = await dispatcher.handler.onRpcRequest(botConn, {
         id: '12',
         method: RPC_METHOD.AGENT_SEND_TURN,

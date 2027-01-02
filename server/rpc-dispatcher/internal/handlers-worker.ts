@@ -1,3 +1,4 @@
+import { validWorkerDirectory } from './worker-task.js'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
@@ -543,6 +544,14 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       }
       const initialPrompt = asNonEmptyString(params.initialPrompt)
       if (!parent || !initialPrompt) return invalid('Parent and prompt required')
+      if (params.managedWorktree !== undefined || params.temporaryDirectory !== undefined) {
+        return invalid('项目委派必须使用已登记项目或由服务端创建的工作树')
+      }
+      if (params.reuseSessionId !== undefined && (!asNonEmptyString(params.reuseSessionId) ||
+          params.newSession || params.worktree || params.targetBotId || params.bot ||
+          params.agentKind || params.agent || params.kind || params.model || params.speed || params.effort)) {
+        return invalid('指定项目会话不能同时新建、委派 Bot 或覆盖启动配置')
+      }
       const targetBotRaw = asNonEmptyString(params.targetBotId) ?? asNonEmptyString(params.bot)
       const workspaceId = asNonEmptyString(params.workspaceId)
       if (targetBotRaw && workspaceId) {
@@ -566,6 +575,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
           const baseProject = ctx.deps.workspaceService.get(workspaceId)
           if (!baseProject) {
             return rpcErr(id, createHarborError('NOT_FOUND', 'Workspace not found: ' + workspaceId))
+          }
+          if (!await validWorkerDirectory(ctx.deps, workspaceId, baseProject.path)) {
+            return rpcErr(id, createHarborError('UNAUTHORIZED', '项目工作目录已不可用'))
           }
           if (!ctx.deps.workspaceService.createManagedWorkerWorktree) {
             return rpcErr(
