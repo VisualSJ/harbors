@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+  acceptsTaskDelivery,
   CHAT_ATTACHMENT_LIMITS,
   createHarborError,
   RPC_METHOD,
@@ -8,6 +9,7 @@ import {
   type SessionQueueSnapshot,
   type TraceContext
 } from '@harbor/contracts'
+import { localAdmin, recheckAuthorization } from './requests.js'
 import type { StoredQueue } from '@harbor/core'
 import {
   asNonEmptyString,
@@ -29,7 +31,8 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
   let closed = false
   const active = new Set<string>()
   const scheduled = new Set<string>()
-  const tracesByItem = new Map<string, TraceContext>()
+  // Live submissions only. Restoring a persisted queue never restores user intent.
+  const liveItems = new Map<string, { trace?: TraceContext; resume?: () => void }>()
 
   function target(id: string) {
     const session = sessionService.getSession(id)
@@ -144,7 +147,8 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
     active.add(id)
     q.sending = item.id
     saveAndPublish(id, q)
-    const itemTrace = tracesByItem.get(item.id)
+    const live = liveItems.get(item.id)
+    const itemTrace = live?.trace
     let release: (() => void) | undefined
     let response: RpcResponse | undefined
     let transientTransitionRace = false
@@ -154,7 +158,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
         send(item.id, params, () => {
           if (closed) return false
           const now = target(id)
-          return (
+          const ready = (
             !now.blocked &&
             now.session?.management !== 'archived' &&
             !!now.session &&
@@ -162,6 +166,11 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
               (now.session.status === 'error' && Boolean(now.session.capabilities?.includes('send')))) &&
             queueTurn(id).seq === turn.seq
           )
+          if (ready && live?.resume && queues.get(id).stopSeq === undefined) {
+            live.resume()
+            delete live.resume
+          }
+          return ready
         })
       response =
         itemTrace && ctx.deps.diagnostics
@@ -183,7 +192,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
         if (latest.sending === item.id) {
           delete latest.sending
           if (response && !response.error) {
-            tracesByItem.delete(item.id)
+            liveItems.delete(item.id)
             const sentIdx = latest.items.findIndex((it) => it.id === item.id)
             if (sentIdx !== -1) {
               latest.items.splice(sentIdx, 1)
@@ -204,7 +213,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
               shouldContinueDrain = true
             }
           } else if (!transientTransitionRace) {
-            tracesByItem.delete(item.id)
+            liveItems.delete(item.id)
             latest.paused =
               !response || ['OUTCOME_UNKNOWN', 'TIMEOUT'].includes(response.error?.code ?? '')
                 ? 'unknown'
@@ -357,8 +366,26 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
 
     const itemId = randomUUID()
     const currentTrace = ctx.deps.diagnostics?.current()
-    if (currentTrace) {
-      tracesByItem.set(itemId, currentTrace)
+    const conn = input.conn
+    const bot = session.botId
+    if (currentTrace) liveItems.set(itemId, { trace: currentTrace })
+    const personal = conn?.transport === 'ws' && !conn.managedAgent && !conn.managedSessionId &&
+      ((conn.clientKind === 'frontend' && localAdmin(conn)) ||
+       (conn.clientKind === 'remote' && conn.deviceId && conn.trusted && conn.recheckAuthorization))
+    if (personal && bot && !session.delegatedFrom && !session.createdBySessionId && acceptsTaskDelivery(session) &&
+        content && clientMessageId && !q.items.length && q.stopSeq === undefined &&
+        (!turn.seq || turn.outcome === 'completed') && !turn.stale && !ctx.deps.workers?.archiveBlocker(sid)) {
+      const tasks = ctx.deps.tasks
+      const resume = tasks?.prepareChatResume(sid, bot)
+      if (resume) liveItems.set(itemId, { trace: currentTrace, resume: () => {
+        const current = sessionService.getSession(sid)
+        if (ctx.deps.tasks !== tasks || current?.botId !== bot || !acceptsTaskDelivery(current) ||
+            current.createdBySessionId || current.delegatedFrom || queueTurn(sid).seq !== turn.seq ||
+            ctx.deps.workers?.archiveBlocker(sid) ||
+            recheckAuthorization(conn, RPC_METHOD.AGENT_SEND_TURN, { sessionId: sid }, ctx.deps) ||
+            recheckAuthorization(conn, RPC_METHOD.TASK_CHANGE, { action: 'start' }, ctx.deps)) return
+        if (resume()) ctx.deps.onTasksChanged?.()
+      } })
     }
     q.items.push({
       id: itemId,
@@ -404,8 +431,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
         sessionId: sid,
         content: typeof p.content === 'string' ? p.content : '',
         attachments: p.attachments,
-        clientMessageId,
-        conn
+        clientMessageId
       })
       if (!enqueued.ok) return enqueued.response
       return rpcOk(id, enqueued.snapshot)
@@ -453,7 +479,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
 
     if (action === 'delete' && item) {
       q.items.splice(index, 1)
-      tracesByItem.delete(item.id)
+      liveItems.delete(item.id)
     } else if (action === 'edit' && item && (content || item.attachments.length)) {
       item.content = content
     } else if (
@@ -508,7 +534,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
         if (!checkedFiles.ok) return error(checkedFiles.message)
         const itemId = randomUUID()
         const currentTrace = ctx.deps.diagnostics?.current()
-        if (currentTrace) tracesByItem.set(itemId, currentTrace)
+        if (currentTrace) liveItems.set(itemId, { trace: currentTrace })
         q.items.unshift({
           id: itemId,
           content,
@@ -561,7 +587,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
       closed = true
       unsubEvents?.()
       clearInterval(timer)
-      tracesByItem.clear()
+      liveItems.clear()
     }
   }
 }

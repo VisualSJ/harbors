@@ -1244,7 +1244,7 @@ export function TaskInlineEditCard({
           {ownerRow && task.status !== 'done' && task.status !== 'cancelled' && <small>{l('负责会话 · ', 'Execution · ')}{ownerRow.scopeName} · {ownerRow.title}</small>}
           {!owner && !task.inlineParent && !dispatching && !task.pendingDelivery && !task.schedule && !task.launchError && (
             <>
-              {task.status === 'in_progress' && <small role="status">{l('尚无负责会话，可发送任务或新开会话执行', 'No execution chat yet. Send the task or start a new chat.')}</small>}
+              {task.status === 'in_progress' && <small role="status">{l('尚无负责会话', 'No execution chat yet.')}</small>}
               {['todo', 'in_progress'].includes(task.status) && linkedIds.length > 0 && !singleChat &&
                 <small>{botChats.length ? l('请在下方选择一个 Bot 会话发送任务', 'Send to one Bot chat below')
                   : l('没有空闲的 Bot 会话，请等待或新开会话', 'No idle Bot chat. Wait or start a new chat.')}</small>}

@@ -1,3 +1,4 @@
+import { legacyStart } from '../../../e2e/legacy-chat-fixture.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -717,4 +718,63 @@ it.each([
     expect(next.linkSession(task.id, pending.version, 'late')).toBeUndefined()
     expect(next.list().filter(t => t.launchSessionId === 'chat')).toEqual([resumed])
   })
+})
+
+it('only resumes an unambiguous original user start and rechecks ownership before delivery', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'task-resume-'))
+  const path = join(dir, 'tasks.db')
+  let tasks = createTaskService(path)
+  try {
+    const parent = tasks.command({ action: 'create', fields: { title: 'parent' } }).id
+    const seed = (session: string, author = 'user') => {
+      const { id } = tasks.command({ action: 'create', fields: { parent, title: session } })
+      tasks.command({ action: 'link', id, sessionId: session })
+      tasks.command({ action: 'edit', id, fields: { assigneeBotId: 'bot' } })
+      tasks.command({ action: 'take', id })
+      expect(tasks.prepareChatResume(session, 'bot')).toBeUndefined()
+      tasks.close()
+      legacyStart(path, id, author)
+      tasks = createTaskService(path)
+      return id
+    }
+    seed('managed', 'session:other')
+    expect(tasks.prepareChatResume('managed', 'bot')).toBeUndefined()
+    const moved = seed('old')
+    tasks.command({ action: 'unlink', id: moved, sessionId: 'old' })
+    tasks.command({ action: 'link', id: moved, sessionId: 'new' })
+    expect(tasks.prepareChatResume('new', 'bot')).toBeUndefined()
+    const edited = seed('edited')
+    tasks.command({ action: 'edit', id: edited, fields: { assigneeBotId: 'other' } })
+    expect(tasks.prepareChatResume('edited', 'other')).toBeUndefined()
+    seed('duplicate')
+    const stale = tasks.prepareChatResume('duplicate', 'bot')!
+    const other = tasks.command({ action: 'create', fields: { title: 'another', sessionIds: ['duplicate'] } })
+    tasks.command({ action: 'take', id: other.id })
+    expect(stale()).toBe(false)
+    expect(tasks.prepareChatResume('duplicate', 'bot')).toBeUndefined()
+    seed('reserved')
+    const reservation = tasks.command({ action: 'create', fields: { title: 'busy', sessionIds: ['reserved'] } })
+    tasks.command({ action: 'start', id: reservation.id, version: reservation.version, sessionId: 'reserved',
+      delivery: { phase: 'reserve', id: 'delivery' } })
+    expect(tasks.prepareChatResume('reserved', 'bot')).toBeUndefined()
+    const id = seed('original')
+    expect(tasks.prepareChatResume('original', 'wrong')).toBeUndefined()
+    const resume = tasks.prepareChatResume('original', 'bot')!
+    expect(tasks.progress.batches()).toEqual([])
+    expect(tasks.readyForBot()).toEqual([])
+    expect(resume()).toBe(true)
+    expect(resume()).toBe(false)
+    tasks.close()
+    tasks = createTaskService(path)
+    const restored = tasks.list().find(t => t.id === id)!
+    expect(restored.launchSessionId).toBe('original')
+    expect(restored.history.filter(h => h.action === 'start')).toHaveLength(1)
+    tasks.command({ action: 'comment', id, note: 'progress' },
+      { kind: 'managed_session', sessionId: 'original', botId: 'bot' })
+    tasks.command({ action: 'comment', id, attention: 'request', note: 'check' })
+    expect(tasks.progress.batches().map(b => b.owner)).toEqual(['original'])
+  } finally {
+    tasks.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

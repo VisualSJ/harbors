@@ -35,6 +35,7 @@ import {
   blockers,
   startBlockers,
   managedTaskScope,
+  taskHasSession,
   findAndBreakCycles,
   log,
   requireTask,
@@ -686,6 +687,37 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     return rows.some(other => other.id !== task.id && !other.archived &&
       (localizeRefOnImport(other.pendingDelivery?.sessionId, localNodeId) === key ||
        (['in_progress', 'paused', 'pending_review'].includes(other.status) && localizeRefOnImport(taskExecutionSessionId(other), localNodeId) === key)))
+  }
+
+  // #212 could record a user's start without dispatching. Require the original
+  // local journal entry, not just history (which normalizes legacy authors).
+  function chatCandidate(session: string, bot: string) {
+    if (!session || !bot || resourceHost(session) || resourceHost(bot)) return
+    const matches = rows.filter(t => !t.archived && t.status === 'in_progress' &&
+      taskHasSession(t, session, localNodeId))
+    const t = matches[0]
+    if (matches.length !== 1 || !t || t.assigneeBotId !== bot || t.sessionIds?.length !== 1 ||
+        t.sessionIds[0] !== session || (t.sessionRefs?.[session]?.kind ?? 'bot') !== 'bot' ||
+        t.schedule || t.inlineParent || t.activeCycleRunId || t.activeLaunchId || t.launchSessionId ||
+        t.dispatchRequestedAtMs !== undefined || t.missedScheduleAtMs !== undefined || t.launchError ||
+        t.pendingDelivery || t.stopRequest || t.manualHold || t.pauseFence || t.cancelFence ||
+        stopPending(t) || progress.uncertainFor(t.id) || heldAbove(rows, t) ||
+        startBlockers(rows, t).length || occupiedByOther(t, session)) return
+    const start = t.history.findLast(h => h.action !== 'comment' && h.action !== 'edit')
+    if (start?.action !== 'start' || start.author !== 'user' || !start.mutationKey) return
+    const status = repo.getFieldClock(t.id, 'status')
+    const assigned = repo.getFieldClock(t.id, 'assigneeBotId')
+    const links = repo.listSetElements(t.id, 'sessionIds')
+    if (!status?.endsWith(':' + localNodeId) || !assigned?.endsWith(':' + localNodeId) || assigned >= status ||
+        links.length !== 1 || links[0]?.elemKey !== session || links[0].addedHlc >= status ||
+        !links[0].addedHlc.endsWith(':' + localNodeId) || links[0].removedHlc ||
+        repo.getFieldClock(t.id, 'pendingDelivery') || repo.getFieldClock(t.id, 'launchSessionId') ||
+        repo.getFieldClock(t.id, 'activeLaunchId') || repo.getFieldClock(t.id, 'manualHold')) return
+    const proof = db.prepare(`SELECT 1 FROM task_mutations WHERE task_uid=? AND origin_node_id=?
+      AND origin_node_id || ':' || origin_seq = ? AND hlc > ? AND op_kind='comment_add'
+      AND json_extract(payload_json,'$.action')='start' AND json_extract(payload_json,'$.author')='user'`)
+      .get(t.id, localNodeId, start.mutationKey, status)
+    if (proof) return t
   }
 
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
@@ -2602,6 +2634,19 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           db.prepare('DELETE FROM task_meta WHERE key = ?').run('remote-launch:' + id)
         }
       })
+    },
+    prepareChatResume(session: string, bot: string) {
+      const candidate = chatCandidate(session, bot)
+      if (!candidate) return
+      return () => {
+        const prev = chatCandidate(session, bot)
+        if (!prev || prev.id !== candidate.id || prev.version !== candidate.version) return false
+        const next = structuredClone(prev)
+        next.launchSessionId = session
+        next.version++
+        commitLocal([{ prev, next }])
+        return true
+      }
     },
     interruptSession(session: string) {
       const changes = rows.filter(t => !t.archived && !t.manualHold && t.status === 'in_progress' &&

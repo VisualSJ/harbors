@@ -209,7 +209,7 @@ export function formatTaskDetail(t: TaskRecord): string {
   if (t.assigneeBotId) lines.push('Assigned Bot: ' + t.assigneeBotId)
   if (owner) lines.push('Execution chat: ' + owner)
   if (t.sessionRelation === 'linked' || t.sessionRelation === 'inherited') {
-    lines.push('Read only. Ask the execution Bot to manage this task or send it from Task details.')
+    lines.push('Read only. This chat can view the task but cannot manage it.')
   }
   if (t.schedule) {
     lines.push(

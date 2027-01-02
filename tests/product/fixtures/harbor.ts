@@ -9,9 +9,10 @@ import { startHarborDaemon } from '../../../server/dist/index.js'
 import { runWorkbench } from '../../../cli/dist/cmd-daemon/index.js'
 import { connectRpcClient } from '../../../cli/dist/rpc-client/index.js'
 
-export const test = base.extend<{ offlineAgent: boolean; listTasks: () => Promise<TaskRecord[]> }>({
+export const test = base.extend<{ offlineAgent: boolean; seed?: { prepare(home: string): Promise<void> }; listTasks: () => Promise<TaskRecord[]> }>({
   offlineAgent: [false, { option: true }],
-  listTasks: async ({ page, offlineAgent }, use) => {
+  seed: undefined,
+  listTasks: async ({ page, offlineAgent, seed }, use) => {
     const home = await mkdtemp(join(tmpdir(), 'hb-p-'))
     const env = process.env
     const harborHome = join(home, '.harbor')
@@ -23,6 +24,7 @@ export const test = base.extend<{ offlineAgent: boolean; listTasks: () => Promis
       if (offlineAgent) {
         await writeTrustedSingleFilePlugin(join(harborHome, 'config', 'agents'), 'delegation-fixture.mjs', delegationFixturePlugin)
       }
+      await seed?.prepare(harborHome)
       const daemon = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0, nodeLoopbackOnly: true })
       try {
         const client = await connectRpcClient({ harborHome, autoStart: false })

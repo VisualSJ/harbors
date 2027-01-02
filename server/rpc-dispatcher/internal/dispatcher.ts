@@ -544,7 +544,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           }
 
           const cmd = parsed.data
-          const denied = () => rpcErr(id, createHarborError('UNAUTHORIZED', '当前会话无权管理或验收该任务。用 harbor task current 查看执行关系，仅关联或继承时请由负责 Bot 操作'))
+          const denied = () => rpcErr(id, createHarborError('UNAUTHORIZED', '当前会话无权管理或验收该任务。请用 harbor task current 核对当前任务，其他任务由其负责人操作'))
           if (callerSession.sideOfSessionId || managedTaskDecision(cmd) !== 'allow') return denied()
           if (cmd.fields?.parent && !managedTarget(cmd.fields.parent)) return denied()
           if (cmd.fields?.depends?.some(ref => !managedTarget(ref))) return denied()
