@@ -127,7 +127,9 @@ export function PendingSasSection({
                   </v-button>
                 </div>
               </div>
-              <p>{t('hub.fullTrustHint')}</p>
+              {req.kind === 'node' ? (
+                <p>{t('nodes.fullTrustHint')} {t('plugins.taskDesc')}</p>
+              ) : <p>{t('hub.fullTrustHint')}</p>}
             </article>
           )
         })}

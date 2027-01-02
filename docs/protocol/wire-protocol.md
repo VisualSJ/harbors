@@ -221,6 +221,8 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 
 ## 任务管理（可选个人任务看板与漫游账本）
 
+新建账本默认在可信工作台主机间完整复制，既有账本新增同步关系前须确认。参与状态见[节点协议](nodes.md)。沿用版本向量与 HLC 增量合并，本机回滚前像不复制。
+
 v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 `task.manage` 业务插件开关控制（停用时返回 `UNAVAILABLE`）。任务采用全局唯一紧凑 `TaskUid`（兼容解析本机旧整数别名 `legacyLocalId` 与唯一短前缀）。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。
 
 - `task.list`：`{ compact?: boolean, selected?: string | number, boundOnly?: boolean }` → 返回当前接入主机漫游账本中的 `TaskRecord[]`（含归档项；非受管调用传 `compact: true` 时保留 `description`、`acceptance`、`sessionIds`、`sessionRefs`、`sessionMirrors`、`runs`、`activeCycleRunId`、`activeLaunchId`、`missedScheduleAtMs`、`launchSafetyMode`、`nativeLaunchMode` 与 `schedule` 以支撑原地瞬开、历次运行历史与多会话状态聚合，仅对非 `selected` 项裁剪 `history: []`）。受管会话按[任务范围](../security/permission-matrix.md#受管任务范围)过滤，保留历史。`boundOnly: true` 包括直接绑定及允许继承的父会话绑定，排除仅凭创建者身份可见的草稿。纯计算节点不被前端轮询 `task.list`。

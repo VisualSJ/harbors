@@ -1,3 +1,4 @@
+import type { TaskMutation } from '@harbor/contracts'
 import type { createNodes } from '../../nodes/index.js'
 import type { createTaskService } from '@harbor/core'
 
@@ -9,17 +10,18 @@ export function createTaskSync(
 ) {
   let syncingTaskPeers = new Set<string>()
   const dirtyTaskPeers = new Set<string>()
+  let syncAll = false
   let taskSyncDebounce: ReturnType<typeof setTimeout> | undefined
 
   function scheduleTaskSync(peerId?: string) {
     if (!available('task')) return
-    if (peerId) {
-      dirtyTaskPeers.add(peerId)
-    }
+    if (peerId) dirtyTaskPeers.add(peerId)
+    else syncAll = true
     if (taskSyncDebounce) return
     taskSyncDebounce = setTimeout(() => {
       taskSyncDebounce = undefined
-      const targets = dirtyTaskPeers.size > 0 ? [...dirtyTaskPeers] : undefined
+      const targets = syncAll ? undefined : [...dirtyTaskPeers]
+      syncAll = false
       dirtyTaskPeers.clear()
       void syncTaskPeers(targets)
     }, 60)
@@ -32,6 +34,7 @@ export function createTaskSync(
     clearTimeout(taskSyncDebounce)
     taskSyncDebounce = undefined
     dirtyTaskPeers.clear()
+    syncAll = false
     syncingTaskPeers = new Set()
   }
 
@@ -46,6 +49,7 @@ export function createTaskSync(
     const peers = nodes.ledgerPeers().filter((p) => !targetIds || targetIds.includes(p.nodeId))
     for (const peer of peers) {
       if (!current()) return
+      if (!nodes.ledgerPeers().some(p => p.nodeId === peer.nodeId)) continue
       if (syncingTaskPeers.has(peer.nodeId)) {
         dirtyTaskPeers.add(peer.nodeId)
         continue
@@ -53,33 +57,41 @@ export function createTaskSync(
       syncingTaskPeers.add(peer.nodeId)
       try {
         tasks.setSyncPeerEnabled(peer.nodeId, true)
-        const remoteCursor: Record<string, number> = {}
+        // Probe the live peer before exporting. A cached vector may predate a
+        // restore or unmerge, and starting from {} would replay the first page.
+        let outbound: TaskMutation[] = []
         let pullMore = true
         let changed = false
         for (let round = 0; round < 20 && pullMore; round++) {
-          const outbound = tasks.exportSyncDelta(remoteCursor, 500)
           const res = (await nodes.callPeer(peer.nodeId, {
             op: 'taskSync',
             versionVector: tasks.getVersionVector(),
-            ...(outbound.mutations.length > 0 ? { mutations: outbound.mutations } : {})
+            ...(outbound.length > 0 ? { mutations: outbound } : {})
           })) as {
             versionVector: Record<string, number>
-            mutations: import('@harbor/contracts').TaskMutation[]
+            mutations: TaskMutation[]
             hasMore?: boolean
             clockDriftMs?: number
           }
           if (!current()) return
           if (!nodes.ledgerPeers().some((p) => p.nodeId === peer.nodeId)) break
           if (res.clockDriftMs) nodes.setClockDrift(peer.nodeId, res.clockDriftMs)
-          for (const [k, v] of Object.entries(res.versionVector)) {
-            remoteCursor[k] = Math.max(remoteCursor[k] ?? 0, v)
-          }
+          let progressed = outbound.some(m => (res.versionVector[m.originNodeId] ?? 0) >= m.originSeq)
           if (res.mutations.length > 0) {
             const applied = tasks.applySyncBatch(peer.nodeId, peer.name, res.mutations)
             if (applied.clockDriftMs) nodes.setClockDrift(peer.nodeId, applied.clockDriftMs)
-            if (applied.applied) changed = true
+            if (applied.applied) {
+              changed = true
+              progressed = true
+            }
           }
-          pullMore = Boolean(res.hasMore || outbound.hasMore)
+          if (round > 0 && !progressed) break
+          const behind = Object.entries(tasks.getVersionVector()).some(
+            ([origin, seq]) => seq > (res.versionVector[origin] ?? 0)
+          )
+          outbound = behind ? tasks.exportSyncDelta(res.versionVector, 500).mutations : []
+          pullMore = Boolean(res.hasMore || outbound.length)
+          if (round === 19 && pullMore) scheduleTaskSync(peer.nodeId)
         }
         if (changed) {
           // Commit completed before triggering Bot dispatch or relaying to other ledger peers.
@@ -94,6 +106,7 @@ export function createTaskSync(
         // Transient peer disconnect or sync disabled; retry on next event/timer.
       } finally {
         owner.delete(peer.nodeId)
+        if (current() && dirtyTaskPeers.has(peer.nodeId)) scheduleTaskSync(peer.nodeId)
       }
     }
   }

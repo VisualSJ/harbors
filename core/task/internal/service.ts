@@ -2322,6 +2322,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       commitLocal([{ prev, next }])
     },
     getVersionVector: () => repo.computeVersionVector(),
+    syncTrustedByDefault: repo.metaGet('sync_default') === 'trusted',
     exportSyncDelta,
     applySyncBatch,
     setSyncPeerEnabled(peerNodeId: string, enabled: boolean) {

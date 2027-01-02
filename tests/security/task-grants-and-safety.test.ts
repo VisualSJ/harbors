@@ -303,7 +303,9 @@ describe('Personal task access, syncTasks isolation & cross-host prompt redactio
     expect(pairedList.workspaces).toHaveLength(1)
     expect(pairedList.bots).toHaveLength(1)
     expect(pairedList.sessions).toHaveLength(1)
-    expect(pairedList.tasks).toHaveLength(1)
+    expect(pairedList.tasks).toEqual([])
+    await expect(run({ op: 'list' }, { nodeId: HOST_B, trusted: true, syncTasks: true }))
+      .resolves.toMatchObject({ tasks: [{ title: 'Secret roadmap item' }] })
     await expect(run({ op: 'list' }, { nodeId: HOST_B, trusted: false })).rejects.toThrow('未授权')
 
     const storage = createSqliteStorage(':memory:')
