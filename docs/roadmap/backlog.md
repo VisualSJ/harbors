@@ -40,6 +40,7 @@
 | `P-016` | 自定义 Agent 适配器文件夹包、版本校验与热发现 | Agent Adapter | `Done` | [适配器规范](../guides/contributing/agent-plugin-system.md) · [归档](./archive/2026-12-custom-agent-adapters.md)（#78 原编号与记忆需求重复，现已更正） |
 | `P-017` | 任务清单直达详情，按子任务切换关联会话并恢复导航现场 | 任务中心、工作台前端 | `Done` | [方案归档](./archive/2026-12-task-ui.md) · #107、#108、#124 已合入主线。[任务设计](../design/features/task.md) · [使用指南](../guides/usage/tasks.md) |
 | `P-018` | 任务中心、Bots 与项目的资源树统一行高、缩进和全宽高亮 | 工作台前端 | `Done` | [设计系统](../design/design-system.md#资源浏览器树形行几何规范等高框--全宽齐平高亮--12px-紧凑缩进) · [工作台](../design/workbench.md) · [任务中心](../design/features/task.md) |
+| `P-019` | 任务委托、独立负责会话、事件推进、分级验收和账本迁移 | 任务、Bot、项目、跨机 | `Planned` | [产品决策与分批验收](./specs/2027-01-task-progression.md) |
 | `P-002` | 多节点工作台在发起跨机委托前，希望预先发现远端主机的业务插件（`task` / `bot`）启停状态，避免请求发出后才获知能力不可用 | `nodes`、[多主机](../design/features/multi-host.md) | `Inbox` | 候选投影方案见[业务插件控制协议](../protocol/business-plugin-control.md#2-daemonplugins-目标主机契约) |
 | `P-003` | 将独立构建的 `frontend/` 封装为原生桌面壳（Electron / Tauri），复用已预留的 `HarborHostBridge` 自动注入本机连接配置 | `frontend`、[里程碑 Phase 3](./milestones.md) | `Inbox` | 归属 [Phase 3](./milestones.md) |
 
