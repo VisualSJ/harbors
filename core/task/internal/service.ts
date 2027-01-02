@@ -1,3 +1,4 @@
+import { heldAbove, progression } from './progression.js'
 import { createTaskApprovals } from './approval.js'
 import { assertLocalTargets } from './local-target.js'
 import { randomUUID } from 'node:crypto'
@@ -220,6 +221,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
   let uidSeq = BigInt('0x' + randomUUID().replaceAll('-', ''))
 
   let rows = repo.list()
+  const progress = progression(repo, () => rows, () => localNodeId)
   let lastHlc: string | undefined = repo.metaGet('last_hlc')
   let originSeq = repo.maxSeqForOrigin(localNodeId)
 
@@ -418,8 +420,10 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
   function commitLocal(
     mutated: readonly { prev?: TaskRecord; next: TaskRecord }[],
     deleted?: TaskRecord | readonly TaskRecord[],
-    beforeCommit?: () => void
+    beforeCommit?: () => void,
+    cmd?: TaskCommand
   ) {
+    let stops: string[]
     const deletedList: readonly TaskRecord[] = !deleted
       ? []
       : Array.isArray(deleted)
@@ -439,6 +443,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         repo.save(tombstoned, { deletedHlc: hlc, restoreHlc: existingRow?.restoreHlc ?? null })
       }
       beforeCommit?.()
+      stops = progress.record(rows, repo.list(), cmd)
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -448,6 +453,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       throw error
     }
     rows = repo.list()
+    progress.notify(stops)
     options.onLocalMutation?.()
   }
 
@@ -658,7 +664,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           ...changes.flatMap(({ prev, next }) => prev ? [prev, next] : [next]), ...deleted
         ], actor.localOnly ? undefined : isPeerOnlineFn)
       }
-      commitLocal(changes, deleted, approval ? () => approval.finish(changes[0]!.next) : undefined)
+      commitLocal(changes, deleted, approval ? () => approval.finish(changes[0]!.next) : undefined,
+        { ...input, id: changes[0]?.next.id })
     }
     const historyAuthor = approval ? formatTaskSessionAuthor(approval.session) :
       actor.kind === 'managed_session' ? formatTaskSessionAuthor(actor.sessionId) : 'user'
@@ -674,6 +681,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       input.runNowSafetyMode !== undefined || input.runNowNativeLaunchMode !== undefined
     ) throw Error('任务已统一继承 Bot 权限，请在 Bot 默认设置中调整')
     if ((input.delivery || input.newSession) && input.action !== 'start') throw Error('只有启动操作可以指定执行会话')
+    if ((input.finalReview || input.attention) && (input.action !== 'comment' || approval ||
+        (input.finalReview && input.attention))) throw Error('无效的任务事件')
     const note = input.note?.trim() ?? ''
     const allowedRows = actor.kind === 'managed_session'
       ? managedTaskScope(rows, actor.sessionId, localNodeId)
@@ -707,8 +716,15 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
 
     const current = requireTask(rows, input.id)
     if (!allowedRows.includes(current)) throw Error('任务不存在或不属于当前会话负责范围')
+    if (input.finalReview && (actor.kind !== 'user' || current.parent || current.archived ||
+        current.pendingDelivery || current.status !== 'pending_review' || input.version !== current.version ||
+        !taskExecutionSessionId(current))) throw Error('仅用户可授权当前主任务交付的最终验收')
+    if (actor.kind === 'managed_session' && heldAbove(rows, current) && input.action !== 'comment') {
+      throw Error('上级任务已暂停或停止推进')
+    }
     if (actor.kind === 'managed_session' && (input.action === 'complete' || input.action === 'returnReview')) {
-      if (!current.parent || !allowedRows.some(t => t.id === current.parent) || current.status !== 'pending_review') {
+      if (!(input.action === 'complete' && progress.authorized(current, actor.sessionId)) &&
+          (!current.parent || !allowedRows.some(t => t.id === current.parent) || current.status !== 'pending_review')) {
         throw Error('只能验收负责范围内的待验收子任务')
       }
     }
@@ -716,7 +732,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
 
     if (current.activeLaunchId && repo.metaGet('remote-launch:' + current.id) &&
         !['link', 'comment', 'edit'].includes(input.action)) throw Error('请先核实跨机启动结果')
-    if (current.pendingDelivery && !input.delivery && input.action !== 'comment') {
+    if (current.pendingDelivery && !input.delivery && !['comment', 'cancel', 'pauseTask'].includes(input.action)) {
       throw Error('请先核对上次任务投递结果')
     }
     if (input.action === 'delete') {
@@ -1035,11 +1051,13 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           throw Error('只有进行中的非循环任务可以暂停或提交验收')
         }
         if (input.action === 'pauseTask') {
+          delete task.pendingDelivery
           task.status = 'paused'
           // Suspend outstanding intent even on older peers that only see in_progress.
           if (task.activeLaunchId) task.pausedLaunchId = task.activeLaunchId
           if (task.dispatchRequestedAtMs !== undefined) task.pausedDispatchAtMs = task.dispatchRequestedAtMs
         } else {
+          if (blockers(candidate, task).length) throw Error('请先完成未结束的子任务或前置依赖')
           task.status = 'pending_review'
           delete task.pendingLaunchOverride
         }
@@ -1276,23 +1294,31 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           throw Error('已结束任务无需取消')
         }
         const cancelledAt = now()
-        if (task.activeCycleRunId) {
-          const curRun = (task.runs ?? []).find((r) => r.runId === task.activeCycleRunId)
-          if (curRun && (curRun.status === 'running' || curRun.status === 'todo')) {
-            upsertTaskRun(task, { ...curRun, status: 'cancelled', finishedAtMs: cancelledAt })
+        function cancel(next: TaskRecord) {
+          const run = next.runs?.find(r => r.runId === next.activeCycleRunId)
+          if (run && (run.status === 'running' || run.status === 'todo')) {
+            upsertTaskRun(next, { ...run, status: 'cancelled', finishedAtMs: cancelledAt })
           }
+          next.status = 'cancelled'
+          delete next.activeCycleRunId
+          delete next.pendingDelivery
+          delete next.activeLaunchId
+          delete next.pausedLaunchId
+          delete next.pausedDispatchAtMs
+          delete next.dispatchRequestedAtMs
+          delete next.schedule
+          delete next.missedScheduleAtMs
+          delete next.pendingLaunchOverride
+          delete next.lastCompletedCycle
+          log(next, 'cancel', note, historyAuthor, undefined, cancelledAt)
         }
-        task.status = 'cancelled'
-        delete task.pausedLaunchId
-        delete task.pausedDispatchAtMs
-        delete task.schedule
-        delete task.missedScheduleAtMs
-        delete task.dispatchRequestedAtMs
-        delete task.activeCycleRunId
-        delete task.activeLaunchId
-        delete task.pendingLaunchOverride
-        delete task.lastCompletedCycle
-        log(task, 'cancel', note, historyAuthor, undefined, cancelledAt)
+        for (const child of collectSubtreePostOrder(rows, task.id)) {
+          if (child.id === task.id || child.archived || ['done', 'cancelled'].includes(child.status)) continue
+          const next = structuredClone(child)
+          cancel(next)
+          extraMutated.push({ prev: child, next })
+        }
+        cancel(task)
         break
       }
       case 'confirmMissedRun': {
@@ -1326,6 +1352,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         assertUnarchived(task)
         if (!note) throw Error('备注内容不能为空')
         log(task, 'comment', note, historyAuthor, undefined, now())
+        if (input.attention) task.history.at(-1)!.attention = input.attention
         break
       }
       case 'schedule': {
@@ -1401,7 +1428,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       claimed.add(owner)
     }
     commit([{ prev: prevSnap, next: task }, ...extraMutated])
-    return structuredClone(rows.find((r) => r.id === task.id)!)
+    return progress.project([rows.find(r => r.id === task.id)!])[0]!
   }
 
   function tick(tickNow = now()) {
@@ -1410,7 +1437,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
 
     for (const task of candidate) {
       const sched = task.schedule
-      if (task.archived || task.status === 'paused' || task.status === 'pending_review' || !sched || sched.paused || sched.at > tickNow) continue
+      if (task.archived || task.status === 'paused' || task.status === 'pending_review' || !sched || sched.paused || sched.at > tickNow || heldAbove(rows, task)) continue
 
       const hasBot = Boolean(task.assigneeBotId)
       if (hasBot) {
@@ -1668,7 +1695,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       !t.archived &&
       t.status === 'in_progress' &&
       !!t.assigneeBotId &&
-      !t.launchError && !t.pendingDelivery &&
+      !t.launchError && !t.pendingDelivery && !heldAbove(rows, t) &&
       t.missedScheduleAtMs === undefined &&
       !startBlockers(rows, t).length &&
       (t.activeLaunchId !== undefined ||
@@ -1868,6 +1895,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     const touchedExisting = new Set<string>()
     let cycleFixes: TaskMergeCycleFix[] = []
 
+    let stops: string[]
     db.exec('BEGIN IMMEDIATE')
     try {
       repo.metaSet('last_hlc', lastHlc!)
@@ -2146,6 +2174,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         updatedAtMs: currentNow
       })
 
+      stops = progress.record(rows, repo.list())
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -2155,6 +2184,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
 
     rows = repo.list()
     originSeq = repo.maxSeqForOrigin(localNodeId)
+    progress.notify(stops)
     const result: TaskSyncApplyResult = {
       batchId,
       insertedCount: createdInBatch.size,
@@ -2375,6 +2405,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         })
       }
 
+      progress.forget([...purgedSet, ...restoredSet])
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -2424,8 +2455,10 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       repo.metaSet('node_id', clean)
       originSeq = repo.maxSeqForOrigin(localNodeId)
     },
-    list: () => rows.map((t) => structuredClone(t)),
+    list: () => progress.project(rows),
     command,
+    progress,
+    heldAbove: (task: TaskRecord) => heldAbove(rows, task),
     tick,
     readyForBot,
     // Local dispatch journal. Never replicate a source node's transport state.

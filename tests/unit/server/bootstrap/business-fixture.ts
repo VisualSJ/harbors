@@ -11,6 +11,7 @@ import type { BusinessId } from '../../../../server/bootstrap/internal/business-
 type Slots = ReturnType<typeof createPluginSlots>
 type Workers = ReturnType<typeof createWorkerService>
 type BusinessFixture = Pick<Slots, 'tasks' | 'bots'> & {
+  storage: ReturnType<typeof createSqliteStorage>
   shutdown(): void
   dir: string
   host: ReturnType<typeof createBusinessPlugins>
@@ -77,5 +78,5 @@ export function fixture(enabled: BusinessId[], taskLauncher?: TaskBotLauncher, d
     shutdown()
     rmSync(dir, { recursive: true, force: true })
   })
-  return { shutdown, dir, host, tasks, workers, eventBus, hasLiveExecution, scheduler, reports, send, bots }
+  return { storage, shutdown, dir, host, tasks, workers, eventBus, hasLiveExecution, scheduler, reports, send, bots }
 }

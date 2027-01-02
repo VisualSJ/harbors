@@ -1,0 +1,172 @@
+import { expect, it, vi } from 'vitest'
+import { ok, type WorkerDispatch } from '@harbor/contracts'
+import { projectWork } from '../../../../server/rpc-dispatcher/internal/worker-task.js'
+import { fixture } from './business-fixture.js'
+
+type Tasks = ReturnType<typeof fixture>['tasks']
+const actor = { kind: 'managed_session', sessionId: 'p', botId: 'b' } as const
+function storeSession(f: ReturnType<typeof fixture>) {
+  f.storage.upsertSession({
+    sessionId: 'p', workspaceId: 'w', cwd: f.dir, title: 'test', status: 'idle', botId: 'b',
+    management: 'active', agentMode: 'structured', agentKind: 'generic', cols: 80, rows: 24,
+    createdAtMs: 1, updatedAtMs: 1
+  })
+}
+
+function assign(tasks: Tasks, title = 'root', parent?: string) {
+  const { id } = tasks.command({ action: 'create', fields: { title, parent: parent ?? null, assigneeBotId: 'b' } })
+  const started = tasks.command({ action: 'start', id })
+  return tasks.linkSession(id, started.version, 'p')!
+}
+
+it('merges requests while busy, checks versions at send, and does not poll or replay after restart', async () => {
+  const f = fixture(['task', 'bot'])
+  const { tasks, send } = f
+  const { id } = assign(tasks)
+  tasks.command({ action: 'comment', id, note: 'silent' })
+  await Promise.resolve()
+  expect(send).not.toHaveBeenCalled()
+  const request = { action: 'comment', id, note: 'issue', attention: 'request' } as const
+  send.mockResolvedValue(ok(undefined))
+  storeSession(f)
+  const start = { sessionId: 'p', workspaceId: 'w', timestampMs: 1, seq: 1,
+    event: { type: 'turn.started', turnId: 'busy' } } as const
+  f.storage.commitAgentEvent(start)
+  tasks.command(request)
+  tasks.command(request)
+  await Promise.resolve()
+  expect(send).not.toHaveBeenCalled()
+  const finish = { ...start, seq: 2, event: { type: 'turn.finished', turnId: 'busy', outcome: 'completed' } } as const
+  f.storage.commitAgentEvent(finish)
+  f.eventBus.publish({ kind: 'agent', payload: finish })
+  await Promise.resolve()
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(tasks.progress.batches()[0]?.notices).toHaveLength(1)
+  tasks.command({ action: 'pauseTask', id })
+  expect(send.mock.calls[0]![2]!.beforeSend!()).toBe(false)
+  f.shutdown()
+  const g = fixture(['task', 'bot'], undefined, f.dir)
+  await Promise.resolve()
+  expect(g.send).not.toHaveBeenCalled()
+  g.send.mockImplementation(async (_, __, opts) => {
+    expect(opts?.beforeSend?.()).toBe(true)
+    return ok(undefined)
+  })
+  g.tasks.command({ action: 'resumeTask', id })
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(g.send).toHaveBeenCalledTimes(1)
+  expect(g.tasks.progress.batches()).toEqual([])
+  g.shutdown()
+  const h = fixture(['task', 'bot'], undefined, f.dir)
+  await Promise.resolve()
+  expect(h.send).not.toHaveBeenCalled()
+})
+
+it('routes child review and dependency changes without starting ready work or permitting self authorization', () => {
+  const { tasks } = fixture(['task'])
+  const { id } = assign(tasks)
+  const child = tasks.command({ action: 'create', fields: { title: 'child', parent: id } }, actor)
+  const sibling = tasks.command({ action: 'create', fields: {
+    title: 'next', parent: id, depends: [child.id], assigneeBotId: 'b'
+  } }, actor)
+  const submit = { action: 'submitReview', id, note: 'tests' } as const
+  expect(() => tasks.command(submit, actor)).toThrow('子任务')
+  tasks.command({ action: 'start', id: child.id }, actor)
+  tasks.command({ ...submit, id: child.id }, actor)
+  expect(tasks.progress.batches()[0]?.notices.map(n => n.kind)).toContain('review')
+  expect(() => tasks.command({ action: 'start', id: sibling.id }, actor)).toThrow('依赖')
+  tasks.command({ action: 'complete', id: child.id }, actor)
+  expect(tasks.progress.batches()[0]?.notices.map(n => n.kind)).toContain('dependency')
+  expect(tasks.readyForBot()).toEqual([])
+  tasks.command({ action: 'cancel', id: sibling.id }, actor)
+  const review = tasks.command(submit, actor)
+  const grant = { action: 'comment', id, note: 'delegate', version: review.version, finalReview: 'delegate' } as const
+  expect(() => tasks.command(grant, actor)).toThrow()
+  expect(() => tasks.command({ action: 'complete', id }, actor)).toThrow()
+  const delegated = tasks.command(grant)
+  expect(delegated.finalReviewDelegated).toBe(true)
+  expect(tasks.progress.batches()[0]?.notices.map(n => n.kind)).toEqual(['final'])
+  tasks.command({ ...grant, version: delegated.version, finalReview: 'revoke' })
+  expect(() => tasks.command({ action: 'complete', id }, actor)).toThrow()
+  const returned = tasks.command({ action: 'returnReview', id, note: 'fix' })
+  expect(returned.launchSessionId).toBe('p')
+  expect(tasks.progress.batches()[0]?.notices.map(n => n.kind)).toContain('return')
+  const again = tasks.command(submit, actor)
+  tasks.command({ ...grant, version: again.version })
+  expect(tasks.command({ action: 'complete', id }, actor).status).toBe('done')
+})
+
+it.each(['pauseTask', 'submitReview'] as const)('keeps project work reserved through %s', action => {
+  const { tasks } = fixture(['task'])
+  const { id } = assign(tasks)
+  tasks.command({ action, id, note: 'hold' })
+  const deps = { tasks } as Parameters<typeof projectWork>[0]
+  expect(projectWork(deps, 'p').conflict()).toContain('暂停')
+  expect(projectWork(deps, 'other').conflict({ taskId: id, finishedAtMs: 1 } as WorkerDispatch)).toContain('占用')
+})
+
+it('fences queued child launches and cascades cancellation while preserving independent holds', () => {
+  const { tasks } = fixture(['task'])
+  const { id } = assign(tasks)
+  const child = tasks.command({ action: 'create', fields: { title: 'child', parent: id, assigneeBotId: 'b' } }, actor)
+  const launch = tasks.command({ action: 'start', id: child.id }, actor)
+  expect(tasks.readyForBot()).toHaveLength(1)
+  const stop = vi.fn()
+  tasks.progress.subscribe(stop)
+  tasks.command({ action: 'pauseTask', id })
+  expect(stop).toHaveBeenCalledWith(['p'])
+  expect(tasks.readyForBot()).toEqual([])
+  expect(tasks.linkSession(child.id, launch.version, 'late')).toBeUndefined()
+  tasks.command({ action: 'pauseTask', id: child.id })
+  tasks.command({ action: 'resumeTask', id })
+  expect(tasks.readyForBot()).toEqual([])
+  tasks.command({ action: 'cancel', id })
+  expect(tasks.list().every(t => t.status === 'cancelled')).toBe(true)
+  expect(tasks.progress.batches()).toEqual([])
+})
+
+it('checks the latest actual turn across restart and ignores a late finish after user interruption', async () => {
+  const f = fixture(['task', 'bot'])
+  const { id } = assign(f.tasks)
+  storeSession(f)
+  const base = { sessionId: 'p', workspaceId: 'w', timestampMs: 1 }
+  f.storage.commitAgentEvent({ ...base, seq: 1, event: { type: 'turn.started', turnId: 'active' } })
+  f.storage.commitAgentEvent({ ...base, seq: 2, event: { type: 'turn.finished', turnId: 'active', outcome: 'interrupted' } })
+  f.storage.commitAgentEvent({ ...base, seq: 3, event: { type: 'turn.finished', turnId: 'old', outcome: 'completed' } })
+  f.tasks.command({ action: 'comment', id, note: 'please check', attention: 'blocked' })
+  f.shutdown()
+  const g = fixture(['task', 'bot'], undefined, f.dir)
+  await Promise.resolve()
+  expect(g.send).not.toHaveBeenCalled()
+  expect(g.tasks.progress.batches()[0]?.notices[0]?.kind).toBe('blocked')
+})
+
+it('invalidates an in-flight notification and stale authority when the user transfers the task', () => {
+  const { tasks } = fixture(['task'])
+  const { id } = assign(tasks)
+  tasks.command({ action: 'comment', id, note: 'check', attention: 'request' })
+  const batch = tasks.progress.batches()[0]!
+  const linked = tasks.command({ action: 'link', id, sessionId: 'new' })
+  const cmd = { action: 'start', id, sessionId: 'new' } as const
+  const reserved = tasks.command({ ...cmd, version: linked.version,
+    delivery: { phase: 'reserve', id: 'move', handoffFrom: 'p' } })
+  expect(tasks.progress.claim(batch)).toBe(false)
+  tasks.command({ ...cmd, version: reserved.version, delivery: { phase: 'confirm', id: 'move' } })
+  expect(tasks.progress.claim(batch)).toBe(false)
+  expect(() => tasks.command({ action: 'cancel', id }, actor)).toThrow()
+})
+
+it('never replays an uncertain send after a crash between claim and receipt', async () => {
+  const f = fixture(['task'])
+  const { id } = assign(f.tasks)
+  f.tasks.command({ action: 'comment', id, note: 'check', attention: 'request' })
+  const batch = f.tasks.progress.batches()[0]!
+  expect(f.tasks.progress.claim(batch)).toBe(true)
+  expect(f.tasks.progress.claim(batch)).toBe(false)
+  f.shutdown()
+  const g = fixture(['task', 'bot'], undefined, f.dir)
+  await Promise.resolve()
+  expect(g.send).not.toHaveBeenCalled()
+  expect(g.tasks.progress.batches()).toEqual([])
+})

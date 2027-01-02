@@ -295,6 +295,11 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       if (source && parent !== source) {
         return conflict('Only the originating Bot conversation may stop its subtasks')
       }
+      if (!source && ctx.deps.queues && ctx.deps.queueTurn) {
+        const pending = ctx.deps.queues.get(parent)
+        pending.stopSeq = ctx.deps.queueTurn(parent).seq
+        ctx.deps.queues.put(parent, pending)
+      }
       const affected = workers.interruptByParent(parent)
       await ctx.waitForRemoteStops?.(affected.map(d => d.dispatchId))
       const stoppedDispatches = affected.filter(d => workers.get(d.dispatchId)?.status === 'interrupted')

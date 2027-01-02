@@ -642,6 +642,12 @@ export async function startHarborDaemon(
         if (agentSupervisor.pendingApprovalCount(sessionId) > 0) return false
         return s.status === 'running'
       },
+      stoppedByUser: (id, seq) => storage.queues.get(id).stopSeq === seq,
+      async stopExecution(sessionId) {
+        const session = sessionService.getSession(sessionId)
+        if (!session?.botId || !['running', 'waiting_input', 'waiting_approval'].includes(session.status)) return
+        await agentSupervisor.abortExecution?.(sessionId, { outcome: 'interrupted', reason: 'Task paused or cancelled' })
+      },
       isSessionIdleAfterTurn: sessionId => {
         if (resourceHost(sessionId)) return false
         const s = sessionService.getSession(sessionId)
@@ -719,7 +725,7 @@ export async function startHarborDaemon(
       session: id => sessionService.getSession(id),
       paused: parent => {
         const q = storage.queues.get(parent)
-        return Boolean(q.paused || q.sending || q.items.length > 0)
+        return Boolean(q.paused || q.sending || q.items.length > 0 || agentSupervisor.pendingApprovalCount(parent))
       },
       send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
     }

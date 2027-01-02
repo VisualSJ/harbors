@@ -531,6 +531,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             const target = managedTarget(cmd.id)
             if (!target) return denied()
             if ((cmd.action === 'complete' || cmd.action === 'returnReview') &&
+                !(cmd.action === 'complete' && tasks.progress.authorized(target, verifiedSessionId)) &&
                 (target.status !== 'pending_review' || !managedTasks.some(t => t.id === target.parent))) return denied()
           }
           return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {

@@ -161,13 +161,13 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     const noteExplicit = await runTask({
       subcommand: 'note',
       positionals: ['aaaa1111-1'],
-      flags: { note: '显式 ID 备注' }
+      flags: { note: '显式 ID 备注', attention: 'request' }
     })
     expect(noteExplicit.exitCode).toBe(0)
     expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, {
       action: 'comment',
       id: 'aaaa1111-1',
-      note: '显式 ID 备注'
+      attention: 'request', note: '显式 ID 备注'
     })
 
     // Multiple bound tasks without <id> returns clear disambiguation error with IDs and titles

@@ -794,6 +794,9 @@ export function TaskInlineEditCard({
   const [showChecklist, setShowChecklist] = useState(() => items.length > 0)
   const [checklistFocusReq, setChecklistFocusReq] = useState(0)
   const [tagOpen, setTagOpen] = useState(false)
+  const [review, setReview] = useState({ key: '', text: '' })
+  const reviewKey = key + ':' + task.status
+  const reviewText = review.key === reviewKey ? review.text : ''
   const [botOpen, setBotOpen] = useState(false)
 
   // A refresh can acknowledge one field while the next one is already being typed.
@@ -1215,12 +1218,20 @@ export function TaskInlineEditCard({
             <small>{l('请在下方选择一个 Bot 会话发送任务', 'Send to one Bot chat below')}</small>
           )}
           {startBlocked && task.status === 'todo' && <small role="status">{blockedReason}</small>}
+          {!isRule && owner && editable && (task.status === 'in_progress' || task.status === 'pending_review') && (
+            <textarea
+              className="task-inline-card__notes"
+              aria-label={task.status === 'in_progress' ? l('交付与证据', 'Delivery and evidence') : l('退回原因', 'Reason for return')}
+              placeholder={task.status === 'in_progress' ? l('提交前填写交付与证据', 'Delivery and evidence before submitting') : l('退回时填写原因', 'Reason if returning')}
+              rows={2} value={reviewText} onChange={e => setReview({ key: reviewKey, text: e.target.value })} />
+          )}
           {!isRule && task.status === 'in_progress' && editable && (
             <>
               <v-button size="sm" disabled={busy} onClick={() => void commandWithFlush('pauseTask')}>
                 <PauseIcon size={11} aria-hidden />{l('暂停任务', 'Pause task')}
               </v-button>
-              <v-button size="sm" disabled={busy} onClick={() => void commandWithFlush('submitReview')}>
+              <v-button size="sm" disabled={busy || blocked || (!!owner && !reviewText.trim())}
+                onClick={() => void commandWithFlush('submitReview', owner ? { note: reviewText } : undefined)}>
                 {l('提交验收', 'Submit for review')}
               </v-button>
             </>
@@ -1230,10 +1241,24 @@ export function TaskInlineEditCard({
               <small role="status">{statusLabel(task, locale)}</small>
               {startBlocked && <small>{blockedReason}</small>}
               {editable && (
-                <v-button size="sm" disabled={busy || startBlocked}
-                  onClick={() => void commandWithFlush(task.status === 'paused' ? 'resumeTask' : 'returnReview')}>
+                <v-button size="sm" disabled={busy || startBlocked || (task.status === 'pending_review' && !!owner && !reviewText.trim())}
+                  onClick={() => void commandWithFlush(task.status === 'paused' ? 'resumeTask' : 'returnReview',
+                    task.status === 'pending_review' && owner ? { note: reviewText } : undefined)}>
                   {task.status === 'paused' ? l('恢复任务', 'Resume task') : l('退回进行中', 'Return to work')}
                 </v-button>
+              )}
+              {editable && !task.parent && owner && task.status === 'pending_review' && (
+                task.finalReviewDelegated ? (
+                  <v-button size="sm" disabled={busy}
+                    onClick={() => void commandWithFlush('comment', { finalReview: 'revoke', note: l('撤销本次验收授权', 'Revoked final review') })}>
+                    {l('撤销验收授权', 'Revoke delegation')}
+                  </v-button>
+                ) : (
+                  <v-button size="sm" disabled={busy || blocked}
+                    onClick={() => void commandWithFlush('comment', { finalReview: 'delegate', note: l('授权负责 Bot 验收本次交付', 'Delegated final review of this delivery') })}>
+                    {l('授权负责 Bot 验收本次交付', 'Delegate this review to the Bot')}
+                  </v-button>
+                )
               )}
               {editable && task.status === 'pending_review' && (
                 <v-button size="sm" disabled={busy || blocked}

@@ -24,7 +24,7 @@ export function projectWork(deps: RpcDispatcherDeps, parent: string) {
   const tasks = deps.tasks
   const node = tasks?.getNodeId()
   const qualified = node ? hostKey(node, parent) : undefined
-  const active = tasks?.list().filter(t => !t.archived && t.status === 'in_progress') ?? []
+  const active = tasks?.list().filter(t => !t.archived && ['in_progress', 'paused', 'pending_review'].includes(t.status)) ?? []
   const owners = active.filter(t => {
     const id = taskExecutionSessionId(t)
     return id && (id === parent || id === qualified)
@@ -37,6 +37,7 @@ export function projectWork(deps: RpcDispatcherDeps, parent: string) {
   }
   function conflict(d?: WorkerDispatch) {
     if (owners.length > 1 || task?.pendingDelivery) return '任务执行归属待确认，请等待移交完成'
+    if (task && (task.status !== 'in_progress' || tasks?.heldAbove?.(task))) return '任务已暂停或待验收，不能派发项目工作'
     if (!d) return
     if (d.finishedAtMs === null && (d.parentSessionId !== parent || (d.taskId && !matches(d)))) {
       return '项目会话仍有未结束的委派，请等待或新建会话'

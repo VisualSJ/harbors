@@ -41,7 +41,7 @@ const HELP_TEXT = [
   'Commands:',
   '  start                       Open the connected local workbench',
   '  task search <text> | list [--query <text>] [--all] [--scheduled] [--recurring] [--status todo|in_progress|paused|pending_review|done|cancelled] | current | get [id] | import <GitHub Issue URL>',
-  '  task rename [id] --title <title> | note [id] --note <text>  Rename a task or append a note (sessions: current execution subtree; Bot and project sessions may create todo drafts)',
+  '  task rename [id] --title <title> | note [id] --note <text> [--attention request|blocked]  Rename a task or append a note (sessions: current execution subtree; Bot and project sessions may create todo drafts)',
   '  task create --title <title> | edit [id] [--title ... --description ... --acceptance ... --bot BOT_ID --session SESSION_ID --priority 0..3 --planned YYYY-MM-DD --due ISO --tags a,b --parent ID --depends 1,2]',
   '  Managed sessions require user confirmation for create with --at or --every, edits outside title/description/priority/dependencies, and schedule <id>.',
   '  Add --wait <seconds> (1..90) to managed create, edit or schedule to wait for a decision. Default: return immediately.',

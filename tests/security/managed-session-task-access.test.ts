@@ -535,6 +535,13 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     const submit = await change({ action: 'submitReview', id: boundTask.id, note: 'tests passed' })
     expect((submit.result as TaskRecord).history.at(-1)).toMatchObject({ author: 'session:sess_bound', note: 'tests passed' })
     expect((await change({ action: 'complete', id: boundTask.id })).error?.code).toBe('UNAUTHORIZED')
+    const grant = { action: 'comment', id: boundTask.id, version: (submit.result as TaskRecord).version,
+      note: 'delegate', finalReview: 'delegate' } as const
+    expect((await change(grant)).error?.code).toBe('UNAUTHORIZED')
+    const delegated = tasks.command(grant)
+    expect(delegated.finalReviewDelegated).toBe(true)
+    tasks.command({ ...grant, version: delegated.version, finalReview: 'revoke' })
+    expect((await change({ action: 'complete', id: boundTask.id })).error?.code).toBe('UNAUTHORIZED')
     tasks.command({ action: 'returnReview', id: boundTask.id, note: 'recheck' })
     tasks.approvals.request('sess_bound', 'before-transfer', {
       action: 'edit', id: boundTask.id, fields: { acceptance: 'old request' }

@@ -252,6 +252,8 @@ export const TaskCommandSchema = z
       phase: z.enum(['reserve', 'confirm', 'release']),
       handoffFrom: z.string().trim().min(1).max(256).optional()
     }).strict().optional(),
+    attention: z.enum(['request', 'blocked']).optional(),
+    finalReview: z.enum(['delegate', 'revoke']).optional(),
     confirmDelete: z.literal(true).optional(),
     note: body.optional(),
     at: positiveInt.max(8640000000000000).optional(),
@@ -326,6 +328,8 @@ export interface TaskRecord extends TaskFields {
   sessionRefs?: Record<string, TaskSessionSnapshot>
   launchError?: string
   waitingForHost?: string
+  /** Local display projection only. Authorization always comes from the owner ledger. */
+  finalReviewDelegated?: true
   sessionMirror?: TaskSessionMirror
   sessionMirrors?: Record<string, TaskSessionMirror>
   schedule?: TaskSchedule
@@ -334,6 +338,7 @@ export interface TaskRecord extends TaskFields {
     action: string
     note: string
     author: string
+    attention?: 'request' | 'blocked'
     mutationKey?: string
   }[]
 }
@@ -578,6 +583,7 @@ export function taskOperation(entry: {
   note: string
   mutationKey?: string
   dispatch?: string
+  attention?: 'request' | 'blocked'
 }): TaskRecord['history'][number] | undefined {
   if (entry.action === 'acceptMerge' && entry.dispatch) return
   const accepted = entry.action === 'accept' || entry.action === 'acceptMerge'
@@ -590,6 +596,8 @@ export function taskOperation(entry: {
     action,
     author,
     note,
+    ...(action === 'comment' && (entry.attention === 'request' || entry.attention === 'blocked')
+      ? { attention: entry.attention } : {}),
     ...(entry.mutationKey ? { mutationKey: entry.mutationKey } : {})
   }
 }
@@ -966,7 +974,7 @@ export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny
   const fields = c.fields ?? {}
   const keys = Object.keys(fields).filter(k => fields[k as keyof typeof fields] !== undefined)
   const scheduled = c.at !== undefined || c.recurrence !== undefined || c.minutes !== undefined
-  if (c.confirmDelete !== undefined || c.newSession !== undefined || c.delivery !== undefined ||
+  if (c.finalReview !== undefined || (c.attention && c.action !== 'comment') || c.confirmDelete !== undefined || c.newSession !== undefined || c.delivery !== undefined ||
       c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
       c.endRecurrence !== undefined || c.runNowSafetyMode !== undefined || c.runNowNativeLaunchMode !== undefined ||
       c.recurrence?.launchSafetyMode !== undefined || c.recurrence?.nativeLaunchMode !== undefined) return 'deny'

@@ -86,7 +86,7 @@ const MANAGED_FLAGS: Record<string, readonly string[]> = {
   ...Object.fromEntries(MANAGEMENT_COMMANDS.map(action => [action, CHANGE_FLAGS])),
   rename: [...CHANGE_FLAGS, 'title'],
   schedule: [...CHANGE_FLAGS, ...SCHEDULE_FLAGS, 'wait'],
-  note: CHANGE_FLAGS,
+  note: [...CHANGE_FLAGS, 'attention'],
   comment: CHANGE_FLAGS
 }
 
@@ -580,6 +580,7 @@ export async function runTask(
     ...(sub === 'complete' && input.flags['end-recurrence'] ? { endRecurrence: true } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(sub === 'link' || sub === 'unlink' ? { sessionId: flag('session') } : {}),
+    ...(sub === 'note' && flag('attention') ? { attention: flag('attention') } : {}),
     note: resolvedNote,
     version: flag('task-version') ? Number(flag('task-version')) : undefined,
     at: flag('at') ? Date.parse(flag('at')!) : undefined,

@@ -17,6 +17,7 @@ interface Options {
   eventBus: IEventBus
   storage: Pick<ISessionStorage, 'latestAgentEvent'>
   session(id: string): SessionRecord | undefined | null
+  acceptDispatch?(dispatch: WorkerDispatch): boolean
   paused?(parent: string): boolean
   send: IAgentSupervisor['sendTurn']
   coalesceWindowMs?: number
@@ -252,6 +253,7 @@ export function createWorkerNotifications(options: Options) {
       const isItemEligible = (c: Candidate): boolean => {
         if (closed) return false
         const parentSession = options.session(parent)
+        if (options.acceptDispatch && !options.acceptDispatch(c.dispatch)) return false
         const isRemoteWorker = c.dispatch.workerSessionId.startsWith('@')
         const worker = isRemoteWorker ? undefined : options.session(c.dispatch.workerSessionId)
         if (

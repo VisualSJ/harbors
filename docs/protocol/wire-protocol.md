@@ -234,7 +234,9 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
   - `create` / `edit`：新建或编辑内容。选择 Bot、计划日期或截止日期不派发；`edit` 仅在定时/周期配置实际变化时重算 `schedule.at`。`launchSafetyMode` / `nativeLaunchMode` 仅兼容旧记录，可在编辑时传空值清除。服务端拒绝为任务、循环规则或单次运行指定权限，默认继承目标 Bot 配置。
   - `link` / `unlink`：单向关联或解绑已有会话书签。任务中心新关联只选择本机或跨机 Bot 对话，历史项目和终端关联可查看或解绑；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
   - 普通任务可由用户或范围内的负责人推进。`pauseTask` 将 `in_progress` 转为 `paused`，`resumeTask` 恢复进行中。暂停期间暂存未派发的 `pausedLaunchId`、`pausedDispatchAtMs`，停止调度。原 `pause` 和 `resume` 仍只改变排期。
-  - `submitReview` 将进行中的普通任务转为 `pending_review`，`returnReview` 退回进行中，`complete` 表示通过验收。暂停或待验收时，即使归档也继续阻塞下游。暂停任务需先恢复才能完成。
+  - `comment` 可附 `attention: request | blocked`，随历史备注同步，缺省静默。用户在主任务待验收时可通过带当前 `version` 的 `comment` 指定 `finalReview: delegate | revoke`，与 `attention` 互斥。返回的 `finalReviewDelegated` 仅为本机展示字段。授权不随账本复制，不能从历史文本恢复权限。
+  - 任务变更与本机待发事件在同一 SQLite 事务提交。按负责会话合并事件，同一目标、来源和事件类型保留最新版本。账本变化、会话和队列事件及启动恢复触发核对。发送前再次检查当前任务、受托范围、上级状态和最近轮次，在实际发送前持久认领。缺失成功回执的认领保留待核实，不自动重发。通知只带类型、任务编号与版本，详细交付从账本读取。
+  - `submitReview` 复用完成操作的依赖和有效子项检查。`submitReview` 将进行中的普通任务转为 `pending_review`，`returnReview` 退回进行中，`complete` 表示通过验收。暂停或待验收时，即使归档也继续阻塞下游。暂停任务需先恢复才能完成。
   - 漫游增量用可扩展标量键 `heldStatus` 表达两种新状态，新端按 `status` 的同一字段时钟合并。旧端忽略扩展，仍显示上一次可识别的状态。请在新版工作台操作暂停与验收。旧记录的 `review` 仍迁移为 `in_progress`。
   - `start` / `take`：依赖满足的 `todo` 进入 `in_progress`。与定时、循环触发共用[启动规则](../design/features/task.md)。普通任务已绑定会话不自动投递，目标离线等待；`activeLaunchId` 标识本次启动意图，`activeCycleRunId` 标识当前执行期次。两者均不授予权限。跨机调用使用 `reservedSessionId` 去重，编号格式和结果核实见[节点协议](nodes.md#跨主机委派启动)。
   - 普通任务复用会话时，`start` 携带 `version`、`sessionId` 与 `delivery: { id, phase, handoffFrom? }`。发送前用 `reserve` 校验空闲和独占，移交时指定原会话。任务记录 `pendingDelivery: { id, sessionId }`，不提前推进状态。收到预留回执后才发送。相同投递号用最新版本 `confirm` 写入 `launchSessionId`，明确未送达用 `release` 释放。结果未知时保留预留，人工核实后再操作。显式新开使用 `start` 加 `version`、`newSession: true` 和可选 `fields.assigneeBotId`，产生独立启动号。旧端拒绝未知字段时禁止降级重发。

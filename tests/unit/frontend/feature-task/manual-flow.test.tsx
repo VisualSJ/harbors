@@ -337,6 +337,30 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   expect(sendTurnSpy.mock.calls[1]?.[0]).toBe('sess_bot_1')
   expect(db.list()[0]).toMatchObject({ status: 'in_progress', launchSessionId: 'sess_bot_1' })
   expect(db.readyForBot()).toEqual([])
+
+  const reviewAction = async (text: string) => {
+    const button = [...document.querySelectorAll<HTMLElement>('v-button')].find(el => el.textContent?.trim() === text)
+    expect(button, text).toBeTruthy()
+    await act(async () => button!.click())
+  }
+  const reviewNote = async (label: string, value: string) => {
+    const field = document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  await reviewNote('交付与证据', 'tests passed')
+  await reviewAction('提交验收')
+  expect(db.list()[0]?.history.at(-1)?.note).toBe('tests passed')
+  await reviewAction('授权负责 Bot 验收本次交付')
+  expect(db.list()[0]?.finalReviewDelegated).toBe(true)
+  await reviewAction('撤销验收授权')
+  expect(db.list()[0]?.finalReviewDelegated).toBeUndefined()
+  await reviewNote('退回原因', 'one more test')
+  await reviewAction('退回进行中')
+  expect(db.list()[0]?.history.at(-1)?.note).toBe('one more test')
+  expect(db.list()[0]?.launchSessionId).toBe('sess_bot_1')
 })
 
 it('starts a new Bot session from Task Detail without prefilling the task prompt, links without starting, and renders clickable URL chips', async () => {
