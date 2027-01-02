@@ -267,7 +267,7 @@ flowchart LR
 1. **`tasks`（物化当前视图表）**：主键采用不透明标识 `TaskUid`（带节点前缀，兼容保留存量整数 `legacy_local_id` 索引），保存任务属性、跨机会话引用列表 `sessionIds[]`（含主机/标题只读离线快照）、六态生命周期（`todo | in_progress | paused | pending_review | done | cancelled`）与 `deleted_hlc` 删除墓碑（实时状态投影 `sessionMirrors` 仅在查询时只读组装，不落入任务表）。
    定时和循环触发沿用原任务。每期以 `runId` 区分，写入 `task_set_elements` 的 `runs` 集合。账本合并按期次去重，跨机投递另按[节点协议](../protocol/nodes.md#跨主机委派启动)核实。
 2. **`task_mutations`（跨账本节点同步的 HLC 增量日志表）**：按 `(origin_node_id, origin_seq)` 记录标量 LWW、集合元素增删（`added_hlc` / `removed_hlc`）、Delete-Wins 墓碑与备注追加；合并事务内对离线并发依赖成环执行确定性自动破环。
-3. **`task_sync_peers`（本机私有表）**：记录显式开启「共享个人任务账本」的对端节点及 `VersionVector` 同步水位。
+3. **`task_sync_peers`（本机私有表）**：记录参与任务账本同步的对端节点及 `VersionVector` 同步水位。
 4. **`task_merge_batches` & `task_merge_undo_entries`（本机私有 `reflog` 表，绝不跨机同步）**：记录每次合入批次与合入前本机旧值 `Before-Image`，支撑公私误混库时一键断连物理抹除（Purge）回滚。删除或回滚任务卡片不会级联删除已产生的独立对话历史。
 
 [任务服务](../../core/task/internal/service.ts)创建任务、启动意图、手动期次和重派编号时，在时间字段之外使用随机起点的递增序号，降低服务重建或时钟回拨时复用旧编号的风险。计划期次仍按计划时间计算。恢复时使用原已保存的标识，客户端不从编号推断时间顺序。见[重开账本回归](../../tests/module/core/task/service.test.ts)。
