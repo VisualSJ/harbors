@@ -1,4 +1,5 @@
 import {
+  temporaryScope,
   createHarborError,
   err,
   normalizePermissionTier,
@@ -10,6 +11,7 @@ import {
   type SessionId,
   type SessionRecord
 } from '@harbor/contracts'
+import { accessibleDirectory } from '../../workspace/index.js'
 import type { ISessionService } from '../../session/index.js'
 import type { AgentEventBridge } from './event-bridge.js'
 import type { RuntimeRegistry } from './runtime-registry.js'
@@ -252,6 +254,10 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           session.agentKind
         )
 
+      if (session.workspaceId === temporaryScope(sessionId) &&
+          await accessibleDirectory(session.cwd) !== session.cwd) {
+        return err(createHarborError('UNAUTHORIZED', 'Session directory unavailable or changed'))
+      }
       const releaseAdapterRef = deps.acquireAdapterRef?.(adapter)
       let handle: ActiveStructuredHandle
       try {

@@ -2,7 +2,7 @@ import { createTaskSync } from './task-sync.js'
 import { installAgentCli } from './install-cli.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createResources, normalizeResourceRoots } from './resources.js'
+import { createResources, normalizeResourceRoots, sharedSessionRoots } from './resources.js'
 import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
@@ -1042,10 +1042,7 @@ export async function startHarborDaemon(
   function resolveInherentResourceRoots(): string[] {
     return normalizeResourceRoots([
       ...workspaceService.list().filter((w) => w.workspaceId !== '__harbor_bots__').map((w) => w.path),
-      ...sessionService
-        .listSessions()
-        .filter((s) => s.management !== 'archived' && Boolean(s.cwd))
-        .map((s) => s.cwd),
+      ...sharedSessionRoots(sessionService.listSessions()),
       ...(available('bot') ? botService.list().map(b => b.homePath) : []),
       paths.botsDir,
       paths.worktreesDir,

@@ -45,6 +45,7 @@ interface ProjectTreeProps extends ProjectActions {
   readonly hostLabel?: (id: string) => string
   readonly hostBadge?: (id: string) => HostBadgeMeta | undefined
   readonly workspaces: readonly WorkspaceInfo[]
+  readonly temporaryGroups?: readonly string[]
   readonly sessions: readonly SessionRecord[]
   readonly selectedId: string | null
   readonly onAdd: () => void
@@ -173,7 +174,14 @@ export function ProjectTree(props: ProjectTreeProps) {
         </Tooltip>
       </div>}
       <div className="hb-sidebar__list" hidden={collapsed}>
-        {props.workspaces.length === 0 && (
+        {props.temporaryGroups?.map(id => {
+          const name = t('projectModal.noProject')
+          const badge = props.hostBadge?.(id)
+          return props.branch?.wrap(id, name, <ProjectRow name={name} items={[]}
+            host={badge?.name ?? props.hostLabel?.(id)} hostTone={badge?.tone} hostOffline={badge?.offline}
+            active={id === props.selectedId} onSelect={() => props.onSelect(id)} />)
+        })}
+        {!props.temporaryGroups?.length && props.workspaces.length === 0 && (
           <EmptyState
             compact
             title={t('sidebar.noProjectsTitle')}

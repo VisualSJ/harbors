@@ -7,7 +7,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { isSensitiveResourcePath, type AgentEventEnvelope, type SessionRecord } from '@harbor/contracts'
 import {
   createResources,
-  normalizeResourceRoots,
+  normalizeResourceRoots, sharedSessionRoots,
   type ResourceError
 } from '../../../../server/bootstrap/internal/resources.js'
 
@@ -688,4 +688,13 @@ it('recognizes legacy local image references without authorizing unrelated files
   for (const path of [other, 'http://localhost:9000/a.png']) {
     await expect(f.load(path)).rejects.toMatchObject({ resourceCode: 'UNREFERENCED' })
   }
+})
+
+it('keeps temporary directory grants out of other sessions’ automatic preview roots', () => {
+  const sessions = [
+    { sessionId: 'a', workspaceId: 'ws_temp_a', cwd: '/private/one' },
+    { sessionId: 'b', workspaceId: 'registered', cwd: '/regular' },
+    { sessionId: 'c', workspaceId: 'other', cwd: '/archived', management: 'archived' }
+  ] as SessionRecord[]
+  expect(sharedSessionRoots(sessions)).toEqual(['/regular'])
 })

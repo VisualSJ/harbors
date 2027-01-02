@@ -1,3 +1,5 @@
+import { delegationFixturePlugin } from '../../e2e/delegation-fixture.js'
+import { writeTrustedSingleFilePlugin } from '../../e2e/task-fixture.js'
 import { test as base } from '@playwright/test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,8 +9,9 @@ import { startHarborDaemon } from '../../../server/dist/index.js'
 import { runWorkbench } from '../../../cli/dist/cmd-daemon/index.js'
 import { connectRpcClient } from '../../../cli/dist/rpc-client/index.js'
 
-export const test = base.extend<{ listTasks: () => Promise<TaskRecord[]> }>({
-  listTasks: async ({ page }, use) => {
+export const test = base.extend<{ offlineAgent: boolean; listTasks: () => Promise<TaskRecord[]> }>({
+  offlineAgent: [false, { option: true }],
+  listTasks: async ({ page, offlineAgent }, use) => {
     const home = await mkdtemp(join(tmpdir(), 'hb-p-'))
     const env = process.env
     const harborHome = join(home, '.harbor')
@@ -17,6 +20,9 @@ export const test = base.extend<{ listTasks: () => Promise<TaskRecord[]> }>({
       HOME: home, USERPROFILE: home, HARBOR_HOME: harborHome, HARBOR_WEB_PORT: '0'
     }
     try {
+      if (offlineAgent) {
+        await writeTrustedSingleFilePlugin(join(harborHome, 'config', 'agents'), 'delegation-fixture.mjs', delegationFixturePlugin)
+      }
       const daemon = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0, nodeLoopbackOnly: true })
       try {
         const client = await connectRpcClient({ harborHome, autoStart: false })

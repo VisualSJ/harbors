@@ -1,3 +1,5 @@
+import { temporaryGroup, temporaryProjects } from '../../../../frontend/app-shell/internal/temporary-project.js'
+import { hostKey, temporaryScope } from '@harbor/contracts'
 import { Fragment } from 'react'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { readFileSync } from 'node:fs'
@@ -426,4 +428,23 @@ it('keeps navigation and creation accessible before the first project exists', (
   expect(html).toContain('Browse resources')
   expect(html.match(/<(?:v-)?button/g)).toHaveLength(3)
   expect(html).not.toContain('disabled')
+})
+
+it('keeps unregistered conversations host-local, excluding side chats, workers and missing projects', () => {
+  const session = (host: string, id: string): SessionRecord => {
+    const sessionId = hostKey(host, id)
+    return { ...shell, sessionId, workspaceId: temporaryScope(sessionId), agentMode: 'structured', sessionKind: 'agent' }
+  }
+  const local = session('', 'sess_a')
+  const peer = session('a'.repeat(64), 'sess_a')
+  const rows = [
+    local, peer, { ...session('', 'sess_b'), sideOfSessionId: 'sess_a' },
+    { ...session('', 'sess_c'), createdBySessionId: 'sess_a' },
+    { ...session('', 'sess_d'), botId: 'bot' }, { ...local, workspaceId: 'removed' }
+  ]
+  const groups = temporaryProjects(rows, new Map(), 'No project')
+  expect([...groups.keys()]).toEqual([local.workspaceId, peer.workspaceId])
+  expect(temporaryGroup(local.workspaceId)).not.toBe(temporaryGroup(peer.workspaceId))
+  const saved = new Map([[local.workspaceId, { ...alpha, workspaceId: local.workspaceId }]])
+  expect([...temporaryProjects(rows, saved, 'No project').keys()]).toEqual([peer.workspaceId])
 })

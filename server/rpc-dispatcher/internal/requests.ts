@@ -37,6 +37,11 @@ export interface Peer {
   ) => HarborError | undefined
 }
 
+export function canAuthorizeDirectory(conn: Peer) {
+  return !conn.managedAgent && !conn.managedSessionId && conn.trusted !== false &&
+    (conn.clientKind === 'frontend' || conn.clientKind === 'remote')
+}
+
 export function endpoint(conn: Peer): 'client' | 'device' | 'cli' {
   if (conn.deviceId !== undefined || conn.clientKind === 'remote') return 'device'
   return conn.clientKind === 'cli' ? 'cli' : 'client'

@@ -1,4 +1,5 @@
-import type { WorkspaceInfo } from '@harbor/contracts'
+import { sessionFromReply, sharedProtocolClient } from '../../protocol-client/index.js'
+import { resourceHost, RPC_METHOD, isTemporaryOrigin, type SessionRecord, type WorkspaceInfo } from '@harbor/contracts'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Banner,
@@ -14,7 +15,7 @@ import {
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
 import { DirectoryInput } from './DirectoryInput.js'
 
-type AddProjectMode = 'register' | 'worktree'
+type AddProjectMode = 'register' | 'worktree' | 'temporary'
 
 export interface AddProjectModalProps {
   host?: string
@@ -23,6 +24,7 @@ export interface AddProjectModalProps {
   readonly canBrowse: boolean
   readonly unavailable?: boolean
   readonly onClose: () => void
+  readonly onTemporary?: (session: SessionRecord) => void
   readonly onCreated: () => void
 }
 
@@ -31,10 +33,19 @@ export function AddProjectModal({ host,hostField,
   canBrowse,
   unavailable = false,
   onClose,
-  onCreated
+  onTemporary, onCreated
 }: AddProjectModalProps) {
   const { t } = useI18n()
   const [addProjectMode, setAddProjectMode] = useState<AddProjectMode>('register')
+  const latest = useRef({ host, onTemporary, onCreated, unavailable })
+  latest.current = { host, onTemporary, onCreated, unavailable }
+  const seqRef = useRef(0)
+  const mountedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false; seqRef.current++ }
+  }, [host, open])
+  const [failure, setFailure] = useState('')
   const [repoPathInput, setRepoPathInput] = useState('')
   const [wsNameInput, setWsNameInput] = useState('')
   const [baseRefInput, setBaseRefInput] = useState('')
@@ -55,13 +66,14 @@ export function AddProjectModal({ host,hostField,
   const addProjectModes = useMemo<readonly SegmentedOption<AddProjectMode>[]>(
     () => [
       { value: 'register', label: t('projectModal.openFolder') },
-      { value: 'worktree', label: t('projectModal.newWorktree') }
+      { value: 'worktree', label: t('projectModal.newWorktree') },
+      ...(onTemporary ? [{ value: 'temporary' as const, label: t('projectModal.temporary') }] : [])
     ],
-    [t]
+    [t, onTemporary]
   )
 
   const canSubmitProject = !unavailable && (
-    addProjectMode === 'register'
+    addProjectMode !== 'worktree'
       ? repoPathInput.trim().length > 0
       : repoPathInput.trim().length > 0 && wsNameInput.trim().length > 0
   )
@@ -71,26 +83,48 @@ export function AddProjectModal({ host,hostField,
   const handleClose = () => {
     if (pending.current) return
     clearWorkspaceError()
+    setFailure('')
+    if (addProjectMode === 'temporary') setRepoPathInput('')
     onClose()
   }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
     if (pending.current || !canSubmitProject) return
-    const repoPath = repoPathInput.trim()
+    const repoPath = addProjectMode === 'temporary' ? repoPathInput : repoPathInput.trim()
     const name = wsNameInput.trim()
     pending.current = true
     setBusy(true)
     clearWorkspaceError()
+    setFailure('')
+    const seq = ++seqRef.current
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    const current = () => mountedRef.current && seq === seqRef.current && host === latest.current.host &&
+      !latest.current.unavailable && connection === sharedProtocolClient.getConnectionSnapshot()
     try {
+      if (addProjectMode === 'temporary') {
+        const reply = await sharedProtocolClient.callHost<unknown>(host ?? '', RPC_METHOD.AGENT_CREATE, {
+          temporaryDirectory: repoPath, mode: 'structured', lazy: true, useDefaultAgent: true
+        })
+        if (!current()) return
+        if (!reply.ok) return setFailure(reply.error.message)
+        const session = sessionFromReply(reply.value)
+        if (!session || resourceHost(session.sessionId) !== (host ?? '') ||
+            !isTemporaryOrigin(session)) {
+          return setFailure(t('pageSession.createProjectChatFailed'))
+        }
+        setRepoPathInput('')
+        latest.current.onTemporary?.(session)
+        return
+      }
       const created = await (addProjectMode === 'register'
         ? registerWorkspace({ host, repoPath, name: name || undefined, icon: wsIcon })
         : createWorkspace({ host, repoPath, name, baseRef: baseRefInput.trim() || undefined, icon: wsIcon }))
-      if (created) {
+      if (created && current()) {
         setWsNameInput('')
         setBaseRefInput('')
         setWsIcon(null)
-        onCreated()
+        latest.current.onCreated()
       }
     } finally {
       pending.current = false
@@ -111,8 +145,8 @@ export function AddProjectModal({ host,hostField,
             {t('common.cancel')}
           </v-button>
           <v-button className="hb-btn hb-btn--primary hb-btn--md" type="submit" disabled={busy || !canSubmitProject}>
-            {addProjectMode === 'register'
-              ? t('projectModal.openFolder')
+            {addProjectMode === 'temporary' ? t('projectModal.once') : addProjectMode === 'register'
+              ? t('projectModal.promote')
               : t('projectModal.createWorktree')}
           </v-button>
         </>
@@ -120,6 +154,7 @@ export function AddProjectModal({ host,hostField,
     >
       {hostField}
       {unavailable && <Banner variant="info">{t('botModal.hostUnavailable')}</Banner>}
+      {failure && <Banner variant="danger">{failure}</Banner>}
       <SegmentedControl
         ariaLabel={t('projectModal.modeAria')}
         fullWidth
@@ -127,17 +162,19 @@ export function AddProjectModal({ host,hostField,
         value={addProjectMode}
         onChange={(nextMode) => {
           clearWorkspaceError()
+          if (busy) return
+          setFailure('')
           setAddProjectMode(nextMode)
         }}
       />
 
       <p className="hb-modal-mode-hint">
-        {addProjectMode === 'register'
+        {addProjectMode === 'temporary' ? t('projectModal.onceHint') : addProjectMode === 'register'
           ? t('projectModal.registerHint')
           : t('projectModal.worktreeHint')}
       </p>
 
-      {addProjectMode === 'register' ? (
+      {addProjectMode !== 'worktree' ? (
         <>
           <Field label={t('projectModal.folderPathLabel')} htmlFor="hb-ws-repo-path" required>
             <DirectoryInput host={host}
@@ -147,7 +184,7 @@ export function AddProjectModal({ host,hostField,
               canBrowse={canBrowse && !unavailable}
             />
           </Field>
-          <Field
+          {addProjectMode === 'register' && <Field
             label={t('projectModal.displayNameLabel')}
             htmlFor="hb-ws-name"
             hint={t('projectModal.displayNameHint')}
@@ -177,7 +214,7 @@ export function AddProjectModal({ host,hostField,
                 placeholder={t('projectModal.displayNamePlaceholder')}
               />
             </div>
-          </Field>
+          </Field>}
         </>
       ) : (
         <>
@@ -284,4 +321,50 @@ export function RemoveProjectModal({
       {error ? <Banner variant="danger">{error}</Banner> : null}
     </Modal>
   )
+}
+
+export function RegisterSessionModal({ session, host, unavailable, onClose }: {
+  session: SessionRecord
+  host: string
+  unavailable: boolean
+  onClose: () => void
+}) {
+  const { t } = useI18n()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const pending = useRef(false)
+  const mountedRef = useRef(false)
+  const seqRef = useRef(0)
+  const latest = useRef({ session, onClose })
+  latest.current = { session, onClose }
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false; seqRef.current++ }
+  }, [session.sessionId])
+  async function confirm() {
+    if (pending.current || unavailable) return
+    const seq = ++seqRef.current
+    const { sessionId } = session
+    pending.current = true
+    setBusy(true)
+    const created = await useWorkspacesStore.getState().registerWorkspace({
+      host: resourceHost(sessionId), sessionId, confirmRegistration: true
+    })
+    if (!mountedRef.current || seq !== seqRef.current || latest.current.session.sessionId !== sessionId) return
+    pending.current = false
+    setBusy(false)
+    if (created) latest.current.onClose()
+    else setError(useWorkspacesStore.getState().error || t('pageSession.projectUnavailable'))
+  }
+  return <Modal open onClose={() => { if (!pending.current) onClose() }}
+    title={t('projectModal.promote')} surface="security" size="sm" footer={<>
+      <v-button className="hb-btn hb-btn--ghost hb-btn--md" disabled={busy} onClick={onClose}>{t('common.cancel')}</v-button>
+      <v-button className="hb-btn hb-btn--primary hb-btn--md" disabled={busy || unavailable}
+        onClick={() => void confirm()}>{t('projectModal.promote')}</v-button>
+    </>}>
+    <p className="hb-confirm-copy">{t('projectModal.promoteHint', { host })}</p>
+    <p className="hb-confirm-copy">{session.cwd}</p>
+    {unavailable && <Banner variant="info">{t('botModal.hostUnavailable')}</Banner>}
+    {error && <Banner variant="danger">{error}</Banner>}
+  </Modal>
 }

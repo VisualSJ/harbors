@@ -1,3 +1,4 @@
+import { temporaryGroup, temporaryProjects } from './temporary-project.js'
 import { useSessionMirrors } from './session-mirrors.js'
 import { createPortal } from 'react-dom'
 import { NavigationMemory } from '../../design-system/index.js'
@@ -18,6 +19,7 @@ import {
 } from './HostModulesPage.js'
 import {
   hostKey,
+  isTemporaryOrigin,
   RPC_METHOD,
   resourceHost,
   resolveDefaults
@@ -98,7 +100,7 @@ import { bindFeature, PluginPage, type ShellPlugin, type PagePlugin } from './Pl
 import { availableSettings, settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
 import { RunDefaultsForm } from '../../agent-ui/index.js'
 import { settings as settingsApi, SettingsResources, DefaultsContext, useDefaults } from '../../state-settings/index.js'
-import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
+import { RegisterSessionModal, AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { useSidebarOrder } from './sidebar-order.js'
 import {
   RECONNECT_NOTICE_DELAY_MS,
@@ -315,6 +317,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const defaults = useDefaults(daemonIdentity, '', reconnectEpoch)
   const rows = defaults.data?.rows
   const [showWsModal, setShowWsModal] = useState(false)
+  const [promotion, setPromotion] = useState<SessionRecord | null>(null)
   const [workspaceToRemove, setWorkspaceToRemove] = useState<WorkspaceInfo | null>(null)
   const [pageAttention, setPageAttention] = useState<number>()
   const [activePage, setActivePage] = useState<PagePlugin | null>(null)
@@ -671,10 +674,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [sessions, botsBySession, localNodeId])
 
   const conversations = (id: string) => chatsByBot.get(id) ?? []
-  const workspacesById = useMemo(
+  const registered = useMemo(
     () => new Map(workspaces.map((ws) => [ws.workspaceId, ws])),
     [workspaces]
   )
+  const temporary = useMemo(() => temporaryProjects(projectSessions, registered, t('projectModal.noProject')),
+    [projectSessions, registered, t])
+  const temporaryGroups = [...new Set([...temporary.keys()].map(temporaryGroup))]
+  const workspacesById = useMemo(() => new Map([...temporary, ...registered]), [temporary, registered])
+  const activeTemporary = !!activeWorkspaceId && temporary.has(activeWorkspaceId)
   const activeWorkspace = activeWorkspaceId ? workspacesById.get(activeWorkspaceId) : undefined
 
   const { workersByParentSessionId, orphanParentByWorkerId } = useMemo(() => {
@@ -723,6 +731,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       const inBot = activeBotId && orig?.parentBotId === activeBotId ? botsById.get(activeBotId) : bot
       const workspace = workspacesById.get(workspaceId)
       if (!workspace && !bot) continue
+      if (temporary.has(workspaceId) && !isTemporaryOrigin(session)) continue
       const dot = agentStatusIndicator(session.execution?.status ?? session.status)
       list.push({
         kind: session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty'),
@@ -747,7 +756,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         ? { ...r, title: r.title + ' · ' + (r.sessionId ?? r.workspaceId).slice(-6) }
         : r
     )
-  }, [sessions, workspaces, workspacesById, botsBySession, botsById, activeBotId, localNodeId, t])
+  }, [sessions, workspaces, workspacesById, temporary, botsBySession, botsById, activeBotId, localNodeId, t])
 
   const configuredPlugins = useMemo(() => {
     const filtered = plugins.filter((plugin) => {
@@ -988,7 +997,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         const botId = s.botId ?? s.createdByBotId
         const wsName =
           s.workspaceId !== BOT_INTERNAL_WORKSPACE_ID
-            ? workspacesById.get(s.workspaceId)?.name
+            ? registered.get(s.workspaceId)?.name
             : undefined
         const bName =
           (s.botId ? botsById.get(s.botId)?.name : undefined) ??
@@ -1025,7 +1034,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
   }, [
     sessions,
-    workspacesById,
+    registered,
     botsById,
     botEnabled,
     resolveTaskSessionMirror,
@@ -1253,8 +1262,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }, [layoutKey, restored, connectionKey, activePage, scope, settings])
 
-  const activeResource = (feature: SessionFeature) =>
-    activePage ? undefined : feature.activeResource(scope, activeFocusedSession)
+  const activeResource = (feature: SessionFeature) => {
+    const id = activePage ? undefined : feature.activeResource(scope, activeFocusedSession)
+    return feature.root === 'project' && id && temporary.has(id) ? temporaryGroup(id) : id
+  }
   const browsing = features.find(feature => feature.root === explorer.browse)
     ?? (activePage ? pageExplorer
       : features.find(feature => activeResource(feature) !== undefined)
@@ -1367,12 +1378,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [settings, connectionKey, restored, botEnabled, linkTarget, botsById, activePage, activeBotId, tools.hasSelection])
 
   const handleOpenImportExternal = (target = activeWorkspaceId) => {
-    if (!target || !workspacesById.has(target) || !connectionKey || !canMutateHost(target)) return
+    if (!target || !registered.has(target) || !connectionKey || !canMutateHost(target)) return
     useAgentsStore.getState().openExternalImport(target)
   }
 
   const commands = useSessionCommands({
-    connectionKey, activeWorkspaceId, botsById, workspacesById, supports: tools.supports,
+    connectionKey, activeWorkspaceId, botsById, workspacesById: registered, supports: tools.supports,
     canMutateHost, isHostOffline, settingsHost, remoteDefaults, catalog, rows, requestOpenSession,
     targetKey: JSON.stringify([scope, activePage?.id, tools.focusedSessionId, pageHistory.frame?.view])
   })
@@ -1867,7 +1878,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       .filter((s) => s.sideOfSessionId === sessionId && s.management !== 'archived')
       .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
     const sideChatProps: Partial<ChatSessionPresentation> =
-      session && !session.sideOfSessionId
+      session && !session.sideOfSessionId && !temporary.has(session.workspaceId)
         ? {
             sideSessions,
             onCreateSideChat: async (input) => {
@@ -2015,12 +2026,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         remoteCatalog: host ? (host === settingsHost ? remoteDefaults.catalog : undefined) : undefined,
         modelOptions: snapshot ? snapshot.modelOptions : undefined,
         sessionTitle: session?.title,
-        onProjectStarted: rememberProjectLaunch,
+        onProjectStarted: ws && registered.has(ws.workspaceId) ? rememberProjectLaunch : undefined,
         workspaceName: ws && ws.name + (host ? ' · ' + hostLabel(sessionId) : ''),
         resolveLocalImageUrl: host || hubRemote ? undefined : resolveLocalImageUrl,
         loadLocalImageUrl: host || hubRemote ? undefined : loadLocalImageUrl,
         onContinueInterrupted: session?.createdByBotId ? () => setDetailsId(sessionId) : undefined,
-        onLaunchAgent: ws && canMutateHost(ws.workspaceId) ? () => { void handleNewProjectChat(ws.workspaceId) } : undefined,
+        onLaunchAgent: ws && registered.has(ws.workspaceId) && canMutateHost(ws.workspaceId) ? () => { void handleNewProjectChat(ws.workspaceId) } : undefined,
       }
     }
     return {
@@ -2134,12 +2145,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       status: id => summaries.get(feature.root + ':' + id) ?? resourceSummary(sessions.filter(row => feature.resourceId(row) === id), localNodeId),
       wrap(id, name, row) {
         const key = feature.root + ':' + id
+        const ungrouped = feature.root === 'project' && temporaryGroups.includes(id)
         const expanded = explorer.isExpanded(key)
         if (expanded && !pickerMemory.has(key)) pickerMemory.set(key, {})
         return <ResourceRow key={id} name={name} expanded={expanded}
           readOnly={conn.state === 'connected' && !isHostOffline(id) && !canMutateHost(id)}
           toggle={() => explorer.expand(key, !expanded)} row={row}>
-          {expanded && <SessionBranch feature={feature} id={id} name={name}
+          {expanded && <SessionBranch feature={ungrouped ? {
+            ...feature, resourceId: s => temporary.has(s.workspaceId) && isTemporaryOrigin(s) ? temporaryGroup(s.workspaceId) : undefined
+          } : feature} register={ungrouped ? setPromotion : undefined} id={id} name={name}
             sessions={sessions} sessionsById={sessionsById} workspacesById={workspacesById} botsById={botsById}
             workers={workersByParentSessionId} orphanParents={orphanParentByWorkerId}
             localNodeId={localNodeId} reveal={explorer.reveal} focusedId={activeId === id ? tools.focusedSessionId : undefined}
@@ -2172,8 +2186,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       headerSlotRef={resourceTree ? setResourceHeader : setPageSidebarHeader}>
       {browsing && !settingsOpen ? <>
         <ProjectExplorerAdapter.Provider value={{
-          workspaces, projectSessions, onAddProject: handleOpenProjectModal,
-          onSelectProject: handleSelectWorkspace, onRemoveProject: handleRequestRemoveWorkspace,
+          workspaces, temporaryGroups, projectSessions, onAddProject: handleOpenProjectModal,
+          onSelectProject: id => {
+            if (!temporaryGroups.includes(id)) return handleSelectWorkspace(id)
+            const key = 'project:' + id
+            explorer.expand(key, !explorer.isExpanded(key))
+          }, onRemoveProject: handleRequestRemoveWorkspace,
           onNewTerminal: handleNewTerminal, onNewProjectChat: handleNewProjectChat,
           onImportExternal: handleOpenImportExternal,
         }}>
@@ -2309,9 +2327,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                   <WorkspaceEmptyState
                     sidebarToggle={overlaySessions ? mobileNavTrigger : desktopNavTrigger}
                     hideTitle={overlaySessions}
-                    hasWorkspaces={workspaces.length > 0}
+                    hasWorkspaces={workspacesById.size > 0}
                     activeWorkspace={activeWorkspace}
-                    projectDefaults={activeWorkspace && !activeBotId && canMutateHost(activeWorkspace.workspaceId) && <>
+                    projectDefaults={activeWorkspace && !activeTemporary && !activeBotId && canMutateHost(activeWorkspace.workspaceId) && <>
                       <h3>{t('project.defaults')}</h3>
                       <RunDefaultsForm
                         key={activeWorkspace.workspaceId}
@@ -2329,7 +2347,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     </>}
                     hostLabel={activeWorkspace && hostLabel(activeWorkspace.workspaceId)}
                     sessions={projectSessions}
-                    onChangeIcon={activeWorkspace ? icon => {
+                    onChangeIcon={activeWorkspace && !activeTemporary ? icon => {
                       const id = activeWorkspace.workspaceId
                       if (canMutateHost(id)) void useWorkspacesStore.getState().updateWorkspace(id, icon)
                     } : undefined}
@@ -2398,7 +2416,14 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           )
         })()}
 
+        {promotion && <RegisterSessionModal key={promotion.sessionId} session={promotion}
+          host={hostLabel(promotion.sessionId)} onClose={() => setPromotion(null)}
+          unavailable={!canMutateHost(promotion.sessionId) || sessionsById.get(promotion.sessionId)?.management !== 'active'} />}
         <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
+          onTemporary={session => {
+            setShowWsModal(false)
+            handleAgentCreated(session)
+          }}
           open={showWsModal}
           canBrowse={conn.state === 'connected'}
           unavailable={!localConnected || Boolean(creationHost && !writableHosts.some(h => h.id === creationHost))}

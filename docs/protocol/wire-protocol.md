@@ -60,6 +60,8 @@ RPC 客户端在业务请求前完成 `hello` 握手，校验协议代际、能�
 
 ### 3.2 Workspace / Worktree 管理
 - `workspace.list`：默认列出已纳管仓库与所有 Worktree（含可选 `icon?: string | null` 专属线框图标标识）。传入 `workspaceId` 时只查询该项目并读取实时分支，非 Git 目录返回空 `branch`。兼容旧节点时客户端仍按 ID 筛选返回的数组。
+- 工作台通过 `agent.create` 的独立参数形式 `{ temporaryDirectory, lazy: true, mode: "structured", useDefaultAgent: true }` 创建临时对话。也可指定 `agentKind` 和标题。仅接受可读可进入的绝对目录，记录真实路径。服务端生成与会话一一对应的作用域 ID，不写工作区表。未登记的 ID 不能充当项目授权。受管进程不可发起，禁止混用工作区、Worker、旁路及命令覆盖参数。
+- 工作台明确确认后发送 `workspace.register` 的 `{ sessionId, confirmRegistration: true }` 形式。服务端从活跃临时主会话取目录，复核权限、路径和冲突，沿用原作用域 ID 登记并广播项目事件。旧端缺少必填的 `workspaceId` 或 `repoPath` 时拒绝新形式，客户端不降级重试。
 - `workspace.register` 用 `{ repoPath, name?, icon? }` 登记已有目录。`workspace.create` 用 `{ repoPath, name, baseRef?, icon? }` 创建工作区，名称必填。两者均返回工作区元数据，见[工作区处理器](../../server/rpc-dispatcher/internal/handlers-workspace.ts)。
 - `workspace.update`：`{ workspaceId, icon: string | null }` → 更新项目专属线框图标标识，返回更新后的 `WorkspaceInfo` 并广播 `workspace.updated`（本机桌面、已配对手机与已配对的跨机工作台均可调用）。
 - `workspace.remove`：`{ workspaceId, destroy?, deleteBranch?, force? }` → 默认关闭会话并取消注册，保留磁盘文件。仅 destroy=true 时销毁无活动会话的干净受管 Git 工作树。deleteBranch 仅可用于销毁，force 仅允许强制删除对应分支。
@@ -377,7 +379,7 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 - 浏览器通过 `resource.read` 从原主机读取会话关联资源。远程请求沿已配对的工作台通道发送。传入 `sessionId`、`turnId`、`path` 与字节 `offset`，报告内的引用另传 `parent`，可选传入 `metaOnly: true` 仅校验并返回元信息（`data` 为空串，零正文读取），Markdown 内联图片自动加载另传 `autoInline: true`。返回 `name`、`mime`（含 `application/pdf` 与 `audio/*`）、`kind`（`image | video | audio | pdf | text | binary`）、`size`、`revision` 和 Base64 `data`。文件按 192 KiB 分片，后续请求必须带首片 `revision`。总大小上限为 128 MiB。
 - 旧 Markdown 图片地址 `/api/local-image?path=…` 在带有来源读取器时还原为本机图片路径，沿用引用、目录和敏感文件检查，不向代理请求 HTTP 图片。仅接受单一明确的绝对图片路径。图片和 Markdown 的首次读取可能生成新快照，首块版本与探测结果不同且文件信息一致时，客户端再次向主机核对快照版本。已接收正文后禁止切换版本。
-- 服务端从该轮存档的助手回复、用户提问及文件类工具调用参数核实引用（自动剥离尾部行号定位后缀），按[资源访问边界](../security/permission-matrix.md)检查原文件：零点击自动快照与 `autoInline: true` 仅放行固有安全根（已登记工作区、活跃会话工作目录、Bot 主目录、工作树与聊天输入/附件/会话资产目录、Antigravity 会话输出目录及系统临时目录），工作区外路径返回 `OUTSIDE_WORKSPACE`；用户主动点击打开灯箱（不带 `autoInline`）时在通过引用锚点、类型白名单、敏感路径硬黑名单（含 `~/.harbor` / `HARBOR_HOME` 内部敏感文件与系统钥匙串目录）、禁软链接和单硬链接（`nlink === 1`）校验后直接读取，不拷贝会话快照。`resource.read` 要求 WebSocket 上的 `frontend` 或 `remote` 客户端。相对路径不得越出所属会话目录或父文档所在目录。
+- 服务端从该轮存档的助手回复、用户提问及文件类工具调用参数核实引用（自动剥离尾部行号定位后缀），按[资源访问边界](../security/permission-matrix.md)检查原文件：零点击自动快照与 `autoInline: true` 仅放行固有安全根（已登记工作区、常规活跃会话工作目录、当前引用会话自己的临时目录、Bot 主目录、工作树与聊天输入/附件/会话资产目录、Antigravity 会话输出目录及系统临时目录），工作区外路径返回 `OUTSIDE_WORKSPACE`；用户主动点击打开灯箱（不带 `autoInline`）时在通过引用锚点、类型白名单、敏感路径硬黑名单（含 `~/.harbor` / `HARBOR_HOME` 内部敏感文件与系统钥匙串目录）、禁软链接和单硬链接（`nlink === 1`）校验后直接读取，不拷贝会话快照。`resource.read` 要求 WebSocket 上的 `frontend` 或 `remote` 客户端。相对路径不得越出所属会话目录或父文档所在目录。
 - 新回复结束时仅对固有安全根内最多 24 个图片和 Markdown 引用保存会话快照副本，每个副本上限 16 MiB。副本按会话和轮次隔离，随会话删除而清除。没有副本的源码、下载文件和工作区外文件按主动访问时的原件读取。
 - 用户点击本地 HTTP 预览链接后，原主机读取指定页面和有限数量的同源静态依赖。禁止自动重定向和转发凭据，不增开监听端口。客户端在隔离的 iframe 中展示，禁用表单提交、外部接口和实时连接。该预览不保证依赖后端或开发服务器热更新的页面完整运行。
 
