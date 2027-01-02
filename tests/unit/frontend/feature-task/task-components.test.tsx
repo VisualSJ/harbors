@@ -304,6 +304,20 @@ describe('Task rows, inline cards and linked sessions', () => {
     // Only the Bot can receive task content
     expect(linkedHtml.match(/class="task-session-item__send"/g)).toHaveLength(1)
 
+    const chat = { ...sessions[0]!, bot: { id: 'bot-steward', name: 'RD' } }
+    const renderAssigned = (items: TaskLinkedSessionOption[], status: 'todo' | 'in_progress' = 'todo') =>
+      renderToStaticMarkup(<TaskInlineEditCard
+        task={{ ...botDraft, status, sessionIds: items.map(s => s.id) }}
+        today="2026-12-20" sessions={items} sessionsById={new Map(items.map(s => [s.id, s]))}
+        onToggleComplete={vi.fn()} onSaveFields={vi.fn(async () => true)} onCommand={vi.fn()}
+        onSendToSession={vi.fn()} onCollapse={vi.fn()}
+      />)
+    expect(renderAssigned([sessions[1]!, chat])).toMatch(/(发送任务详情|Send task details) · Review/)
+    expect(renderAssigned([chat], 'in_progress')).toMatch(/尚无负责会话|No execution chat/)
+    expect(renderAssigned([chat, { ...chat, id: 'second' }])).toMatch(/请选择|请在下方选择|Send to one/)
+    expect(renderAssigned([{ ...chat, mirror: { state: 'running' } }])).toMatch(/没有空闲|No idle/)
+    expect(renderAssigned([{ ...chat, bot: { id: 'other', name: 'RD' } }])).not.toMatch(/(发送任务详情|Send task details) · Review/)
+
     // Archived / read-only important tasks still display the "! 重要 / ! Important" priority badge
     const archivedImportant = makeTask(32, { archived: true, priority: 1 })
     const archivedHtml = renderToStaticMarkup(

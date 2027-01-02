@@ -707,6 +707,40 @@ it('links and unlinks multiple existing project and Bot sessions as one-way book
       expect(afterUnlink.sessionIds).toEqual([botChat.value.sessionId])
       expect(afterUnlink.sessionId).toBe(botChat.value.sessionId)
 
+      // A bookmark alone did nothing. Explicit start must send once and bind
+      // the very same chat, including recovery from manual in-progress.
+      const marked = await taskCli('take', prelinked.id)
+      expect(marked.status).toBe('in_progress')
+      expect(marked.launchSessionId).toBeUndefined()
+      const delivered = await taskCli('start', prelinked.id)
+      expect(delivered).toMatchObject({ status: 'in_progress', launchSessionId: botChat.value.sessionId })
+      expect(delivered.pendingDelivery).toBeUndefined()
+      const history = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, {
+        sessionId: botChat.value.sessionId
+      })
+      if (!history.ok) throw Error(history.error.message)
+      const turns = history.value.events.filter(e => e.event.type === 'turn.started')
+      expect(turns).toHaveLength(1)
+      expect(turns[0]?.event).toMatchObject({ userPrompt: expect.stringContaining(prelinked.title) })
+
+      const other = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+        botId: bot.value.botId, title: 'Explicitly selected'
+      })
+      if (!other.ok) throw Error(other.error.message)
+      await taskCli('complete', prelinked.id)
+      const choice = await taskCli('create', '--title', 'Choose destination', '--bot', bot.value.botId,
+        '--session', [botChat.value.sessionId, other.value.sessionId].join(','))
+      let output = ''
+      const code = await runCli(['task', 'start', choice.id, '--home', harborHome, '--json'], {
+        stdout: s => { output = s }, stderr: s => { output = s }
+      })
+      expect(code).toBe(2)
+      expect(output).toContain('--session')
+      expect((await taskCli('get', choice.id)).status).toBe('todo')
+      expect(await taskCli('start', choice.id, '--session', other.value.sessionId)).toMatchObject({
+        status: 'in_progress', launchSessionId: other.value.sessionId
+      })
+
       const stillAlive = await rpc.call<SessionRecord>(RPC_METHOD.SESSION_GET, {
         sessionId: projChat.value.sessionId
       })

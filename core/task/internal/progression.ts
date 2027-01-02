@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { effectiveTaskOwner, onHostId, resourceHost, taskExecutionSessionId, type TaskCommand, type TaskRecord } from '@harbor/contracts'
+import { blocksTaskProgress, effectiveTaskOwner, onHostId, resourceHost, taskExecutionSessionId, type TaskCommand, type TaskRecord } from '@harbor/contracts'
 import { managedTaskScope } from './domain.js'
 
 type Kind = 'inline' | 'review' | 'dependency' | 'request' | 'blocked' | 'return' | 'final' | 'failure' | 'child'
@@ -54,7 +54,7 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
     return !t.manualHold && !awaitingStop(t) && !t.parent && !t.pendingDelivery && !t.archived && t.status === 'pending_review' &&
       local(t) === session && state.grants.some(g => g.id === t.id && g.owner === session && g.version === t.version)
   }
-  function record(before: TaskRecord[], after: TaskRecord[], cmd?: TaskCommand) {
+  function record(before: TaskRecord[], after: TaskRecord[], cmd?: TaskCommand, initiator?: string) {
     const state = read()
     const prev = new Map(before.map(t => [t.id, t]))
     const next = new Map(after.map(t => [t.id, t]))
@@ -94,7 +94,9 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
       }
       if (!t || t.archived || !['in_progress', 'paused', 'pending_review'].includes(t.status)) return
       const owner = local(t)
-      if (!owner) return
+      // A Bot already handling this step has the command result. Avoid
+      // bouncing its own start or escalation straight back into its queue.
+      if (!owner || (owner === initiator && (kind === 'inline' || kind === 'blocked'))) return
       const target = t.id
       state.pending = state.pending.filter(n => n.target !== target || n.source !== source.id || n.kind !== kind)
       state.pending.push({ target, owner, source: source.id, version: source.version, kind })
@@ -116,7 +118,9 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
         if (t.status === 'pending_review' && !t.archived) enqueue(parent, t, 'review')
         if (old.status === 'pending_review' && t.status === 'in_progress') enqueue(t, t, 'return')
         if (['done', 'cancelled', 'paused'].includes(t.status) && !t.archived) enqueue(parent, t, 'child')
-        for (const other of after) if (other.depends.includes(t.id)) enqueue(other, t, 'dependency')
+        if (blocksTaskProgress(old) !== blocksTaskProgress(t)) {
+          for (const other of after) if (other.depends.includes(t.id)) enqueue(other, t, 'dependency')
+        }
       }
       if (old.depends.join() !== t.depends.join()) enqueue(t, t, 'dependency')
       if (t.manualHold && !old.manualHold) enqueue(parent, t, 'blocked')

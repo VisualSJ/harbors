@@ -792,11 +792,16 @@ experiment: try {
       })()
     ])
     await until(async () => (await run(a, 'node.status')).peers.some(p => p.nodeId === nodeId && p.online && p.workbench))
+    // Remote task RPC requires bilateral sharing. Wait for the permission exchange.
+    const localId = (await run(a, 'node.status')).nodeId
+    const shared = async (host, id) => (await run(host, 'node.status')).peers.some(p =>
+      p.nodeId === id && p.online && p.workbench && p.syncTasks && p.peerSyncTasks)
+    await until(async () => await shared(a, nodeId) && await shared(b, localId))
     const { botId } = await run(b, 'bot.create', { name: 'Peer Research', agentKind: 'task-fixture' })
     const { sessionId } = await run(b, 'bot.createSession', { botId })
     const child = page.frames()[1]
     await page.bringToFront()
-    await child.evaluate(async ({ nodeId, botId, sessionId }) => {
+    const peerTask = await child.evaluate(async ({ nodeId, botId, sessionId }) => {
       const remote = async (method, params = {}, denied = false) => {
         const reply = await window.checkCall('node.call', { nodeId, input: { op: 'workbench', method, params } }, denied)
         if (denied) return
@@ -828,11 +833,13 @@ experiment: try {
       await remote('agent.approve', { sessionId, requestId, decision: 'allow' }, true)
       await remote('agent.quota')
       await remote('agent.usage', { startDay: 20000, days: 1 })
-      await remote('task.change', { action: 'create', fields: { title: 'Peer task' } })
-      if (!(await remote('task.list', { compact: true })).some(t => t.title === 'Peer task')) throw Error('Missing peer task')
+      const created = await remote('task.change', { action: 'create', fields: { title: 'Shared peer task' } })
+      if (!(await remote('task.list', { compact: true })).some(t => t.id === created.id && t.title === 'Shared peer task'))
+        throw Error('Missing peer task')
       await remote('node.call', {}, true)
       await remote('agent.plugins', { action: 'reload' }, true)
       await remote('hub.manage', { action: 'setDirect', enabled: false }, true)
+      return created
     }, { nodeId, botId, sessionId })
     assert.ok(prompts.at(-2).includes(nodeId) && prompts.at(-2).includes('settings.save') && prompts.at(-2).includes('safetyMode'))
     assert.ok(prompts.at(-1).includes(nodeId) && prompts.at(-1).includes('Review fixture'))
@@ -849,6 +856,26 @@ experiment: try {
       row.scope === 'bot' && row.id === botId && row.values.safetyMode === 'plan'))
     assert.ok((await run(a, 'task.list')).some(t => t.sessionIds?.includes('@' + nodeId + '/' + sessionId)))
     assert.ok((await run(b, 'session.list')).some(s => s.sessionId === sessionId && s.title === 'Remote rename'))
+    assert.equal(peerTask.originNodeId, nodeId)
+    const sharedTask = t => t.id === peerTask.id && t.title === 'Shared peer task' && t.originNodeId === nodeId
+    assert.ok((await run(b, 'task.list')).some(sharedTask))
+    await until(async () => (await run(a, 'task.list')).some(sharedTask))
+
+    // Opt-out retains synced history. Only fresh writes can prove isolation.
+    const status = await run(a, 'node.manage', { action: 'syncTasks', nodeId, enabled: false })
+    assert.equal(status.peers.find(p => p.nodeId === nodeId)?.syncTasks, false)
+    await until(async () => (await run(b, 'node.status')).peers.some(p =>
+      p.nodeId === localId && p.online && p.workbench && p.peerSyncTasks === false))
+    await child.evaluate(async nodeId => {
+      await window.checkCall('node.call', {
+        nodeId, input: { op: 'workbench', method: 'task.change',
+          params: { action: 'create', fields: { title: 'Denied peer task' } } }
+      }, 'UNAVAILABLE')
+    }, nodeId)
+    const isolated = await run(b, 'task.change', { action: 'create', fields: { title: 'Peer task' } })
+    const peerTasks = await run(b, 'task.list')
+    assert.ok(peerTasks.some(t => t.id === isolated.id && t.title === 'Peer task'))
+    assert.ok(!peerTasks.some(t => t.title === 'Denied peer task'))
     assert.ok(!(await run(a, 'task.list')).some(t => t.title === 'Peer task'))
     await child.locator('.hb-mobile-nav-trigger:visible').first().click()
     await child.locator('.hb-rail-btn[aria-label="Bots"]:visible').click()
@@ -873,6 +900,9 @@ experiment: try {
     // The task plugin keeps its own route when opening the linked session.
     await resumed.locator('.task-tree__session').filter({ hasText: 'Remote rename' }).first().click()
     await resumed.getByText('peer fixture', { exact: true }).first().waitFor()
+    const localTasks = await run(a, 'task.list')
+    assert.ok(localTasks.some(sharedTask))
+    assert.ok(!localTasks.some(t => t.id === isolated.id || t.title === 'Denied peer task'))
     assert.deepEqual(unexpected, [])
     console.log('Authenticated mobile bridge to paired peer verified')
     break experiment

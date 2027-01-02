@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { PermissionTier } from '../../events/index.js'
+import type { PermissionTier, SessionRecord } from '../../events/index.js'
 import { redactSensitiveText, truncateUtf16Safe } from '../../primitives/index.js'
 
 export const TaskUidSchema = z.string().trim().min(1).max(128)
@@ -287,6 +287,17 @@ export function isRecurringSchedule(schedule?: Pick<TaskSchedule, 'minutes' | 'r
   return Boolean(schedule && (schedule.recurrence || schedule.minutes))
 }
 
+// Newly created lazy Bot chats have no runtime until their first explicit send.
+export function acceptsTaskDelivery(s: SessionRecord): boolean {
+  if (!s.botId || s.sideOfSessionId || s.management === 'archived' || s.pendingApprovalCount ||
+      s.execution?.pendingApprovalCount || s.execution?.pendingWork || s.execution?.needsVerification ||
+      s.execution?.activeWorkerCount || (s.activity && s.activity !== 'idle') ||
+      (s.capabilities && !s.capabilities.includes('send'))) return false
+  const state = s.execution?.status ?? s.status
+  return state === s.status && (state === 'idle' ||
+    (state === 'dormant' && s.management === 'active' && !!s.capabilities?.includes('send') && (!!s.resumable || !s.externalSessionId)))
+}
+
 // A bookmark, its order and a Bot assignment are never proof of delivery.
 export function taskExecutionSessionId(task: TaskRecord): string | undefined {
   if (task.inlineParent || task.launchError || task.activeLaunchId || task.dispatchRequestedAtMs !== undefined) return
@@ -327,6 +338,8 @@ export function effectiveTaskOwner(rows: readonly TaskRecord[], task: TaskRecord
 }
 
 export interface TaskRecord extends TaskFields {
+  /** Caller-relative read projection only. Never use as authorization. */
+  sessionRelation?: 'execution' | 'linked' | 'inherited' | 'subtree'
   id: string
   legacyLocalId?: number
   originNodeId?: string
@@ -719,17 +732,21 @@ export function buildTaskPromptContext(
   const dependencies = task.depends.flatMap((depId) => {
     const dep = byId.get(depId)
     if (!dep) return []
+    // Accepted siblings hand over their latest recorded result, never a
+    // preview from an unrelated bookmark or notes from a prior iteration.
+    const sibling = !!task.parent && dep.parent === task.parent && dep.status === 'done'
     let completionNote: string | undefined
     for (let i = dep.history.length - 1; i >= 0; i--) {
       const h = dep.history[i]!
-      if (h.action === 'complete' && h.note.trim()) {
-        const rawNote = h.note.trim()
+      if (sibling && ['reopen', 'returnReview', 'start', 'take'].includes(h.action)) break
+      if ((h.action === 'complete' || (sibling && h.action === 'submitReview')) && h.note.trim()) {
+        const rawNote = sibling ? truncateUtf16Safe(h.note.trim(), CROSS_HOST_NOTE_ITEM_CAP) : h.note.trim()
         completionNote = isCrossHost ? redactSensitiveText(rawNote) : rawNote
         break
       }
     }
     let sessionPreview: string | undefined
-    if (allowSessionPreviews) {
+    if (!sibling && allowSessionPreviews) {
       const depSessionIds = dep.sessionIds?.length ? dep.sessionIds : dep.sessionId ? [dep.sessionId] : []
       for (const sid of depSessionIds) {
         const fromResolver = resolveSessionPreview?.(sid)?.trim()

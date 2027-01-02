@@ -1119,14 +1119,17 @@ export function TaskCenter({
     })
   }
 
-  async function handleSendTaskToSession(taskId: string, sessionId: string, expectedOwner?: string) {
+  async function handleSendTaskToSession(expected: HostedTask, sessionId: string) {
+    const taskId = expected.id
     if (!mounted.current) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
     const session = sessionsRef.current.find((s) => s.id === sessionId)
     const lock = taskKey(latest)
     if (inFlight.current.has(lock)) return
-    if (taskExecutionSessionId(latest) !== expectedOwner) {
+    if (taskExecutionSessionId(latest) !== taskExecutionSessionId(expected) ||
+        latest.assigneeBotId !== expected.assigneeBotId || latest.inlineParent !== expected.inlineParent ||
+        latest.status !== expected.status) {
       setError(l('负责会话已变更，请重新核对', 'Execution chat changed. Check again.'), taskId)
       return
     }
@@ -1815,7 +1818,7 @@ export function TaskCenter({
               ? (targetType, targetId) => handleStartNewSessionForTask(row.id, targetType, targetId)
               : undefined
           }
-          onSendToSession={(id) => handleSendTaskToSession(row.id, id, taskExecutionSessionId(row))}
+          onSendToSession={(id) => handleSendTaskToSession(row, id)}
           onOpenDependency={(depId) => {
             const targetDep = rowRows.find((r) => r.id === depId)
             if (targetDep) openTask(targetDep)

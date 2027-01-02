@@ -3,6 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import {
   createHarborError,
+  acceptsTaskDelivery,
+  buildTaskPromptContext,
+  formatTaskPrompt,
+  resourceHost,
+  taskExecutionSessionId,
+  type SessionRecord,
   isRecurringSchedule,
   managedTaskDecision,
   RPC_METHOD,
@@ -179,9 +185,10 @@ function formatScheduleBadge(schedule: TaskSchedule): string {
 }
 
 export function formatTaskListLine(
-  t: Pick<TaskRecord, 'inlineParent' | 'id' | 'priority' | 'status' | 'title' | 'schedule' | 'missedScheduleAtMs' | 'activeCycleRunId'> & { archived?: boolean }
+  t: Pick<TaskRecord, 'sessionRelation' | 'inlineParent' | 'id' | 'priority' | 'status' | 'title' | 'schedule' | 'missedScheduleAtMs' | 'activeCycleRunId'> & { archived?: boolean }
 ): string {
   const tags: string[] = []
+  if (t.sessionRelation) tags.push('[' + t.sessionRelation + ']')
   if (t.inlineParent) tags.push('[inline-parent]')
   if (t.archived) tags.push('[archived]')
   if (t.schedule) {
@@ -198,6 +205,12 @@ export function formatTaskListLine(
 
 export function formatTaskDetail(t: TaskRecord): string {
   const lines: string[] = [formatTaskListLine(t)]
+  const owner = taskExecutionSessionId(t)
+  if (t.assigneeBotId) lines.push('Assigned Bot: ' + t.assigneeBotId)
+  if (owner) lines.push('Execution chat: ' + owner)
+  if (t.sessionRelation === 'linked' || t.sessionRelation === 'inherited') {
+    lines.push('Read only. Ask the execution Bot to manage this task or send it from Task details.')
+  }
   if (t.schedule) {
     lines.push(
       '',
@@ -229,7 +242,7 @@ export function formatTaskDetail(t: TaskRecord): string {
       const snap = t.sessionRefs?.[sid]
       const mirror = t.sessionMirrors?.[sid] ?? (sid === t.sessionId ? t.sessionMirror : undefined)
       const label = [snap?.scopeName, snap?.title].filter(Boolean).join(' · ') || sid
-      const state = mirror?.state ?? snap?.lastState ?? 'idle'
+      const state = mirror?.state ?? snap?.lastState ?? 'unknown'
       const preview = mirror?.preview ? ` — ${mirror.preview}` : ''
       lines.push(`- ${label} [${state}]${preview}`)
     }
@@ -398,6 +411,12 @@ export async function runTask(
 
   if (input.flags['inline-parent'] !== undefined && (sub !== 'start' || input.flags['inline-parent'] !== true)) {
     return invalid('Use task start <id> --inline-parent')
+  }
+  if (!managed && sub === 'start' && input.flags.session !== undefined && !flag('session')?.trim()) {
+    return invalid('Use --session ID to choose a linked Bot chat')
+  }
+  if (sub === 'start' && input.flags['inline-parent'] && input.flags.session !== undefined) {
+    return invalid('Choose --inline-parent or --session ID')
   }
   const allowed = managed || sub === 'rename' ? MANAGED_FLAGS[sub] : undefined
   if (allowed) {
@@ -701,6 +720,53 @@ export async function runTask(
     if (decision === 'deny') return invalid('Unsupported task change in a managed session')
     if (decision === 'confirm') {
       return await taskApproval(client.value, { action: 'request', command: parsed.data, requestId: randomUUID() }, waitMs)
+    }
+    // Use the same reserve/send/confirm boundary as the workbench. Each RPC
+    // checks the caller independently. Managed sessions cannot send this way.
+    if (!managed && sub === 'start' && !parsed.data.inlineParent) {
+      const listed = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+      if (!listed.ok) return { exitCode: 1, error: listed.error }
+      const task = matchTaskRef(listed.value, explicitTargetRef)
+      if (!task) return invalid('Specify a unique task ID')
+      const links = task.sessionIds?.length ? task.sessionIds : task.sessionId ? [task.sessionId] : []
+      const selected = flag('session')
+      if (selected && (!links.includes(selected) || task.schedule)) return invalid('Select a linked Bot chat on an unscheduled task')
+      if (!task.schedule && links.length && (task.assigneeBotId || selected)) {
+        const owner = taskExecutionSessionId(task)
+        if (task.inlineParent || (owner && (task.status !== 'todo' || (selected && owner !== selected)))) {
+          return invalid('Check the execution chat in Task details before sending again or transferring')
+        }
+        const candidates: string[] = []
+        for (const sessionId of links) {
+          if (resourceHost(sessionId) || ((selected || owner) && sessionId !== (selected || owner))) continue
+          const result = await client.value.call<SessionRecord>(RPC_METHOD.SESSION_GET, { sessionId })
+          if (!result.ok) {
+            if (result.error.code === 'NOT_FOUND') continue
+            return { exitCode: 1, error: result.error }
+          }
+          const s = result.value
+          if (acceptsTaskDelivery(s) && (!task.assigneeBotId || task.assigneeBotId === s.botId)) candidates.push(sessionId)
+        }
+        if (candidates.length !== 1) return invalid('Choose one idle matching local Bot with --session ID, wait, or open Task details to run in a new chat')
+        const sessionId = candidates[0]!
+        const id = randomUUID()
+        const change = (phase: 'reserve' | 'confirm' | 'release', version: number) =>
+          client.value.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+            action: 'start', id: task.id, sessionId, version, delivery: { phase, id }, note: parsed.data.note
+          })
+        const reserved = await change('reserve', parsed.data.version ?? task.version)
+        if (!reserved.ok) return { exitCode: 1, error: reserved.error }
+        const verify = () => invalid('Delivery uncertain. Verify the original chat in Task details before retrying')
+        if (reserved.value.pendingDelivery?.id !== id) return verify()
+        const sent = await client.value.call(RPC_METHOD.AGENT_SEND_TURN, {
+          sessionId, clientMessageId: 'task:' + task.id + ':' + task.version,
+          content: formatTaskPrompt(task, buildTaskPromptContext(listed.value, task))
+        })
+        if (!sent.ok && ['TIMEOUT', 'OUTCOME_UNKNOWN', 'UNAVAILABLE', 'CANCELLED'].includes(sent.error.code)) return verify()
+        const finished = await change(sent.ok ? 'confirm' : 'release', reserved.value.version)
+        if (!finished.ok) return verify()
+        return sent.ok ? { exitCode: 0, data: finished.value } : { exitCode: 1, error: sent.error }
+      }
     }
     const res = await client.value.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, parsed.data)
     return res.ok ? { exitCode: 0, data: res.value } : { exitCode: 1, error: res.error }

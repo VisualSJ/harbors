@@ -26,6 +26,7 @@ import {
 } from '@harbor/agent-adapters'
 import {
   defaultAttachmentCapabilities,
+  hostKey,
   onHostId,
   PROTOCOL_VERSION,
   resolveDefaults,
@@ -47,7 +48,7 @@ import {
   builtInSessionTypes,
   createAgentSupervisor,
   latestTurn,
-  taskHasSession,
+  effectiveTaskOwner,
   createEventBus,
   createSessionService,
   createSqliteStorage,
@@ -570,15 +571,17 @@ export async function startHarborDaemon(
   resolveInheritedTaskId = ({ sessionId, createdBySessionId }) => {
     if (!taskPluginAvailable()) return undefined
     const localNid = slots.tasks.getNodeId()
-    const matchesSession = (t: import('@harbor/contracts').TaskRecord, sid: string) =>
-      !t.archived && taskHasSession(t, sid, localNid)
     const all = slots.tasks.list()
-    const direct = all.find((t) => matchesSession(t, sessionId))
-    if (direct) return direct.id
-    if (createdBySessionId && !sessionService.getSession(sessionId)?.botId) {
-      const inherited = all.find((t) => matchesSession(t, createdBySessionId))
-      if (inherited) return inherited.id
-    }
+    const worker = createdBySessionId && !sessionService.getSession(sessionId)?.botId
+    const dispatch = worker ? workers.open(sessionId) : undefined
+    const sid = dispatch?.parentSessionId ?? (worker ? createdBySessionId : sessionId)
+    if (!sid) return undefined
+    const current = all.find(t => {
+      if (dispatch?.taskId ? t.id !== dispatch.taskId : t.inlineParent) return false
+      const owner = effectiveTaskOwner(all, t)
+      return owner === sid || owner === hostKey(localNid, sid)
+    })
+    if (current) return current.id
     return undefined
   }
   workers.onChange(id => {

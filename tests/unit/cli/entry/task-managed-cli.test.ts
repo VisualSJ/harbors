@@ -66,7 +66,7 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
   })
 
   it('harbor task current returns detail for single bound task, list for multiple, and NOT_FOUND when unbound', async () => {
-    const t1 = makeTask('aaaa1111-1', { title: 'Single bound task' })
+    const t1 = makeTask('aaaa1111-1', { title: 'Single bound task', sessionRelation: 'execution' })
     call.mockResolvedValueOnce({ ok: true, value: [t1] })
 
     const single = await runTask({ subcommand: 'current', positionals: [], flags: {} })
@@ -82,10 +82,13 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     expect(empty.exitCode).toBe(1)
     expect('error' in empty ? empty.error?.code : undefined).toBe('NOT_FOUND')
 
-    const t2 = makeTask('aaaa1111-2', { title: 'Second bound task' })
+    const t2 = makeTask('aaaa1111-2', { title: 'Second bound task', sessionRelation: 'linked' })
     call.mockResolvedValueOnce({ ok: true, value: [t1, t2] })
     const multi = await runTask({ subcommand: 'current', positionals: [], flags: {} })
     expect(multi.exitCode).toBe(0)
+    expect('text' in multi ? multi.text : '').toContain('[execution]')
+    expect('text' in multi ? multi.text : '').toContain('[linked]')
+    expect('text' in multi ? multi.text : '').toContain('Read only')
     expect('data' in multi ? multi.data : undefined).toEqual([t1, t2])
   })
 

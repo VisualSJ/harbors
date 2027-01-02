@@ -15,6 +15,7 @@ import {
   TaskApprovalParamsSchema,
   TaskCommandSchema,
   TaskListParamsSchema,
+  acceptsTaskDelivery,
   taskExecutionSessionId,
   TaskUnmergeRequestSchema,
   RPC_METHOD,
@@ -444,7 +445,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         const boundOnly = params.boundOnly === true
         const node = ctx.deps.tasks?.getNodeId() ?? ''
-        const parent = !callerSession.botId && callerSession.createdBySessionId
+        const dispatch = callerSession.botId ? undefined : deps.workers?.open(callerSession.sessionId)
+        const parent = !callerSession.botId && (dispatch?.parentSessionId ?? callerSession.createdBySessionId)
+        const sid = callerSession.sessionId
+        const scope = callerSession.botId && !callerSession.sideOfSessionId ? managedTaskScope(ledger, sid, node) : []
         const inherited = (t: TaskRecord) => {
           const owner = t.inlineParent && effectiveTaskOwner(ledger, t)
           return owner && (owner === callerSession.sessionId || owner === hostKey(node, callerSession.sessionId))
@@ -454,8 +458,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           allTasks
             .filter(t => !boundOnly || taskHasSession(t, callerSession.sessionId, node) ||
               inherited(t) ||
-              (parent && taskHasSession(t, parent, node)))
-            .map(projectManagedTask)
+              (dispatch && dispatch.taskId === t.id) || (parent && taskHasSession(t, parent, node)))
+            .map(t => {
+              const owner = scope.includes(t) && effectiveTaskOwner(ledger, t)
+              const sessionRelation = owner && (owner === sid || owner === hostKey(node, sid)) ? 'execution'
+                : scope.includes(t) ? 'subtree' : taskHasSession(t, sid, node) ? 'linked'
+                : (dispatch && dispatch.taskId === t.id) || (parent && taskHasSession(t, parent, node)) ? 'inherited' : undefined
+              return { ...projectManagedTask(t), sessionRelation }
+            })
         )
       }
       return rpcOk(id, allTasks.map(t =>
@@ -534,7 +544,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           }
 
           const cmd = parsed.data
-          const denied = () => rpcErr(id, createHarborError('UNAUTHORIZED', '当前会话无权管理或验收该任务'))
+          const denied = () => rpcErr(id, createHarborError('UNAUTHORIZED', '当前会话无权管理或验收该任务。用 harbor task current 查看执行关系，仅关联或继承时请由负责 Bot 操作'))
           if (callerSession.sideOfSessionId || managedTaskDecision(cmd) !== 'allow') return denied()
           if (cmd.fields?.parent && !managedTarget(cmd.fields.parent)) return denied()
           if (cmd.fields?.depends?.some(ref => !managedTarget(ref))) return denied()
@@ -545,7 +555,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
                 target.assigneeBotId !== hostKey(node, callerSession.botId!)) return denied()
             if ((cmd.action === 'complete' || cmd.action === 'returnReview') &&
                 !(cmd.action === 'complete' && tasks.progress.authorized(target, verifiedSessionId)) &&
-                (target.status !== 'pending_review' || !managedTasks.some(t => t.id === target.parent))) return denied()
+                (target.status !== 'pending_review' || !managedTasks.some(t => t.id === target.parent))) {
+              return rpcErr(id, createHarborError('UNAUTHORIZED',
+                '当前会话无权验收该任务。只能验收负责范围内已提交的子任务。先用 harbor task submit-review ID --note "交付与证据"，主任务由用户验收或单次授权'))
+            }
           }
           return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {
             const updated = tasks.command(cmd, {
@@ -604,8 +617,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
                 if (raw) record = withApprovals(raw)
               }
               const state = record?.execution?.status ?? record?.status
+              if (sid === target && record && acceptsTaskDelivery(record)) continue
               if (sid !== target && record && (record.management === 'archived' || state === 'exited')) continue
-              if (!record?.botId || record.sideOfSessionId || record.management === 'archived' ||
+              if (sid === target || !record?.botId || record.sideOfSessionId || record.management === 'archived' ||
                   state !== 'idle' || record.status !== 'idle' ||
                   (record.execution?.pendingApprovalCount ?? record.pendingApprovalCount ?? 0) > 0) {
                 throw Error('请先确认负责会话和目标 Bot 会话均已空闲')

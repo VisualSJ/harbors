@@ -901,8 +901,10 @@ export function TaskInlineEditCard({
   const verify = task.manualHold || task.wakeUncertain
   const canExecute = !verify && !task.stopPending && !resourceHost(owner) && editable && !busy && !task.pendingDelivery && !dispatching && !startBlocked &&
     !task.schedule && !task.launchError && canTransfer && (task.status === 'todo' || task.status === 'in_progress')
+  const matching = botChats.filter(item => !task.assigneeBotId ||
+    sessionsById?.get(item.id)?.bot?.id === task.assigneeBotId)
   const preferred = owner ? botChats.find(item => item.id === owner)
-    : !task.assigneeBotId && linkedIds.length === 1 ? botChats[0] : undefined
+    : !task.inlineParent && matching.length === 1 && (task.assigneeBotId || linkedIds.length === 1) ? matching[0] : undefined
   const singleChat = onSendToSession ? preferred : undefined
   const newBotId = (owner && sessionsById?.get(owner)?.bot?.id) || task.assigneeBotId
   const startHint = singleChat
@@ -1151,7 +1153,7 @@ export function TaskInlineEditCard({
               <BotIcon size={13} /><span>{assignedLabel}</span>
             </span>
           )}
-          {canChangeBot && (task.status === 'todo' || !!task.assigneeBotId) && (assignees.length > 0 || !!task.assigneeBotId) &&
+          {canChangeBot && (task.status === 'todo' || task.status === 'in_progress') && (assignees.length > 0 || !!task.assigneeBotId) &&
             (!editable ? (
               assignedLabel ? (
                 <span className="task-attr-chip" data-active="true">
@@ -1233,14 +1235,20 @@ export function TaskInlineEditCard({
           {owner && !canTransfer && !task.schedule && !task.archived && (
             <small role="status">{l('请先核实原负责会话已空闲或结束，再移交', 'Check that the previous chat is idle or closed before transferring')}</small>
           )}
-          {canExecute && newBotId && linkedIds.length > 0 && (
+          {canExecute && newBotId && (linkedIds.length > 0 || task.status === 'in_progress') && (
             <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm"
               onClick={() => void commandWithFlush('start', { newSession: true, fields: { assigneeBotId: newBotId } })}>
               {l('新开会话执行', 'Run in a new chat')}
             </v-button>
           )}
-          {!owner && !startBlocked && task.status === 'todo' && !task.schedule && linkedIds.length > 1 && botChats.length > 0 && (
-            <small>{l('请在下方选择一个 Bot 会话发送任务', 'Send to one Bot chat below')}</small>
+          {ownerRow && task.status !== 'done' && task.status !== 'cancelled' && <small>{l('负责会话 · ', 'Execution · ')}{ownerRow.scopeName} · {ownerRow.title}</small>}
+          {!owner && !task.inlineParent && !dispatching && !task.pendingDelivery && !task.schedule && !task.launchError && (
+            <>
+              {task.status === 'in_progress' && <small role="status">{l('尚无负责会话，可发送任务或新开会话执行', 'No execution chat yet. Send the task or start a new chat.')}</small>}
+              {['todo', 'in_progress'].includes(task.status) && linkedIds.length > 0 && !singleChat &&
+                <small>{botChats.length ? l('请在下方选择一个 Bot 会话发送任务', 'Send to one Bot chat below')
+                  : l('没有空闲的 Bot 会话，请等待或新开会话', 'No idle Bot chat. Wait or start a new chat.')}</small>}
+            </>
           )}
           {task.inlineParent && <small role="status">{l('由上级 Bot 直接推进', 'Handled in the parent Bot chat')}</small>}
           {canInline && editable && !task.schedule && !task.launchError && (
@@ -1305,20 +1313,20 @@ export function TaskInlineEditCard({
               {l('保存修改', 'Save changes')}
             </v-button>
           )}
-          {editable && !task.pendingDelivery && (!owner || singleChat) && !task.schedule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
+          {editable && !task.pendingDelivery && (!owner || singleChat) && !task.schedule && (task.status === 'todo' || (task.status === 'in_progress' && !owner && singleChat)) && !task.launchError && task.missedScheduleAtMs === undefined && (
             <div className="task-inline-card__start">
               <Tooltip
                 content={startBlocked ? blockedReason : startHint}
               >
                 <v-button className={`hb-btn hb-btn--${willLaunchBot || singleChat ? 'primary' : 'secondary'} hb-btn--sm`}
                   size="sm"
-                  disabled={busy || startBlocked}
-                  onClick={() => singleChat ? void sendToSessionWithFlush(singleChat.id) : void commandWithFlush('start')}
+                  disabled={singleChat || willLaunchBot ? !canExecute : busy || startBlocked}
+                  onClick={() => singleChat ? void sendToSessionWithFlush(singleChat.id) : void commandWithFlush(task.assigneeBotId && linkedIds.length ? 'take' : 'start')}
                 >
                   {singleChat ? <ArrowUpIcon size={11} aria-hidden /> : willLaunchBot
                     ? <PlayIcon size={11} aria-hidden />
                     : <CircleDotIcon size={11} aria-hidden />}
-                  {singleChat && owner ? l('继续原会话执行', 'Resume in original chat') : singleChat ? l('发送任务详情', 'Send task details') : willLaunchBot ? l('启动执行', 'Run task') : l('标记为进行中', 'Mark in progress')}
+                  {singleChat && owner ? l('继续原会话执行', 'Resume in original chat') : singleChat ? l('发送任务详情', 'Send task details') + ' · ' + (singleChat.title || singleChat.scopeName) : willLaunchBot ? l('启动执行', 'Run task') : l('标记为进行中', 'Mark in progress')}
                 </v-button>
               </Tooltip>
             </div>
@@ -1486,7 +1494,7 @@ export function TaskInlineEditCard({
             ? (botId) => void commandWithFlush('start', { newSession: true, fields: { assigneeBotId: botId } })
             : undefined}
           onCreateSession={onCreateSession ? (kind, id) => void createSessionWithFlush(kind, id) : undefined}
-          primaryTarget={task.status === 'todo' ? singleChat?.id : undefined}
+          primaryTarget={!owner || task.status === 'todo' ? singleChat?.id : undefined}
           onSendToSession={canExecute && onSendToSession ? (sid) => void sendToSessionWithFlush(sid) : undefined}
           onLink={(sessionId) => void commandWithFlush('link', { sessionId })}
           onUnlink={(sessionId) => void commandWithFlush('unlink', { sessionId })}
