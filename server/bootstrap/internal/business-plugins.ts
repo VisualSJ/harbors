@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { DelegateStartRejected } from '../../nodes/index.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
 import {
@@ -61,6 +62,7 @@ export interface TaskBotLauncher {
   hasBot(botId: string): boolean
   isSessionRunning(sessionId: string): boolean
   stoppedByUser?(sessionId: string, turnSeq: number): boolean
+  stopRemote?(host: string, session: string): Promise<void>
   stopExecution?(sessionId: string): Promise<void>
   isSessionIdleAfterTurn?(sessionId: string): boolean
   hibernateSession?(sessionId: string): Promise<void> | void
@@ -155,7 +157,7 @@ export function createBusinessPlugins(
     const activeRemote = new Set<string>()
     for (const t of tasks.list()) {
       if (
-        t.archived ||
+        t.archived || t.manualHold || t.stopPending || tasks.heldAbove(t) ||
         t.status !== 'in_progress' ||
         !isRecurringSchedule(t.schedule) ||
         t.schedule?.recurrence?.mode === 'after_completion' ||
@@ -230,6 +232,49 @@ export function createBusinessPlugins(
     reconcileCalendarBotRuns()
   }
 
+  const stopping = new Set<string>()
+  const localStopped = new Set<string>()
+  function drainStops() {
+    if (!claimed || !tasks || !runtime.available('task') || !runtime.available('bot')) return
+    const service = tasks
+    const node = service.getNodeId()
+    const pending = service.pendingStops()
+    for (const id of localStopped) if (!pending.some(t => t.stopRequest?.id === id)) localStopped.delete(id)
+    for (const t of pending) {
+      const request = t.stopRequest
+      if (!request || t.stopAck === request.id || (request.delegate ?? request.host) !== node ||
+          stopping.has(request.id) || launchingTasks.has(t.id)) continue
+      const session = request.session ?? t.launchSessionId
+      if (session && resourceHost(session) && resourceHost(session) !== request.host) continue
+      const sid = session && resourceHost(session) ? onHostId(request.host, session) : session
+      if (request.delegate && (!sid || !taskLauncher?.stopRemote || !taskLauncher.isPeerOnline?.(request.host))) continue
+      if (!request.delegate && sid && !taskLauncher?.stopExecution) continue
+      stopping.add(request.id)
+      const release = runtime.acquire('task.manage', 1)
+      void (async () => {
+        try {
+          if (request.delegate && sid) {
+            await taskLauncher!.stopRemote!(request.host, sid)
+          } else if (sid) {
+            if (!localStopped.has(request.id)) {
+              workers.interruptByParent(sid)
+              await taskLauncher!.stopExecution!(sid)
+              localStopped.add(request.id)
+            }
+            if (workers.openRemote().some(d => d.parentSessionId === sid)) return
+          }
+          if (!claimed || !runtime.available('task')) return
+          service.acknowledgeStop(t.id, request.id)
+        } catch (error) {
+          console.error('Task stop pending verification', sanitizeLogArg(error))
+        } finally {
+          stopping.delete(request.id)
+          release()
+        }
+      })()
+    }
+  }
+
   const waking = new Set<string>()
   let scheduled = false
   let eventVersion = 0
@@ -239,6 +284,15 @@ export function createBusinessPlugins(
     queueMicrotask(() => {
       scheduled = false
       if (!claimed || !tasks || !runtime.available('task') || !runtime.available('bot')) return
+      drainStops()
+      for (const receipt of tasks.progress.uncertain()) {
+        if (!receipt.token || waking.has(receipt.owner) || tasks.list().some(t =>
+            t.stopPending && receipt.notices.some(n => n.target === t.id))) continue
+        const latest = latestTurn(queue.storage, receipt.owner).start?.event
+        if (latest?.type === 'turn.started' && latest.clientMessageId === receipt.token) {
+          tasks.progress.sent(receipt.owner, receipt.token)
+        }
+      }
       for (const batch of tasks.progress.batches()) {
         const { owner, notices } = batch
         if (waking.has(owner) || !idle(owner)) continue
@@ -262,11 +316,13 @@ export function createBusinessPlugins(
         const releaseBot = runtime.acquire('bot.execute', 1)
         void (async () => {
           try {
+            const token = 'task-wake:' + randomUUID()
             const result = await queue.send(owner, message, {
+              clientMessageId: token,
               beforeSend: () => runtime.available('task') && runtime.available('bot') && idle(owner) &&
-                service.progress.claim(batch)
+                service.progress.claim(batch, token)
             })
-            if (result.ok && runtime.available('task')) service.progress.sent(owner)
+            if (result.ok && runtime.available('task')) service.progress.sent(owner, token)
           } catch (error) {
             console.error('Task notice pending verification', sanitizeLogArg(error))
           } finally {
@@ -340,7 +396,8 @@ export function createBusinessPlugins(
         // A new ledger relationship must not turn an existing reservation into another start.
         if (pending) {
           if (!taskLauncher.probeRemoteConversation || backoff.shouldSkip(ready.id)) continue
-        } else if (taskLauncher.isLedgerPeer?.(targetHost) || !taskLauncher.startRemoteConversation) continue
+        } else if (!tasks.issuedLaunch(ready) || taskLauncher.isLedgerPeer?.(targetHost) ||
+            !taskLauncher.startRemoteConversation) continue
         if (!pending && (resolvedModes.safetyMode || resolvedModes.nativeLaunchMode)) {
           tasks.launchFailed(ready.id, qualifiedReserved,
             '跨主机任务不再支持旧版权限，请在任务详情改用 Bot 默认权限后重试', ready.activeLaunchId)
@@ -496,10 +553,15 @@ export function createBusinessPlugins(
         const service = tasks
         if (!service) throw Error('Task service unavailable')
         scope.provide('task.manage', 1)
+        service.trackStops(!!taskLauncher?.stopExecution)
+        scope.cleanup(() => service.trackStops(false))
         scope.cleanup(service.progress.subscribe(stop => {
           if (!claimed || !runtime.available('bot')) return
           eventVersion++
+          const requested = stop.length ? service.pendingStops() : []
           for (const id of stop) {
+            if (requested.some(t => t.stopRequest?.session === id || t.launchSessionId === id ||
+                t.stopRequest?.session === hostKey(service.getNodeId(), id))) continue
             workers.interruptByParent(id)
             void taskLauncher?.stopExecution?.(id).catch(error => console.error('Task stop failed', sanitizeLogArg(error)))
           }
@@ -517,6 +579,7 @@ export function createBusinessPlugins(
           service.handoff()
         })
         scope.job('scheduler', () => {
+          drainStops()
           reconcileCalendarBotRuns()
           service.tick()
           dispatchReadyBotTasks()
@@ -532,7 +595,7 @@ export function createBusinessPlugins(
             if (!d.taskId) return true
             if (!runtime.available('task') || !tasks || !idle(d.parentSessionId)) return false
             const t = tasks.list().find(t => t.id === d.taskId)
-            if (!t || t.archived || t.pendingDelivery || t.status !== 'in_progress' || tasks.heldAbove(t) ||
+            if (!t || t.manualHold || t.stopPending || t.wakeUncertain || t.archived || t.pendingDelivery || t.status !== 'in_progress' || tasks.heldAbove(t) ||
                 (d.cycleRunId ?? undefined) !== t.activeCycleRunId) return false
             const owner = taskExecutionSessionId(t)
             return owner === d.parentSessionId || owner === hostKey(tasks.getNodeId(), d.parentSessionId)

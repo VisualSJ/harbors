@@ -53,7 +53,7 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
-import { deliverTask, taskReceipt, type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
+import { offlineStop, rememberStop, deliverTask, taskReceipt, type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
 import {
   canPermanentlyDeleteTask,
   collectHostSubtree,
@@ -346,11 +346,13 @@ export function TaskCenter({
   const [navigationError, setNavigationError] = useState('')
   const [errors, setErrors] = useState(new Map<string, string>())
 
+  const stopScope = localNodeId || storageKey || ''
   const { rows: allRows, isConnected, loaded, loadError, refresh, stale, disabled, applyTask, removeTask } = useTaskList(
     active,
     selection?.id,
     selection?.host ?? '',
-    hosts
+    hosts,
+    stopScope
   )
   const currentSelection = useRef(selection)
   currentSelection.current = selection
@@ -916,6 +918,9 @@ export function TaskCenter({
     const targetHost = ''
     const cmdErrorKey = command.id !== undefined ? String(command.id) : ':create'
     if (stale(targetHost)) {
+      if (!isConnected && target && stopScope && !disabled(targetHost) &&
+          (command.action === 'cancel' || command.action === 'pauseTask') &&
+          rememberStop(stopScope, target, command.action)) return null
       setError(disabled(targetHost) ? disabledText : l('设备未连接', 'Device offline'), cmdErrorKey)
       return null
     }
@@ -923,7 +928,7 @@ export function TaskCenter({
       command.id !== undefined
         ? allRowsRef.current.find((r) => String(r.id) === String(command.id))
         : undefined
-    if (command.newSession && latestForId && options?.target &&
+    if ((command.newSession || command.verifyExecution) && latestForId && options?.target &&
         taskExecutionSessionId(latestForId) !== taskExecutionSessionId(options.target)) {
       setError(l('负责会话已变更，请重新核对', 'Execution chat changed. Check again.'), cmdErrorKey)
       return null
@@ -934,7 +939,7 @@ export function TaskCenter({
       return null
     }
     const resolvedVersion =
-      command.action !== 'delete' && command.version !== undefined && latestForId && latestForId.version > command.version
+      !command.verifyExecution && command.action !== 'delete' && command.version !== undefined && latestForId && latestForId.version > command.version
         ? latestForId.version
         : command.version
     const withVersion: TaskCommand =
@@ -955,9 +960,15 @@ export function TaskCenter({
       const res = await taskApi.change(enrichedCommand, targetHost)
       if (!mounted.current) return null
       if (!res.ok) {
+        if (target && (command.action === 'cancel' || command.action === 'pauseTask') &&
+            ['TIMEOUT', 'OUTCOME_UNKNOWN', 'UNAVAILABLE'].includes(res.error.code)) {
+          rememberStop(stopScope, target, command.action)
+        }
         setError(res.error.message, cmdErrorKey)
         return null
       }
+      if (target && (command.action === 'cancel' || command.action === 'pauseTask') &&
+          offlineStop(stopScope, target)?.action === command.action) rememberStop(stopScope, target)
       if (enrichedCommand.action === 'delete' && enrichedCommand.id !== undefined) {
         const deletedId = String(enrichedCommand.id)
         const removedRoot = allRowsRef.current.find((r) => String(r.id) === deletedId)
@@ -1656,6 +1667,7 @@ export function TaskCenter({
     const isRule = isRecurringSchedule(row.schedule)
     const busy = pendingKeys.has(taskKey(row))
     const receipt = taskReceipt(receiptScope, row)
+    const waiting = offlineStop(stopScope, row)
     const sortedRuns = [...(row.runs ?? [])].sort((a, b) => b.triggeredAtMs - a.triggeredAtMs)
     const showAllRuns = runsExpandedIds.has(taskKey(row))
     const visibleRuns = showAllRuns ? sortedRuns : sortedRuns.slice(0, 5)
@@ -1712,7 +1724,32 @@ export function TaskCenter({
 
     return (
       <div className="task-editor" ref={detail} tabIndex={-1}>
-        {receipt && !busy && (
+        {waiting && (
+          <Banner variant="warning">
+            {waiting.action === 'cancel' ? l('取消待同步', 'Cancellation pending sync') : l('暂停待同步', 'Pause pending sync')}
+            {isConnected && (waiting.matches
+              ? l('，尚未确认，请检查连接与权限', '. Unconfirmed. Check connectivity and permissions.')
+              : l('，任务已变化，请核对后重新操作', '. Task changed. Review before trying again.'))}
+            <v-button size="sm" onClick={() => rememberStop(stopScope, row)}>
+              {l('清除本地请求', 'Clear local request')}
+            </v-button>
+          </Banner>
+        )}
+        {!isConnected && stopScope && !waiting && canEditTask(row) && !row.archived &&
+          !['cancelled', 'done'].includes(row.status) && (
+            <Banner variant="warning">
+              {l('离线，重连后核对并提交', 'Offline. Check and submit on reconnect.')}
+              {!isRule && row.status === 'in_progress' && (
+                <v-button size="sm" onClick={() => void mutateTask(host, { action: 'pauseTask', id: row.id }, { target: row })}>
+                  {l('暂停任务', 'Pause task')}
+                </v-button>
+              )}
+              <v-button size="sm" onClick={() => void mutateTask(host, { action: 'cancel', id: row.id }, { target: row })}>
+                {l('取消任务', 'Cancel task')}
+              </v-button>
+            </Banner>
+          )}
+        {receipt && !waiting && !row.stopPending && !busy && (
           <Banner variant="warning">
             {receipt.accepted ? l('任务已发送，请核对进度。', 'Task sent. Check its status.')
               : l('上次发送结果未知，请先核对会话。', 'Delivery unknown. Check the chat first.')}
@@ -1748,7 +1785,7 @@ export function TaskCenter({
           resolveSessionMirror={resolveSessionMirror}
           blocked={isBlocked}
           startBlockers={blockers.filter((r) => row.depends.includes(r.id)).map((r) => r.title)}
-          readOnly={stale(host)}
+          readOnly={stale(host) || !!waiting}
           busy={busy}
           error={errors.get(row.id) ?? ''}
           onToggleComplete={() => {

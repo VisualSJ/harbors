@@ -183,6 +183,7 @@ export function createWorkerService(
     failureReason: WorkerFailureReason | null = 'execution_error'
   ) {
     const target = get(id)
+    if (target && pendingStop(target)) return
     db.prepare(
       `UPDATE worker_dispatches SET status=?, failure_reason=?, error_message=?, finished_at_ms=?,end_seq=?
       WHERE dispatch_id=? AND finished_at_ms IS NULL`
@@ -215,7 +216,7 @@ export function createWorkerService(
         ).run(now, parentSessionId)
         // Keep remote slots open and reconcilable until their host confirms the outcome.
         db.prepare(
-          `UPDATE worker_dispatches SET status='uncertain', error_message='远端停止待确认，请核实或重试'
+          `UPDATE worker_dispatches SET status='uncertain', failure_reason='interrupted', error_message='远端停止待确认，请核实或重试'
            WHERE parent_session_id=? AND finished_at_ms IS NULL AND worker_session_id LIKE '@%'`
         ).run(parentSessionId)
       }
@@ -512,7 +513,7 @@ export function createWorkerService(
       if (d.workerSessionId.startsWith('@')) {
         db.prepare(
           "UPDATE worker_dispatches SET status='uncertain',error_message=? WHERE dispatch_id=? AND finished_at_ms IS NULL"
-        ).run(outbox.isSilenced(d.dispatchId) ? '远端停止待确认，请核实或重试' : '远端离线待核实', d.dispatchId)
+        ).run(pendingStop(d) ? '远端停止待确认，请核实或重试' : '远端离线待核实', d.dispatchId)
         continue
       }
       const state = classify ? (classify(current) ?? 'stopped') : 'stopped'
@@ -770,6 +771,7 @@ export function createWorkerService(
   }
   function resolve(id: string, stopped = false) {
     const target = get(id)
+    if (!stopped && target && pendingStop(target)) return false
     const resolved =
       db
         .prepare(
@@ -814,6 +816,19 @@ export function createWorkerService(
     if (failure) return state('error', String(failure.worker), 'failure')
     return state(session.status)
   }
+  function pendingStop(d: WorkerDispatch) {
+    return d.finishedAtMs === null && (d.failureReason === 'interrupted' || outbox.isSilenced(d.dispatchId))
+  }
+
+  function requestRemoteStop(id: string) {
+    const d = get(id)
+    if (!d || !d.workerSessionId.startsWith('@') || d.finishedAtMs !== null) return false
+    db.prepare(`UPDATE worker_dispatches SET status='uncertain', failure_reason='interrupted',
+      error_message='远端停止待确认，请核实或重试' WHERE dispatch_id=?`).run(id)
+    changed(d.parentSessionId)
+    return true
+  }
+
   function syncRemote(
     id: string,
     patch: {
@@ -827,7 +842,7 @@ export function createWorkerService(
   ) {
     const d = get(id)
     if (!d || d.finishedAtMs !== null) return d
-    if (outbox.isSilenced(id) && !['completed', 'failed', 'interrupted'].includes(patch.status)) {
+    if (pendingStop(d) && patch.status !== 'interrupted') {
       // A late start/status response cannot acknowledge a stop.
       return d
     }
@@ -899,6 +914,7 @@ export function createWorkerService(
 
   return {
     recover,
+    pendingStop, requestRemoteStop,
     sweepWatchdog,
     interruptByParent,
     onCascadeStop(listener: (dispatches: readonly WorkerDispatch[]) => void) {

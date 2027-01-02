@@ -170,3 +170,72 @@ it('never replays an uncertain send after a crash between claim and receipt', as
   expect(g.send).not.toHaveBeenCalled()
   expect(g.tasks.progress.batches()).toEqual([])
 })
+
+it('blocks new wakes until the exact uncertain receipt is verified, even after a restart', async () => {
+  const f = fixture(['task'])
+  const { id } = assign(f.tasks)
+  const request = { action: 'comment', id, note: 'check', attention: 'request' } as const
+  f.tasks.command(request)
+  expect(f.tasks.progress.claim(f.tasks.progress.batches()[0]!, 'wake-1')).toBe(true)
+  f.tasks.command(request)
+  f.tasks.progress.sent('p', 'older-wake')
+  expect(f.tasks.progress.batches()).toEqual([])
+  expect(f.tasks.list()[0]?.wakeUncertain).toBe(true)
+  storeSession(f)
+  f.storage.commitAgentEvent({ sessionId: 'p', workspaceId: 'w', seq: 1, timestampMs: 1,
+    event: { type: 'turn.started', turnId: 'turn', clientMessageId: 'wake-1' } })
+  f.shutdown()
+  const g = fixture(['task', 'bot'], undefined, f.dir)
+  await Promise.resolve()
+  expect(g.tasks.list()[0]?.wakeUncertain).toBeUndefined()
+  expect(g.tasks.progress.batches()).toHaveLength(1)
+  expect(g.send).not.toHaveBeenCalled()
+})
+
+it('keeps a manual interruption through ancestor pause and resume without stopping a sibling', () => {
+  const { tasks } = fixture(['task'])
+  const root = assign(tasks)
+  const children = ['first', 'second'].map(title => {
+    const { id } = tasks.command({ action: 'create', fields: { title, parent: root.id, assigneeBotId: 'b' } })
+    const started = tasks.command({ action: 'start', id })
+    return tasks.linkSession(id, started.version, title)!
+  })
+  const id = children[0]!.id
+  tasks.interruptSession('first')
+  for (const child of children) tasks.command({ action: 'comment', id: child.id, note: 'event', attention: 'request' })
+  expect(tasks.progress.batches().map(b => b.owner).sort()).toEqual(['p', 'second'])
+  tasks.command({ action: 'pauseTask', id: root.id })
+  tasks.command({ action: 'resumeTask', id: root.id })
+  const held = tasks.list().find(t => t.id === id)!
+  expect(held.manualHold).toBe(true)
+  expect(() => tasks.command({ action: 'start', newSession: true, id, version: held.version })).toThrow('核实')
+  expect(() => tasks.command({ action: 'comment', verifyExecution: true, id, version: held.version }, actor)).toThrow()
+  tasks.command({ action: 'comment', verifyExecution: true, note: 'verified', id, version: held.version })
+  expect(tasks.list().find(t => t.id === id)?.manualHold).toBeUndefined()
+})
+
+it('stops an uncertain remote launch by its reservation before probing or retrying', async () => {
+  const peer = 'a'.repeat(64)
+  let online = false
+  const stopRemote = vi.fn(async () => {})
+  const probeRemoteConversation = vi.fn()
+  const { tasks, host } = fixture(['task', 'bot'], {
+    hasBot: () => false, isSessionRunning: () => false, startConversation: vi.fn(),
+    isPeerOnline: () => online, stopRemote, probeRemoteConversation
+  })
+  const bot = '@' + peer + '/bot'
+  const { id } = tasks.command({ action: 'create', fields: { title: 'remote', assigneeBotId: bot } })
+  const started = tasks.command({ action: 'start', id })
+  tasks.reserveRemoteLaunch(id, started.activeLaunchId!, bot, '@' + peer + '/session')
+  const stopped = tasks.command({ action: 'cancel', id }, { kind: 'user', pairedWorkbench: true })
+  expect(stopped.stopPending).toBe(true)
+  tasks.acknowledgeStop(id, 'wrong')
+  host.tick()
+  expect(stopRemote).not.toHaveBeenCalled()
+  online = true
+  host.tick()
+  await vi.waitFor(() => expect(tasks.list()[0]?.stopPending).toBeUndefined())
+  expect(stopRemote).toHaveBeenCalledWith(peer, 'session')
+  expect(probeRemoteConversation).not.toHaveBeenCalled()
+  expect(tasks.linkSession(id, started.version, 'late')).toBeUndefined()
+})

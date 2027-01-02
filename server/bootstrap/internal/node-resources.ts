@@ -334,6 +334,8 @@ export function nodeResources({
         throw Error('仅原发起会话可继续委派或停止该子 Bot 会话')
       }
       if (input.action === 'stop') {
+        if (starting.has(input.sessionId)) throw Error('正在启动，停止待确认')
+        workers?.interruptByParent(delegated.sessionId)
         const beforeSeq = agentSupervisor.lastAgentSeq(delegated.sessionId)
         const interrupted = await agentSupervisor.sendTurn(delegated.sessionId, '', { interrupt: true })
         if (!interrupted.ok) {

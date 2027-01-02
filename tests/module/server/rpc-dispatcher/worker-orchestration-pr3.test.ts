@@ -591,6 +591,9 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     })
     expect((await stop('offline')).error?.code).toBe('OUTCOME_UNKNOWN')
     expect(f.workers.openRemote()).toMatchObject([{ dispatchId: d.dispatchId, status: 'uncertain' }])
+    f.workers.syncRemote(d.dispatchId, { status: 'completed', endSeq: 10 })
+    expect(f.workers.pendingStop(f.workers.get(d.dispatchId)!)).toBe(true)
+    expect(f.workers.resolve(d.dispatchId)).toBe(false)
     offline = false
     expect((await stop('retry')).result).toMatchObject({ stoppedCount: 1 })
     expect(f.workers.get(d.dispatchId)?.status).toBe('interrupted')

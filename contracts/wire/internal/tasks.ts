@@ -253,6 +253,7 @@ export const TaskCommandSchema = z
       handoffFrom: z.string().trim().min(1).max(256).optional()
     }).strict().optional(),
     attention: z.enum(['request', 'blocked']).optional(),
+    verifyExecution: z.boolean().optional(),
     finalReview: z.enum(['delegate', 'revoke']).optional(),
     confirmDelete: z.literal(true).optional(),
     note: body.optional(),
@@ -330,6 +331,15 @@ export interface TaskRecord extends TaskFields {
   waitingForHost?: string
   /** Local display projection only. Authorization always comes from the owner ledger. */
   finalReviewDelegated?: true
+  stopPending?: boolean
+  wakeUncertain?: boolean
+  executionOffline?: boolean
+  /** Independent registers prevent a concurrent completion from erasing a stop. */
+  pauseFence?: true
+  cancelFence?: true
+  manualHold?: true
+  stopRequest?: { id: string; root: string; host: string; session?: string; delegate?: string }
+  stopAck?: string
   sessionMirror?: TaskSessionMirror
   sessionMirrors?: Record<string, TaskSessionMirror>
   schedule?: TaskSchedule
@@ -974,7 +984,7 @@ export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny
   const fields = c.fields ?? {}
   const keys = Object.keys(fields).filter(k => fields[k as keyof typeof fields] !== undefined)
   const scheduled = c.at !== undefined || c.recurrence !== undefined || c.minutes !== undefined
-  if (c.finalReview !== undefined || (c.attention && c.action !== 'comment') || c.confirmDelete !== undefined || c.newSession !== undefined || c.delivery !== undefined ||
+  if (c.verifyExecution !== undefined || c.finalReview !== undefined || (c.attention && c.action !== 'comment') || c.confirmDelete !== undefined || c.newSession !== undefined || c.delivery !== undefined ||
       c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
       c.endRecurrence !== undefined || c.runNowSafetyMode !== undefined || c.runNowNativeLaunchMode !== undefined ||
       c.recurrence?.launchSafetyMode !== undefined || c.recurrence?.nativeLaunchMode !== undefined) return 'deny'

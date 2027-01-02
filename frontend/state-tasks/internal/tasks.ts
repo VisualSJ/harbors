@@ -1,3 +1,4 @@
+import { drainOfflineStops } from './stops.js'
 import { useEffect, useRef, useState } from 'react'
 import {
   RPC_METHOD,
@@ -45,7 +46,8 @@ export function useTaskList(
   active: boolean,
   selected?: string | number,
   _selectedHost = '',
-  hosts: readonly Feed[] = []
+  hosts: readonly Feed[] = [],
+  stopScope = ''
 ) {
   const [state, setState] = useState<{ rows: HostedTask[]; error?: string; synced?: number } | undefined>()
   const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)
@@ -61,6 +63,8 @@ export function useTaskList(
     // A timer or write completion may run before React applies the disconnect.
     if (client.getConnectionSnapshot().state !== 'connected') return
     const n = ++seq.current
+    const connection = client.getConnectionSnapshot()
+    const current = () => n === seq.current && client.getConnectionSnapshot() === connection
     const res = await tasks.list(selected, '')
     if (seq.current !== n) return
     if (!res.ok) {
@@ -78,6 +82,10 @@ export function useTaskList(
     }
     disabledOnHost.current = false
     const rows = res.value.map((t) => hostedTask('', { ...t, id: String(t.id) }))
+    if (stopScope) {
+      await drainOfflineStops(stopScope, rows, current)
+      if (!current()) return
+    }
     setState({ rows, synced: Date.now() })
   }
 
@@ -130,7 +138,7 @@ export function useTaskList(
       clearInterval(timer)
       seq.current += 1
     }
-  }, [active, selected, isConnected])
+  }, [active, selected, isConnected, stopScope])
 
   const rows = state?.rows ?? []
   const loadError = state?.error ?? ''

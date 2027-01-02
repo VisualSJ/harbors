@@ -149,6 +149,15 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(launchSafetyMode ? { launchSafetyMode } : {}),
     ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
     ...(launchSessionId ? { launchSessionId } : {}),
+    ...(rawInput.pauseFence === true ? { pauseFence: true } : {}),
+    ...(rawInput.cancelFence === true ? { cancelFence: true } : {}),
+    ...(rawInput.manualHold === true ? { manualHold: true } : {}),
+    ...(typeof rawInput.stopAck === 'string' ? { stopAck: rawInput.stopAck } : {}),
+    ...(rawInput.stopRequest && typeof rawInput.stopRequest.id === 'string' &&
+      typeof rawInput.stopRequest.host === 'string' && typeof rawInput.stopRequest.root === 'string' &&
+      (!rawInput.stopRequest.session || typeof rawInput.stopRequest.session === 'string') &&
+      (!rawInput.stopRequest.delegate || typeof rawInput.stopRequest.delegate === 'string')
+      ? { stopRequest: rawInput.stopRequest } : {}),
     ...(rawInput.pendingDelivery && typeof rawInput.pendingDelivery.id === 'string' &&
       typeof rawInput.pendingDelivery.sessionId === 'string' ? { pendingDelivery: rawInput.pendingDelivery } : {}),
     ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
@@ -321,6 +330,7 @@ export const SCALAR_KEYS = [
   'launchSafetyMode',
   'nativeLaunchMode',
   'launchSessionId',
+  'pauseFence', 'cancelFence', 'manualHold', 'stopRequest', 'stopAck',
   'pendingDelivery',
   'dispatchRequestedAtMs',
   'activeCycleRunId',

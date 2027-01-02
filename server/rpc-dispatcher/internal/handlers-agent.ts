@@ -232,6 +232,7 @@ export function createAgentHandlers(
     }
     const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
     if (stopping && worker?.botId && workers) {
+      if (conn && !source) ctx.deps.tasks?.interruptSession(sessionId)
       workers.interruptByParent(sessionId)
     }
     const store = ctx.deps.queues

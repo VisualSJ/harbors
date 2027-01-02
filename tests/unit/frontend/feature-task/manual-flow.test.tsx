@@ -663,3 +663,50 @@ it('runs through the selected Bot once from the new chat menu without creating a
   expect(db.readyForBot()).toMatchObject([{ id: task.id, assigneeBotId: 'bot_rd', status: 'in_progress' }])
   expect(db.list()[0]?.history.filter((h) => h.action === 'start')).toHaveLength(1)
 })
+
+it('saves an offline pause in the task detail and reconciles it once on reconnect', async () => {
+  const db = createTaskService(':memory:')
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const { id } = db.command({ action: 'create', fields: { title: 'Offline review' } })
+  db.command({ action: 'start', id })
+  const connected = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  const offline = { ...connected, state: 'disconnected' as const }
+  type Snapshot = ReturnType<typeof client.getConnectionSnapshot>
+  let snapshot: Snapshot = connected
+  const listeners = new Set<(s: Snapshot) => void>()
+  const change = (s: Snapshot) => {
+    snapshot = s
+    listeners.forEach(listener => listener(s))
+  }
+  onTestFinished(() => {
+    act(() => root.unmount())
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    db.close()
+  })
+  vi.spyOn(client, 'getConnectionSnapshot').mockImplementation(() => snapshot)
+  vi.spyOn(client, 'onConnectionState').mockImplementation(cb => {
+    listeners.add(cb)
+    cb(snapshot)
+    return () => listeners.delete(cb)
+  })
+  const commands: string[] = []
+  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, p: any) => {
+    if (method === 'task.list') return ok(db.list())
+    commands.push(p.action)
+    return ok(db.command(p))
+  })
+  const { View } = taskPlugin.page
+  await act(async () => root.render(<Suspense><View active request={{ id }} localNodeId={db.getNodeId()} /></Suspense>))
+  await act(async () => change(offline))
+  const pause = [...document.querySelectorAll('v-button')].find(el => /暂停任务|Pause task/.test(el.textContent ?? ''))
+  expect(pause).toBeDefined()
+  await act(async () => pause!.click())
+  expect(document.body.textContent).toMatch(/暂停待同步|Pause pending sync/)
+  expect(commands).toEqual([])
+  await act(async () => change(connected))
+  expect(commands).toEqual(['pauseTask'])
+  expect(db.list()[0]?.status).toBe('paused')
+  expect(document.body.textContent).not.toMatch(/暂停待同步|Pause pending sync/)
+})

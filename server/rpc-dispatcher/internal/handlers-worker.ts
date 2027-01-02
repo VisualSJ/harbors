@@ -893,6 +893,10 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         sessionId: ownerParent
       }
       if (method === RPC_METHOD.WORKER_STOP) {
+        const active = workers.open(worker)
+        if (!active || active.parentSessionId !== ownerParent || !workers.requestRemoteStop(active.dispatchId)) {
+          return conflict('没有可停止的在途委派')
+        }
         try {
           const result = await ctx.deps.delegatePeer(remoteWorkerHost, {
             action: 'stop',
@@ -902,11 +906,10 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
           if (result.sessionId !== remoteSessionId || result.status !== 'interrupted') {
             return rpcErr(id, createHarborError('OUTCOME_UNKNOWN', '远端停止待确认，请核实或重试'))
           }
-        } catch (e) {
-          return conflict(e instanceof Error ? e.message : '远端停止失败')
+        } catch {
+          return rpcErr(id, createHarborError('OUTCOME_UNKNOWN', '远端停止待确认，重连后核实'))
         }
-        const active = workers.open(worker)
-        if (active) {
+        if (workers.open(worker)?.dispatchId === active.dispatchId) {
           if (!source) {
             workers.syncRemote(active.dispatchId, { status: 'interrupted' })
           } else {

@@ -643,10 +643,20 @@ export async function startHarborDaemon(
         return s.status === 'running'
       },
       stoppedByUser: (id, seq) => storage.queues.get(id).stopSeq === seq,
+      async stopRemote(hostId, sessionId) {
+        const reply = await delegatePeer(hostId, {
+          action: 'stop', sessionId, origin: { botId: 'harbor-task', sessionId }
+        })
+        if (reply.sessionId !== sessionId || reply.status !== 'interrupted') throw Error('远端停止待确认')
+      },
       async stopExecution(sessionId) {
         const session = sessionService.getSession(sessionId)
-        if (!session?.botId || !['running', 'waiting_input', 'waiting_approval'].includes(session.status)) return
-        await agentSupervisor.abortExecution?.(sessionId, { outcome: 'interrupted', reason: 'Task paused or cancelled' })
+        if (!session?.botId) throw Error('未找到执行会话')
+        if (!['running', 'waiting_input', 'waiting_approval'].includes(session.status)) return
+        const result = await agentSupervisor.abortExecution?.(sessionId, {
+          outcome: 'interrupted', reason: 'Task paused or cancelled'
+        })
+        if (!result?.ok) throw Error('停止执行待确认')
       },
       isSessionIdleAfterTurn: sessionId => {
         if (resourceHost(sessionId)) return false
@@ -891,7 +901,10 @@ export async function startHarborDaemon(
         uncertainBackoff.prune(new Set(openDispatches.map((d) => d.dispatchId)))
       }
       const currentNodes = nodes.nodeStatus()
-      for (const d of openDispatches) {
+      for (const snapshot of openDispatches) {
+        // A previous network await may have finished this dispatch or recorded a stop.
+        const d = workers.get(snapshot.dispatchId)
+        if (!d || d.finishedAtMs !== null) continue
         // A pending start is still creating the reserved session. Recovery marks interrupted starts uncertain.
         if (d.status === 'pending') continue
         if (!targetDispatchId && !force && d.previousDispatchId && d.status === 'uncertain') {
@@ -911,6 +924,17 @@ export async function startHarborDaemon(
         }
         try {
           const remoteSessionId = onHostId(hostId, d.workerSessionId)
+          if (workers.pendingStop(d)) {
+            const reply = await delegatePeer(hostId, {
+              action: 'stop', sessionId: remoteSessionId,
+              origin: { botId: d.botId, sessionId: d.parentSessionId }
+            })
+            if (generation !== botGeneration || !available('bot')) return
+            if (reply.sessionId === remoteSessionId && reply.status === 'interrupted') {
+              workers.syncRemote(d.dispatchId, { status: 'interrupted' })
+            }
+            continue
+          }
           const res = (await nodes.callPeer(hostId, {
             op: 'delegate',
             action: 'status',
@@ -1203,7 +1227,7 @@ export async function startHarborDaemon(
   }
   const taskTimer = setInterval(() => {
     if (available('task')) {
-      const versions = slots.tasks.list().map(t => t.id + ':' + t.version).join(',')
+      const versions = slots.tasks.list().map(t => [t.id, t.version, t.stopPending, t.wakeUncertain, t.manualHold].join(':')).join(',')
       if (versions !== taskVersions) {
         taskVersions = versions
         eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'tasks' } })

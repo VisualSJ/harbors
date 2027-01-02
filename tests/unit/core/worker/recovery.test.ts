@@ -371,3 +371,26 @@ it('recovers dead Workers across pending, tool.started, and approval.requested a
     .map((r) => r.status)
   expect(statuses).toEqual(['sent', 'sent', 'sent'])
 })
+
+it('recovers a single offline stop without silencing its sibling or trusting a late completion', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-stop-'))
+  const path = join(dir, 'state.db')
+  const bus = createEventBus()
+  let workers = createWorkerService(path, bus)
+  onTestFinished(() => {
+    workers.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const host = '@' + 'b'.repeat(64) + '/'
+  const first = workers.start({ ...args, workerSessionId: host + 'first' })
+  const second = workers.start({ ...args, workerSessionId: host + 'second', requestId: 'two' })
+  workers.requestRemoteStop(first.dispatchId)
+  workers.close()
+  workers = createWorkerService(path, bus)
+  workers.syncRemote(first.dispatchId, { status: 'completed', endSeq: 9 })
+  expect(workers.pendingStop(workers.get(first.dispatchId)!)).toBe(true)
+  workers.syncRemote(second.dispatchId, { status: 'completed', endSeq: 2 })
+  expect(workers.get(second.dispatchId)?.status).toBe('completed')
+  workers.syncRemote(first.dispatchId, { status: 'interrupted' })
+  expect(workers.outbox.due().map(n => n.outcome).sort()).toEqual(['completed', 'interrupted'])
+})

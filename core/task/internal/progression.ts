@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { onHostId, resourceHost, taskExecutionSessionId, type TaskCommand, type TaskRecord } from '@harbor/contracts'
 import { managedTaskScope } from './domain.js'
 
@@ -12,7 +13,11 @@ export interface Notice {
 interface State {
   pending: Notice[]
   grants: { id: string; version: number; owner: string }[]
-  receipts: { owner: string; notices: Notice[]; status: 'uncertain' | 'sent' }[]
+  receipts: { token?: string; owner: string; notices: Notice[]; status: 'uncertain' | 'sent' }[]
+}
+
+export function awaitingStop(t: TaskRecord) {
+  return !!t.stopRequest && t.stopRequest.id !== t.stopAck
 }
 
 export function heldAbove(rows: readonly TaskRecord[], task: TaskRecord) {
@@ -35,6 +40,9 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
   const key = 'progression-v1'
   const read = (): State => JSON.parse(repo.metaGet(key) ?? '{"pending":[],"grants":[],"receipts":[]}')
   const save = (state: State) => repo.metaSet(key, JSON.stringify(state))
+  // Concurrent peers may independently produce the same numeric version.
+  // Invalidate an outstanding claim on any actual change of its source or target.
+  const revisions = new Map<string, number>()
   const listeners = new Set<(stop: string[]) => void>()
   function local(t: TaskRecord) {
     const sid = taskExecutionSessionId(t)
@@ -43,18 +51,24 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
     return host ? host === node() ? onHostId(host, sid) : undefined : sid
   }
   function authorized(t: TaskRecord, session: string, state = read()) {
-    return !t.parent && !t.pendingDelivery && !t.archived && t.status === 'pending_review' &&
+    return !t.manualHold && !awaitingStop(t) && !t.parent && !t.pendingDelivery && !t.archived && t.status === 'pending_review' &&
       local(t) === session && state.grants.some(g => g.id === t.id && g.owner === session && g.version === t.version)
   }
   function record(before: TaskRecord[], after: TaskRecord[], cmd?: TaskCommand) {
     const state = read()
     const prev = new Map(before.map(t => [t.id, t]))
     const next = new Map(after.map(t => [t.id, t]))
+    for (const t of after) {
+      if (JSON.stringify(prev.get(t.id)) !== JSON.stringify(t)) revisions.set(t.id, (revisions.get(t.id) ?? 0) + 1)
+    }
     const stops = new Set<string>()
     const stopped = new Set(after.filter(t => {
       const old = prev.get(t.id)
       return old && old.status !== t.status && (t.status === 'paused' || t.status === 'cancelled')
     }).map(t => t.id))
+    if (cmd?.verifyExecution) {
+      state.receipts = state.receipts.filter(r => !r.notices.some(n => n.target === cmd.id))
+    }
     state.grants = state.grants.filter(g => {
       const t = next.get(g.id)
       return t && authorized(t, g.owner, state) && JSON.stringify(prev.get(g.id)) === JSON.stringify(t)
@@ -62,7 +76,7 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
     state.pending = state.pending.filter(n => {
       const target = next.get(n.target)
       const source = next.get(n.source)
-      return target && source && !source.archived && !target.archived && local(target) === n.owner &&
+      return target && !target.manualHold && source && !source.archived && !target.archived && local(target) === n.owner &&
         ['in_progress', 'paused', 'pending_review'].includes(target.status) &&
         (n.kind !== 'review' || (source.parent === prev.get(source.id)?.parent && source.status === 'pending_review')) &&
         (n.kind !== 'final' || authorized(target, n.owner, state)) &&
@@ -93,6 +107,7 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
         for (const other of after) if (other.depends.includes(t.id)) enqueue(other, t, 'dependency')
       }
       if (old.depends.join() !== t.depends.join()) enqueue(t, t, 'dependency')
+      if (t.manualHold && !old.manualHold) enqueue(parent, t, 'blocked')
       if (t.launchError && t.launchError !== old.launchError) enqueue(parent, t, 'failure')
       for (const entry of t.history.slice(old.history.length)) {
         if (entry.attention) enqueue(entry.attention === 'blocked' ? parent ?? t : t, t, entry.attention)
@@ -104,7 +119,7 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
         enqueue(t, t, 'final')
       }
       const owner = local(old)
-      if (!owner || !stopped.size || old.archived || !['in_progress', 'pending_review'].includes(old.status)) continue
+      if (!owner || !stopped.size || old.manualHold || old.archived || !['in_progress', 'pending_review'].includes(old.status)) continue
       const seen = new Set<string>()
       let current: TaskRecord | undefined = t
       while (current && !seen.has(current.id)) {
@@ -127,7 +142,8 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
     for (const n of state.pending) {
       const t = ledger.find(r => r.id === n.target)
       const source = ledger.find(r => r.id === n.source)
-      if (!t || !source || source.version < n.version || local(t) !== n.owner || heldAbove(ledger, t) ||
+      if (!t || t.manualHold || awaitingStop(t) || state.receipts.some(r => r.owner === n.owner && r.status === 'uncertain') ||
+          !source || source.version < n.version || local(t) !== n.owner || heldAbove(ledger, t) ||
           !managedTaskScope(ledger, n.owner, node()).includes(t) ||
           (n.kind === 'final' ? !authorized(t, n.owner, state) : t.status !== 'in_progress')) continue
       const group = batches.get(n.owner) ?? []
@@ -136,27 +152,33 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
       batches.set(n.owner, group)
     }
     return [...batches].map(([owner, notices]) => ({
-      owner, notices, version: ledger.find(t => t.id === notices[0]!.target)!.version
+      owner, notices, revisions: notices.map(n => [revisions.get(n.target), revisions.get(n.source)]),
+      version: ledger.find(t => t.id === notices[0]!.target)!.version
     }))
   }
-  function claim(batch: ReturnType<typeof batches>[number]) {
+  function claim(batch: ReturnType<typeof batches>[number], token: string = randomUUID()) {
     if (!batches().some(b => JSON.stringify(b) === JSON.stringify(batch))) return false
     const state = read()
     state.pending = state.pending.filter(n => n.owner !== batch.owner || !batch.notices.some(x =>
       x.kind === n.kind && x.source === n.source && x.target === n.target && x.version === n.version))
     state.receipts = state.receipts.filter(r => r.owner !== batch.owner || r.status === 'uncertain')
-    state.receipts.push({ ...batch, status: 'uncertain' })
+    state.receipts.push({ owner: batch.owner, notices: batch.notices, token, status: 'uncertain' })
     save(state)
     return true
   }
   return {
     record, batches, claim,
+    uncertainFor: (id: string) => read().receipts.some(r =>
+      r.status === 'uncertain' && r.notices.some(n => n.target === id)),
     authorized: (t: TaskRecord, session: string) => authorized(t, session),
     project(tasks: TaskRecord[]) {
       const state = read()
       return tasks.map(t => {
         const copy = structuredClone(t)
         const owner = local(t)
+        if (state.receipts.some(r => r.status === 'uncertain' && r.notices.some(n => n.target === t.id))) {
+          copy.wakeUncertain = true
+        }
         if (owner && authorized(t, owner, state)) copy.finalReviewDelegated = true
         return copy
       })
@@ -168,9 +190,12 @@ export function progression(repo: { metaGet(key: string): string | undefined; me
       state.receipts = state.receipts.filter(r => !r.notices.some(n => ids.includes(n.target) || ids.includes(n.source)))
       save(state)
     },
-    sent(owner: string) {
+    uncertain() {
+      return read().receipts.filter(r => r.status === 'uncertain')
+    },
+    sent(owner: string, token: string) {
       const state = read()
-      const receipt = state.receipts.findLast(r => r.owner === owner)
+      const receipt = state.receipts.findLast(r => r.owner === owner && r.token === token)
       if (receipt) receipt.status = 'sent'
       save(state)
     },

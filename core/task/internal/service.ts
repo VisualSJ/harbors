@@ -1,4 +1,4 @@
-import { heldAbove, progression } from './progression.js'
+import { awaitingStop, heldAbove, progression } from './progression.js'
 import { createTaskApprovals } from './approval.js'
 import { assertLocalTargets } from './local-target.js'
 import { randomUUID } from 'node:crypto'
@@ -101,6 +101,7 @@ const NULLABLE_DELETE_SCALARS = new Set<ScalarKey>([
   'launchSafetyMode',
   'nativeLaunchMode',
   'launchSessionId',
+  'pauseFence', 'cancelFence', 'manualHold', 'stopRequest', 'stopAck',
   'pendingDelivery',
   'dispatchRequestedAtMs',
   'activeCycleRunId',
@@ -644,6 +645,33 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     return next as Partial<NonNullable<TaskCommand['fields']>>
   }
 
+  function stopPending(t: TaskRecord) {
+    return awaitingStop(t) || rows.some(child => child.stopRequest?.root === t.id && awaitingStop(child))
+  }
+
+  function project(tasks: TaskRecord[]) {
+    const pending = new Set(rows.filter(awaitingStop).map(t => t.stopRequest!.root))
+    return progress.project(tasks).map(t => {
+      if (awaitingStop(t) || pending.has(t.id)) t.stopPending = true
+      return t
+    })
+  }
+
+  function requestStop(prev: TaskRecord, next: TaskRecord, root: string) {
+    if (awaitingStop(prev) || prev.manualHold) return
+    const remote = repo.metaGet('remote-launch:' + prev.id)
+    const reserved = remote ? JSON.parse(remote)[2] as string : undefined
+    const session = reserved ?? prev.pendingDelivery?.sessionId ?? taskExecutionSessionId(prev)
+    const bot = prev.activeLaunchId || prev.dispatchRequestedAtMs !== undefined ? prev.assigneeBotId : undefined
+    if (!session && !bot) return
+    const host = resourceHost(session ?? bot) || localNodeId
+    const delegate = reserved || (session && session === repo.metaGet('remote-issued:' + prev.id))
+    if (host === localNodeId && !isPeerOnlineFn && !stopTracking) return
+    next.stopRequest = { id: randomUUID(), root, host, ...(session ? { session } : {}),
+      ...(delegate ? { delegate: localNodeId } : {}) }
+  }
+
+  let stopTracking = false
   function occupiedByOther(task: TaskRecord, sid: string) {
     const key = localizeRefOnImport(sid, localNodeId)
     return rows.some(other => other.id !== task.id && !other.archived &&
@@ -659,7 +687,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     approval?: { session: string; finish: (task: TaskRecord) => void }): TaskRecord {
     const actor: TaskCommandActor = rawActor ?? { kind: 'user' }
     function commit(changes: { prev?: TaskRecord; next: TaskRecord }[], deleted: TaskRecord[] = []) {
-      if (actor.kind === 'user' && (actor.localOnly || actor.pairedWorkbench)) {
+      if (actor.kind === 'user' && (actor.localOnly || (actor.pairedWorkbench &&
+          !['cancel', 'pauseTask'].includes(input.action)))) {
         assertLocalTargets(localNodeId, rows, [
           ...changes.flatMap(({ prev, next }) => prev ? [prev, next] : [next]), ...deleted
         ], actor.localOnly ? undefined : isPeerOnlineFn)
@@ -680,10 +709,16 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       input.recurrence?.launchSafetyMode != null || input.recurrence?.nativeLaunchMode != null ||
       input.runNowSafetyMode !== undefined || input.runNowNativeLaunchMode !== undefined
     ) throw Error('任务已统一继承 Bot 权限，请在 Bot 默认设置中调整')
+    if (input.verifyExecution && (actor.kind !== 'user' || approval || input.action !== 'comment' ||
+        input.attention || input.finalReview)) throw Error('仅用户可核实执行')
     if ((input.delivery || input.newSession) && input.action !== 'start') throw Error('只有启动操作可以指定执行会话')
     if ((input.finalReview || input.attention) && (input.action !== 'comment' || approval ||
         (input.finalReview && input.attention))) throw Error('无效的任务事件')
     const note = input.note?.trim() ?? ''
+    if (actor.kind === 'managed_session' && input.action !== 'comment' &&
+        rows.some(t => t.manualHold && localizeRefOnImport(taskExecutionSessionId(t), localNodeId) === actor.sessionId)) {
+      throw Error('人工中断后等待用户指示')
+    }
     const allowedRows = actor.kind === 'managed_session'
       ? managedTaskScope(rows, actor.sessionId, localNodeId)
       : rows
@@ -730,8 +765,18 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     }
     checkVersion(current, input.version)
 
+    const ownerHost = resourceHost(taskExecutionSessionId(current))
+    if ((input.newSession || input.delivery) && heldAbove(rows, current)) throw Error('上级任务已暂停或停止推进')
+    if ((input.verifyExecution || input.newSession || input.delivery) && ownerHost && ownerHost !== localNodeId) {
+      throw Error('请在原负责会话所在主机核实并移交，不能由副本接管')
+    }
+    if (input.action === 'backlog' && current.status === 'cancelled') throw Error('请显式重新打开已取消的任务')
+    if (input.verifyExecution && (input.version !== current.version || stopPending(current) ||
+        (!current.manualHold && !progress.uncertainFor(current.id)))) throw Error('执行状态已变化，请重新核对')
+    if ((stopPending(current) || current.manualHold || progress.uncertainFor(current.id)) &&
+        !['cancel', 'pauseTask', 'comment'].includes(input.action)) throw Error('请先核实停止或执行回执')
     if (current.activeLaunchId && repo.metaGet('remote-launch:' + current.id) &&
-        !['link', 'comment', 'edit'].includes(input.action)) throw Error('请先核实跨机启动结果')
+        !['link', 'comment', 'edit', 'pauseTask', 'cancel'].includes(input.action)) throw Error('请先核实跨机启动结果')
     if (current.pendingDelivery && !input.delivery && !['comment', 'cancel', 'pauseTask'].includes(input.action)) {
       throw Error('请先核对上次任务投递结果')
     }
@@ -797,6 +842,9 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       commit([{ prev: prevSnap, next: task }])
       return structuredClone(rows.find(r => r.id === task.id)!)
     }
+    if (input.verifyExecution) delete task.manualHold
+    if (input.action === 'resumeTask') delete task.pauseFence
+    if (input.action === 'reopen') delete task.cancelFence
     const held = task.status === 'paused' || task.status === 'pending_review'
     if (held && (input.action === 'runNow' || input.action === 'reopen' || input.action === 'backlog' ||
         input.recurrence || input.minutes !== undefined)) {
@@ -1053,6 +1101,15 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         if (input.action === 'pauseTask') {
           delete task.pendingDelivery
           task.status = 'paused'
+          task.pauseFence = true
+          requestStop(prevSnap, task, task.id)
+          for (const child of collectSubtreePostOrder(rows, task.id)) {
+            if (child.id === task.id || child.archived || child.manualHold || heldAbove(rows, child) ||
+                !['in_progress', 'pending_review'].includes(child.status)) continue
+            const next = structuredClone(child)
+            requestStop(child, next, task.id)
+            if (next.stopRequest?.id !== child.stopRequest?.id) extraMutated.push({ prev: child, next })
+          }
           // Suspend outstanding intent even on older peers that only see in_progress.
           if (task.activeLaunchId) task.pausedLaunchId = task.activeLaunchId
           if (task.dispatchRequestedAtMs !== undefined) task.pausedDispatchAtMs = task.dispatchRequestedAtMs
@@ -1074,8 +1131,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         }
         if (startBlockers(candidate, task).length) throw Error('请先完成前置依赖任务')
         if (task.status === 'paused' && task.assigneeBotId) {
-          if (task.pausedLaunchId) task.activeLaunchId = task.pausedLaunchId
-          if (task.pausedDispatchAtMs !== undefined) task.dispatchRequestedAtMs = task.pausedDispatchAtMs
+          if (task.pausedLaunchId && !task.launchSessionId) task.activeLaunchId = task.pausedLaunchId
+          if (task.pausedDispatchAtMs !== undefined && !task.launchSessionId) task.dispatchRequestedAtMs = task.pausedDispatchAtMs
         }
         delete task.pausedLaunchId
         delete task.pausedDispatchAtMs
@@ -1299,6 +1356,9 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           if (run && (run.status === 'running' || run.status === 'todo')) {
             upsertTaskRun(next, { ...run, status: 'cancelled', finishedAtMs: cancelledAt })
           }
+          if (next.status !== 'paused' && !next.manualHold) requestStop(next, next, task.id)
+          next.cancelFence = true
+          delete next.pauseFence
           next.status = 'cancelled'
           delete next.activeCycleRunId
           delete next.pendingDelivery
@@ -1428,7 +1488,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       claimed.add(owner)
     }
     commit([{ prev: prevSnap, next: task }, ...extraMutated])
-    return progress.project([rows.find(r => r.id === task.id)!])[0]!
+    return project([rows.find(r => r.id === task.id)!])[0]!
   }
 
   function tick(tickNow = now()) {
@@ -1437,7 +1497,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
 
     for (const task of candidate) {
       const sched = task.schedule
-      if (task.archived || task.status === 'paused' || task.status === 'pending_review' || !sched || sched.paused || sched.at > tickNow || heldAbove(rows, task)) continue
+      if (task.archived || task.manualHold || awaitingStop(task) || task.status === 'paused' || task.status === 'pending_review' || !sched || sched.paused || sched.at > tickNow || heldAbove(rows, task)) continue
 
       const hasBot = Boolean(task.assigneeBotId)
       if (hasBot) {
@@ -1695,7 +1755,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       !t.archived &&
       t.status === 'in_progress' &&
       !!t.assigneeBotId &&
-      !t.launchError && !t.pendingDelivery && !heldAbove(rows, t) &&
+      !t.manualHold && !awaitingStop(t) && !t.launchError && !t.pendingDelivery && !heldAbove(rows, t) &&
       t.missedScheduleAtMs === undefined &&
       !startBlockers(rows, t).length &&
       (t.activeLaunchId !== undefined ||
@@ -1772,7 +1832,11 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       delete next.schedule
     }
     log(next, 'start', '', 'system', undefined, now())
-    commitLocal([{ prev: prevSnap, next }])
+    commitLocal([{ prev: prevSnap, next }], undefined, () => {
+      if (resourceHost(sessionId) && repo.metaGet('remote-launch:' + next.id)) {
+        repo.metaSet('remote-issued:' + next.id, sessionId)
+      }
+    })
     return structuredClone(rows.find((r) => r.id === next.id)!)
   }
 
@@ -1785,7 +1849,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     if (
       !current ||
       current.archived ||
-      current.status !== 'in_progress' ||
+      current.status !== 'in_progress' || current.manualHold || awaitingStop(current) || heldAbove(rows, current) ||
       !isRecurringSchedule(current.schedule) ||
       current.schedule?.recurrence?.mode === 'after_completion' ||
       current.activeCycleRunId !== runId ||
@@ -1971,6 +2035,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
               if ((field === 'assigneeBotId' || field === 'launchSessionId') && typeof val === 'string') {
                 val = localizeRefOnImport(val, localNodeId)
               }
+              if (field === 'version' && typeof val === 'number') val = Math.max(task.version, val)
               if (field === 'pendingDelivery' && val?.sessionId) {
                 val.sessionId = localizeRefOnImport(val.sessionId, localNodeId)
               }
@@ -2101,6 +2166,22 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
 
         repo.insertMutation(mut)
         repo.save(task, { deletedHlc, restoreHlc })
+      }
+
+      // A status clock alone cannot order concurrent results against an offline stop.
+      // Only explicit resume/reopen writes the matching release register.
+      for (const uid of new Set(eligible.map(m => m.taskUid))) {
+        const row = repo.getRow(uid)
+        if (!row || row.deletedHlc) continue
+        const t = row.task
+        if (t.cancelFence || t.pauseFence) {
+          t.status = t.cancelFence ? 'cancelled' : 'paused'
+          delete t.activeLaunchId
+          delete t.dispatchRequestedAtMs
+          delete t.pendingDelivery
+          if (t.cancelFence) delete t.schedule
+          repo.save(t)
+        }
       }
 
       // Deterministic offline DAG cycle breaking on all non-deleted tasks
@@ -2455,13 +2536,53 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       repo.metaSet('node_id', clean)
       originSeq = repo.maxSeqForOrigin(localNodeId)
     },
-    list: () => progress.project(rows),
+    list: () => project(rows),
+    pendingStops: () => rows.filter(awaitingStop).map(t => structuredClone(t)),
+    trackStops(enabled: boolean) { stopTracking = enabled },
+    acknowledgeStop(id: string, token: string) {
+      const prev = rows.find(t => t.id === id)
+      if (!prev || prev.stopRequest?.id !== token || !awaitingStop(prev)) return
+      const request = prev.stopRequest
+      if ((request.delegate ?? request.host) !== localNodeId) return
+      const next = structuredClone(prev)
+      next.stopAck = token
+      next.version++
+      if (request.delegate && request.session && repo.metaGet('remote-launch:' + id)) {
+        // The stop reply proved the reservation existed. Keep that conversation as evidence.
+        next.launchSessionId = request.session
+        syncSessions(next, [...(next.sessionIds ?? []), request.session])
+        delete next.activeLaunchId
+        delete next.dispatchRequestedAtMs
+        delete next.pausedLaunchId
+        delete next.pausedDispatchAtMs
+      }
+      commitLocal([{ prev, next }], undefined, () => {
+        if (request.delegate && request.session) {
+          repo.metaSet('remote-issued:' + id, request.session)
+          db.prepare('DELETE FROM task_meta WHERE key = ?').run('remote-launch:' + id)
+        }
+      })
+    },
+    interruptSession(session: string) {
+      const changes = rows.filter(t => !t.archived && !t.manualHold && t.status === 'in_progress' &&
+        localizeRefOnImport(taskExecutionSessionId(t), localNodeId) === session).map(prev => {
+        const next = structuredClone(prev)
+        next.manualHold = true
+        log(next, 'comment', '用户中断了执行，等待人工核实', 'user', undefined, now())
+        return { prev, next }
+      })
+      if (changes.length) commitLocal(changes)
+    },
     command,
     progress,
     heldAbove: (task: TaskRecord) => heldAbove(rows, task),
     tick,
     readyForBot,
     // Local dispatch journal. Never replicate a source node's transport state.
+    issuedLaunch(t: TaskRecord) {
+      const clock = repo.getFieldClock(t.id, t.activeLaunchId ? 'activeLaunchId' : 'dispatchRequestedAtMs')
+      return clock ? clock.endsWith(':' + localNodeId) : t.originNodeId === localNodeId
+    },
     remoteLaunchPending(id: string, launchId: string, botId: string, sessionId: string) {
       return repo.metaGet('remote-launch:' + id) === JSON.stringify([launchId, botId, sessionId])
     },
@@ -2478,7 +2599,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       if (expectedLaunchId && current?.activeLaunchId !== expectedLaunchId) return
       if (!current || current.archived || current.status !== 'in_progress') return
       // A late kickoff failure must never revoke a transfer or a newer launch.
-      if (current.pendingDelivery) return
+      if (current.pendingDelivery || current.manualHold || awaitingStop(current) || heldAbove(rows, current)) return
       if (!expectedLaunchId) {
         if (current.activeLaunchId) {
           if (current.activeLaunchId.startsWith('retry-') || current.sessionIds?.includes(sessionId)) return

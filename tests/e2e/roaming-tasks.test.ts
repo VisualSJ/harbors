@@ -12,7 +12,7 @@ import {
   type TaskRecord,
   type TaskUnmergeResult
 } from '../../contracts/index.js'
-import { delegationFixturePlugin } from './delegation-fixture.js'
+import { delegationFixturePlugin, publishDelegationRelease } from './delegation-fixture.js'
 import { writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 async function bootNode(boot: BootHost, harborHome: string, name: string) {
@@ -257,3 +257,75 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
       .toMatchObject([{ sessionId: reserved, userPrompt: 'hello' }])
   })
 }, 45_000)
+
+it('keeps offline cancellation ahead of a late result when two ledger hosts reconnect', async () => {
+  await withTestHosts('hb-stop-', async (root, boot) => {
+    const a = await bootNode(boot, join(root, 'a'), 'A')
+    const b = await bootNode(boot, join(root, 'b'), 'B')
+    await pairAndAuthorize(a, b)
+    const bot = await b.call<BotRecord>('bot.create', { name: 'Runner', agentKind: 'delegation-fixture' })
+    const { id } = await b.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'create', fields: { title: 'partition [HOLD_UNTIL_RELEASE]', assigneeBotId: bot.botId }
+    })
+    await b.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id })
+    const row = async (node: typeof a) => (await node.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)).find(t => t.id === id)
+    const wait = { timeout: 10000 }
+    await vi.waitFor(async () => expect((await row(a))?.launchSessionId).toBeTruthy(), wait)
+    await a.manage('pause', { nodeId: b.nodeId, paused: true })
+    await vi.waitFor(async () => expect((await row(a))?.executionOffline).toBe(true), wait)
+    const stopped = await a.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, { action: 'cancel', id })
+    expect(stopped).toMatchObject({ status: 'cancelled', stopPending: true })
+    await expect(a.call(RPC_METHOD.TASK_CHANGE, { action: 'reopen', id })).rejects.toThrow('核实')
+    expect((await row(b))?.status).toBe('in_progress')
+    await b.call(RPC_METHOD.TASK_CHANGE, { action: 'submitReview', id, note: 'late delivery' })
+    await a.manage('pause', { nodeId: b.nodeId, paused: false })
+    await vi.waitFor(async () => {
+      for (const node of [a, b]) {
+        const t = await row(node)
+        expect(t?.status).toBe('cancelled')
+        expect(t?.stopPending).toBeFalsy()
+        expect(t?.stopAck).toBe(stopped.stopRequest!.id)
+      }
+    }, wait)
+    const lines = await readFile(join(root, 'b', 'adapter-log.jsonl'), 'utf8')
+    expect(lines.trim().split('\n')).toHaveLength(1)
+  })
+}, 35_000)
+
+it('retries only the stopped delegation before reading a late reply on reconnect', async () => {
+  await withTestHosts('hb-delegate-stop-', async (root, boot) => {
+    const a = await bootNode(boot, join(root, 'a'), 'Origin')
+    const b = await bootNode(boot, join(root, 'b'), 'Executor')
+    await pairAndAuthorize(a, b)
+    const bot = await a.call<BotRecord>(RPC_METHOD.BOT_CREATE, { name: 'Origin', agentKind: 'delegation-fixture' })
+    const target = await b.call<BotRecord>(RPC_METHOD.BOT_CREATE, { name: 'Runner', agentKind: 'delegation-fixture' })
+    const { sessionId: parentSessionId } = await a.call<{ sessionId: string }>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: bot.botId, title: 'Parent'
+    })
+    const launch = (requestId: string) => a.call<{ sessionId: string; dispatchId: string }>(RPC_METHOD.WORKER_START, {
+      requestId, parentSessionId, fromBotSession: parentSessionId, targetBotId: target.botId,
+      targetHost: b.nodeId, initialPrompt: requestId + ' [HOLD_UNTIL_RELEASE]'
+    })
+    const first = await launch('stop-this')
+    const second = await launch('keep-this')
+    const read = async (dispatchId: string) => (await a.call<{ dispatch: { status: string; errorMessage?: string } }>(
+      RPC_METHOD.WORKER_READ, { dispatchId })).dispatch
+    await a.manage('pause', { nodeId: b.nodeId, paused: true })
+    await vi.waitFor(async () => expect((await read(first.dispatchId)).status).toBe('uncertain'), { timeout: 5000 })
+    await expect(a.call(RPC_METHOD.WORKER_STOP, { sessionId: first.sessionId, parentSessionId })).rejects.toThrow('待确认')
+    expect((await read(first.dispatchId)).errorMessage).toContain('停止待确认')
+    await publishDelegationRelease(join(root, 'b', 'release.flag'), 'offline result')
+    await vi.waitFor(async () => {
+      for (const d of [first, second]) {
+        expect(await b.call(RPC_METHOD.SESSION_GET, { sessionId: d.sessionId.slice(66) })).toMatchObject({ status: 'idle' })
+      }
+    })
+    await a.manage('pause', { nodeId: b.nodeId, paused: false })
+    await vi.waitFor(async () => {
+      expect((await read(first.dispatchId)).status).toBe('interrupted')
+      expect((await read(second.dispatchId)).status).toBe('completed')
+    }, { timeout: 10000 })
+    const lines = await readFile(join(root, 'b', 'adapter-log.jsonl'), 'utf8')
+    expect(lines.trim().split('\n').filter(line => JSON.parse(line).userPrompt)).toHaveLength(2)
+  })
+}, 35_000)

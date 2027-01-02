@@ -482,3 +482,80 @@ it('preserves manual holds across sync and restart, blocking dispatch and depend
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('requires the original host for handoff and retains independent stop receipts across conflicts', () => {
+  const a = createTaskService(':memory:', { nodeId: NODE_A })
+  const b = createTaskService(':memory:', { nodeId: NODE_B })
+  try {
+    const { id } = a.command({ action: 'create', fields: { title: 'Delivery', assigneeBotId: 'bot' } })
+    const started = a.command({ action: 'start', id })
+    a.linkSession(id, started.version, 'owner')
+    syncBoth(a, b)
+    const replica = b.list()[0]!
+    expect(() => b.command({ action: 'start', id, version: replica.version, newSession: true })).toThrow('原负责')
+    const paused = b.command({ action: 'pauseTask', id })
+    a.interruptSession('owner')
+    syncBoth(a, b)
+    const token = paused.stopRequest!.id
+    expect(a.list()[0]).toMatchObject({ manualHold: true, status: 'paused', stopPending: true })
+    expect(() => b.command({ action: 'resumeTask', id })).toThrow('核实')
+    a.acknowledgeStop(id, token)
+    syncBoth(a, b)
+    expect(b.list()[0]).toMatchObject({ manualHold: true, stopAck: token })
+    const checked = a.command({ action: 'comment', id, verifyExecution: true, note: 'checked', version: a.list()[0]!.version })
+    a.command({ action: 'resumeTask', id, version: checked.version })
+    syncBoth(a, b)
+    const cancel = b.command({ action: 'cancel', id })
+    a.command({ action: 'complete', id })
+    syncBoth(a, b)
+    a.acknowledgeStop(id, token)
+    expect(a.list()[0]).toMatchObject({ status: 'cancelled', stopPending: true })
+    a.acknowledgeStop(id, cancel.stopRequest!.id)
+    syncBoth(a, b)
+    expect(b.list()[0]?.stopPending).toBeUndefined()
+    expect(b.list()[0]?.status).toBe('cancelled')
+  } finally {
+    a.close()
+    b.close()
+  }
+})
+
+it('retains the delegated stop identity on a lost reply and never relaunches the reservation on resume', () => {
+  const a = createTaskService(':memory:', { nodeId: NODE_A })
+  try {
+    const bot = '@' + NODE_B + '/bot'
+    const sid = '@' + NODE_B + '/sess_task_reserved'
+    const { id } = a.command({ action: 'create', fields: { title: 'Delegate', assigneeBotId: bot } })
+    const started = a.command({ action: 'start', id })
+    a.reserveRemoteLaunch(id, started.activeLaunchId!, bot, sid)
+    const stop = a.command({ action: 'pauseTask', id })
+    expect(stop.stopRequest).toMatchObject({ session: sid, host: NODE_B, delegate: NODE_A })
+    a.acknowledgeStop(id, stop.stopRequest!.id)
+    expect(a.command({ action: 'resumeTask', id }).launchSessionId).toBe(sid)
+    expect(a.readyForBot()).toEqual([])
+  } finally {
+    a.close()
+  }
+})
+
+it('invalidates queued claims when a concurrent edit has the same numeric version', () => {
+  const a = createTaskService(':memory:', { nodeId: NODE_A })
+  const b = createTaskService(':memory:', { nodeId: NODE_B })
+  try {
+    const { id } = a.command({ action: 'create', fields: { title: 'First', assigneeBotId: 'bot' } })
+    const started = a.command({ action: 'start', id })
+    a.linkSession(id, started.version, 'owner')
+    syncBoth(a, b)
+    const requested = a.command({ action: 'comment', id, note: 'read', attention: 'request' })
+    const batch = a.progress.batches()[0]!
+    const edited = b.command({ action: 'edit', id, fields: { title: 'Revised' } })
+    expect(edited.version).toBe(requested.version)
+    syncBoth(a, b)
+    expect(a.list()[0]).toMatchObject({ version: requested.version, title: 'Revised' })
+    expect(a.progress.claim(batch)).toBe(false)
+    expect(a.progress.claim(a.progress.batches()[0]!)).toBe(true)
+  } finally {
+    a.close()
+    b.close()
+  }
+})

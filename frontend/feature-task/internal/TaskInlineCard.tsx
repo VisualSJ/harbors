@@ -896,7 +896,8 @@ export function TaskInlineEditCard({
   const ownerRow = resolvedSessions.find(item => item.id === owner)
   const canTransfer = !owner || !!(ownerRow && !ownerRow.isRemoteOffline &&
     (ownerRow.isClosed || ownerRow.mirror.state === 'exited' || botChats.includes(ownerRow)))
-  const canExecute = editable && !busy && !task.pendingDelivery && !dispatching && !startBlocked &&
+  const verify = task.manualHold || task.wakeUncertain
+  const canExecute = !verify && !task.stopPending && !resourceHost(owner) && editable && !busy && !task.pendingDelivery && !dispatching && !startBlocked &&
     !task.schedule && !task.launchError && canTransfer && (task.status === 'todo' || task.status === 'in_progress')
   const preferred = owner ? botChats.find(item => item.id === owner)
     : !task.assigneeBotId && linkedIds.length === 1 ? botChats[0] : undefined
@@ -1205,6 +1206,28 @@ export function TaskInlineEditCard({
               </ActionSurface>
             ))}
 
+          {task.stopPending && (
+            <small role="status">{l('停止待确认，核实前不能恢复或移交', 'Stop pending. Verify before resuming or transferring.')}</small>
+          )}
+          {task.executionOffline && (
+            <small role="status">{l('执行主机离线，进度待核实', 'Execution host offline. Progress unverified.')}</small>
+          )}
+          {owner && resourceHost(owner) && task.status === 'in_progress' && (
+            <small role="status">{l('请在原负责会话所在主机核实并移交', 'Verify and transfer on the original execution host.')}</small>
+          )}
+          {verify && (
+            <>
+              <small role="status">{task.manualHold
+                ? l('人工中断，等待用户指示', 'Interrupted by user. Awaiting instructions.')
+                : l('唤醒回执待核实，请检查原会话', 'Wake receipt unknown. Check the original chat.')}</small>
+              {editable && !task.stopPending && !resourceHost(owner) && (
+                <v-button size="sm" disabled={busy}
+                  onClick={() => void commandWithFlush('comment', {
+                    verifyExecution: true, note: l('已核实原会话，允许后续通知', 'Verified original chat. Future updates allowed.')
+                  })}>{l('已核实，允许后续通知', 'Verified, allow future updates')}</v-button>
+              )}
+            </>
+          )}
           {owner && !canTransfer && !task.schedule && !task.archived && (
             <small role="status">{l('请先核实原负责会话已空闲或结束，再移交', 'Check that the previous chat is idle or closed before transferring')}</small>
           )}
@@ -1230,7 +1253,7 @@ export function TaskInlineEditCard({
               <v-button size="sm" disabled={busy} onClick={() => void commandWithFlush('pauseTask')}>
                 <PauseIcon size={11} aria-hidden />{l('暂停任务', 'Pause task')}
               </v-button>
-              <v-button size="sm" disabled={busy || blocked || (!!owner && !reviewText.trim())}
+              <v-button size="sm" disabled={busy || verify || task.stopPending || blocked || (!!owner && !reviewText.trim())}
                 onClick={() => void commandWithFlush('submitReview', owner ? { note: reviewText } : undefined)}>
                 {l('提交验收', 'Submit for review')}
               </v-button>
@@ -1241,7 +1264,7 @@ export function TaskInlineEditCard({
               <small role="status">{statusLabel(task, locale)}</small>
               {startBlocked && <small>{blockedReason}</small>}
               {editable && (
-                <v-button size="sm" disabled={busy || startBlocked || (task.status === 'pending_review' && !!owner && !reviewText.trim())}
+                <v-button size="sm" disabled={busy || verify || task.stopPending || startBlocked || (task.status === 'pending_review' && !!owner && !reviewText.trim())}
                   onClick={() => void commandWithFlush(task.status === 'paused' ? 'resumeTask' : 'returnReview',
                     task.status === 'pending_review' && owner ? { note: reviewText } : undefined)}>
                   {task.status === 'paused' ? l('恢复任务', 'Resume task') : l('退回进行中', 'Return to work')}

@@ -209,6 +209,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (m) sessionMirrors[sid] = m
     }
     const primaryMirror = sessionIds[0] ? sessionMirrors[sessionIds[0]] : undefined
+    const executor = resourceHost(taskExecutionSessionId(t) ?? t.assigneeBotId)
+    const offline = executor && t.status === 'in_progress' && !deps.resolveTaskPeerName?.(executor)?.online
     let waitingForHost: string | undefined
     if (
       t.assigneeBotId &&
@@ -229,6 +231,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       updatedAt,
       sessionIds,
       ...(sessionIds[0] ? { sessionId: sessionIds[0] } : {}),
+      ...(offline ? { executionOffline: true } : {}),
       ...(waitingForHost ? { waitingForHost } : {}),
       ...(primaryMirror ? { sessionMirror: primaryMirror } : {}),
       ...(Object.keys(sessionMirrors).length ? { sessionMirrors } : {})
@@ -544,13 +547,16 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', async () => {
           const cmd = parsed.data
-          if (cmd.newSession || cmd.delivery?.phase === 'reserve') {
+          if (cmd.verifyExecution || cmd.newSession || cmd.delivery?.phase === 'reserve') {
             const task = resolveTaskRef(tasks.list(), cmd.id)
             if (!task || task.version !== cmd.version) throw Error('任务已更新，请刷新后核对最新版本')
             const owner = taskExecutionSessionId(task)
             const target = cmd.delivery ? cmd.sessionId : undefined
+            if (owner && (resourceHost(owner) && resourceHost(owner) !== tasks.getNodeId())) {
+              throw Error('请在原负责会话所在主机核实并移交')
+            }
             // Check live records. The last persisted remote mirror can outlive the turn.
-            for (const sid of new Set([owner, target])) {
+            for (const sid of new Set([target, owner])) {
               if (!sid) continue
               const host = resourceHost(sid)
               let record: SessionRecord | undefined
@@ -563,17 +569,22 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
                 if (reply.error || !reply.result) throw Error('无法核实远端会话，请检查连接和权限')
                 record = reply.result as SessionRecord
               } else {
-                const raw = sessionService.getSession(host ? onHostId(host, sid) : sid)
+                const local = host ? onHostId(host, sid) : sid
+                if (deps.queues?.get(local).items.length) throw Error('会话仍有排队消息，请先核实')
+                const raw = sessionService.getSession(local)
                 if (raw) record = withApprovals(raw)
               }
               const state = record?.execution?.status ?? record?.status
-              if (sid !== target && (!record || record.management === 'archived' || state === 'exited')) continue
+              if (sid !== target && record && (record.management === 'archived' || state === 'exited')) continue
               if (!record?.botId || record.sideOfSessionId || record.management === 'archived' ||
                   state !== 'idle' || record.status !== 'idle' ||
                   (record.execution?.pendingApprovalCount ?? record.pendingApprovalCount ?? 0) > 0) {
                 throw Error('请先确认负责会话和目标 Bot 会话均已空闲')
               }
             }
+            if (owner && deps.workers?.archiveBlocker?.(owner)) throw Error('原会话仍有在途委派或未读回执')
+            const fresh = resolveTaskRef(tasks.list(), cmd.id)
+            if (!fresh || taskExecutionSessionId(fresh) !== owner) throw Error('负责会话已变更，请重新核对')
           }
           const updated = tasks.command(parsed.data, {
             kind: 'user',

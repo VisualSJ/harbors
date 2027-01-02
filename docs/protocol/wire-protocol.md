@@ -235,6 +235,8 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 - 状态与备注动作：
   - `create` / `edit`：新建或编辑内容。选择 Bot、计划日期或截止日期不派发；`edit` 仅在定时/周期配置实际变化时重算 `schedule.at`。`launchSafetyMode` / `nativeLaunchMode` 仅兼容旧记录，可在编辑时传空值清除。服务端拒绝为任务、循环规则或单次运行指定权限，默认继承目标 Bot 配置。
   - `link` / `unlink`：单向关联或解绑已有会话书签。任务中心新关联只选择本机或跨机 Bot 对话，历史项目和终端关联可查看或解绑；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
+  - 暂停和取消分别写入独立可选标量 `pauseFence` 和 `cancelFence`，显式恢复或重新打开才释放对应限制。合并时取消优先，普通状态更新不能覆盖停止。每项在途执行用 `stopRequest` 记录请求 ID、停止范围根任务、执行主机及已知会话，纯计算委派另记原发起主机。执行端或原委派方核实停止后写入匹配的 `stopAck`。缺少匹配回执时详情投影 `stopPending`，旧端不回执时保持待确认。沿用已授权账本同步，不为停止扩大同步范围。
+  - `manualHold` 标记人工中断。执行主机用 `wakeUncertain` 投影未核实的唤醒，按原会话和 `clientMessageId` 比对启动事件。用户核对后可提交带当前版本和 `verifyExecution: true` 的 `comment` 释放限制。此操作不重发原通知，也不能代替停止确认。工作台用 `executionOffline` 标明执行主机离线待核实。
   - 普通任务可由用户或范围内的负责人推进。`pauseTask` 将 `in_progress` 转为 `paused`，`resumeTask` 恢复进行中。暂停期间暂存未派发的 `pausedLaunchId`、`pausedDispatchAtMs`，停止调度。原 `pause` 和 `resume` 仍只改变排期。
   - `comment` 可附 `attention: request | blocked`，随历史备注同步，缺省静默。用户在主任务待验收时可通过带当前 `version` 的 `comment` 指定 `finalReview: delegate | revoke`，与 `attention` 互斥。返回的 `finalReviewDelegated` 仅为本机展示字段。授权不随账本复制，不能从历史文本恢复权限。
   - 任务变更与本机待发事件在同一 SQLite 事务提交。按负责会话合并事件，同一目标、来源和事件类型保留最新版本。账本变化、会话和队列事件及启动恢复触发核对。发送前再次检查当前任务、受托范围、上级状态和最近轮次，在实际发送前持久认领。缺失成功回执的认领保留待核实，不自动重发。通知只带类型、任务编号与版本，详细交付从账本读取。

@@ -33,6 +33,7 @@ export function createSessionHandlers(ctx: DispatcherContext): RpcMethodTable {
         const target = sessionService.getSession(sessionId)
         const stopped = await sessionService.stopSession(sessionId)
         if (stopped.ok && target?.botId) {
+          ctx.deps.tasks?.interruptSession(sessionId)
           ctx.deps.workers?.interruptByParent(sessionId)
         }
         return fromResult(id, stopped, withApprovals)
