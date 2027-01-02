@@ -12,6 +12,7 @@ import {
   managedTaskDecision,
   TaskApprovalParamsSchema,
   TaskCommandSchema,
+  TaskListParamsSchema,
   taskExecutionSessionId,
   TaskUnmergeRequestSchema,
   RPC_METHOD,
@@ -23,7 +24,7 @@ import {
   type SessionRecord,
   type WorkerDispatch
 } from '@harbor/contracts'
-import { RuntimeDiagnostics, isTaskVisibleToSession, resolveTaskRef, taskHasSession } from '@harbor/core'
+import { RuntimeDiagnostics, managedTaskScope, resolveTaskRef, taskHasSession } from '@harbor/core'
 import { createDefaultAuthzPort } from '../../auth/index.js'
 import type {
   RpcReceiver,
@@ -234,6 +235,12 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     return compact ? { ...mirrored, history: [] } : mirrored
   }
 
+  // Managed reads expose ledger content only. Do not fetch live conversation previews.
+  function projectManagedTask(task: import('@harbor/contracts').TaskRecord) {
+    const { sessionMirror, sessionMirrors, sessionRefs, ...record } = task
+    return record
+  }
+
   function resolveActiveManagedCallerSession(conn: DispatcherConnection): SessionRecord | undefined {
     const sid = conn.managedSessionId
     if (!sid) return undefined
@@ -417,7 +424,12 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
     },
     [RPC_METHOD.TASK_LIST]: ({ id, params, conn }) => {
-      const allTasks = ctx.deps.tasks?.list() ?? []
+      const parsed = TaskListParamsSchema.safeParse(params)
+      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务查询'))
+      const query = parsed.data.query?.toLowerCase()
+      const allTasks = (ctx.deps.tasks?.list() ?? []).filter(t => !query ||
+        [t.id, t.title, t.description, t.acceptance, ...t.tags].some(v => v.toLowerCase().includes(query)) ||
+        t.history.some(h => h.note.toLowerCase().includes(query)))
       if (conn.managedAgent || conn.managedSessionId) {
         const callerSession = resolveActiveManagedCallerSession(conn)
         if (!callerSession) {
@@ -425,13 +437,13 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         const boundOnly = params.boundOnly === true
         const node = ctx.deps.tasks?.getNodeId() ?? ''
-        const direct = boundOnly ? taskHasSession : isTaskVisibleToSession
         const parent = !callerSession.botId && callerSession.createdBySessionId
         return rpcOk(
           id,
           allTasks
-            .filter(t => direct(t, callerSession.sessionId, node) || (parent && taskHasSession(t, parent, node)))
-            .map((t) => projectTask(t, false))
+            .filter(t => !boundOnly || taskHasSession(t, callerSession.sessionId, node) ||
+              (parent && taskHasSession(t, parent, node)))
+            .map(projectManagedTask)
         )
       }
       return rpcOk(id, allTasks.map(t =>
@@ -451,6 +463,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (input.action === 'request' || input.action === 'get') {
           const session = resolveActiveManagedCallerSession(conn)
           if (!session || session.sideOfSessionId || conn.transport !== 'unix') return deny()
+          if (input.action === 'request' && input.command.action !== 'create' && !session.botId) return deny()
           const decision = authz.authorize({
             subject: { kind: 'managed_agent', sessionId: session.sessionId },
             action: RPC_METHOD.TASK_APPROVAL, params
@@ -478,7 +491,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             meta: { sessionId: item.sessionId, action: item.command.action }
           })
           const session = sessionService.getSession(item.sessionId)
-          if (check() || !session || session.management !== 'active' || session.sideOfSessionId) {
+          if (check() || !session || session.management !== 'active' || session.status === 'exited' || session.sideOfSessionId || (item.taskId && !session.botId)) {
             throw Error('会话或设备权限已变化')
           }
           const receipt = tasks.approvals.decide(input.requestId, input.decision === 'allow', reviewer, input.changes)
@@ -500,75 +513,31 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           }
           const verifiedSessionId = callerSession.sessionId
           const node = tasks.getNodeId()
-          const visibleTasks = tasks
-            .list()
-            .filter((t) => isTaskVisibleToSession(t, verifiedSessionId, node))
-
-          if (parsed.data.action === 'create') {
-            const ineligible = checkManagedTaskCreateEligibility(conn)
-            if (ineligible) {
-              return rpcErr(id, createHarborError('UNAUTHORIZED', ineligible))
-            }
-            if (managedTaskDecision(params) !== 'allow') {
-              return rpcErr(
-                id,
-                createHarborError(
-                  'UNAUTHORIZED',
-                  '受管会话仅允许创建无定时、无权限覆盖、无会话绑定的待办草稿任务'
-                )
-              )
-            }
-            const nextFields = { ...parsed.data.fields }
-            if (nextFields.parent !== undefined && nextFields.parent !== null) {
-              const matchedParent = resolveTaskRef(visibleTasks, nextFields.parent, 'unmatched')
-              if (!matchedParent) {
-                return rpcErr(
-                  id,
-                  createHarborError('UNAUTHORIZED', '引用的父任务不存在或不属于当前会话可见范围')
-                )
-              }
-              nextFields.parent = matchedParent.id
-            }
-            if (nextFields.depends !== undefined) {
-              const resolvedDepends: string[] = []
-              for (const depRef of nextFields.depends) {
-                const matchedDep = resolveTaskRef(visibleTasks, depRef, 'unmatched')
-                if (!matchedDep) {
-                  return rpcErr(
-                    id,
-                    createHarborError('UNAUTHORIZED', '引用的依赖任务不存在或不属于当前会话可见范围')
-                  )
-                }
-                resolvedDepends.push(matchedDep.id)
-              }
-              nextFields.depends = resolvedDepends
-            }
-            return rpcTry(id, 'INVALID_ARGUMENT', '任务创建失败', () => {
-              const created = tasks.command(
-                { ...parsed.data, fields: nextFields },
-                { kind: 'managed_session', sessionId: verifiedSessionId }
-              )
-              ctx.deps.onTasksChanged?.()
-              return projectTask(created, false)
-            })
+          const ledger = tasks.list()
+          const managedTasks = callerSession.botId ? managedTaskScope(ledger, verifiedSessionId, node) : []
+          // Resolve globally first, or a short prefix can silently select a different task.
+          const managedTarget = (ref: string | number | null | undefined) => {
+            const match = resolveTaskRef(ledger, ref, 'unmatched')
+            return match && managedTasks.includes(match) ? match : undefined
           }
 
-          const allowedOp =
-            managedTaskDecision(params) === 'allow'
-          if (!allowedOp) {
-            return rpcErr(id, createHarborError('UNAUTHORIZED', '受管会话仅允许受控创建待办草稿、修改可见任务标题或添加备注'))
-          }
-          const target = resolveTaskRef(visibleTasks, parsed.data.id, 'unmatched')
-          if (!target) {
-            return rpcErr(id, createHarborError('UNAUTHORIZED', '只能修改当前会话可见的任务'))
+          const cmd = parsed.data
+          const denied = () => rpcErr(id, createHarborError('UNAUTHORIZED', '当前会话无权管理或验收该任务'))
+          if (callerSession.sideOfSessionId || managedTaskDecision(cmd) !== 'allow') return denied()
+          if (cmd.fields?.parent && !managedTarget(cmd.fields.parent)) return denied()
+          if (cmd.fields?.depends?.some(ref => !managedTarget(ref))) return denied()
+          if (cmd.action !== 'create') {
+            const target = managedTarget(cmd.id)
+            if (!target) return denied()
+            if ((cmd.action === 'complete' || cmd.action === 'returnReview') &&
+                (target.status !== 'pending_review' || !managedTasks.some(t => t.id === target.parent))) return denied()
           }
           return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', () => {
-            const updated = tasks.command(
-              { ...parsed.data, id: target.id },
-              { kind: 'managed_session', sessionId: verifiedSessionId }
-            )
+            const updated = tasks.command(cmd, {
+              kind: 'managed_session', sessionId: verifiedSessionId, botId: callerSession.botId ?? undefined
+            })
             ctx.deps.onTasksChanged?.()
-            return projectTask(updated, false)
+            return projectManagedTask(updated)
           })
         }
         return rpcTry(id, 'INVALID_ARGUMENT', '任务操作失败', async () => {
@@ -892,14 +861,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         if (method.startsWith('task.')) {
           const taskCaller = resolveActiveManagedCallerSession(conn)
-          if (!taskCaller) {
+          if (!taskCaller || taskCaller.status === 'exited') {
             return deny('受管 Agent 进程缺少有效的活跃会话身份，无权访问任务')
           }
           if (taskCaller.sideOfSessionId && method !== RPC_METHOD.TASK_LIST) return deny('旁路问答只读，不能修改任务')
           if (method === RPC_METHOD.TASK_APPROVAL) {
             if (params.action !== 'request' && params.action !== 'get') return deny('申请者不能自行确认')
           } else if (method === RPC_METHOD.TASK_LIST) {
-            // Scoped strictly to conn.managedSessionId inside TASK_LIST handler
+            // The handler verifies identity and honors boundOnly.
           } else if (method === RPC_METHOD.TASK_CHANGE) {
             const taskAction = asNonEmptyString(params.action)
             if (taskAction === 'create') {
@@ -911,10 +880,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             } else if (managedTaskDecision(params) === 'allow') {
               // Visibility and author enforcement happen inside TASK_CHANGE handler
             } else {
-              return deny('受管会话仅允许读取可见任务、受控创建待办草稿、修改标题或添加备注')
+              return deny('受管会话无权直接执行该任务操作')
             }
           } else {
-            return deny('受管会话仅允许读取可见任务、受控创建待办草稿、修改标题或添加备注')
+            return deny('受管会话无权直接执行该任务操作')
           }
         }
         if (method === RPC_METHOD.AGENT_APPROVE) {

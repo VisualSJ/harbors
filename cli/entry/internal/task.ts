@@ -57,7 +57,13 @@ const TASK_ACTION_ALIASES = new Map<string, TaskCommand['action']>([
   ['return-review', 'returnReview']
 ])
 
+const MANAGEMENT_COMMANDS = [
+  'start', 'pause-task', 'resume-task', 'submit-review', 'return-review',
+  'complete', 'cancel', 'reopen', 'archive', 'restore'
+]
 const MANAGED_ALLOWED_SUBCOMMANDS = new Set([
+  ...MANAGEMENT_COMMANDS,
+  'search',
   'current',
   'list',
   'get',
@@ -76,7 +82,8 @@ const EDIT_FIELDS = ['title', 'description', 'acceptance', 'priority', 'planned'
 const SCHEDULE_FLAGS = ['at', 'every', 'time', 'timezone', 'tz', 'days', 'day-of-month', 'on-miss']
 const MANAGED_FLAGS: Record<string, readonly string[]> = {
   create: [...OUTPUT_FLAGS, 'note', ...EDIT_FIELDS, 'parent', 'depends', ...SCHEDULE_FLAGS, 'wait'],
-  edit: [...CHANGE_FLAGS, ...EDIT_FIELDS, ...SCHEDULE_FLAGS, 'wait'],
+  edit: [...CHANGE_FLAGS, ...EDIT_FIELDS, 'depends', ...SCHEDULE_FLAGS, 'wait'],
+  ...Object.fromEntries(MANAGEMENT_COMMANDS.map(action => [action, CHANGE_FLAGS])),
   rename: [...CHANGE_FLAGS, 'title'],
   schedule: [...CHANGE_FLAGS, ...SCHEDULE_FLAGS, 'wait'],
   note: CHANGE_FLAGS,
@@ -171,9 +178,10 @@ function formatScheduleBadge(schedule: TaskSchedule): string {
 }
 
 export function formatTaskListLine(
-  t: Pick<TaskRecord, 'id' | 'priority' | 'status' | 'title' | 'schedule' | 'missedScheduleAtMs' | 'activeCycleRunId'>
+  t: Pick<TaskRecord, 'id' | 'priority' | 'status' | 'title' | 'schedule' | 'missedScheduleAtMs' | 'activeCycleRunId'> & { archived?: boolean }
 ): string {
   const tags: string[] = []
+  if (t.archived) tags.push('[archived]')
   if (t.schedule) {
     tags.push(`[${formatScheduleBadge(t.schedule)}]`)
     if (t.schedule.paused) tags.push('[paused]')
@@ -224,7 +232,7 @@ export function formatTaskDetail(t: TaskRecord): string {
       lines.push(`- ${label} [${state}]${preview}`)
     }
   }
-  const notes = (t.history ?? []).filter((h) => h.action === 'comment' || (h.action === 'edit' && h.note.trim()))
+  const notes = (t.history ?? []).filter(h => ['comment', 'edit', 'submitReview', 'returnReview', 'complete'].includes(h.action) && h.note.trim())
   if (notes.length > 0) {
     lines.push('', 'Notes & history:')
     for (const entry of notes.slice(-10)) {
@@ -347,6 +355,8 @@ export async function runTask(
   })
   if ('project' in input.flags) return invalid('Tasks do not take --project.')
   const managed = isManagedTaskEnv()
+  // A different --home must never silently turn a managed command into a user command.
+  const connection = { harborHome: input.harborHome, ...(managed ? { managedAgent: true, autoStart: false } : {}) }
   let waitMs = 0
   if ('wait' in input.flags) {
     const seconds = flag('wait') ?? ''
@@ -357,7 +367,7 @@ export async function runTask(
   }
   if (managed && !MANAGED_ALLOWED_SUBCOMMANDS.has(sub)) {
     return invalid(
-      'Managed sessions can inspect visible tasks, create drafts, rename tasks, add notes, request edits or schedules, and check approvals.'
+      'Managed sessions can search tasks, create drafts and manage only their assigned subtree.'
     )
   }
 
@@ -375,7 +385,7 @@ export async function runTask(
     ) {
       return invalid('Use harbor task approval <requestId> to check a receipt')
     }
-    const client = await connectRpcClient({ harborHome: input.harborHome })
+    const client = await connectRpcClient(connection)
     if (!client.ok) return { exitCode: 1, error: client.error }
     try {
       return await taskApproval(client.value, params.data)
@@ -425,7 +435,7 @@ export async function runTask(
   }
 
   if (sub === 'sync-log') {
-    const client = await connectRpcClient({ harborHome: input.harborHome })
+    const client = await connectRpcClient(connection)
     if (!client.ok) return { exitCode: 1, error: client.error }
     try {
       const res = await client.value.call<TaskSyncLogResponse>(RPC_METHOD.TASK_SYNC_LOG)
@@ -456,7 +466,7 @@ export async function runTask(
     if (!parsedReq.success) {
       return invalid('Use --batch <id> or --from-node <nodeId> to rollback/purge merged tasks')
     }
-    const client = await connectRpcClient({ harborHome: input.harborHome })
+    const client = await connectRpcClient(connection)
     if (!client.ok) return { exitCode: 1, error: client.error }
     try {
       if (input.flags['dry-run']) {
@@ -485,7 +495,7 @@ export async function runTask(
     }
   }
 
-  if (sub === 'delete' && !input.flags.confirm)
+  if (sub === 'delete' && input.flags.confirm !== true)
     return invalid('Use --confirm to permanently delete an archived task')
   const fields: Record<string, unknown> = {}
   for (const key of ['title', 'description', 'acceptance', 'source'])
@@ -527,8 +537,12 @@ export async function runTask(
       return invalid('Cannot read issue. Check gh installation, authentication and URL.')
     }
   }
-  const read = sub === 'list' || sub === 'get' || sub === 'current'
-  if (sub === 'list') {
+  const query = (flag('query') ?? (sub === 'search' ? arg : undefined))?.trim()
+  if ((sub === 'search' || 'query' in input.flags) && (!query || query.length > 512 || !['list', 'search'].includes(sub))) {
+    return invalid('Use task search <text> or task list --query <text> (1..512 characters)')
+  }
+  const read = sub === 'search' || sub === 'list' || sub === 'get' || sub === 'current'
+  if (sub === 'list' || sub === 'search') {
     const statusFilter = flag('status')
     if (statusFilter !== undefined && !TaskStatusSchema.safeParse(statusFilter).success)
       return invalid('Invalid --status. Expected todo|in_progress|paused|pending_review|done|cancelled')
@@ -562,6 +576,7 @@ export async function runTask(
   const baseCommandPayload = {
     action,
     ...(explicitTargetRef && sub !== 'import' ? { id: explicitTargetRef } : {}),
+    ...(sub === 'delete' ? { confirmDelete: true as const } : {}),
     ...(sub === 'complete' && input.flags['end-recurrence'] ? { endRecurrence: true } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(sub === 'link' || sub === 'unlink' ? { sessionId: flag('session') } : {}),
@@ -574,7 +589,10 @@ export async function runTask(
   const preParsed = !read && !needsImplicitResolve ? TaskCommandSchema.safeParse(baseCommandPayload) : undefined
   if (preParsed && !preParsed.success)
     return invalid('Invalid task command or fields. See harbor --help')
-  const client = await connectRpcClient({ harborHome: input.harborHome })
+  if (managed && !process.env.HARBOR_SESSION_ID?.trim() && !process.env.HARBOR_BOT_SESSION_ID?.trim()) {
+    return invalid('Managed sessions require a verified session ID')
+  }
+  const client = await connectRpcClient(connection)
   if (!client.ok) return { exitCode: 1, error: client.error }
   try {
     const resolveManagedSingleTask = async (): Promise<
@@ -609,6 +627,7 @@ export async function runTask(
       const boundOnlyRead = managed && (sub === 'current' || (sub === 'get' && !explicitTargetRef))
       const result = boundOnlyRead
         ? await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { boundOnly: true })
+        : query ? await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { query })
         : await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
       if (!result.ok) return { exitCode: 1, error: result.error }
       if (sub === 'current') {
@@ -650,7 +669,7 @@ export async function runTask(
         return task ? { exitCode: 0, data: task, text: formatTaskDetail(task) } : invalid('Task not found')
       }
       const data = filterTaskList(result.value, {
-        all: Boolean(input.flags.all),
+        all: !!query || Boolean(input.flags.all),
         status: flag('status'),
         scheduled: Boolean(input.flags.scheduled),
         recurring: Boolean(input.flags.recurring)

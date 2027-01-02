@@ -207,7 +207,8 @@ export const TaskListParamsSchema = z
   .object({
     compact: z.boolean().optional(),
     selected: z.union([z.string(), z.number()]).optional(),
-    boundOnly: z.boolean().optional()
+    boundOnly: z.boolean().optional(),
+    query: z.string().trim().min(1).max(512).optional()
   })
   .strict()
 export type TaskListParams = z.infer<typeof TaskListParamsSchema>
@@ -251,6 +252,7 @@ export const TaskCommandSchema = z
       phase: z.enum(['reserve', 'confirm', 'release']),
       handoffFrom: z.string().trim().min(1).max(256).optional()
     }).strict().optional(),
+    confirmDelete: z.literal(true).optional(),
     note: body.optional(),
     at: positiveInt.max(8640000000000000).optional(),
     minutes: positiveInt.max(525600).optional(),
@@ -964,10 +966,16 @@ export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny
   const fields = c.fields ?? {}
   const keys = Object.keys(fields).filter(k => fields[k as keyof typeof fields] !== undefined)
   const scheduled = c.at !== undefined || c.recurrence !== undefined || c.minutes !== undefined
-  if (c.newSession !== undefined || c.delivery !== undefined ||
+  if (c.confirmDelete !== undefined || c.newSession !== undefined || c.delivery !== undefined ||
       c.sessionId !== undefined || c.sessionSnapshot !== undefined || c.keepCurrentInstance !== undefined ||
       c.endRecurrence !== undefined || c.runNowSafetyMode !== undefined || c.runNowNativeLaunchMode !== undefined ||
       c.recurrence?.launchSafetyMode !== undefined || c.recurrence?.nativeLaunchMode !== undefined) return 'deny'
+  if (['start', 'pauseTask', 'resumeTask', 'submitReview', 'returnReview', 'complete',
+       'cancel', 'reopen', 'archive', 'restore'].includes(c.action)) {
+    if (!c.id || scheduled || keys.length) return 'deny'
+    if ((c.action === 'submitReview' || c.action === 'returnReview') && !c.note?.trim()) return 'deny'
+    return 'allow'
+  }
   if (c.action === 'comment') return !scheduled && !keys.length ? 'allow' : 'deny'
   if (c.action === 'schedule') return c.id && scheduled && !keys.length ? 'confirm' : 'deny'
   if (c.action !== 'edit' && c.action !== 'create') return 'deny'
@@ -976,7 +984,7 @@ export function managedTaskDecision(input: unknown): 'allow' | 'confirm' | 'deny
     if (c.id !== undefined || c.version !== undefined || !fields.title) return 'deny'
     if (!scheduled) return 'allow'
   } else {
-    if (!scheduled && keys.length === 1 && fields.title) return 'allow'
+    if (!scheduled && keys.length && keys.every(k => ['title', 'description', 'priority', 'depends'].includes(k))) return 'allow'
     if (!c.id || (!keys.length && !scheduled)) return 'deny'
   }
   // Graph changes need their own multi-object preview.

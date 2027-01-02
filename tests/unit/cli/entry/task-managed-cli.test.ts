@@ -462,6 +462,23 @@ describe('Managed session CLI commands (current / get / rename / note)', () => {
     expect(call).not.toHaveBeenCalled()
   })
 
+  it('searches archives, requests scoped changes and never forwards managed delete confirmation', async () => {
+    const task = makeTask('t1', { archived: true })
+    call.mockResolvedValueOnce({ ok: true, value: [task] })
+    const search = await runTask({ subcommand: 'search', positionals: ['proof'], flags: {} })
+    expect(search).toMatchObject({ data: [task] })
+    expect(call).toHaveBeenCalledWith(RPC_METHOD.TASK_LIST, { query: 'proof' })
+    for (const [subcommand, action] of [['submit-review', 'submitReview'], ['return-review', 'returnReview'],
+      ['pause-task', 'pauseTask'], ['resume-task', 'resumeTask'], ['complete', 'complete']] as const) {
+      call.mockResolvedValueOnce({ ok: true, value: task })
+      await runTask({ subcommand, positionals: ['t1'], flags: { note: 'proof' } })
+      expect(call).toHaveBeenLastCalledWith(RPC_METHOD.TASK_CHANGE, { action, id: 't1', note: 'proof' })
+    }
+    call.mockClear()
+    expect((await runTask({ subcommand: 'delete', positionals: ['t1'], flags: { confirm: true } })).exitCode).toBe(2)
+    expect(call).not.toHaveBeenCalled()
+  })
+
   it('rejects forbidden subcommands and unsafe edit flags in managed sessions before opening RPC', async () => {
     for (const subcommand of [
       'complete',

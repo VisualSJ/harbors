@@ -1,6 +1,6 @@
 export {
   buildTaskPromptContext,
-  isTaskVisibleToSession,
+  managedTaskScope,
   taskHasSession,
   resolveTaskRef,
   createTaskService,

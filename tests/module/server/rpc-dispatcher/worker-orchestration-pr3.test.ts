@@ -803,7 +803,7 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
     await f.supervisor.sendTurn(workerRecord.sessionId, 'quick check')
     expect(f.spawnedEnvs.get(workerRecord.sessionId)?.HARBOR_TASK_ID).toBe(boundTask.id)
 
-    // Leaf Worker connection: can READ parent's boundTask (boundOnly & list), CANNOT see secretOtherTask, CANNOT mutate boundTask or call workspace.create!
+    // Leaf Worker connection: can READ parent's boundTask (boundOnly & list), can search secretOtherTask, CANNOT mutate boundTask or call workspace.create!
     const connLeaf = makeConn('conn-leaf', {
       kind: 'cli',
       managedAgent: true,
@@ -829,9 +829,8 @@ describe('PR 3 RPC orchestration: stop-all subtasks, wait barrier, smart read, t
       method: RPC_METHOD.TASK_LIST,
       params: {}
     })
-    expect((leafAllVisible.result as TaskRecord[]).map((t) => t.id)).toEqual([boundTask.id])
-    expect((leafAllVisible.result as TaskRecord[]).some((t) => t.id === secretOtherTask.id)).toBe(
-      false
+    expect((leafAllVisible.result as TaskRecord[]).map(t => t.id)).toEqual(
+      expect.arrayContaining([boundTask.id, secretOtherTask.id])
     )
 
     // A child can create its own draft without acquiring write access to the inherited task.

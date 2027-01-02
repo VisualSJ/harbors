@@ -2,7 +2,7 @@ import {
   blocksTaskProgress,
   buildTaskPromptContext,
   formatTaskPrompt,
-  formatTaskSessionAuthor,
+  taskExecutionSessionId,
   hostKey,
   TaskFieldsSchema,
   type TaskFields,
@@ -22,11 +22,31 @@ export function taskHasSession(task: TaskRecord, sessionId: string, nodeId: stri
   return task.sessionIds?.length ? task.sessionIds.some(matches) : !!task.sessionId && matches(task.sessionId)
 }
 
-// A project child's inherited binding is read-only and is handled by the caller.
-export function isTaskVisibleToSession(task: TaskRecord, sessionId: string, nodeId: string): boolean {
-  return taskHasSession(task, sessionId, nodeId) ||
-    task.author === formatTaskSessionAuthor(sessionId) ||
-    (!!nodeId && task.author === formatTaskSessionAuthor(hostKey(nodeId, sessionId)))
+/** Resolve the current delegation from execution evidence, never authorship or bookmarks. */
+export function managedTaskScope(rows: readonly TaskRecord[], sessionId: string, nodeId: string): TaskRecord[] {
+  if (!sessionId.trim()) return []
+  const qualified = nodeId ? hostKey(nodeId, sessionId) : sessionId
+  const roots = rows.filter(t => {
+    if (t.archived || !['in_progress', 'paused', 'pending_review'].includes(t.status)) return false
+    const owner = taskExecutionSessionId(t)
+    return owner === sessionId || owner === qualified
+  })
+  // Conflicting roaming copies must be reconciled before either can authorize writes.
+  if (roots.length !== 1 || roots[0]!.pendingDelivery) return []
+  const children = new Map<string, TaskRecord[]>()
+  for (const t of rows) {
+    if (!t.parent) continue
+    const group = children.get(t.parent) ?? []
+    group.push(t)
+    children.set(t.parent, group)
+  }
+  const seen = new Set<string>()
+  for (const t of roots) {
+    if (seen.has(t.id)) return [] // A cyclic parent chain must not grant its own review authority.
+    seen.add(t.id)
+    for (const child of children.get(t.id) ?? []) roots.push(child)
+  }
+  return rows.filter(t => seen.has(t.id))
 }
 
 export function resolveTaskRef(

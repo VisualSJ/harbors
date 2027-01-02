@@ -76,6 +76,8 @@ it('manages the personal task kanban lifecycle through real CLI, daemon and pers
     expect(await task('list')).toHaveLength(0)
     expect(await task('list', '--all')).toHaveLength(1)
 
+    expect(await task('search', 'HALFWAY')).toMatchObject([{ id: created.id, archived: true }])
+    expect(await task('list', '--query', 'no such note')).toEqual([])
     await task('delete', String(created.id), '--confirm')
     expect(await task('list', '--all')).toHaveLength(0)
   } finally {

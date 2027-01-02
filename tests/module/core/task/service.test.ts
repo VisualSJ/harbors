@@ -90,7 +90,8 @@ it('manages the personal task lifecycle, blockers, comments, archive and guarded
     // Archiving parent cascades to remaining unarchived descendants, and deleting parent deletes entire subtree bottom-up
     tasks.command({ action: 'archive', id: main.id })
     expect(tasks.list().find((t) => t.id === sub.id)?.archived).toBe(true)
-    tasks.command({ action: 'delete', id: main.id })
+    expect(() => tasks.command({ action: 'delete', id: main.id })).toThrow('用户确认')
+    tasks.command({ action: 'delete', id: main.id, confirmDelete: true })
     expect(tasks.list().map((t) => t.id)).toEqual([dep.id, downstream.id])
   } finally {
     tasks.close()
@@ -425,7 +426,6 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     const created = tasks.command({
       action: 'create',
       fields: { title: 'Initial Title', assigneeBotId: 'bot_1' },
-      at: Date.now() + 60_000
     })
     expect(created.executionGrant).toBeUndefined()
 
@@ -433,8 +433,11 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     expect(() => tasks.command({ action: 'comment', id: created.id, note: 'hidden' }, actor)).toThrow('任务不存在')
     expect(() => tasks.command({ action: 'edit', id: created.id, fields: { title: 'hidden' } }, actor)).toThrow('任务不存在')
     expect(tasks.list()[0]).toEqual(created)
-    tasks.command({ action: 'link', id: created.id, sessionId: actor.sessionId })
+    const linked = tasks.command({ action: 'link', id: created.id, sessionId: actor.sessionId })
 
+    expect(() => tasks.command({ action: 'comment', id: created.id, note: 'bookmark' }, actor)).toThrow('任务不存在')
+    const started = tasks.command({ action: 'start', id: created.id, version: linked.version, newSession: true })
+    tasks.linkSession(created.id, started.version, actor.sessionId)
     // Managed session can append comment
     const commented = tasks.command(
       { action: 'comment', id: created.id, note: 'Session note summary' },
@@ -466,13 +469,13 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     expect(draft.author).toBe('session:sess_abc')
     expect(draft.status).toBe('todo')
 
-    // Managed session is blocked from editing non-title fields, scheduling on create, or changing status
+    // Checklist changes, scheduling and final acceptance require the user.
     expect(() =>
       tasks.command(
-        { action: 'edit', id: created.id, fields: { description: 'hijack' } },
+        { action: 'edit', id: created.id, fields: { acceptance: 'hijack' } },
         { kind: 'managed_session', sessionId: 'sess_abc' }
       )
-    ).toThrow('受管会话仅允许修改任务标题')
+    ).toThrow('该字段需要用户确认')
     expect(() =>
       tasks.command(
         { action: 'create', fields: { title: 'Timed' }, at: Date.now() + 60_000 },
@@ -481,7 +484,7 @@ it('preserves session:<id> history authors, logs old -> new rename trails', () =
     ).toThrow('受管会话仅允许创建无定时、无权限覆盖的待办草稿任务')
     expect(() =>
       tasks.command({ action: 'complete', id: created.id }, { kind: 'managed_session', sessionId: 'sess_abc' })
-    ).toThrow('受管会话仅允许受控创建待办草稿、修改任务标题或添加备注')
+    ).toThrow('只能验收负责范围内')
   } finally {
     tasks.close()
   }
@@ -706,6 +709,7 @@ it.each([
     const resumed = next.command({ action: resume, id: task.id, note: 'reason' })
     expect(resumed).toMatchObject({ status: 'in_progress', launchSessionId: 'chat' })
     expect(() => next.command({ ...claim, id: other.id })).toThrow('其他任务')
+    next.launchFailed(task.id, 'chat', 'late after resume')
     expect(() => next.command(receipt)).toThrow()
     expect(next.linkSession(task.id, pending.version, 'late')).toBeUndefined()
     expect(next.list().filter(t => t.launchSessionId === 'chat')).toEqual([resumed])

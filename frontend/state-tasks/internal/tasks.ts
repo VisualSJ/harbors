@@ -22,6 +22,8 @@ export function hostedTask(host: string, t: TaskRecord): HostedTask {
 export const tasks = {
   list: (selected?: string | number, host = '') =>
     client.callHost<TaskRecord[]>(host, RPC_METHOD.TASK_LIST, { compact: true, selected }),
+  search: (query: string) =>
+    client.callHost<TaskRecord[]>('', RPC_METHOD.TASK_LIST, { compact: true, query }),
   change: (command: TaskCommand, host = ''): Promise<Result<TaskRecord>> =>
     client.callHost<TaskRecord>(host, RPC_METHOD.TASK_CHANGE, command),
   syncLog: (): Promise<Result<TaskSyncLogResponse>> =>

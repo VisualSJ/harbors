@@ -74,13 +74,15 @@
 
 | 操作 | 受管会话的用法 |
 | --- | --- |
-| 查找 | `list` 和 `get <id>` 可查直接绑定、本会话创建和允许继承的父会话绑定项。`current` 和省略编号的 `get`、`rename`、`note` 仅查直接或继承的绑定项（`boundOnly: true`），不会选中未绑定的新草稿 |
-| 更新 | 仅对直接绑定或本会话创建的任务用 `rename` 或 `edit --title` 修改标题，用 `note` 或 `comment` 追加备注 |
+| 查找 | `search <关键词>` 或 `list --query <关键词>` 跨树检索含归档的任务、备注与交付。`get <id>` 查看详情。`current` 和省略编号的快捷操作只定位绑定项 |
+| 更新 | 负责 Bot 可管理当前任务及子树，用 `note` 记录进展、理由、证据与相关任务编号。备注保留时间与会话来源。避免粘贴整段对话、原始日志或凭证 |
 | 创建 | 用户明确要求时，Bot 和项目会话（含项目子会话）可用 `create` 创建 `todo` 草稿。旁路侧聊不能创建 |
 
-草稿可用 `--title`、`--description`、`--acceptance`、`--priority`、`--planned`、`--due`、`--tags`、`--parent`、`--depends` 和 `--bot`。仅从父会话继承的只读任务不能作为父任务或依赖，指派不会自动启动。直接写入草稿时不能配置定时、循环、`--safety`、`--native-mode`、`--session` 或 `--source`。服务端记录作者 `session:<sessionId>`。其他任务操作和无关私人任务对受管会话不可用。
+草稿可用 `--title`、`--description`、`--acceptance`、`--priority`、`--planned`、`--due`、`--tags`、`--parent`、`--depends` 和 `--bot`。仅从父会话继承的只读任务不能作为父任务或依赖，指派不会自动启动。直接写入草稿时不能配置定时、循环、`--safety`、`--native-mode`、`--session` 或 `--source`。服务端记录作者 `session:<sessionId>`。仅有书签或创建记录不会授予管理权。
 
-**需要确认的变更**。非旁路的本机受管会话可以申请创建定时任务、修改直接绑定或本会话所建任务的普通字段或设置排期。可一次提交清单和排期。父子关系和依赖变更不在确认范围内。
+负责 Bot 用 `submit-review <id> --note "交付与证据"` 提交。上级负责人用 `return-review <id> --note "原因"` 退回或用 `complete <id>` 验收待验收子任务。主任务由用户验收。永久删除只允许用户在确认框或 CLI 使用 `delete <id> --confirm`，须先归档整棵子树并解除外部引用。
+
+**需要确认的变更**。非旁路的本机受管会话可以申请创建定时任务、修改负责范围内任务的其他普通字段或设置排期。可一次提交清单和排期。父子关系和依赖变更不在确认范围内。
 
 ```sh
 harbor task edit ID --acceptance $'- [ ] 核对来源\n- [ ] 生成选题卡' --every daily --time 06:00 --timezone Asia/Shanghai --on-miss catch-up --json
@@ -92,12 +94,13 @@ harbor task approval REQUEST_ID --json
 所有命令均支持 `--json` 与 `--home <path>`；任务 `<id>` 同时支持完整 `TaskUid`、4~8 位唯一短前缀（如 `a7f3`）以及本机存量旧整数别名：
 
 ```sh
-# 1. 查询与筛选（受管会话下 list/get <id> 返回本会话可见任务；current 与无 id 快捷操作仅匹配已绑定任务）
+# 1. 查询与筛选（list 默认隐藏归档，search 默认包含归档；current 与无 id 快捷操作仅匹配已绑定任务）
+harbor task search "交付证据"
 harbor task list [--all] [--scheduled] [--recurring] [--status <todo|in_progress|paused|pending_review|done|cancelled>]
 harbor task current
 harbor task get [idOrShortPrefix]
 
-# 2. 改标题与追加备注（人类与受管会话对可见任务均可用；受管会话单绑定任务可省 id）
+# 2. 改标题与追加备注（受管会话仅在负责范围内可用；受管会话单绑定任务可省 id）
 harbor task rename [a7f3] --title "新的任务标题"
 harbor task note [a7f3] --note "已完成初稿核对"
 harbor task note "已完成初稿核对"   # 受管会话单绑定任务简写

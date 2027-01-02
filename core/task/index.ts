@@ -3,7 +3,7 @@ export {
   add,
   blockers,
   buildTaskPromptContext,
-  isTaskVisibleToSession,
+  managedTaskScope,
   taskHasSession,
   findAndBreakCycles,
   formatTaskPrompt,

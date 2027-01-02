@@ -10,6 +10,7 @@ import {
   requireTask,
   resolveTaskRef,
   taskHasSession,
+  managedTaskScope,
   validateGraph
 } from '../../../../core/task/internal/domain.js'
 import { createTaskRepository, taskDocument } from '../../../../core/task/internal/record.js'
@@ -28,6 +29,35 @@ it('matches launch, current and legacy bindings without accepting a foreign host
   expect(taskHasSession({ ...task, launchSessionId: local, sessionIds: [foreign] }, 's', node)).toBe(true)
   expect(taskHasSession({ ...task, launchSessionId: foreign, sessionIds: [local] }, 's', node)).toBe(true)
   expect(taskHasSession({ ...task, launchSessionId: foreign }, 's', node)).toBe(false)
+})
+
+it('derives a unique current execution subtree and fails closed on conflicts or cycles', () => {
+  const rows: TaskRecord[] = []
+  const node = 'a'.repeat(64)
+  const root = add(rows, '1', { title: 'root' }, 'user')
+  const child = add(rows, '2', { title: 'child', parent: '1' }, 'user')
+  const sibling = add(rows, '3', { title: 'sibling', parent: '1' }, 'user')
+  const leaf = add(rows, '4', { title: 'leaf', parent: '2' }, 'user')
+  const other = add(rows, '5', { title: 'other', sessionIds: ['s'] }, 'session:s')
+  root.launchSessionId = '@' + node + '/s'
+  const scope = () => managedTaskScope(rows, 's', node)
+  expect(scope()).toEqual([])
+  root.status = 'paused'
+  expect(managedTaskScope(rows, '', node)).toEqual([])
+  expect(managedTaskScope(rows, 's', '')).toEqual([])
+  expect(managedTaskScope(rows, 's', 'b'.repeat(64))).toEqual([])
+  expect(scope()).toEqual([root, child, sibling, leaf])
+  root.status = 'pending_review'
+  root.pendingDelivery = { id: 'handoff', sessionId: 'next' }
+  expect(scope()).toEqual([])
+  delete root.pendingDelivery
+  other.status = 'in_progress'
+  other.launchSessionId = 's'
+  expect(scope()).toEqual([])
+  other.archived = true
+  expect(scope()).toEqual([root, child, sibling, leaf])
+  root.parent = leaf.id
+  expect(scope()).toEqual([])
 })
 
 it('validates task lookup, DAG dependencies, hierarchy cycles and blockers', () => {

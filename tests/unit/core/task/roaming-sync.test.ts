@@ -165,7 +165,7 @@ it('merges concurrent scalar edits, OR-Set sessionIds/tags union, Delete-Wins to
     // Delete-Wins: A archives & deletes offline while B edits concurrently -> stays deleted after merge
     clockA += 5_000
     a.command({ action: 'archive', id: task.id })
-    a.command({ action: 'delete', id: task.id })
+    a.command({ action: 'delete', id: task.id, confirmDelete: true })
     clockB += 6_000
     b.command({ action: 'edit', id: task.id, fields: { description: 'Zombie edit' } })
     syncBoth(a, b)

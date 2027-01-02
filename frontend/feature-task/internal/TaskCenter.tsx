@@ -934,7 +934,7 @@ export function TaskCenter({
       return null
     }
     const resolvedVersion =
-      command.version !== undefined && latestForId && latestForId.version > command.version
+      command.action !== 'delete' && command.version !== undefined && latestForId && latestForId.version > command.version
         ? latestForId.version
         : command.version
     const withVersion: TaskCommand =
@@ -1051,7 +1051,9 @@ export function TaskCenter({
         ) ?? item
       await mutateTaskRecord(
         latest.host ?? '',
-        { action, id: latest.id, version: latest.version },
+        action === 'delete'
+          ? { action, id: item.id, version: item.version, confirmDelete: true }
+          : { action, id: latest.id, version: latest.version },
         { confirmed: true, skipAdvance: true }
       )
     }
@@ -2569,6 +2571,7 @@ export function TaskCenter({
                 {
                   ...pending.extra,
                   action: pending.action,
+                  ...(pending.action === 'delete' ? { confirmDelete: true as const } : {}),
                   id: pending.task.id,
                   version: pending.task.version
                 },

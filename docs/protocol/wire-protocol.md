@@ -223,14 +223,14 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 
 v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 `task.manage` 业务插件开关控制（停用时返回 `UNAVAILABLE`）。任务采用全局唯一紧凑 `TaskUid`（兼容解析本机旧整数别名 `legacyLocalId` 与唯一短前缀）。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。
 
-- `task.list`：`{ compact?: boolean, selected?: string | number, boundOnly?: boolean }` → 返回当前接入主机漫游账本中的 `TaskRecord[]`（含归档项；非受管调用传 `compact: true` 时保留 `description`、`acceptance`、`sessionIds`、`sessionRefs`、`sessionMirrors`、`runs`、`activeCycleRunId`、`activeLaunchId`、`missedScheduleAtMs`、`launchSafetyMode`、`nativeLaunchMode` 与 `schedule` 以支撑原地瞬开、历次运行历史与多会话状态聚合，仅对非 `selected` 项裁剪 `history: []`）。受管会话按[任务范围](../security/permission-matrix.md#受管任务范围)过滤，保留历史。`boundOnly: true` 包括直接绑定及允许继承的父会话绑定，排除仅凭创建者身份可见的草稿。纯计算节点不被前端轮询 `task.list`。
+- `task.list`：`{ compact?: boolean, selected?: string | number, boundOnly?: boolean, query?: string }` → 返回当前接入主机漫游账本中的 `TaskRecord[]`（含归档项；非受管调用传 `compact: true` 时保留 `description`、`acceptance`、`sessionIds`、`sessionRefs`、`sessionMirrors`、`runs`、`activeCycleRunId`、`activeLaunchId`、`missedScheduleAtMs`、`launchSafetyMode`、`nativeLaunchMode` 与 `schedule` 以支撑原地瞬开、历次运行历史与多会话状态聚合，仅对非 `selected` 项裁剪 `history: []`）。可选 query 按编号、标题、描述、验收条件、标签及历史备注做不区分大小写的子串匹配（1 至 512 字符）。受管会话跨树查询，保留任务历史，排除会话快照和实时预览。`boundOnly: true` 包括直接绑定及允许继承的父会话绑定，排除仅凭创建者身份可见的草稿。纯计算节点不被前端轮询 `task.list`。
 - `task.change`：接收 `action`、任务引用 `id`（`create` 除外）、可选乐观锁 `version`、`fields`、`sessionId` / `sessionSnapshot`（`link` / `unlink`）、`note`、`at`、`minutes`、结构化 `recurrence` 与可选 `endRecurrence`（对循环任务彻底结束循环并置 `done`），返回变更后的 `TaskRecord`（`delete` 返回被删记录；旧协议字段 `keepCurrentInstance` / `sourceRuleId` / `executionGrant` 静默兼容解析，不再签发或派生子卡）。写入结果未知时先查询，禁止自动重发。
 - 任务状态统一收敛为六态：`todo | in_progress | paused | pending_review | done | cancelled`，任务状态与会话运行状态独立；单向跨机活书签列表 `sessionIds: string[]`（保留手动参考会话与当前最新一期活跃会话，旧期次自动化会话归档入 `runs[]`，向后兼容首项 `sessionId`）仅保存在任务插件侧，核心会话与 Bot 零感知。
 - `fields` 包含 `title`、`description`、`acceptance`、`priority`（`0`–`3`，默认 `2`）、`tags`、`parent`、`depends`、`planned`（`YYYY-MM-DD | null`）、`due`（Unix 毫秒 `| null`）、`source`、可选本机或跨主机指派 `assigneeBotId` 与可选初始关联会话 `sessionIds`。服务端合并校验父子关系与前置依赖 DAG 无环；双向禁止循环任务与普通任务建立 `parent` / `depends` 关系，开启循环时自动清空固定 `due`；已取消子任务不阻塞父任务。
 - 状态与备注动作：
   - `create` / `edit`：新建或编辑内容。选择 Bot、计划日期或截止日期不派发；`edit` 仅在定时/周期配置实际变化时重算 `schedule.at`。`launchSafetyMode` / `nativeLaunchMode` 仅兼容旧记录，可在编辑时传空值清除。服务端拒绝为任务、循环规则或单次运行指定权限，默认继承目标 Bot 配置。
   - `link` / `unlink`：单向关联或解绑已有会话书签。任务中心新关联只选择本机或跨机 Bot 对话，历史项目和终端关联可查看或解绑；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
-  - 普通任务的人工操作由用户发起，受管会话无权执行。`pauseTask` 将 `in_progress` 转为 `paused`，`resumeTask` 恢复进行中。暂停期间暂存未派发的 `pausedLaunchId`、`pausedDispatchAtMs`，停止调度。原 `pause` 和 `resume` 仍只改变排期。
+  - 普通任务可由用户或范围内的负责人推进。`pauseTask` 将 `in_progress` 转为 `paused`，`resumeTask` 恢复进行中。暂停期间暂存未派发的 `pausedLaunchId`、`pausedDispatchAtMs`，停止调度。原 `pause` 和 `resume` 仍只改变排期。
   - `submitReview` 将进行中的普通任务转为 `pending_review`，`returnReview` 退回进行中，`complete` 表示通过验收。暂停或待验收时，即使归档也继续阻塞下游。暂停任务需先恢复才能完成。
   - 漫游增量用可扩展标量键 `heldStatus` 表达两种新状态，新端按 `status` 的同一字段时钟合并。旧端忽略扩展，仍显示上一次可识别的状态。请在新版工作台操作暂停与验收。旧记录的 `review` 仍迁移为 `in_progress`。
   - `start` / `take`：依赖满足的 `todo` 进入 `in_progress`。与定时、循环触发共用[启动规则](../design/features/task.md)。普通任务已绑定会话不自动投递，目标离线等待；`activeLaunchId` 标识本次启动意图，`activeCycleRunId` 标识当前执行期次。两者均不授予权限。跨机调用使用 `reservedSessionId` 去重，编号格式和结果核实见[节点协议](nodes.md#跨主机委派启动)。
@@ -238,7 +238,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
   - `backlog` / `reopen`：`backlog` 对普通任务退回 `todo` 并保留会话关联与恢复目标，对循环任务取消当期活跃运行回到等待下一期；普通已完成任务的 `reopen` 完整保留全部 `sessionIds`；循环任务刚完成本期后的 `reopen` 依据 `lastCompletedCycle` 快照无损还原刚完成的 `run`、Checklist 勾选、`planned` 与原 `schedule.at`；存在 `launchError` 时的 `reopen` 仅清除失败的自动派发会话并保留手动参考书签。
   - `complete` / `cancel`：普通任务直接标记 `done` 或 `cancelled`；循环任务默认 `complete` 完成当期（记 `run.status = 'done'`、`after_completion` 按完成时刻重算 `schedule.at` 并回到 `todo` 等待下期），传 `endRecurrence: true` 则清除 `schedule` 并永久置 `done`。
   - `comment`：追加个人备注到 `history`，不触发任何会话消息。
-  - `archive` / `restore` / `delete`：控制归档可见性；`restore` 与 `resume` 自动将过期的循环 `schedule.at` 推进到下一未来周期；归档、恢复均级联处理后代。永久删除要求整棵子树均已归档，且没有子树外的任务通过 `parent` 或 `depends` 指向树内任一项。父子两项均已归档时可一起删除，若外部任务依赖子项则整次拒绝。见[任务服务](../../core/task/internal/service.ts)。
+  - `archive` / `restore` / `delete`：控制归档可见性；`restore` 与 `resume` 自动将过期的循环 `schedule.at` 推进到下一未来周期；归档、恢复均级联处理后代。永久删除要求用户传入 `confirmDelete: true`，整棵子树均已归档，且没有子树外的任务通过 `parent` 或 `depends` 指向树内任一项。父子两项均已归档时可一起删除，若外部任务依赖子项则整次拒绝。见[任务服务](../../core/task/internal/service.ts)。
 - 统一三档定时模型、原地反复触发与 `runs[]` OR-Set：
   - `schedule` / `unschedule` / `pause` / `resume` / `runNow` / `confirmMissedRun` 直接作用于任务本身（无定时 / 单次定时 `{ at }` / 循环定时 `{ at, recurrence }`，其中 `recurrence.mode: 'calendar'` 支持 `daily | weekdays | weekly | monthly | custom_minutes` 绑定 IANA `timeZone` 与 `timeOfDay`，`mode: 'after_completion'` 支持完成后隔 `afterDays` 天，兼容旧 `{ at, minutes }`）。
   - `schedule` 只传 `at` 时替换成单次计划，`edit` 只改 `at` 时保留已有循环。分钟间隔兼容已记录相同 `scheduledAtMs` 的旧 `slot-*`。`runNow` 在进行中、存在活跃期次或待补跑时拒绝执行。撤销完成恢复待确认时间和未派发的启动标识，已关联会话不重复启动。
@@ -246,7 +246,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 - 本机合并审计与无痕物理剥离回滚：
   - `task.syncLog`：读取当前设备私有的远端合并批次记录 `batches`（含离线依赖成环自动破环记录 `cycleFixes`）、节点同步开关水位 `peers` 与异常时钟漂移告警 `clockDrifts`。
   - `task.unmergePreview` / `task.unmerge`：按 `batchId` 或 `fromNodeId` 预览并执行「先自动关闭与目标节点的 `syncTasks` 共享 + 本机 `Before-Image` 逆向还原与物理抹除（Purge 零墓碑残留，绝不向对端广播删除指令）」，可选 `keepDirty` 保留本机后续手改条目、`stopSessions` 停止受影响本机会话。
-- 受管调用由服务端核实会话身份。需要本人确认的变更走[任务变更申请](#任务变更申请)，以下限制适用于直接操作。直接绑定匹配 `launchSessionId`、`sessionIds` 或旧 `sessionId` 中的本机 ID 或本机限定 ID。受管请求在相应权限范围内依次匹配精确 ID、旧整数别名、唯一前缀，歧义或未命中均拒绝。仅继承的绑定只可读。`task.change` 仅允许直接绑定或本会话创建任务的 `comment`、仅改标题的 `edit`，以及非旁路受管会话受控 `create` 的 `todo` 草稿。旁路侧聊不能创建、改名、追加备注或申请变更。详见[任务权限](../security/permission-matrix.md)。用法见[个人任务看板使用指南](../guides/usage/tasks.md)。
+- 受管调用由服务端核实会话身份。直接绑定匹配 `launchSessionId`、`sessionIds` 或旧 `sessionId` 的本机或本机限定 ID。项目子会话可继承父会话绑定用于定位。写入前在全账本依次解析精确 ID、旧整数别名、唯一前缀，再核对[负责范围](../security/permission-matrix.md#受管任务范围)。备注与交付在原任务 history 保存时间、动作、正文和 `session:<sessionId>`。需要本人确认的变更走[任务变更申请](#任务变更申请)。
 
 ### Worker 结果通知
 
@@ -419,7 +419,7 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 `task.approval` 为可选的业务请求。旧服务拒绝时不得回退为直接写入。受管 Unix 会话以 `request` 提交 UUID 和完整 TaskCommand，使用 `get` 查询原申请。工作台用 `list` 按会话读取，`decide` 提交申请 ID 与 allow 或 deny。允许时可以通过 changes 调整原有的 title、description、acceptance、timeOfDay，禁止增加字段或替换目标。回执返回最终确认的命令。受管身份不可代批。重复决定返回已有回执。
 
-服务端保存本机申请，核对发起会话、可见任务、版本、有效期和动作策略。pending 状态在 15 分钟内可转为 applied、denied 或 failed，超时转为 expired。任务与 applied 回执在同一 SQLite 事务内提交，回执记录任务 ID、版本和适用时的下次时间。回执在有效期结束一天后清理，不参与跨主机任务账本复制。
+服务端保存本机申请，在申请与生效时核对发起会话、最新负责范围、版本、有效期和动作策略。pending 状态在 15 分钟内可转为 applied、denied 或 failed，超时转为 expired。任务与 applied 回执在同一 SQLite 事务内提交，回执记录任务 ID、版本和适用时的下次时间。回执在有效期结束一天后清理，不参与跨主机任务账本复制。
 
 ### 结构化提问与回答
 

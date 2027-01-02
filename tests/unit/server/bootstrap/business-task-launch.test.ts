@@ -191,7 +191,7 @@ it.each([false, true])('only probes a journaled retry after switching to ledger 
   expect(startRemoteConversation).not.toHaveBeenCalled()
 })
 
-it('limits managed task RPCs to visible records and unscheduled drafts', async () => {
+it('permits ledger reads and unscheduled drafts without unrelated write access', async () => {
   const { host, tasks, workers, bots, eventBus } = fixture(['task', 'bot'])
   const rpc = createRpcDispatcher({
     tasks,
@@ -238,7 +238,7 @@ it('limits managed task RPCs to visible records and unscheduled drafts', async (
     params: {}
   })
   expect(listRes.error).toBeUndefined()
-  expect(listRes.result).toEqual([])
+  expect(listRes.result).toMatchObject([{ id: unbound.id }])
 
   const scheduledCreateRes = await rpc.handler.onRpcRequest(managedConn, {
     id: 't2',
