@@ -2,6 +2,12 @@
 
 Harbors 仅维护 **Bot 记忆**；单项目规范与本地记忆完全交由代码仓自身文件（`AGENTS.md`、`CLAUDE.md` 等）与底层原生 Agent CLI 原厂机制管理，平台不在项目会话或项目 Worker 中拼接任何隐式记忆。
 
+## 创建角色
+
+在 Bots 中点「＋」选择目标电脑。也可以在目标电脑上运行 `harbor bot create --name 文档助手 --purpose 整理产品文档 --json`。命令返回角色 ID，不会开启对话。
+
+在 Bot 或项目主对话中可明确委托 Agent 在当前电脑代建。Bot 主对话还可用 `harbor bot profile --id BOT_ID --name 文档助手 --purpose 维护产品索引 --json` 更新自身资料。该命令不编辑 `SOUL.md`。详见[权限设计](../../design/permissions.md)。
+
 ## 在 Bot 主页管理角色与长期记忆
 
 在左侧功能轨选择 **Bots**，在资源浏览器点击目标 Bot 名称即可打开 **Bot 主页**（单个 Bot 的配置与记忆均归属 Bot 主页，不在全局设置中心重复放置；桌面与窄屏共用主工作区子页编辑，支持顶栏返回与浏览器后退草稿保护，详见 [Bot 与会话设计](../../design/features/bot.md)）：

@@ -124,6 +124,14 @@ it('permits a single peer workbench hop and applies the inner policy without tru
   for (const method of ['agent.approve', 'bot.update', 'agent.setConfig'])
     expect(policy(peer(method))).toBe('confirm')
   expect(policy(peer('agent.plugins', { action: 'list' }))).toBe('allow')
+  const row = { scope: 'bot', id: 'bot_1', version: 1, values: { safetyMode: 'plan' } }
+  for (const scope of ['bot', 'workspace', 'agent']) {
+    expect(policy(peer('settings.save', { ...row, scope }))).toBe('confirm')
+  }
+  for (const change of [{ scope: 'global' }, { id: '' }, { id: '@' + nodeId + '/bot_1' },
+    { version: -1 }, { values: { targetHost: nodeId } }, { values: { safetyMode: 'invalid' } }]) {
+    expect(policy(peer('settings.save', { ...row, ...change }))).toBe('deny')
+  }
   const request = peer('bot.list')
   for (const value of [
     null, { ...request, nodeId: 'peer' }, { ...request, nodeId: 'a'.repeat(64) },

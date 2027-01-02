@@ -510,9 +510,14 @@ experiment: try {
   const workspace = await rpc.call('workspace.register', { repoPath, name: 'Fixture' })
   assert.ok(workspace.ok)
   const prompts = []
+  let approveSettingsFor = null
   page.on('dialog', async (dialog) => {
     prompts.push(dialog.message())
-    await dialog.dismiss()
+    if (approveSettingsFor && dialog.message().includes(approveSettingsFor) &&
+        dialog.message().includes('settings.save')) {
+      approveSettingsFor = null
+      await dialog.accept()
+    } else await dialog.dismiss()
   })
   const remote = await rpc.call('task.change', {
     action: 'create', fields: { title: 'Blocked delegation', assigneeBotId: '@' + 'b'.repeat(64) + '/bot' }
@@ -816,6 +821,10 @@ experiment: try {
       await remote('agent.sendTurn', { sessionId, content: 'peer fixture' })
       const snapshot = await remote('agent.subscribe', { sessionId, paged: true, limit: 1 })
       const requestId = snapshot.pendingApprovals[0].event.requestId
+      const settings = { scope: 'bot', id: botId, version: 0, values: { safetyMode: 'plan' } }
+      await remote('settings.save', settings, true)
+      if ((await remote('settings.read')).rows.some(row => row.scope === 'bot' && row.id === botId))
+        throw Error('Cancelled change wrote peer Bot defaults')
       await remote('agent.approve', { sessionId, requestId, decision: 'allow' }, true)
       await remote('agent.quota')
       await remote('agent.usage', { startDay: 20000, days: 1 })
@@ -825,7 +834,19 @@ experiment: try {
       await remote('agent.plugins', { action: 'reload' }, true)
       await remote('hub.manage', { action: 'setDirect', enabled: false }, true)
     }, { nodeId, botId, sessionId })
+    assert.ok(prompts.at(-2).includes(nodeId) && prompts.at(-2).includes('settings.save') && prompts.at(-2).includes('safetyMode'))
     assert.ok(prompts.at(-1).includes(nodeId) && prompts.at(-1).includes('Review fixture'))
+    approveSettingsFor = nodeId
+    await child.evaluate(async ({ nodeId, botId }) => {
+      const params = { scope: 'bot', id: botId, version: 0, values: { safetyMode: 'plan' } }
+      const result = await window.checkCall('node.call', {
+        nodeId, input: { op: 'workbench', method: 'settings.save', params }
+      })
+      if (result.error) throw Error(result.error.code)
+    }, { nodeId, botId })
+    assert.equal(approveSettingsFor, null)
+    assert.ok((await run(b, 'settings.read')).rows.some(row =>
+      row.scope === 'bot' && row.id === botId && row.values.safetyMode === 'plan'))
     assert.ok((await run(a, 'task.list')).some(t => t.sessionIds?.includes('@' + nodeId + '/' + sessionId)))
     assert.ok((await run(b, 'session.list')).some(s => s.sessionId === sessionId && s.title === 'Remote rename'))
     assert.ok(!(await run(a, 'task.list')).some(t => t.title === 'Peer task'))

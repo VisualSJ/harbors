@@ -1,4 +1,4 @@
-import { TaskCommandSchema, type NodeOperation, matchesSelection, WorkbenchModuleStatus, WorkbenchAdapterList, resourceHost, type RpcMethod } from '@harbor/contracts'
+import { validateRpcParams, TaskCommandSchema, type NodeOperation, matchesSelection, WorkbenchModuleStatus, WorkbenchAdapterList, resourceHost, type RpcMethod } from '@harbor/contracts'
 
 // Deliberately independent of registration. New methods need a bridge review.
 const local = new Set<string>([
@@ -123,7 +123,7 @@ const peerMethods = new Set<string>([
   'agent.create', 'agent.sendTurn', 'agent.queue', 'agent.approve', 'agent.setConfig',
   'agent.subscribe', 'agent.unsubscribe', 'agent.history', 'agent.hibernate', 'agent.readSummary',
   'agent.listExternal', 'agent.importExternal', 'attachment.read', 'attachment.upload',
-  'task.list', 'task.change', 'task.approval', 'task.syncLog', 'settings.read', 'resource.read',
+  'task.list', 'task.change', 'task.approval', 'task.syncLog', 'settings.read', 'settings.save', 'resource.read',
   'worker.list', 'worker.get', 'worker.stop', 'worker.read', 'worker.wait', 'worker.dispatches', 'worker.setKeepAlive',
   'terminal.create', 'terminal.attach', 'terminal.detach', 'terminal.control', 'terminal.resize'
 ] satisfies Extract<NodeOperation, { op: 'workbench' }>['method'][])
@@ -169,6 +169,11 @@ export function bridgePolicy(method: unknown, params: unknown, self = ''): 'allo
     if (['pty.write', 'pty.flow', 'pty.fencedWrite'].includes(peer.method))
       return inspectParams(peer.params) === 'allow' ? 'allow' : 'deny'
     if (!peerMethods.has(peer.method)) return 'deny'
+    if (peer.method === 'settings.save') {
+      const { scope, id } = peer.params
+      if ((scope !== 'agent' && scope !== 'workspace' && scope !== 'bot') ||
+          typeof id !== 'string' || !id.trim() || !validateRpcParams('settings.save', peer.params)) return 'deny'
+    }
     return localPolicy(peer.method, peer.params)
   }
   if (method === 'task.change') return taskPolicy(params)

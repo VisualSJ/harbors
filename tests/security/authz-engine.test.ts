@@ -94,6 +94,17 @@ describe('ADR-0021 unified personal-workbench authz engine: subjects & redlines'
       }
     }
 
+    const plain = { name: 'Review', purpose: 'Review docs' }
+    const create = { action: RPC_METHOD.BOT_CREATE, params: plain }
+    expect(authorizeAction({ subject: managedBot, ...create }).allowed).toBe(true)
+    for (const subject of [managedLeaf, { ...managedBot, isSideChat: true }, { ...managedBot, sessionId: '' }]) {
+      expect(authorizeAction({ subject, ...create }).allowed).toBe(false)
+    }
+    for (const extra of [{ safetyMode: 'bypass' }, { nativeLaunchMode: { value: 'Turbo' } },
+      { agentKind: 'other' }, { host: 'peer' }, { fromBotSession: 'someone' }]) {
+      expect(authorizeAction({ subject: managedBot, ...create, params: { ...plain, ...extra } }).allowed).toBe(false)
+    }
+
     // Redline 1: Even genuine Bot managed agents MUST NOT self-approve, mutate global/bot settings/plugins/hub/daemon, or request bypass
     const blocked: ReadonlyArray<{ action: string; params?: Record<string, unknown> }> = [
       { action: RPC_METHOD.AGENT_APPROVE, params: { sessionId: 'sess_bot_1', requestId: 'r1', decision: 'allow' } },

@@ -42,6 +42,8 @@
 
 SEC-03～07 的文件索引依据 `0a7e9d90` 静态核对的断言，按行为对应现行编号，仅覆盖部分场景。
 
+**SEC-09** [受管 Bot 资料](permission-matrix.md#受管-bot-资料)由[鉴权测试](../../tests/security/authz-engine.test.ts)和[真实会话测试](../../tests/e2e/bot-delegation.test.ts)验证。隔离页面的跨机设置由[桥接策略测试](../../tests/unit/frontend/protocol-client/bridge-policy.test.ts)及 `node scripts/check-workbench.mjs --peers` 验证取消与确认。
+
 **SEC-10** 按[威胁模型 D7](threat-model.md)验收。注入 `EACCES` 和 `ENOSPC`，检查诊断脱敏、批准与拒绝、切换至 `bypass` 及降权。审计目标不可写时，跨模块用例验证每次审批决定只交付一次、模式变更已保存。重复审批、审计期间撤权和设置版本冲突仍会阻止提交。信任状态写入失败的告警、重试和重启恢复需另验。
 
 ## 3. 验证环境边界与未覆盖项（如实声明）

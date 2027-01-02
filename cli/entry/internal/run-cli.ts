@@ -58,6 +58,8 @@ const HELP_TEXT = [
   '  term     new | ls | send | kill                              Manage headless PTY terminal sessions',
   '  session  child start --workspace NAME [--worktree [--branch B] --cwd DIR --agent KIND --model MODEL --effort LEVEL --speed SPEED] --prompt TEXT',
   '  session  child list | get | send --id ID --prompt TEXT | stop --id ID | dispatches --id ID | read --dispatch ID | wait --dispatch ID',
+  '  bot      create --name NAME [--purpose TEXT] [--agent KIND] | profile --id ID --name NAME --purpose TEXT',
+  '           Managed primary chats create on this host with their own engine and may edit only their own Bot profile.',
   '  session  dispatch bots | start --bot BOT [--host HOST] --prompt TEXT | send --id ID --prompt TEXT | read --dispatch ID | wait --dispatch ID',
   '  session  start | send | read | hibernate | stop              Manage sessions (alias: agent)',
   '  session  list [--include-archived] | get | capabilities',
@@ -78,6 +80,7 @@ const HELP_TEXT = [
 
 const DEFAULT_HANDLERS: CommandHandlers = {
   start: async input => (await import('../../cmd-daemon/index.js')).runWorkbench(input),
+  bot: async input => (await import('./bot.js')).runBot(input),
   task: async input => (await import('./task.js')).runTask(input),
   daemon: async input => (await import('../../cmd-daemon/index.js')).runDaemonCommand(input),
   hub: async input => (await import('../../cmd-daemon/index.js')).runHubCommand(input),

@@ -48,6 +48,7 @@ export function AgentInstall({ host, hostName, entry, mode = 'bot', onReady }: {
   const removeLabel = entry?.hasOverride ? t('prefs.adaptersRestoreBuiltin')
     : entry?.pluginSource === 'linked' ? t('prefs.adaptersUnlink') : t('prefs.adaptersRemove')
   const manageable = state?.snapshot?.canManageLocal && !state.error
+  const displayError = error || (mode === 'bot' || mode === 'host' ? state?.error : null)
   const canConfirm = manageable && !busy && !state?.loading && !!intent && (
     'remove' in intent ? intent.remove === entry?.kind && (entry.source === 'plugin' || entry.hasOverride)
     : !!args && !entry?.installed
@@ -93,6 +94,9 @@ export function AgentInstall({ host, hostName, entry, mode = 'bot', onReady }: {
   return <div className="hb-agent-install">
     {entry && !entry.installed && <>
       <span>{t('agent.loaded')} · {t(entry.kind === 'acp' ? 'agent.configure' : 'agent.missing')}</span>
+      {args && mode !== 'cli' && state?.snapshot && !state.loading && !state.error && !manageable &&
+        <Banner>{zh ? '当前入口不支持安装 CLI。请在目标主机的完整工作台中打开 Agents，选择对应的 Agent 安装 CLI。'
+          : 'To install the CLI, open Agents in the full workbench on the target host and select the agent.'}</Banner>}
       {args && manageable && <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" disabled={busy} onClick={() => setIntent({ cli: true })}>
         {t('agent.install')}
       </v-button>}
@@ -117,7 +121,7 @@ export function AgentInstall({ host, hostName, entry, mode = 'bot', onReady }: {
       <v-button className="hb-btn hb-btn--primary hb-btn--sm" size="sm" disabled={!canConfirm}
         onClick={() => { if (canConfirm) void request(intent) }}>{'remove' in intent ? removeLabel : t('agent.confirm')}</v-button>
     </Banner>}
-    {(error || state?.error) && <Banner variant="danger">{error || state?.error}</Banner>}
+    {displayError && <Banner variant="danger">{displayError}</Banner>}
     <span role="status">{busy ? t('agent.busy') : message}</span>
   </div>
 }

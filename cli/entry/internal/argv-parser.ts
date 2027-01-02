@@ -1,4 +1,4 @@
-export type CommandGroup = 'start' | 'daemon' | 'hub' | 'ws' | 'term' | 'agent' | 'task' | 'worker'
+export type CommandGroup = 'start' | 'daemon' | 'hub' | 'ws' | 'term' | 'agent' | 'task' | 'worker' | 'bot'
 
 export interface ParsedArgv {
   readonly command?: string
@@ -51,6 +51,7 @@ const COMMAND_ALIASES: Readonly<Record<string, CommandGroup>> = {
   start: 'start',
   worker: 'worker',
   task: 'task',
+  bot: 'bot',
   daemon: 'daemon',
   hub: 'hub',
   ws: 'ws',

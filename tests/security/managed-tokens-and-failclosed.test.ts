@@ -764,6 +764,21 @@ describe('M2.6 dispatcher managed caller isolation gaps', () => {
       managedSessionId: 'sess_worker_of_a'
     }
 
+    const createProfile = { id: 'profile', method: RPC_METHOD.BOT_CREATE, params: { name: 'Draft' } }
+    for (const variant of [
+      { sideOfSessionId: 'main' }, { createdBySessionId: 'parent' }, { management: 'archived' as const }
+    ]) {
+      sessions.set('restricted', { ...botSession, sessionId: 'restricted', ...variant })
+      const result = await dispatcher.handler.onRpcRequest({ ...botConn, managedSessionId: 'restricted' }, createProfile)
+      expect(result.error?.code).toBe('UNAUTHORIZED')
+    }
+    for (const conn of [leafConn, { ...botConn, managedSessionId: undefined }]) {
+      expect((await dispatcher.handler.onRpcRequest(conn, createProfile)).error?.code).toBe('UNAUTHORIZED')
+    }
+    expect((await dispatcher.handler.onRpcRequest(botConn, {
+      ...createProfile, params: { name: 'Draft', safetyMode: 'bypass' }
+    })).error?.code).toBe('UNAUTHORIZED')
+
     // terminal-control local(conn) returns false for managedAgent
     const tc = createTerminalControl()
     expect(tc.canWrite(botConn, 'term-1')).toBe(false)

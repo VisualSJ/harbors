@@ -705,7 +705,7 @@ export const EN_MESSAGES = {
   'prefs.adaptersBrowse': 'Browse',
   'prefs.adaptersMount': 'Link & load',
   'prefs.adaptersReadonlyHost':
-    'This connection can view adapter diagnostics. Confirm full trust and check the target host version to manage folders.',
+    'This entry point cannot install plugins. Open Agents in the full workbench on the target host and select Install agent.',
   'prefs.adaptersRejectedTitle': 'Not loaded / version mismatch ({count})',
   'prefs.adaptersLoadedTitle': 'Loaded adapters ({count})',
   'prefs.adaptersReasonPluginOld': 'Plugin update required',
@@ -1086,6 +1086,7 @@ export const EN_MESSAGES = {
   'chat.configCategoryAgent': 'Agent',
   'agentModal.discoveringTitle': 'Discovering available agents…',
   'agentModal.discoveringDesc': 'Checking installed CLIs and adapter plugins from the daemon.',
+  'agentModal.discoveryFailed': 'Could not load agents on this host',
   'agentModal.noAgentsTitle': 'No agents found',
   'agentModal.noAgentsDesc': 'Use Install agent to browse online plugins, install a package, or link a local folder.',
   'agentModal.retryDiscovery': 'Retry Discovery',
@@ -2101,7 +2102,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'prefs.adaptersBrowse': '浏览目录',
   'prefs.adaptersMount': '挂载并加载',
   'prefs.adaptersReadonlyHost':
-    '当前连接可查看适配器和版本诊断。若要管理文件夹，请确认设备已完整信任并检查目标主机版本。',
+    '当前入口不支持安装插件。请在目标主机的完整工作台中打开 Agents，选择「安装 Agent」。',
   'prefs.adaptersRejectedTitle': '未加载 / 版本不兼容诊断（{count}）',
   'prefs.adaptersLoadedTitle': '已加载适配器（{count}）',
   'prefs.adaptersReasonPluginOld': '请升级该插件',
@@ -2472,6 +2473,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'chat.configCategoryAgent': '引擎',
   'agentModal.discoveringTitle': '正在检测可用 Agent…',
   'agentModal.discoveringDesc': '正在从守护进程检测已安装的 CLI 工具与适配器插件。',
+  'agentModal.discoveryFailed': '无法读取这台主机的 Agent 列表',
   'agentModal.noAgentsTitle': '未发现可用 Agent',
   'agentModal.noAgentsDesc': '点击「安装 Agent」查看在线插件、安装本地插件包或添加开发文件夹。',
   'agentModal.retryDiscovery': '重新检测',
