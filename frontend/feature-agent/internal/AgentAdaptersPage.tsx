@@ -640,7 +640,7 @@ export function AgentAdaptersPage({
         </div>
       </div>
 
-      {!canManageLocal && snapshot ? (
+      {!canManageLocal && snapshot && !loading && !loadError ? (
         <Banner variant="info" layout="strip">
           {t('prefs.adaptersReadonlyHost')}
         </Banner>
@@ -745,8 +745,8 @@ export function AgentAdaptersPage({
           {filters.map(([key, label, count]) => <v-button key={key} type="button" size="sm"
             className="hb-btn hb-btn--ghost hb-btn--sm" aria-pressed={filter === key}
             onClick={() => setFilter(key)}>{label} {count}</v-button>)}
-          {canManageLocal && <v-button type="button" className="hb-btn hb-btn--secondary hb-btn--sm hb-agent-shop__check"
-            size="sm" disabled={busy} onClick={() => loadError ? void refreshShop(true) : void runOnline()}>
+          {(canManageLocal || loadError) && <v-button type="button" className="hb-btn hb-btn--secondary hb-btn--sm hb-agent-shop__check"
+            size="sm" disabled={busy} onClick={() => loadError ? void refreshShop(canManageLocal) : void runOnline()}>
             <RefreshIcon className={scanning ? 'hb-agent-shop__spin' : undefined} size={14} aria-hidden />
             {scanning ? (zh ? '检查中…' : 'Checking…') : loadError || checking?.error ? (zh ? '重试' : 'Retry') : (zh ? '检查更新' : 'Check for updates')}
           </v-button>}
@@ -772,7 +772,7 @@ export function AgentAdaptersPage({
               : (zh ? '尚未获取线上版本信息' : 'Online versions not yet available')}
           {checked && <span>{zh ? '上次成功检查 ' : 'Last successful check '}{checked}</span>}
         </div>
-        {!loading && !loadError && !ids.length && !scanning &&
+        {snapshot && !loading && !loadError && !checking?.error && !ids.length && !scanning &&
           <p role="status">{zh ? '没有匹配的 Agent' : 'No matching agents'}</p>}
         {ids.map(id => {
           const local = localById.get(id)
@@ -902,7 +902,7 @@ export function AgentAdaptersPage({
           <span>{t('prefs.adaptersLoadedTitle', { count: catalog.length })}</span>
         </h3>}
         <div className="hb-adapters-list">
-          {catalog.length === 0 && canManageLocal && (
+          {!loading && !loadError && catalog.length === 0 && canManageLocal && (
             <p>{locale === 'zh'
               ? '尚未安装插件。可安装本地插件包或添加开发文件夹。'
               : 'No plugins installed. Install a package or link a local folder.'}</p>

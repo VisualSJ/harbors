@@ -105,7 +105,10 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '' }: {
     : network === 'localhost' ? l('仅本机（代理）', 'Localhost only (proxy)')
     : network === 'enabled' ? l('允许网络访问', 'Allow network') : t('prefs.cliDefault')
   const loading = !!plugins?.loading || !!quota?.loading
-  const canInstall = !offline && plugins?.snapshot?.canManageLocal
+  const canManageLocal = !offline && plugins?.snapshot?.canManageLocal
+  const canInstall = canManageLocal && !plugins?.error
+  const pluginsReady = !offline && !plugins?.loading && !plugins?.error && !!plugins?.snapshot
+  const installHint = pluginsReady && !canInstall ? t('prefs.adaptersReadonlyHost') : null
   const installLabel = l('安装 Agent', 'Install agent')
   const add = canInstall && <Tooltip content={installLabel} dismissOnClick>
     <v-button type="button" className="hb-btn hb-btn--ghost hb-btn--sm" size="sm"
@@ -165,22 +168,27 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '' }: {
       }} />}
     <div className="hb-agent-preview" key={JSON.stringify([host, kind])}>
       <div className="hb-agent-preview__body">
-        {offline ? <Banner>{t('quota.hostOffline')}</Banner> : !(market && canInstall) && plugins?.error && <Banner variant="danger">{plugins.error}</Banner>}
+        {offline ? <Banner>{t('quota.hostOffline')}</Banner> : !(market && canManageLocal) && plugins?.error && <Banner variant="danger">
+          {l('读取插件列表失败', 'Failed to load plugins')} · {plugins.error}
+          <v-button type="button" size="sm" className="hb-btn hb-btn--secondary hb-btn--sm"
+            disabled={plugins.loading} onClick={() => void useAgentsStore.getState().loadPlugins(host)}>{l('重试', 'Retry')}</v-button>
+        </Banner>}
         {market ? <>
           <header><h2>{marketTitle}</h2><Badge variant="neutral">{current?.name ?? host}</Badge></header>
-          {canInstall ? <AgentAdaptersPage target={host} installOnly marketplace
+          {canManageLocal ? <AgentAdaptersPage target={host} installOnly marketplace
             close={() => navigate(HOST_DETAIL, host)} status={() => {}} />
-            : !offline && !loading && plugins?.snapshot && <Banner>{l('请联系主机管理员安装插件。', 'Ask the host administrator to install plugins.')}</Banner>}
+            : installHint && <Banner>{installHint}</Banner>}
         </> : isHost ? <>
           <header><h2>{current?.name ?? host}</h2>
             <Badge variant={offline ? 'neutral' : 'success'}>{offline ? t('nodes.offline') : l('在线', 'Online')}</Badge>
             {canInstall && <v-button type="button" className="hb-btn hb-btn--secondary hb-btn--sm" size="sm"
               onClick={() => navigate(MARKET, host)}><PlusIcon size={14} aria-hidden />{installLabel}</v-button>}
           </header>
-          <p>{host ? l('远程主机', 'Remote host') : l('本机', 'Local host')} · Harbors {plugins?.snapshot?.harborVersion ?? '—'} · {names.size} Agents</p>
-          {!offline && !loading && plugins?.snapshot && names.size === 0 && <EmptyState compact
+          <p>{host ? l('远程主机', 'Remote host') : l('本机', 'Local host')} · Harbors {plugins?.snapshot?.harborVersion ?? '—'} · {plugins?.error ? '—' : names.size} Agents</p>
+          {installHint && names.size > 0 && <Banner>{installHint}</Banner>}
+          {pluginsReady && names.size === 0 && <EmptyState compact
             title={l('尚未安装 Agent 插件', 'No agent plugins installed')}
-            description={plugins.snapshot.canManageLocal ? t('agentModal.noAgentsDesc') : l('请联系主机管理员安装插件。', 'Ask the host administrator to install plugins.')}
+            description={installHint ?? t('agentModal.noAgentsDesc')}
           />}
           {!offline && <UsageStats utc={utc} setUtc={setUtc} host={host} names={names} onSelect={id => navigate(id, host)} />}
         </> : kind && names.has(kind) ? <>
@@ -231,7 +239,7 @@ export function AgentsPage({ active, hosts = [], localName, activeHost = '' }: {
               </>}
             </dl>}
           </section>
-        </> : <EmptyState title={loading ? l('正在加载 Agent…', 'Loading agents…') : l('没有可用的 Agent', 'No agents available')} />}
+        </> : !plugins?.error && <EmptyState title={loading ? l('正在加载 Agent…', 'Loading agents…') : l('没有可用的 Agent', 'No agents available')} />}
       </div>
     </div>
   </>

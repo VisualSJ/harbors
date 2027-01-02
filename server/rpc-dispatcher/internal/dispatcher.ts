@@ -858,9 +858,11 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           return deny('受管进程不能管理设备信任、插件或自启')
         }
         if (method.startsWith('task.')) {
-          if (!resolveActiveManagedCallerSession(conn)) {
+          const taskCaller = resolveActiveManagedCallerSession(conn)
+          if (!taskCaller) {
             return deny('受管 Agent 进程缺少有效的活跃会话身份，无权访问任务')
           }
+          if (taskCaller.sideOfSessionId && method !== RPC_METHOD.TASK_LIST) return deny('旁路问答只读，不能修改任务')
           if (method === RPC_METHOD.TASK_APPROVAL) {
             if (params.action !== 'request' && params.action !== 'get') return deny('申请者不能自行确认')
           } else if (method === RPC_METHOD.TASK_LIST) {
@@ -889,13 +891,32 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           method === RPC_METHOD.SETTINGS_SAVE ||
           method === RPC_METHOD.WORKSPACE_UPDATE ||
           method === RPC_METHOD.WORKSPACE_REGISTER ||
-          method === RPC_METHOD.BOT_UPDATE ||
-          method === RPC_METHOD.BOT_CREATE ||
           method === RPC_METHOD.BOT_REMOVE ||
           method === RPC_METHOD.BOT_CREATE_SESSION ||
           method === RPC_METHOD.AGENT_SET_CONFIG
         ) {
           return deny('受管 Agent 进程无权修改全局、工作区、Bot 或会话执行权限与安全配置')
+        }
+        if (method === RPC_METHOD.BOT_CREATE || method === RPC_METHOD.BOT_UPDATE) {
+          const owner = resolveActiveManagedCallerSession(conn)
+          if (remote || conn.transport !== 'unix' || conn.trusted === false || conn.clientKind !== 'cli' ||
+              !owner || owner.agentMode !== 'structured' ||
+              owner.sideOfSessionId || owner.createdBySessionId || owner.createdByBotId ||
+              owner.delegatedFrom || owner.launch?.delegatedFrom) {
+            return deny('请在目标主机的 Bot 或项目主对话中管理角色')
+          }
+          const decision = authz.authorize({
+            subject: { kind: 'managed_agent', sessionId: owner.sessionId,
+              botId: owner.botId ?? undefined, isGenuineBotCaller },
+            action: method, params
+          })
+          if (!decision.allowed) return deny('只可新建普通角色或修改本 Bot 的名称与职责，执行设置请在工作台调整')
+          if (method === RPC_METHOD.BOT_CREATE) {
+            if (!owner.agentKind) return deny('当前对话没有可用的 Agent，请在工作台选择')
+            params = { name: params.name, purpose: params.purpose, agentKind: owner.agentKind }
+          } else {
+            params = { botId: owner.botId, name: params.name, purpose: params.purpose }
+          }
         }
         if (method === RPC_METHOD.WORKSPACE_CREATE) {
           if (!isGenuineBotCaller) {

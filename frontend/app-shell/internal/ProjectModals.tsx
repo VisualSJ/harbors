@@ -21,6 +21,7 @@ export interface AddProjectModalProps {
   hostField?: import('react').ReactNode
   readonly open: boolean
   readonly canBrowse: boolean
+  readonly unavailable?: boolean
   readonly onClose: () => void
   readonly onCreated: () => void
 }
@@ -28,6 +29,7 @@ export interface AddProjectModalProps {
 export function AddProjectModal({ host,hostField,
   open,
   canBrowse,
+  unavailable = false,
   onClose,
   onCreated
 }: AddProjectModalProps) {
@@ -58,10 +60,11 @@ export function AddProjectModal({ host,hostField,
     [t]
   )
 
-  const canSubmitProject =
+  const canSubmitProject = !unavailable && (
     addProjectMode === 'register'
       ? repoPathInput.trim().length > 0
       : repoPathInput.trim().length > 0 && wsNameInput.trim().length > 0
+  )
 
   const pending = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -116,6 +119,7 @@ export function AddProjectModal({ host,hostField,
       }
     >
       {hostField}
+      {unavailable && <Banner variant="info">{t('botModal.hostUnavailable')}</Banner>}
       <SegmentedControl
         ariaLabel={t('projectModal.modeAria')}
         fullWidth
@@ -140,7 +144,7 @@ export function AddProjectModal({ host,hostField,
               value={repoPathInput}
               onChange={setRepoPathInput}
               placeholder={t('projectModal.folderPathPlaceholder')}
-              canBrowse={canBrowse}
+              canBrowse={canBrowse && !unavailable}
             />
           </Field>
           <Field
@@ -182,7 +186,7 @@ export function AddProjectModal({ host,hostField,
               value={repoPathInput}
               onChange={setRepoPathInput}
               placeholder={t('projectModal.repoPathPlaceholder')}
-              canBrowse={canBrowse}
+              canBrowse={canBrowse && !unavailable}
             />
           </Field>
           <Field label={t('projectModal.branchNameLabel')} htmlFor="hb-ws-name" required>

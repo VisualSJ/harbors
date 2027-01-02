@@ -74,17 +74,23 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
   const loadCatalog = useAgentsStore((s) => s.loadCatalog)
   const loadPlugins = useAgentsStore((s) => s.loadPlugins)
 
-  const [creationHost, setCreationHost] = useState(ctx.defaultHost)
+  // Capture the default once. A peer dropping out must never retarget a draft.
+  const [selectedHost, setCreationHost] = useState<string | null>(null)
+  const creationHost = selectedHost ?? ctx.defaultHost
+  const available = ctx.connected && (!creationHost || ctx.writableHosts.some(h => h.id === creationHost))
   useEffect(() => {
-    if (!createModalOpen) return
-    setCreationHost(ctx.defaultHost)
-    void loadCatalog()
-    void loadPlugins(ctx.defaultHost)
-  }, [createModalOpen, ctx.defaultHost, loadCatalog, loadPlugins])
+    if (!createModalOpen) setCreationHost(null)
+    else setCreationHost(previous => previous ?? ctx.defaultHost)
+  }, [createModalOpen, ctx.defaultHost])
+  useEffect(() => {
+    if (!createModalOpen || !available) return
+    if (!creationHost) void loadCatalog()
+    void loadPlugins(creationHost)
+  }, [createModalOpen, available, creationHost, loadCatalog, loadPlugins])
 
   const localDefaults = useContext(DefaultsContext)
   const remoteDefaults = useDefaults(
-    createModalOpen && creationHost ? ctx.connectionKey : '',
+    createModalOpen && available && creationHost ? ctx.connectionKey : '',
     creationHost
   )
   const activeDefaults = creationHost ? remoteDefaults : localDefaults
@@ -105,7 +111,6 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
         onchange={({ detail: { value: v } }) => {
           const nextHost = v === 'local' ? '' : v
           setCreationHost(nextHost)
-          void loadPlugins(nextHost)
         }}
         options={[
           { value: 'local', label: ctx.localName },
@@ -128,7 +133,7 @@ function BotOverlaysSlot({ ctx }: { readonly ctx: ShellOverlayContext }) {
   return (
     <>
       {createModalOpen && ctx.creationPane && createPortal(<CreateBotModal
-        unavailable={!ctx.connected || Boolean(creationHost && !ctx.writableHosts.some(h => h.id === creationHost))}
+        unavailable={!available}
         models={launchModels}
         defaultsRows={launchRows}
         host={creationHost}

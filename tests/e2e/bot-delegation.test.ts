@@ -808,3 +808,40 @@ it('changes a structured project engine through setConfig without starting a tur
     expect(page.items.find(row => row.role === 'switch')?.text).toBe('delegation-fixture → switch-fixture')
   })
 })
+
+it('creates a profile from a main chat without launching or copying permissions, and edits only its own role', async () => {
+  await withTestHosts('hb-bot-profile-', async (root, boot) => {
+    const host = await bootHost(boot, root)
+    const parent = await host.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'Owner', agentKind: 'delegation-fixture', safetyMode: 'bypass'
+    })
+    const chat = await host.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, { botId: parent.botId })
+    const sessions = () => host.call<SessionRecord[]>(RPC_METHOD.SESSION_LIST)
+    const before = await sessions()
+    const run = async (...args: string[]) => {
+      let line = ''
+      const capture = (s: string) => { line = s }
+      const code = await runCli(['bot', ...args, '--home', root, '--json'], { stdout: capture, stderr: capture })
+      return { code, ...JSON.parse(line) }
+    }
+    vi.stubEnv('HARBOR_HOME', root)
+    vi.stubEnv('HARBOR_SESSION_ID', chat.sessionId)
+    try {
+      const created = await run('create', '--name', 'Docs', '--purpose', 'Review documents')
+      expect(created, JSON.stringify(created)).toMatchObject({ code: 0, ok: true, data: { name: 'Docs', agentKind: 'delegation-fixture' } })
+      const id = created.data.botId
+      expect((await host.call<BotRecord[]>(RPC_METHOD.BOT_LIST)).filter(b => b.botId === id)).toHaveLength(1)
+      expect((await sessions()).map(s => s.sessionId)).toEqual(before.map(s => s.sessionId))
+      const defaults = (await host.call<RequestResults['settings.read']>(RPC_METHOD.SETTINGS_READ)).rows
+      expect(defaults.some(row => row.scope === 'bot' && row.id === id)).toBe(false)
+      expect(await run('profile', '--id', parent.botId, '--name', 'Owner', '--purpose', 'Updated role'))
+        .toMatchObject({ code: 0, data: { purpose: 'Updated role' } })
+      expect(await run('profile', '--id', id, '--name', 'Other', '--purpose', 'Wrong Bot'))
+        .toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+      expect(await run('create', '--name', 'Other', '--host', 'elsewhere')).toMatchObject({ code: 2 })
+      expect((await host.call<RequestResults['settings.read']>(RPC_METHOD.SETTINGS_READ)).rows).toEqual(defaults)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})

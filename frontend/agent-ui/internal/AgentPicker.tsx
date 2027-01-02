@@ -16,17 +16,23 @@ interface Props {
 // The Bot form supplies only structured entries. Both forms use the same discovery and retry UI.
 export function AgentPicker({ catalog, selected, label, host = '', rejected, onSelect }: Props) {
   const { locale, t } = useI18n()
-  const loading = useAgentsStore(s => s.loadingCatalog)
+  const localLoading = useAgentsStore(s => s.loadingCatalog)
+  const plugins = useAgentsStore(s => s.pluginsByHost[host])
+  const loading = host ? plugins?.loading : localLoading
+  const loadPlugins = useAgentsStore(s => s.loadPlugins)
   const loadCatalog = useAgentsStore(s => s.loadCatalog)
-  const storeRejected = useAgentsStore(s => s.pluginsByHost[host || '']?.snapshot?.rejected)
+  const storeRejected = plugins?.snapshot?.rejected
   const rejectedOptions = formatRejectedAdapterOptions(rejected ?? storeRejected, t)
   if (!catalog.length && !rejectedOptions.length) {
     return (
       <EmptyState compact
-        title={loading ? t('agentModal.discoveringTitle') : t('agentModal.noAgentsTitle')}
-        description={loading ? t('agentModal.discoveringDesc') : t('agentModal.noAgentsDesc')}
+        title={loading ? t('agentModal.discoveringTitle') : plugins?.error ? t('agentModal.discoveryFailed') : t('agentModal.noAgentsTitle')}
+        description={loading ? t('agentModal.discoveringDesc') : plugins?.error || t('agentModal.noAgentsDesc')}
         actions={!loading && (
-          <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" onClick={() => void loadCatalog()}>
+          <v-button className="hb-btn hb-btn--secondary hb-btn--sm" size="sm" type="button" onClick={() => {
+            if (!host) void loadCatalog()
+            void loadPlugins(host)
+          }}>
             {t('agentModal.retryDiscovery')}
           </v-button>
         )}

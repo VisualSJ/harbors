@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { startHarborDaemon } from '../../../../server/dist/index.js'
 import { connectRpcClient } from '../../../../cli/dist/rpc-client/index.js'
+import { delegationFixturePlugin } from '../../../e2e/delegation-fixture.js'
+import { writeTrustedSingleFilePlugin } from '../../../e2e/task-fixture.js'
 import { test } from '../../fixtures/harbor.js'
 
 async function clientFor(harborHome: string) {
@@ -20,12 +22,13 @@ async function clientFor(harborHome: string) {
   }
 }
 
-test('Mini can browse Mac projects and Bots after pairing and reload', async ({ page, listTasks }) => {
+test('Mini can browse Mac projects and create a Bot on the paired Mac after reload', async ({ page, listTasks }) => {
   await listTasks()
   const home = process.env.HARBOR_HOME!
   const harborHome = join(home, 'peer')
   const repoPath = join(harborHome, 'Peer Demo')
   await mkdir(repoPath, { recursive: true })
+  await writeTrustedSingleFilePlugin(join(harborHome, 'config', 'agents'), 'delegation-fixture.mjs', delegationFixturePlugin)
   const peer = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0, nodeLoopbackOnly: true })
   try {
     const mini = await clientFor(home)
@@ -36,6 +39,7 @@ test('Mini can browse Mac projects and Bots after pairing and reload', async ({ 
       await mac.call('node.manage', { action: 'rename', name: 'Mac' })
       const { nodeId } = await mac.call<{ nodeId: string }>('node.manage', { action: 'enable' })
       const { sessionId } = await mac.call<{ sessionId: string }>('bot.createSession', { botId: bot.botId })
+      await mini.call('node.manage', { action: 'rename', name: 'Mac' })
       await mini.call('node.manage', { action: 'enable' })
       const invite = await mini.call<{ url: string }>('node.manage', { action: 'invite', host: '127.0.0.1' })
       await Promise.all([
@@ -69,6 +73,21 @@ test('Mini can browse Mac projects and Bots after pairing and reload', async ({ 
         await linked.click()
         await expect(linked).toHaveAttribute('aria-current', 'page')
       }
+      await page.getByRole('button', { name: /^Bots/ }).first().click()
+      await page.getByRole('button', { name: '添加 Bot', exact: true }).click({ timeout: 3000 })
+      await expect(page.locator('.hb-create-bot')).toBeVisible()
+      const form = page.locator('.hb-create-bot')
+      await form.getByRole('combobox').click()
+      await page.getByRole('option', { name: 'Mac · ' + nodeId.slice(0, 12), exact: true }).click()
+      await form.getByRole('radio', { name: /Delegation Fixture/ }).click({ timeout: 6000 })
+      await form.getByRole('textbox', { name: /架构管家/ }).fill('Remote Editor')
+      await form.getByRole('button', { name: '创建 Bot', exact: true }).click()
+      await expect(form).toBeHidden()
+      await expect(page.getByText('Remote Editor', { exact: true }).first()).toBeVisible()
+      const named = (bot: { name: string }) => bot.name === 'Remote Editor'
+      const created = (await mac.call<{ name: string; agentKind: string }[]>('bot.list')).filter(named)
+      expect(created).toEqual([expect.objectContaining({ agentKind: 'delegation-fixture' })])
+      expect((await mini.call<{ name: string }[]>('bot.list')).filter(named)).toHaveLength(0)
     } finally {
       await Promise.all([mini.close(), mac.close()])
     }

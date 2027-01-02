@@ -662,6 +662,19 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
       params: { action: 'create', fields: { title: 'Should be rejected' } }
     })
     expect(sideDraft.error?.code).toBe('UNAUTHORIZED')
+    for (const params of [
+      { action: 'comment', id: boundParent.id, note: 'Side chat' },
+      { action: 'edit', id: boundParent.id, fields: { title: 'Side chat' } }
+    ]) {
+      expect(authorizeAction({
+        subject: { kind: 'managed_agent', sessionId: 'sess_side_chat', isSideChat: true },
+        action: RPC_METHOD.TASK_CHANGE, params
+      }).allowed).toBe(false)
+      const response = await dispatcher.handler.onRpcRequest(sideConn, {
+        id: 'side-' + params.action, method: RPC_METHOD.TASK_CHANGE, params
+      })
+      expect(response.error?.code).toBe('UNAUTHORIZED')
+    }
 
     // Main project session can create a top-level todo draft (with draft assigneeBotId, zero auto-trigger)
     const projCreateRes = await dispatcher.handler.onRpcRequest(projConn, {

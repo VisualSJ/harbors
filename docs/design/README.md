@@ -36,6 +36,7 @@ Harbors 是个人多机工作台。**5 个一级模块**对应功能轨上的入
 
 ## 通用设计规范
 
+- [个人工作台权限](permissions.md)区分本人操作与 Agent 委托，说明跨设备管理、确认方式和当前限制。
 - [通用交互](interaction.md)规定选中、返回、确认、状态与焦点。[响应式布局](responsive.md)规定断点、抽屉和触控输入。
 - [设计系统](design-system.md)规定视觉层次与主题。[组件库](component-library.md)说明控件选型及无障碍要求。[对话视觉](agent-chat-ux.md)说明消息、步骤和附件的呈现。
 - 前端布局实现参见[界面框架](../architecture/ui-framework.md)。设备权限参见[入口能力表](../security/permission-matrix.md#入口能力表)。

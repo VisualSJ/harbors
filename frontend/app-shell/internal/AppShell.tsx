@@ -611,7 +611,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const writableHosts = useMemo(() => network.hosts.filter(host => {
     const peer = nodes.status?.peers.find(p => p.nodeId === host.id)
     return Boolean(peer && peer.workbench !== false && !peer.paused)
-  }), [network.hosts, nodes.status])
+  }).map((host, _, available) => {
+    const duplicate = host.name === localName || available.some(other => other.id !== host.id && other.name === host.name)
+    return duplicate ? { ...host, name: host.name + ' · ' + host.id.slice(0, 12) } : host
+  }), [network.hosts, nodes.status, localName])
   const hostField = (
     <Field label={t('botModal.hostLabel')}>
       <v-select className="hb-select hb-select--default"
@@ -2398,6 +2401,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
           open={showWsModal}
           canBrowse={conn.state === 'connected'}
+          unavailable={!localConnected || Boolean(creationHost && !writableHosts.some(h => h.id === creationHost))}
           onClose={() => setShowWsModal(false)}
           onCreated={() => {
             const id = useWorkspacesStore.getState().activeWorkspaceId

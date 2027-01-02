@@ -15,8 +15,6 @@ const MANAGED_AGENT_ALWAYS_DENIED: ReadonlySet<string> = new Set([
   RPC_METHOD.AGENT_APPROVE,
   RPC_METHOD.SETTINGS_SAVE,
   RPC_METHOD.WORKSPACE_UPDATE,
-  RPC_METHOD.BOT_UPDATE,
-  RPC_METHOD.BOT_CREATE,
   RPC_METHOD.BOT_REMOVE,
   RPC_METHOD.BOT_CREATE_SESSION,
   RPC_METHOD.AGENT_SET_CONFIG,
@@ -98,6 +96,20 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
   const { subject, action, params, resource } = ctx
   if (subject.kind !== 'managed_agent') return deny('MANAGED_AGENT_DENIED', 'Invalid managed agent subject')
 
+  if (action === RPC_METHOD.BOT_CREATE || action === RPC_METHOD.BOT_UPDATE) {
+    const update = action === RPC_METHOD.BOT_UPDATE
+    // Only profile data. The dispatcher resolves the engine from the live primary session.
+    if (subject.sessionId?.trim() && !subject.isLeafWorker && !subject.isSideChat &&
+        params && typeof params.name === 'string' && params.name.trim() &&
+        (params.purpose === undefined || typeof params.purpose === 'string') &&
+        (!update || (subject.isGenuineBotCaller && subject.botId && params.botId === subject.botId &&
+          typeof params.purpose === 'string')) &&
+        Object.keys(params).every(key => key === 'name' || key === 'purpose' || (update && key === 'botId'))) {
+      return allow('Create a local Bot profile or edit the calling Bot profile')
+    }
+    return deny('MANAGED_AGENT_DENIED', 'Managed sessions may only write ordinary Bot profile fields')
+  }
+
   if (action.startsWith('task.')) {
     if (!subject.sessionId?.trim()) {
       return deny('MANAGED_AGENT_DENIED', 'Managed agent lacks verified session identity for task access')
@@ -110,10 +122,8 @@ function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule
       return allow('May propose a change or read its own receipt')
     }
     if (action === RPC_METHOD.TASK_CHANGE) {
+      if (subject.isSideChat) return deny('MANAGED_AGENT_DENIED', 'Side-chat sessions are read-only')
       if (params?.action === 'create') {
-        if (subject.isSideChat === true) {
-          return deny('MANAGED_AGENT_DENIED', 'Side-chat session cannot create tasks')
-        }
         if (managedTaskDecision(params) === 'allow') {
           return allow('Managed agent may create plain todo draft tasks')
         }

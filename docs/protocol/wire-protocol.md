@@ -131,7 +131,8 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.setConfig` 只更新当前对话，唤醒时沿用。可在线修改的字段由引擎决定。见[配置来源](../design/features/settings.md)和[原厂限制](../design/features/agent-chat.md)。
 - `worker.start` 可为同机项目指定 `--agent`、`--model`、`--effort`、`--speed`，不提供 `--safety` 或 `safetyMode` 覆盖。指定目标 Bot 时拒绝传入这四项配置覆盖。`worker.send` 续派不重置子会话。默认值与跨引擎处理见[委派规则](../design/features/worker.md)。
 
-- **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`agent.plugins`（`installLink`/`uninstall`）、`session.promoteSideChat`、`daemon.*`、`hub.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
+- 受管主会话经本机 CLI 调用 `bot.create` 仅传 `{name,purpose?}`，引擎由服务端确定。受管 Bot 主会话调用 `bot.update` 仅传 `{botId,name,purpose}`，目标必须是自身。其他字段拒绝。旁路问答只可查询可见任务。详见[受管 Bot 资料](../security/permission-matrix.md#受管-bot-资料)。
+- **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.remove`、`bot.createSession`、`agent.setConfig`、`agent.plugins`（`installLink`/`uninstall`）、`session.promoteSideChat`、`daemon.*`、`hub.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
 - `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort?, speed? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
 - Bot 与主会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总本会话、在途 Worker 及名下附属旁路会话（`sideOfSessionId`）的未决审批计数，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`activeWorkerCount?` 只计名下未结束的子派发。全部结束后仍有回报待消费时，计数可以为 0 且 `pendingWork=true`。旧端缺少计数时不能据此判定已完成。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
 - 新建普通结构化对话时，`useDefaultAgent: true` 由执行主机选择可用的项目 Agent 或自动选择。显式指定引擎时仅应用匹配该引擎的项目覆盖。
@@ -241,7 +242,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 - 本机合并审计与无痕物理剥离回滚：
   - `task.syncLog`：读取当前设备私有的远端合并批次记录 `batches`（含离线依赖成环自动破环记录 `cycleFixes`）、节点同步开关水位 `peers` 与异常时钟漂移告警 `clockDrifts`。
   - `task.unmergePreview` / `task.unmerge`：按 `batchId` 或 `fromNodeId` 预览并执行「先自动关闭与目标节点的 `syncTasks` 共享 + 本机 `Before-Image` 逆向还原与物理抹除（Purge 零墓碑残留，绝不向对端广播删除指令）」，可选 `keepDirty` 保留本机后续手改条目、`stopSessions` 停止受影响本机会话。
-- 受管调用由服务端核实会话身份。需要本人确认的变更走[任务变更申请](#任务变更申请)，以下限制适用于直接操作。直接绑定匹配 `launchSessionId`、`sessionIds` 或旧 `sessionId` 中的本机 ID 或本机限定 ID。受管请求在相应权限范围内依次匹配精确 ID、旧整数别名、唯一前缀，歧义或未命中均拒绝。仅继承的绑定只可读。`task.change` 仅允许直接绑定或本会话创建任务的 `comment`、仅改标题的 `edit`，以及非旁路受管会话受控 `create` 的 `todo` 草稿。旁路侧聊不能创建草稿。详见[任务权限](../security/permission-matrix.md)。用法见[个人任务看板使用指南](../guides/usage/tasks.md)。
+- 受管调用由服务端核实会话身份。需要本人确认的变更走[任务变更申请](#任务变更申请)，以下限制适用于直接操作。直接绑定匹配 `launchSessionId`、`sessionIds` 或旧 `sessionId` 中的本机 ID 或本机限定 ID。受管请求在相应权限范围内依次匹配精确 ID、旧整数别名、唯一前缀，歧义或未命中均拒绝。仅继承的绑定只可读。`task.change` 仅允许直接绑定或本会话创建任务的 `comment`、仅改标题的 `edit`，以及非旁路受管会话受控 `create` 的 `todo` 草稿。旁路侧聊不能创建、改名、追加备注或申请变更。详见[任务权限](../security/permission-matrix.md)。用法见[个人任务看板使用指南](../guides/usage/tasks.md)。
 
 ### Worker 结果通知
 
