@@ -157,3 +157,123 @@ test('负责会话先发送用户排队消息，再处理任务通知，停用�
     await rpc.close()
   }
 })
+
+for (const width of [1440, 390]) {
+  test(`上级会话串行处理简单子项，复用项目 Worker 并独立记录返工与交付（${width}）`, async ({ page, listTasks }) => {
+    const harborHome = process.env.HARBOR_HOME!
+    const connect = async (managedSessionId?: string) => {
+      const client = await connectRpcClient({ harborHome, autoStart: false, managedSessionId })
+      if (!client.ok) throw Error(client.error.message)
+      return client.value
+    }
+    const user = await connect()
+    const clients = [user]
+    async function call<T>(rpc: typeof user, method: string, params: object) {
+      const result = await rpc.call<T>(method, params)
+      if (!result.ok) throw Error(method + ' ' + result.error.message)
+      return result.value
+    }
+    try {
+      const { botId } = await call<BotRecord>(user, RPC_METHOD.BOT_CREATE, {
+        name: '发布助手', agentKind: 'delegation-fixture'
+      })
+      const create = (title: string, parent?: string, depends?: string[]) =>
+        call<TaskRecord>(user, RPC_METHOD.TASK_CHANGE, {
+          action: 'create', fields: { title, parent, depends, assigneeBotId: botId }
+        })
+      const root = await create('更新发布文档')
+      const first = await create('补充参数表', root.id)
+      const next = await create('更新调用示例', root.id, [first.id])
+      const record = async (id: string) => (await listTasks()).find(t => t.id === id)!
+      const tasks = taskCenter(page)
+      await tasks.open()
+      await page.setViewportSize({ width, height: 844 })
+      if (width === 390) await page.locator('.hb-mobile-nav-trigger:visible').first().click()
+      await tasks.item(root.title).first().click()
+      await page.getByRole('button', { name: '启动执行', exact: true }).first().click()
+      await expect.poll(async () => (await record(root.id)).launchSessionId).toBeTruthy()
+      const parentSessionId = (await record(root.id)).launchSessionId!
+      const parent = await connect(parentSessionId)
+      clients.push(parent)
+      const checkOwner = async () => {
+        const sessions = await call<{ sessionId: string; botId?: string }[]>(user, RPC_METHOD.SESSION_LIST, { includeArchived: true })
+        expect(sessions.filter(s => s.botId === botId).map(s => s.sessionId)).toEqual([parentSessionId])
+      }
+      await checkOwner()
+      // 10/11 integration: inlineParent is assumed to be a top-level task.change start option.
+      const start = (id: string) => call<TaskRecord>(parent, RPC_METHOD.TASK_CHANGE, {
+        action: 'start', id, inlineParent: true
+      })
+      const act = (id: string, action: string, note?: string) =>
+        call<TaskRecord>(parent, RPC_METHOD.TASK_CHANGE, { id, action, note })
+      const repoPath = join(process.env.HOME!, 'release-docs')
+      await mkdir(repoPath)
+      const { workspaceId } = await call<{ workspaceId: string }>(user, RPC_METHOD.WORKSPACE_REGISTER, {
+        repoPath, name: '发布文档'
+      })
+      const sender = { parentSessionId, fromBotSession: parentSessionId }
+      const implement = async (taskId: string, initialPrompt: string) => {
+        // No reuseSessionId hint: the scheduler must select the previous project session.
+        const worker = await call<{ sessionId: string; dispatchId: string }>(parent, RPC_METHOD.WORKER_START, {
+          ...sender, workspaceId, taskId, initialPrompt, requestId: initialPrompt
+        })
+        expect(worker.sessionId).toBeTruthy()
+        expect(worker.dispatchId).toBeTruthy()
+        const reply = await call(parent, RPC_METHOD.WORKER_WAIT, {
+          ...sender, dispatchId: worker.dispatchId, timeoutMs: 5000
+        })
+        expect(reply).toMatchObject({
+          dispatch: { dispatchId: worker.dispatchId, taskId, parentSessionId, status: 'completed' },
+          summary: { assistantReply: 'Echo[' + initialPrompt + ']' }
+        })
+        await checkOwner()
+        return worker
+      }
+
+      expect((await start(first.id)).status).toBe('in_progress')
+      const table = await implement(first.id, 'write-parameter-table')
+      expect((await act(first.id, 'submitReview', '参数表已核对')).status).toBe('pending_review')
+      await expect(start(next.id)).rejects.toThrow(/依赖/)
+      expect((await act(first.id, 'complete')).status).toBe('done')
+      expect((await record(next.id)).status).toBe('todo')
+      expect((await start(next.id)).status).toBe('in_progress')
+      const example = await implement(next.id, 'write-example')
+      expect(example.sessionId).toBe(table.sessionId)
+      expect((await act(next.id, 'submitReview', '示例初稿已验证')).status).toBe('pending_review')
+      expect((await act(next.id, 'returnReview', '补充空参数示例')).status).toBe('in_progress')
+      expect((await record(first.id)).status).toBe('done')
+      const revision = await implement(next.id, 'add-empty-example')
+      expect(revision.sessionId).toBe(table.sessionId)
+      expect(new Set([table.dispatchId, example.dispatchId, revision.dispatchId]).size).toBe(3)
+      await act(next.id, 'submitReview', '空参数示例已验证')
+      await act(next.id, 'complete')
+      await act(root.id, 'submitReview', '参数表和调用示例已核对')
+      await page.getByRole('button', { name: '验收通过并完成', exact: true }).first().click()
+      await expect.poll(async () => (await record(root.id)).status).toBe('done')
+      await page.reload()
+      await checkOwner()
+      const reviews = async (id: string) => {
+        const task = await record(id)
+        expect(task.status).toBe('done')
+        return task.history.filter(h => ['submitReview', 'returnReview'].includes(h.action))
+          .map(h => [h.action, h.note])
+      }
+      expect(await reviews(first.id)).toEqual([['submitReview', '参数表已核对']])
+      expect(await reviews(next.id)).toEqual([
+        ['submitReview', '示例初稿已验证'], ['returnReview', '补充空参数示例'], ['submitReview', '空参数示例已验证']
+      ])
+      expect(await reviews(root.id)).toEqual([['submitReview', '参数表和调用示例已核对']])
+      const dispatches = await call<{ dispatchId: string; taskId: string }[]>(user, RPC_METHOD.WORKER_DISPATCHES, {
+        sessionId: table.sessionId
+      })
+      expect(dispatches).toHaveLength(3)
+      expect(dispatches).toEqual(expect.arrayContaining([
+        expect.objectContaining({ dispatchId: table.dispatchId, taskId: first.id }),
+        expect.objectContaining({ dispatchId: example.dispatchId, taskId: next.id }),
+        expect.objectContaining({ dispatchId: revision.dispatchId, taskId: next.id })
+      ]))
+    } finally {
+      await Promise.all(clients.map(client => client.close()))
+    }
+  })
+}
