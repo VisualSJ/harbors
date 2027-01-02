@@ -150,6 +150,15 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
   expect(db.list()[0]?.status).toBe('in_progress')
   expect(document.querySelector('.task-entry[aria-current=page] .hb-badge')?.textContent).toBe('1')
 
+  await click(/暂停任务|Pause task/)
+  expect(document.querySelector('[data-group="paused"]')).not.toBeNull()
+  expect(document.querySelector('.task-entry .hb-badge')).toBeNull()
+  await click(/恢复任务|Resume task/)
+  await click(/提交验收|Submit for review/)
+  expect(document.querySelector('[data-group="pending_review"]')).not.toBeNull()
+  await click(/退回进行中|Return to work/)
+  expect(db.list()[0]?.status).toBe('in_progress')
+
   // Empty Subtasks and Notes inputs do not clutter the page until clicked in the progressive add bar
   expect(document.querySelector('.task-subtasks-section')).toBeNull()
   expect(document.querySelector('.task-comment-inline')).toBeNull()
@@ -178,7 +187,13 @@ it('runs right-pane quick create, detail checklist, inline subtask & comment, an
     document.querySelector<HTMLButtonElement>('.task-undo-toast :is(button, v-button)')!.click()
   })
   expect(db.list()[0]?.status).toBe('todo')
-  expect(actions).toEqual(['create', 'edit', 'edit', 'edit', 'start', 'comment', 'complete', 'reopen'])
+  expect(actions).toEqual(['create', 'edit', 'edit', 'edit', 'start', 'pauseTask', 'resumeTask', 'submitReview', 'returnReview', 'comment', 'complete', 'reopen'])
+
+  await click(/标记为进行中|Mark in progress/)
+  await click(/提交验收|Submit for review/)
+  await click(/验收通过并完成|Approve and complete/)
+  expect(db.list()[0]?.status).toBe('done')
+  await act(async () => document.querySelector<HTMLButtonElement>('.task-undo-toast :is(button, v-button)')!.click())
 
   // Continuous create (Ctrl+Enter) and draft preservation when clicking an existing task in the left tree
   await click(/新建任务|New task/)

@@ -173,7 +173,7 @@ harbor term send <sessionId> <text> [--fg-pgid <n>] [--enter|--newline]
 harbor term kill <sessionId> [--signal <sig>]
 
 # 5. 任务看板（task，可选独立扩展）
-harbor task list [--all] [--scheduled] [--recurring] [--status <todo|in_progress|done|cancelled>]
+harbor task list [--all] [--scheduled] [--recurring] [--status <todo|in_progress|paused|pending_review|done|cancelled>]
 harbor task get <id>
 harbor task create --title <text> [--bot <botId>] [--description <text>] [--acceptance <text>] \
   [--priority 0..3] [--tags a,b] [--planned YYYY-MM-DD] \
@@ -181,6 +181,7 @@ harbor task create --title <text> [--bot <botId>] [--description <text>] [--acce
 harbor task edit <id> [--title ...] [--bot <botId>] [--description ...] [--acceptance ...] [--priority 0..3] \
   [--tags ...] [--planned YYYY-MM-DD] [--parent <id>] [--depends 1,2] [--due <ISO_DATE>]
 harbor task import <https://github.com/OWNER/REPO/issues/N>
+harbor task pause-task <id> | resume-task <id> | submit-review <id> | return-review <id>
 harbor task start <id> | take <id> | backlog <id> | reopen <id> | complete <id> [--end-recurrence] | cancel <id>
 harbor task comment <id> --note <text>
 harbor task schedule <id> --at <ISO_DATE> | --every <daily|weekdays|weekly|monthly|after:Nd> [--time HH:mm --timezone <IANA>]

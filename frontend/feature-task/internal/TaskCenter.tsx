@@ -177,7 +177,7 @@ function buildCandidateBlockers(
         !r.archived &&
         !isRecurringSchedule(r.schedule) &&
         !excluded.has(r.id) &&
-        (selectedSet.has(r.id) || r.status === 'todo' || r.status === 'in_progress')
+        (selectedSet.has(r.id) || (r.status !== 'done' && r.status !== 'cancelled'))
     )
     .sort(newestTaskFirst)
     .map((r) => ({ id: r.id, title: r.title, status: r.status }))
@@ -619,13 +619,14 @@ export function TaskCenter({
   const mirrorOptions = { hosts, sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
   const attention = descendantAttention(relations.byKey, mirrorOptions)
 
-  // Build unified three-section open roots (In progress -> Scheduled -> To do)
   const openCandidates = views.anytime
   const flags = useTaskFlags(storageKey, allRows, localNodeId)
   const promoted = flaggedRoots(openCandidates, flags.order)
   const openKeys = new Set(openCandidates.map((t) => taskKey(t)))
   const openRootsRaw = openCandidates.filter((t) => !t.parent || !openKeys.has(taskKey(t, t.parent)))
   const {
+    review: reviewRoots,
+    paused: pausedRoots,
     inProgress: inProgressRoots,
     upcoming: upcomingRoots,
     todo: todoRoots
@@ -635,11 +636,11 @@ export function TaskCenter({
     sortMode
   })
   // A flag changes navigation order without switching the implicit detail selection.
-  const defaultOpenRoot = inProgressRoots[0] ?? upcomingRoots[0] ?? todoRoots[0]
+  const defaultOpenRoot = inProgressRoots[0] ?? reviewRoots[0] ?? pausedRoots[0] ?? upcomingRoots[0] ?? todoRoots[0]
   const notPromoted = (row: HostedTask) => !promoted.has(taskKey(row))
   const orderedOpenRoots = [
     ...promoted.values(),
-    ...[...inProgressRoots, ...upcomingRoots, ...todoRoots].filter(notPromoted)
+    ...[...inProgressRoots, ...reviewRoots, ...pausedRoots, ...upcomingRoots, ...todoRoots].filter(notPromoted)
   ]
 
   const openRootsRef = useRef(orderedOpenRoots)
@@ -927,6 +928,11 @@ export function TaskCenter({
       setError(l('负责会话已变更，请重新核对', 'Execution chat changed. Check again.'), cmdErrorKey)
       return null
     }
+    // A flush can advance the version, but a review decision must still target the displayed state.
+    if (command.action === 'complete' && target && latestForId && target.status !== latestForId.status) {
+      setError(l('任务状态已改变，请重新核对', 'Task status changed. Check it again.'), cmdErrorKey)
+      return null
+    }
     const resolvedVersion =
       command.version !== undefined && latestForId && latestForId.version > command.version
         ? latestForId.version
@@ -1171,7 +1177,7 @@ export function TaskCenter({
       action: 'complete',
       id: row.id,
       version: row.version
-    })
+    }, { target: row })
     if (!ok || !mounted.current) return
     if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
     setUndoToast({ host, id: row.id, title: row.title, recurringCycle: wasRecurring })
@@ -1426,6 +1432,8 @@ export function TaskCenter({
         allRows={allRows}
         flags={flags}
         promoted={promoted}
+        reviewRoots={reviewRoots.filter(notPromoted)}
+        pausedRoots={pausedRoots.filter(notPromoted)}
         inProgressRoots={inProgressRoots.filter(notPromoted)}
         upcomingRoots={upcomingRoots.filter(notPromoted)}
         todoRoots={todoRoots.filter(notPromoted)}
@@ -1651,6 +1659,10 @@ export function TaskCenter({
     const visibleRuns = showAllRuns ? sortedRuns : sortedRuns.slice(0, 5)
 
     const eventsMap: Record<string, string> = {
+      pauseTask: l('暂停了任务', 'paused the task'),
+      resumeTask: l('恢复了任务', 'resumed the task'),
+      submitReview: l('提交验收', 'submitted for review'),
+      returnReview: l('退回进行中', 'returned to work'),
       backlog: l('退回待开始', 'returned to to-do'),
       reopen: l('重新打开了任务', 'reopened the task'),
       take: l('开始推进', 'started working'),

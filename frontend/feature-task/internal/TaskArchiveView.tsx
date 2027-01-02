@@ -31,7 +31,7 @@ import {
 
 const ARCHIVE_PAGE_STEP = 80
 
-export type ArchiveSegment = 'in_progress' | 'todo' | 'unarchived' | 'archived' | 'all'
+export type ArchiveSegment = 'in_progress' | 'paused' | 'pending_review' | 'todo' | 'unarchived' | 'archived' | 'all'
 export type ArchiveStatusFilter = 'all' | 'done' | 'cancelled' | 'open_archived'
 export type ArchiveSortMode = 'updated' | 'created'
 
@@ -65,7 +65,7 @@ export function belongsToOpenUnarchivedParent(
     seen.add(pKey)
     const p = byKey.get(pKey)
     if (!p) break
-    if (!p.archived && (p.status === 'todo' || p.status === 'in_progress')) {
+    if (!p.archived && p.status !== 'done' && p.status !== 'cancelled') {
       return true
     }
     pid = p.parent
@@ -153,6 +153,8 @@ export function TaskArchiveView({
   const pools = useMemo(() => ({
     all: allRows,
     in_progress: allRows.filter(r => !r.archived && r.status === 'in_progress'),
+    paused: allRows.filter(r => !r.archived && r.status === 'paused'),
+    pending_review: allRows.filter(r => !r.archived && r.status === 'pending_review'),
     todo: allRows.filter(r => !r.archived && r.status === 'todo'),
     unarchived: unarchivedPool,
     archived: archivedPool
@@ -165,6 +167,8 @@ export function TaskArchiveView({
   const tabs = [
     ['all', l('全部', 'All'), countRoots(allRows)],
     ['in_progress', l('进行中', 'In progress'), countRoots(pools.in_progress)],
+    ['pending_review', l('待验收', 'Pending review'), countRoots(pools.pending_review)],
+    ['paused', l('已暂停', 'Paused'), countRoots(pools.paused)],
     ['todo', l('待办', 'To do'), countRoots(pools.todo)],
     ['unarchived', l('已结束', 'Closed'), unarchivedCount],
     ['archived', l('已归档', 'Archived'), countRoots(archivedPool)]
@@ -207,7 +211,7 @@ export function TaskArchiveView({
       if (state.statusFilter === 'cancelled' && r.status !== 'cancelled') return false
       if (
         state.statusFilter === 'open_archived' &&
-        !(r.archived && (r.status === 'todo' || r.status === 'in_progress'))
+        !(r.archived && r.status !== 'done' && r.status !== 'cancelled')
       ) {
         return false
       }
@@ -402,7 +406,7 @@ export function TaskArchiveView({
           </div>
 
           <div className="task-archive__filter-pills">
-            {state.segment !== 'todo' && state.segment !== 'in_progress' && <v-select className="hb-select hb-select--pill"
+            {['all', 'archived', 'unarchived'].includes(state.segment) && <v-select className="hb-select hb-select--pill"
               aria-label={l('状态筛选', 'Filter by status')}
               value={
                 state.segment === 'unarchived' && state.statusFilter === 'open_archived'

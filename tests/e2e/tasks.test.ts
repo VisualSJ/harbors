@@ -49,13 +49,19 @@ it('manages the personal task kanban lifecycle through real CLI, daemon and pers
     const started = await task('start', String(created.id))
     expect(started.status).toBe('in_progress')
 
+    expect((await task('pause-task', created.id)).status).toBe('paused')
+    expect((await task('list', '--status', 'paused'))[0].id).toBe(created.id)
+    expect((await task('resume-task', created.id)).status).toBe('in_progress')
+    expect((await task('submit-review', created.id)).status).toBe('pending_review')
+    expect((await task('return-review', created.id)).status).toBe('in_progress')
+    await task('submit-review', created.id)
     const commented = await task('comment', String(created.id), '--note', 'halfway through')
     expect(commented.history.at(-1)).toMatchObject({ action: 'comment', note: 'halfway through' })
 
     await daemon.shutdown()
     daemon = await start()
 
-    expect((await task('list', '--status', 'in_progress'))[0].id).toBe(created.id)
+    expect((await task('list', '--status', 'pending_review'))[0].id).toBe(created.id)
     const stale = await runCli(
       ['task', 'complete', String(created.id), '--task-version', String(created.version), '--home', harborHome, '--json'],
       { stdout: () => {}, stderr: () => {} }

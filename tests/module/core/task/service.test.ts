@@ -683,3 +683,31 @@ it('reserves one execution chat across restarts and transfers only on a matching
       .toMatchObject({ launchSessionId: 'new', sessionIds: ['new', ...task.sessionIds!] })
   })
 })
+
+it.each([
+  ['pauseTask', 'resumeTask'],
+  ['submitReview', 'returnReview']
+] as const)('retains exclusive ownership through %s and rejects late receipts', (hold, resume) => {
+  withTaskRestarts(restart => {
+    const db = restart(1000)
+    const create = (title: string) => db.command({ action: 'create', fields: { title, sessionIds: ['chat'] } })
+    const task = create('primary')
+    const other = create('other')
+    const claim = { action: 'start' as const, id: task.id, version: task.version, sessionId: 'chat',
+      delivery: { phase: 'reserve' as const, id: 'send' } }
+    const pending = db.command(claim)
+    const receipt = { ...claim, version: pending.version, delivery: { phase: 'confirm' as const, id: 'send' } }
+    db.command(receipt)
+    const held = db.command({ action: hold, id: task.id, note: 'evidence' })
+    const next = restart(2000)
+    expect(() => next.command({ ...claim, id: other.id })).toThrow('其他任务')
+    next.launchFailed(task.id, 'chat', 'late')
+    expect(next.list().find(t => t.id === task.id)).toEqual(held)
+    const resumed = next.command({ action: resume, id: task.id, note: 'reason' })
+    expect(resumed).toMatchObject({ status: 'in_progress', launchSessionId: 'chat' })
+    expect(() => next.command({ ...claim, id: other.id })).toThrow('其他任务')
+    expect(() => next.command(receipt)).toThrow()
+    expect(next.linkSession(task.id, pending.version, 'late')).toBeUndefined()
+    expect(next.list().filter(t => t.launchSessionId === 'chat')).toEqual([resumed])
+  })
+})

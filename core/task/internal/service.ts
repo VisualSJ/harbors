@@ -104,6 +104,8 @@ const NULLABLE_DELETE_SCALARS = new Set<ScalarKey>([
   'dispatchRequestedAtMs',
   'activeCycleRunId',
   'activeLaunchId',
+  'pausedLaunchId',
+  'pausedDispatchAtMs',
   'pendingLaunchOverride',
   'lastCompletedCycle'
 ])
@@ -122,6 +124,12 @@ function localizeRefOnImport(ref: string | null | undefined, localNodeId: string
 }
 
 function mutatePayloadForExport(m: TaskMutation, originNodeId: string): TaskMutation {
+  // V1 readers ignore unknown scalar keys, but reject unknown status values on reload.
+  // Keep the same mutation identity and status clock when newer peers relay this extension.
+  if (m.opKind === 'set_scalar' && m.fieldOrSet === 'status' &&
+      (m.payloadJson === '"paused"' || m.payloadJson === '"pending_review"')) {
+    return { ...m, fieldOrSet: 'heldStatus' }
+  }
   if (
     m.opKind === 'set_scalar' &&
     (m.fieldOrSet === 'assigneeBotId' || m.fieldOrSet === 'launchSessionId')
@@ -372,6 +380,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           entry.action === 'reopen' || entry.action === 'cancel' || entry.action === 'archive' ||
           entry.action === 'restore' || entry.action === 'trigger' || entry.action === 'link' ||
           entry.action === 'unlink' || entry.action === 'start' || entry.action === 'take' ||
+          entry.action === 'pauseTask' || entry.action === 'resumeTask' ||
+          entry.action === 'submitReview' || entry.action === 'returnReview' ||
           entry.action === 'backlog' || entry.action === 'schedule' || entry.action === 'unschedule' ||
           entry.action === 'pause' || entry.action === 'resume' || entry.action === 'run_now' ||
           entry.action === 'confirm_missed_run') {
@@ -632,7 +642,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
     const key = localizeRefOnImport(sid, localNodeId)
     return rows.some(other => other.id !== task.id && !other.archived &&
       (localizeRefOnImport(other.pendingDelivery?.sessionId, localNodeId) === key ||
-       (other.status === 'in_progress' && localizeRefOnImport(taskExecutionSessionId(other), localNodeId) === key)))
+       (['in_progress', 'paused', 'pending_review'].includes(other.status) && localizeRefOnImport(taskExecutionSessionId(other), localNodeId) === key)))
   }
 
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
@@ -764,6 +774,12 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
       commit([{ prev: prevSnap, next: task }])
       return structuredClone(rows.find(r => r.id === task.id)!)
     }
+    const held = task.status === 'paused' || task.status === 'pending_review'
+    if (held && (input.action === 'runNow' || input.action === 'reopen' || input.action === 'backlog' ||
+        input.recurrence || input.minutes !== undefined)) {
+      throw Error('请先恢复任务或退回进行中')
+    }
+    if (task.status === 'paused' && input.action === 'complete') throw Error('请先恢复任务再完成')
 
     if (input.action === 'runNow') {
       assertUnarchived(task)
@@ -883,6 +899,9 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
             throw Error('任务层级或依赖存在循环')
           }
           const existingSessions = normalizeSessionIds(task.sessionIds, task.sessionId)
+          if (held && (merged.assigneeBotId ?? null) !== (task.assigneeBotId ?? null)) {
+            throw Error('请先恢复任务或退回进行中再改派')
+          }
           const canReassignWaitingRecurring =
             isRecurringSchedule(task.schedule) && task.status === 'todo' && !task.activeCycleRunId
           if (
@@ -1000,6 +1019,43 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           task.activeLaunchId = mintLaunchId('launch', nowMs)
         }
         log(task, input.action, note, 'user', undefined, nowMs)
+        break
+      }
+      case 'pauseTask':
+      case 'submitReview': {
+        assertUnarchived(task)
+        if (task.status !== 'in_progress' || isRecurringSchedule(task.schedule)) {
+          throw Error('只有进行中的非循环任务可以暂停或提交验收')
+        }
+        if (input.action === 'pauseTask') {
+          task.status = 'paused'
+          // Suspend outstanding intent even on older peers that only see in_progress.
+          if (task.activeLaunchId) task.pausedLaunchId = task.activeLaunchId
+          if (task.dispatchRequestedAtMs !== undefined) task.pausedDispatchAtMs = task.dispatchRequestedAtMs
+        } else {
+          task.status = 'pending_review'
+          delete task.pendingLaunchOverride
+        }
+        delete task.activeLaunchId
+        delete task.dispatchRequestedAtMs
+        log(task, input.action, note, 'user', undefined, now())
+        break
+      }
+      case 'resumeTask':
+      case 'returnReview': {
+        assertUnarchived(task)
+        if (input.action === 'resumeTask' ? task.status !== 'paused' : task.status !== 'pending_review') {
+          throw Error('任务状态不匹配，无法恢复或退回')
+        }
+        if (startBlockers(candidate, task).length) throw Error('请先完成前置依赖任务')
+        if (task.status === 'paused' && task.assigneeBotId) {
+          if (task.pausedLaunchId) task.activeLaunchId = task.pausedLaunchId
+          if (task.pausedDispatchAtMs !== undefined) task.dispatchRequestedAtMs = task.pausedDispatchAtMs
+        }
+        delete task.pausedLaunchId
+        delete task.pausedDispatchAtMs
+        task.status = 'in_progress'
+        log(task, input.action, note, 'user', undefined, now())
         break
       }
       case 'backlog':
@@ -1220,6 +1276,8 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
           }
         }
         task.status = 'cancelled'
+        delete task.pausedLaunchId
+        delete task.pausedDispatchAtMs
         delete task.schedule
         delete task.missedScheduleAtMs
         delete task.dispatchRequestedAtMs
@@ -1334,7 +1392,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
 
     for (const task of candidate) {
       const sched = task.schedule
-      if (task.archived || !sched || sched.paused || sched.at > tickNow) continue
+      if (task.archived || task.status === 'paused' || task.status === 'pending_review' || !sched || sched.paused || sched.at > tickNow) continue
 
       const hasBot = Boolean(task.assigneeBotId)
       if (hasBot) {
@@ -1848,7 +1906,7 @@ export function createTaskService(dbPath: string, options: TaskServiceOptions = 
         let restoreHlc = stored.restoreHlc
 
         if (mut.opKind === 'set_scalar') {
-          const field = mut.fieldOrSet as ScalarKey
+          const field = (mut.fieldOrSet === 'heldStatus' ? 'status' : mut.fieldOrSet) as ScalarKey
           if (SCALAR_KEYS.includes(field)) {
             const prevHlc = repo.getFieldClock(mut.taskUid, field)
             if (!prevHlc || mut.hlc > prevHlc) {
